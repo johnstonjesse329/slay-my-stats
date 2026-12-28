@@ -114,16 +114,27 @@ function loadOtherRunDeck(run) {
 
 // ---- Typeahead helpers ----
 
-function buildTypeahead(inputId, dropdownId, labelMap, getActive, onPick) {
+function buildTypeahead(inputId, dropdownId, shortHint, labelMap, getActive, onPick) {
   const input    = document.getElementById(inputId);
   const dropdown = document.getElementById(dropdownId);
 
   const allEntries = Object.entries(labelMap).map(([id, label]) => ({ id, label }))
     .sort((a, b) => a.label.localeCompare(b.label));
 
+  // Phones: the two searches share a row, so each shows a short placeholder and, while empty and in use,
+  // the full one in its dropdown.
+  const fullHint = input.placeholder;
+  const fitHint = () => { input.placeholder = isPhone() ? shortHint : fullHint; };
+  fitHint();
+  PHONE_MQ.addEventListener("change", fitHint);
+
   function showDropdown(query) {
     const q = query.trim().toLowerCase();
-    if (!q) { dropdown.style.display = "none"; return; }
+    if (!q) {
+      dropdown.innerHTML = isPhone() ? `<div class="seeds-dropdown-hint">${fullHint}</div>` : "";
+      dropdown.style.display = isPhone() && document.activeElement === input ? "" : "none";
+      return;
+    }
     const active = getActive();
     const matches = allEntries.filter(e =>
       !active.some(f => f.id === e.id) &&
@@ -215,7 +226,7 @@ function renderRelicChips() {
 // ---- Wire up typeaheads ----
 
 buildTypeahead(
-  "seeds-card-input", "seeds-card-dropdown",
+  "seeds-card-input", "seeds-card-dropdown", "Search cards…",
   DATA.cardLabels,
   () => seedCardFilters,
   (id, label) => {
@@ -226,7 +237,7 @@ buildTypeahead(
 );
 
 buildTypeahead(
-  "seeds-relic-input", "seeds-relic-dropdown",
+  "seeds-relic-input", "seeds-relic-dropdown", "Search relics…",
   DATA.relicLabels,
   () => seedRelicFilters,
   (id, label) => {
@@ -325,6 +336,8 @@ function renderSeeds() {
   document.getElementById("seeds-scope").hidden = !seedOwnSlug;
   document.getElementById("seeds-scope-you").classList.toggle("active", !everyone);
   document.getElementById("seeds-scope-all").classList.toggle("active", everyone);
+  mirrorFavSelects(document.getElementById("seeds-scope-select"),
+    [["Seeds population", seedOwnSlug ? document.querySelectorAll("#seeds-scope button") : []]]);
   const cols = 6;
 
   // Render sortable headers

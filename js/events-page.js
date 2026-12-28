@@ -267,6 +267,12 @@ function eventsPageFiltered() {
   return !!(eventsQuery.trim() || eventsAct !== "all");
 }
 
+// Phones: the act chips sit in the shared filter bar (syncPageFilterRows), which names the picked one.
+function eventsPagePills() {
+  return eventsAct === "all" ? []
+    : [{ label: eventsAct === "shared" ? "Any act" : eventsAct, remove: () => { eventsAct = "all"; } }];
+}
+
 function clearEventsPageFilters() {
   eventsQuery = "";
   eventsAct = "all";
@@ -427,4 +433,5 @@ document.getElementById("events-act-chips").addEventListener("click", e => {
   if (!b) return;
   eventsAct = b.dataset.act === eventsAct ? "all" : b.dataset.act;
   renderEventsPage();
+  updateFilterSummary();
 });

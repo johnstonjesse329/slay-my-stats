@@ -2802,13 +2802,21 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
 </nav>
 
 <nav class="filter-bar filter-bar-2row" id="shared-filter-bar" aria-label="Filters">
-  <button type="button" class="filter-summary" id="shared-filter-summary" aria-expanded="false">
-    <span class="filter-label">Filters</span>
-    <span class="filter-summary-text"></span>
-    <span class="filter-summary-caret" aria-hidden="true">▾</span>
-  </button>
+  <div class="filter-head">
+    <div class="filters-ctl">
+      <button type="button" class="filter-summary filters-btn" id="shared-filter-summary" aria-expanded="false">
+        <span class="filter-label">Filters</span>
+        <span class="filters-count"></span>
+        <span class="filter-summary-text"></span>
+        <span class="filter-summary-caret" aria-hidden="true">▾</span>
+      </button>
+      <button type="button" class="filters-x" id="shared-filter-clear-phone" aria-label="Clear filters" hidden>✕</button>
+    </div>
+    <span class="filters-text"></span>
+  </div>
   <div class="filter-pills" id="shared-filter-pills" hidden></div>
   <p class="filter-lock-note">Greyed-out filters are locked on this page.</p>
+  <div id="filter-page-slot"></div>
 
   <div class="filter-row">
     <span class="filter-section">Runs</span>
@@ -3074,7 +3082,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
 </div>
 
 <div class="chart-box">
-  <h2>Favorites</h2>
+  <div class="fav-head"><h2>Favorites</h2><div class="fav-selects" id="cards-fav-selects"></div></div>
   <p class="chart-caption" id="cards-fav-caption">Your most-picked, best win rate and most-bought card of each rarity, beside the same for all players. Every card shows its win rate, with the count behind it underneath.</p>
   <div class="fav-panels" id="cards-favorites"></div>
 </div>
@@ -3105,7 +3113,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
 </div>
 
 <div class="chart-box">
-  <h2>Favorites</h2>
+  <div class="fav-head"><h2>Favorites</h2><div class="fav-selects" id="relics-fav-selects"></div></div>
   <p class="chart-caption" id="relics-fav-caption">Each character's most-picked, best win rate and most-bought relic.</p>
   <div class="filter-group relics-who" id="relics-who" hidden>
     <button class="toggle-btn active" id="relics-who-you">You</button>
@@ -3156,7 +3164,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
 <div id="page-seeds" style="display:none">
 
 <div class="chart-box">
-  <h2 id="seeds-title">Matching seeds</h2>
+  <div class="fav-head"><h2 id="seeds-title">Matching seeds</h2><div class="fav-selects" id="seeds-scope-select"></div></div>
   <div class="seeds-search-area">
     <div class="seeds-search-col">
       <div class="seeds-typeahead-wrap">

@@ -42,7 +42,7 @@ a chart lists each player's card and relic changes over those floors.
 Multiplayer damage done uses enemy HP loss from mod events that identify the attacking seat, averaged
 over the fight's turns. A compatible log can supply any seats it recorded, and charts flag missing
 coverage. Standard run files still supply damage taken for each available player's copy.
-**Played with** above the list narrows it to the runs with the
+**Played with** above the list (inside **Filters** on a phone) narrows it to the runs with the
 players you pick (see [Co-op links](architecture.md#co-op-links)). A seed you played more than once numbers its attempts: a "#2" by
 the character in the list, the start time in place of the date for attempts on the same day, and "Attempt 2 of 3" in
 the run's header with links to the others.
@@ -73,8 +73,9 @@ unlocked, so Daily and Blitz can be viewed apart from Standard and Dread; the ot
 at their defaults and apply on the other pages. Overview keeps its own modes, builds and dates, and the
 filters set on Runs, Cards, Relics and Seeds are restored when you leave it. Runs and Seeds open on every game mode, so a player who mostly plays Daily or Custom sees their own runs; Cards, Relics and Events open on Standard and Dread, the modes their all-players columns count, and each of the two groups keeps its own Modes ticks (`runModes` and `modes` in a saved filter). A run that isn't Standard carries its mode's tag (Daily, Blitz, Dread, Custom) in the run header. A run from a game that loaded a mod that can play for you carries "Play-assisting mod detected" in the run list (a circled "i") and the run header, stays on your profile and is left out of its personal bests and every site-wide figure. The summary line shows the
 matching run count (and on Cards, Relics and Events the modes counted). Each filter that differs from the
-built-in default (the ascension Split columns layout aside) gets a removable pill under it, visible with the bar closed, and highlights the bar; the Runs
-list's own filters (archetypes, played with, act reached) show as pills too. Clear filters, beside the pills
+built-in default (the ascension Split columns layout aside) gets a removable pill under it (with the bar closed, on desktop only) and highlights the bar; the Runs
+list's own filters (archetypes, played with, act reached) show as pills too.
+Clear filters, beside the pills
 and on a list the filters have emptied (where it also clears that page's search and chips), puts the current page's
 filters back to the defaults and keeps your saved default. A Runs list with nothing in it shows no run.
 Reset filters also clears the saved default in
@@ -85,3 +86,4 @@ It selects a matching preset as controls change, otherwise prompting to choose a
 Named presets are stored in this browser; Save as default remembers the current
 selection for future visits. Copy filter link includes the selections and takes precedence
 over the recipient's saved default; opening a link does not overwrite that default.
+On phones the controls sit in one row, and **Filters** opens the rest. Its number shows how many filters are on, and ✕ clears them but keeps the search. You / All players and the Favorites views are menus beside the heading, and the Players sort is a menu.

@@ -12,10 +12,13 @@ let cardsSortKey      = "offered";
 let cardsSortDir      = -1; // -1 = descending
 
 (function initCardsFilters() {
+  // A choice the shared bar names on phones (cardsPagePills): redraw the page, then the bar.
+  const redrawChoice = () => { renderCardsPage(); updateFilterSummary(); };
+
   // Colorless checkbox (always relevant, regardless of character selection)
   document.getElementById("cards-include-colorless").addEventListener("change", (e) => {
     cardsIncludeColorless = e.target.checked;
-    renderCardsPage();
+    redrawChoice();
   });
 
   // Card name filter
@@ -27,13 +30,13 @@ let cardsSortDir      = -1; // -1 = descending
   // Only runs since a card's last change (DATA.cardLastChange): older runs played a different card.
   document.getElementById("cards-since-change").addEventListener("change", (e) => {
     cardsSinceChange = e.target.checked;
-    renderCardsPage();
+    redrawChoice();
   });
 
   // "Include other characters' cards" checkbox (only relevant when one character is selected)
   document.getElementById("cards-include-other-chars").addEventListener("change", (e) => {
     cardsIncludeOtherChars = e.target.checked;
-    renderCardsPage();
+    redrawChoice();
   });
 
   // You / All players: phones have room for four of the eight figure columns,
@@ -52,7 +55,7 @@ let cardsSortDir      = -1; // -1 = descending
       cardsActiveType = t;
       ["all","attack","skill","power"].forEach(x =>
         document.getElementById(`cards-type-${x}`).classList.toggle("active", x === t));
-      renderCardsPage();
+      redrawChoice();
     });
   });
 
@@ -62,7 +65,7 @@ let cardsSortDir      = -1; // -1 = descending
       cardsActiveRarity = r;
       ["all","common","uncommon","rare"].forEach(x =>
         document.getElementById(`cards-rarity-${x}`).classList.toggle("active", x === r));
-      renderCardsPage();
+      redrawChoice();
     });
   });
 })();
@@ -73,11 +76,52 @@ function cardsPageFiltered() {
 
 function clearCardsPageFilters() {
   cardsNameFilter = "";
+  document.getElementById("cards-name-filter").value = "";
+  clearCardsPageChoices();
+}
+
+// The same without the name search.
+function clearCardsPageChoices() {
   cardsActiveType = cardsActiveRarity = "all";
   sharedActiveAct = 0;
-  document.getElementById("cards-name-filter").value = "";
   ["type", "rarity"].forEach(kind => document.querySelectorAll(`[id^="cards-${kind}-"]`).forEach(b =>
     b.classList.toggle("active", b.id === `cards-${kind}-all`)));
+}
+
+// The two ticks on by default and the one off by default, as [checkbox id, default, name when changed, setter].
+const CARDS_TOGGLES = [
+  ["cards-include-colorless", true, "No colorless", on => { cardsIncludeColorless = on; }, () => cardsIncludeColorless],
+  ["cards-since-change", true, "All card versions", on => { cardsSinceChange = on; }, () => cardsSinceChange],
+  ["cards-include-other-chars", false, "Other characters' cards", on => { cardsIncludeOtherChars = on; }, () => cardsIncludeOtherChars],
+];
+
+function setCardsToggle(id, on, set) {
+  set(on);
+  document.getElementById(id).checked = on;
+}
+
+function resetCardsPageToggles() {
+  CARDS_TOGGLES.forEach(([id, def, , set]) => setCardsToggle(id, def, set));
+}
+
+// This page's rows as pills for the shared bar (activeFilterPills, js/page-nav.js).
+function cardsPagePills() {
+  const pills = [];
+  if (activeAct()) pills.push({ label: `Act ${activeAct()}`, remove: () => { sharedActiveAct = 0; } });
+  [["type", cardsActiveType, v => { cardsActiveType = v; }], ["rarity", cardsActiveRarity, v => { cardsActiveRarity = v; }]]
+    .forEach(([kind, value, set]) => {
+      if (value === "all") return;
+      pills.push({ label: document.getElementById(`cards-${kind}-${value}`).textContent, remove: () => {
+        set("all");
+        document.querySelectorAll(`[id^="cards-${kind}-"]`).forEach(b => b.classList.toggle("active", b.id === `cards-${kind}-all`));
+      } });
+    });
+  CARDS_TOGGLES.forEach(([id, def, label, set, get]) => {
+    // "Other characters' cards" does nothing, and is not offered, with every character showing.
+    if (get() === def || (id === "cards-include-other-chars" && sharedActiveChar === "ALL")) return;
+    pills.push({ label, remove: () => setCardsToggle(id, def, set) });
+  });
+  return pills;
 }
 
 const RARITY_COLOR = { Common: "#ccc", Uncommon: "#aad4ff", Rare: "#ffd700" };
@@ -653,6 +697,14 @@ let favByCharShowAll = false; // which distinct pick to show when both cannot fi
 const favCoopNote = () => favSlots().some(s => s.coop) ? ", and of the cards only multiplayer runs offer (Multi)" : "";
 
 function renderCardFavorites() {
+  drawCardFavorites();
+  const box = document.getElementById("cards-favorites");
+  mirrorFavSelects(document.getElementById("cards-fav-selects"), [
+    ["Favorites", box.querySelectorAll("[data-fav-metric]")],
+    ["Favorites population", box.querySelectorAll("[data-fav-who]")]]);
+}
+
+function drawCardFavorites() {
   loadSiteStatsForFavs();
   const act = activeAct();
   // While an act's totals load, All players is left out rather than shown for every act.

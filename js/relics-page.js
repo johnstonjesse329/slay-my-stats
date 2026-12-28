@@ -11,6 +11,12 @@ let relicsSortKey    = "offered";
 let relicsSortDir    = -1; // -1 = descending
 let relicsShowAll    = false; // phones: which block of the favorites shows
 
+// Phones: the switch as a select by the heading. It only exists when there is something to switch to.
+function syncRelicsWhoSelect() {
+  mirrorFavSelects(document.getElementById("relics-fav-selects"),
+    [["Favorites population", document.getElementById("relics-who").hidden ? [] : document.querySelectorAll("#relics-who button")]]);
+}
+
 // You / All players: phones have room for one block of the favorites.
 ["you", "all"].forEach(w => {
   document.getElementById(`relics-who-${w}`).addEventListener("click", () => {
@@ -18,6 +24,7 @@ let relicsShowAll    = false; // phones: which block of the favorites shows
     document.querySelector(".relics-fav-table")?.classList.toggle("show-all", relicsShowAll);
     ["you", "all"].forEach(x =>
       document.getElementById(`relics-who-${x}`).classList.toggle("active", (x === "all") === relicsShowAll));
+    syncRelicsWhoSelect();
   });
 });
 
@@ -108,6 +115,10 @@ function clearRelicsPageFilters() {
   relicsNameFilter = "";
   sharedActiveAct = 0;
   document.getElementById("relics-name-filter").value = "";
+}
+
+function relicsPagePills() {
+  return activeAct() ? [{ label: `Act ${activeAct()}`, remove: () => { sharedActiveAct = 0; } }] : [];
 }
 
 function renderRelicsTable() {
@@ -246,6 +257,7 @@ function renderRelicsPage() {
   bindRelicTips(box, ".fav-item[data-fav-id]", el => el.dataset.favId, true);
   // The switch only exists when there is something to switch to.
   document.getElementById("relics-who").hidden = !all;
+  syncRelicsWhoSelect();
   document.getElementById("relics-fav-caption").textContent =
     `Each character's most-picked, best win rate and most-bought relic${all ? ", yours beside all players'" : ""}. Every relic shows its win rate, with the count behind it underneath.`;
   renderRelicsTable();

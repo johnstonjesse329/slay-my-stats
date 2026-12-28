@@ -867,7 +867,7 @@ html { -webkit-tap-highlight-color: transparent; }
 }
 .chart-box h2, .chart-box > h3 { font-size: var(--fs-lg); color: var(--text); margin-bottom: 1rem; }
 /* One-line "how to read this" under a heading whose cells aren't self-explanatory. */
-.chart-box h2:has(+ .chart-caption), .chart-box > h3:has(+ .chart-caption) { margin-bottom: 0.25rem; }
+.chart-box h2:has(+ .chart-caption), .chart-box > h3:has(+ .chart-caption), .chart-box .fav-head:has(+ .chart-caption) h2 { margin-bottom: 0.25rem; }
 /* Overview's groups of panels: a quiet name, no box of their own. */
 .group-head { font-size: var(--fs-lg); color: var(--text); margin: 3rem 0 0.75rem; }
 .keep-note { font-size: var(--fs-sm); color: var(--text-dim); margin: 0.6rem 0 0; padding: 0.45rem 0.7rem; border: 1px solid var(--panel-border); border-radius: 6px; }
@@ -1126,6 +1126,9 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
 .filter-bar-2row.filters-active { box-shadow: inset 3px 0 var(--gold); }
 .filter-bar-2row.filters-active .filter-summary-text { color: var(--text); }
 .filter-summary-text strong { color: var(--text); font-weight: 700; }
+/* Phone-only parts (the phone block below): the wrappers add no box and the rest never shows. */
+.filter-head, .filters-ctl, .fav-head { display: contents; }
+.filters-count, .filters-x, .filters-text, .fav-selects, #filter-page-slot { display: none; }
 .filter-pills { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .filter-pills[hidden], .empty-action[hidden] { display: none; }
 .empty-action { margin-bottom: 0.75rem; }
@@ -1420,6 +1423,8 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
 }
 /* popup-sizing:start */
 .seeds-dropdown { max-height: 220px; overflow-y: auto; }
+/* Phones: each search is half a row, so its list may be wider than the box. */
+@media (max-width: 700px) { .seeds-dropdown { width: max-content; min-width: 100%; max-width: calc(100vw - 4rem); } }
 /* popup-sizing:end */
 
 .seeds-dropdown-item {
@@ -4364,6 +4369,8 @@ html:not(:has(body[data-page]:not([data-page="overview"]))) { scroll-padding-top
      scrolls away there). The floor charts' player and act picker docks under it while its charts are on screen, so
      switching never means scrolling back up. The Jump-to bar is 44px buttons + padding + border tall here. */
   body[data-page="detail"] #shared-filter-bar { position: static; }
+  /* Open, it anchors its own panel box again. */
+  body[data-page="detail"] #shared-filter-bar.expanded { position: relative; }
   #detail-content, .detail-section-nav { --detail-nav-h: calc(44px + 0.8rem + 2px); }
   /* The Run page's bar is slimmer than the Overview's. */
   #detail-content .detail-section-nav { padding-block: 0.2rem; }
@@ -4373,6 +4380,70 @@ html:not(:has(body[data-page]:not([data-page="overview"]))) { scroll-padding-top
 
   /* Hit areas of at least 44px, from padding and min-height. */
   .filter-bar-2row .filter-summary { min-height: 44px; }
+
+  /* The phone Filters control: a button, the gold count of filters on, and a joined clear button (a sibling).
+     One component for every page; the OP runs page places it in its own row (site/players.css). */
+  .filters-ctl { display: flex; flex: none; align-items: stretch; }
+  .filters-ctl .filters-btn.filter-summary { display: inline-flex; align-items: center; justify-content: center; gap: 8px; box-sizing: border-box; width: auto; height: 46px; margin: 0; padding: 0 12px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-ctl); color: var(--text); font: inherit; font-size: var(--fs-md); white-space: nowrap; cursor: pointer; }
+  .filters-ctl .filters-btn > .filter-label { border: 0; margin: 0; padding: 0; color: var(--text); font-size: inherit; font-weight: 600; }
+  .filters-ctl .filters-btn > .filter-summary-text, .filters-ctl .filters-btn > .filter-summary-caret { display: none; }
+  .filters-ctl .filters-btn[aria-expanded="true"] { background: var(--raise); }
+  .filters-ctl.on .filters-btn.filter-summary { box-shadow: inset 3px 0 0 var(--gold); border-radius: var(--r-ctl) 0 0 var(--r-ctl); }
+  .filters-count { display: inline-block; box-sizing: border-box; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; background: var(--gold); color: var(--bg-deep); font-size: var(--fs-xs); font-weight: 700; line-height: 20px; text-align: center; }
+  .filters-count:empty { display: none; }
+  .filters-ctl .filters-x:not([hidden]) { display: block; flex: none; width: 44px; height: 46px; margin-left: -1px; padding: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 0 var(--r-ctl) var(--r-ctl) 0; color: var(--text); font: inherit; font-size: var(--fs-md); cursor: pointer; }
+
+  /* A profile's closed bar is that control and plain text (two lines at most), with no box of its own. */
+  .filter-head { display: flex; align-items: center; gap: 0.6rem; }
+  .filters-text { display: -webkit-box; flex: 1; min-width: 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; font-size: var(--fs-sm); line-height: 1.35; color: var(--text); }
+  #shared-filter-bar { padding: 6px 0; gap: 0.6rem; border: 0; box-shadow: none; background: rgba(11, 10, 23, 0.92); }
+  /* Open, the panel's box starts below that row. */
+  #shared-filter-bar.expanded { position: relative; padding-bottom: 0.75rem; }
+  #shared-filter-bar.expanded::before { content: ""; position: absolute; z-index: -1; inset: 58px 0 0; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-panel); }
+  #shared-filter-bar.expanded > :not(.filter-head) { margin-inline: 0.75rem; }
+  #shared-filter-bar.expanded > .filter-head { margin-bottom: 0.6rem; }
+  .filter-bar-2row:not(.expanded) .filter-pills { display: none; }
+  #shared-filters-clear { display: none; }
+  /* A long player name wraps inside the screen, in its pill and its "Played with" chip. */
+  #shared-filter-bar .filter-pills .pill, #filter-page-slot .run-tag-btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  #filter-page-slot .tag-filter-tags { min-width: 0; max-width: 100%; }
+
+  /* The Favorites switches as selects on the heading's line; the button groups stay as their state. */
+  .fav-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin-bottom: 0.25rem; }
+  .chart-box .fav-head h2 { flex: 1; margin: 0; }
+  .fav-selects { display: flex; gap: 0.4rem; }
+  .fav-selects select { box-sizing: border-box; height: 44px; max-width: 100%; padding: 0 0.3rem; background: var(--inset); color: var(--text); border: 1px solid var(--line); border-radius: var(--r-ctl); font: inherit; font-size: var(--fs-sm); field-sizing: content; }
+  .fav-bychar .fav-bychar-bar, .chart-box > #relics-who.relics-who { display: none; }
+
+  /* Events: the search and Expand all share one row (the act chips are in the panel). */
+  .events-filter { flex-wrap: nowrap; gap: 0.4rem; }
+  .events-filter input[type=search] { flex: 1 1 0; padding-inline: 0.3rem; }
+  /* The whole placeholder fits beside the button at 320. */
+  .events-filter input[type=search]::placeholder { font-size: var(--fs-xs); }
+  .events-filter .fold-all { flex: none; white-space: nowrap; padding-inline: 0.4rem; }
+
+  /* Seeds: the two searches side by side, each one's chips across the full width below. You / All players is a
+     select beside the heading and Clear all is in the panel. */
+  .seeds-search-area { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .seeds-search-col { display: contents; }
+  .seeds-typeahead-wrap { grid-row: 1; min-width: 0; }
+  .seeds-chips { grid-column: 1 / -1; }
+  .seeds-chips:empty, .seeds-search-actions { display: none; }
+  .seeds-chips:not(:empty) { margin-top: 0; }
+  .seeds-chip { flex-wrap: wrap; max-width: 100%; }
+  .seeds-search-col + .seeds-search-col .seeds-dropdown { left: auto; }
+  .seeds-dropdown-hint { padding: 0.5rem 0.75rem; font-size: var(--fs-sm); color: var(--text-dim); }
+  #filter-page-slot > #seeds-clear-btn { align-self: flex-start; }
+
+  /* The page's own filter rows, moved into the open panel (syncPageFilterRows). */
+  .filter-bar-2row.expanded #filter-page-slot { display: flex; flex-direction: column; gap: 0.6rem; }
+  /* Nothing showing in it (empty, or only a hidden row): no gap. */
+  #filter-page-slot:not(:has(> :not([hidden]))) { display: none !important; }
+  #filter-page-slot > .filter-bar, #shared-filter-bar #filter-page-slot > div { margin: 0; padding: 0; border: 0; background: none; }
+  #filter-page-slot .tag-filter-summary { pointer-events: none; }
+  #filter-page-slot .tag-filter-text, #filter-page-slot .tag-filter-caret { display: none; }
+  #filter-page-slot .tag-filter-summary .filter-label { border: 0; }
+  #shared-filter-bar #filter-page-slot .tag-filter-chips { display: flex; margin: 0.35rem 0 0; padding: 0; border: 0; }
   .toggle-btn, .run-tag-btn, .char-btn, #shared-filter-bar .toggle-btn, #shared-filter-bar label, #shared-filter-bar input[type=date],
   .filter-pills .pill, .detail-section-nav .toggle-btn, .seed-show-more, .asc-milestone-open { min-height: 44px; }
   .asc-milestone-open { display: inline-flex; align-items: center; padding-inline: 0.25rem; }

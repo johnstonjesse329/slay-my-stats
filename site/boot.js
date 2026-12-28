@@ -505,6 +505,12 @@
     const sortSeg = segmented(Object.entries(SORTS).map(([v, label]) => [v, [label]]), sortBy,
                               v => { sortBy = v; page = 0; render(); });
     sortSeg.group.setAttribute("aria-label", "Sort");
+    // Phones: the same choices as a select beside the search, in place of the buttons (players.css).
+    sortSeg.group.classList.add("roster-sortseg");
+    const sortSel = el("select", { className: "roster-sort roster-sortsel" },
+      Object.entries(SORTS).map(([value, textContent]) => el("option", { value, textContent })));
+    sortSel.setAttribute("aria-label", "Sort");
+    sortSel.addEventListener("change", () => { sortBy = sortSel.value; page = 0; render(); });
     // Ties: Wins (Standard-mode wins below A10) go to more A10 wins, A10 wins go to more Dread wins, Dread wins and OP runs to more A10 wins, then the newest run.
     // Recent is the newest run, not the index's "updated": a profile rebuild re-stamps that.
     const order = {
@@ -555,6 +561,7 @@
       pager.hidden = pages < 2;
       pager.innerHTML = pages < 2 ? "" : pagerHtml(pages, hits.length);
       sortSeg.mark(sortBy);
+      sortSel.value = sortBy;
       const next = new URLSearchParams(location.search);
       next.delete("level");  // the old filters (?level=a10&char=fool): dropped, the page opens on Recent
       next.delete("char");
@@ -566,7 +573,7 @@
     window.rosterFilter = { count: () => grid.children.length };
     input.addEventListener("input", () => { page = 0; render(); });
     host.textContent = "";
-    host.append(el("div", { className: "roster-controls" }, [input, sortSeg.group]), grid, none, noneClear, pager);
+    host.append(el("div", { className: "roster-controls" }, [input, sortSel, sortSeg.group]), grid, none, noneClear, pager);
     render();
   }
 
@@ -686,6 +693,9 @@
       none.hidden = !!html;
       const filtered = !!(selected || input.value) || char !== "any" || party !== "all" || mode !== "standard";
       clear.hidden = !filtered;
+      // Phones: the Filters button counts the choices that differ from the defaults. Its clear button
+      // resets these only, never the search.
+      setFiltersCount(filtersCtl, [char !== "any", party !== "all", mode !== "standard"].filter(Boolean).length);
       noneClear.hidden = !!html || !filtered;
       charSeg.mark(char);
       partySeg.mark(party);
@@ -712,9 +722,7 @@
     });
     openOpTilesInNewTab(board);
     // Back to every filter's default; the sort is not a filter and stays.
-    const clearFilters = () => {
-      input.value = "";
-      selected = "";
+    const clearChoices = () => {
       char = "any";
       party = "all";
       mode = "standard";
@@ -722,13 +730,39 @@
       state.page = 0;
       render();
     };
+    const clearFilters = () => {
+      input.value = "";
+      selected = "";
+      clearChoices();
+    };
     const clear = clearButton(clearFilters);
     const noneClear = clearButton(clearFilters);
+    clear.classList.add("op-clear");
+    // Phones keep the character, Solo / Multi and mode controls behind the shared Filters control
+    // (dashboard.css); on a wider window the wrappers add no box. The search and the sort stay on the page.
+    const summary = el("button", { type: "button", className: "filter-summary filters-btn" }, [
+      el("span", { className: "filter-label", textContent: "Filters" }), " ", el("span", { className: "filters-count" })]);
+    summary.setAttribute("aria-expanded", "false");
+    const phoneClear = el("button", { type: "button", className: "filters-x", id: "op-filters-clear", textContent: "✕" });
+    phoneClear.setAttribute("aria-label", "Clear filters");
+    phoneClear.addEventListener("click", () => { clearChoices(); summary.focus({ preventScroll: true }); });
+    const filtersCtl = el("div", { className: "filters-ctl" }, [summary, phoneClear]);
+    // "Search" where the longer placeholder does not fit the box.
+    const measure = document.createElement("canvas").getContext("2d");
+    new ResizeObserver(() => {
+      const css = getComputedStyle(input);
+      measure.font = `${css.fontSize} ${css.fontFamily}`;
+      const room = input.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight);
+      input.placeholder = measure.measureText("Search players").width > room ? "Search" : "Search players";
+    }).observe(input);
     host.textContent = "";
     const modeHost = el("span", { innerHTML: otherModes.length ? `<select class="roster-sort" aria-label="Mode">${
       ["standard", ...otherModes].map(m => `<option value="${m}"${m === mode ? " selected" : ""}>${MODE_LABELS[m]}</option>`).join("")}</select>` : "" });
     modeHost.addEventListener("change", () => { mode = modeHost.firstElementChild.value; state.page = 0; render(); });
-    host.append(el("div", { className: "roster-controls" }, [input, charSeg.group, ...(hasMulti ? [partySeg.group] : []), modeHost, sortHost, clear]), board, none, noneClear);
+    const panel = el("div", { className: "op-filter-panel" }, [charSeg.group, ...(hasMulti ? [partySeg.group] : []), modeHost]);
+    const filters = el("div", { className: "op-filters" }, [filtersCtl, panel]);
+    summary.addEventListener("click", () => summary.setAttribute("aria-expanded", String(filters.classList.toggle("expanded"))));
+    host.append(el("div", { className: "roster-controls" }, [input, filters, sortHost, clear]), board, none, noneClear);
     render();
   }
 

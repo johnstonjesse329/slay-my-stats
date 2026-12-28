@@ -96,6 +96,7 @@ body:not([data-page="overview"]) .player-head #overview-history-summary { displa
 .site-page:has(#feedback-board) { max-width: 1200px; }
 .site-page:has(#players-roster), .site-page:has(#op-runs), .site-page:has(#tips), .site-page:has(#hall-of-fame) { margin-top: 0; }
 #feedback-board { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-panel); padding: 26px 28px; }
+@media (max-width: 700px) { #feedback-board { padding: 14px 12px; } }
 .site-page .chart-box { padding: 0; background: none; border: 0; }
 .site-page a.opb-player { color: #fff; }
 .site-page h2 { color: #fff; font-size: var(--fs-sec); margin: 1.6rem 0 0.5rem; }
@@ -577,6 +578,33 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
 @media (max-width: 700px), (orientation: landscape) and (max-height: 500px) { .roster-seg { height: 46px; } }
 .roster-chars .roster-seg-btn img { width: 24px; height: 24px; display: block; object-fit: contain; }
 .roster-none { color: var(--text-dim); margin-top: 0.5rem; }
+/* OP runs filters: on a phone the search, the shared Filters control and the sort share one row, and the
+   filters open as a panel below it; wider, the wrappers add no box. */
+.op-filters, .op-filter-panel { display: contents; }
+.op-filters .filters-ctl { display: none; }
+/* Players: the sort is buttons on a wide window and a select on a phone. */
+.roster-controls .roster-sortsel { display: none; }
+@media (max-width: 700px) {
+  /* The row scrolls with the page here, so it needs no backing. */
+  .roster-controls { background: none; }
+  .roster-controls .roster-sortseg { display: none; }
+  .roster-controls .roster-sortsel { display: block; flex: none; width: 130px; height: 46px; }
+  .roster-controls .finder-input { flex: 1 1 0; min-width: 0; max-width: none; height: 46px; }
+  .roster-controls .finder-input ~ span .roster-sort { width: 104px; height: 46px; }
+  .op-filters .filters-ctl { display: flex; }
+  /* An empty search box keeps no room for its clear button. */
+  .roster-controls .finder-input:placeholder-shown::-webkit-search-cancel-button { display: none; }
+  .op-filters .op-filter-panel { display: none; }
+  .op-filters.expanded .op-filter-panel { display: flex; flex-wrap: wrap; gap: 10px; order: 1; flex-basis: 100%; box-sizing: border-box; padding: 0.6rem 0.75rem; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-panel); }
+  .roster-controls .op-clear { display: none; }
+}
+/* The narrowest phones: tighter, so the row still holds all three. */
+@media (max-width: 374.98px) {
+  .roster-controls:has(.op-filters) { gap: 6px; }
+  .roster-controls:has(.op-filters) .finder-input { padding-inline: 6px; font-size: var(--fs-sm); }
+  .roster-controls .finder-input ~ span .roster-sort { width: 86px; padding-inline: 0.25rem; }
+  .op-filters .filters-ctl .filters-btn.filter-summary { gap: 5px; padding-inline: 8px; font-size: var(--fs-sm); }
+}
 .roster-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr)); gap: 14px; }
 .roster-card {
   container-type: inline-size; position: relative; display: flex; flex-direction: column; gap: 0.7rem; min-width: 0; padding: 16px 18px;
@@ -656,6 +684,8 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
 .tips-chips { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .tips-chip { gap: 0.4rem; }
 .tips-topic-select { display: none; }
+.tips-panel { display: contents; }
+.tips-filterrow, .tips-filterrow .filters-ctl { display: none; }
 .tips-creator-select { max-width: 100%; }
 .tips-group { margin-bottom: 1.4rem; }
 .site-page .tips-group h2 { margin: 0 0 0.5rem; }
@@ -692,6 +722,14 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
   .tips-top { flex-direction: column; align-items: stretch; }
   .tips-creator-select { width: 100%; }
   .site-page .tips-row { padding: 12px; }
+  .tips-filterrow { display: flex; align-items: center; gap: 0.6rem; min-width: 0; }
+  .tips-filterrow .filters-ctl { display: flex; }
+  .tips-picked { display: flex; flex: 1; align-items: center; gap: 0.5rem; min-width: 0; overflow: hidden; white-space: nowrap; font-weight: 700; }
+  .tips-picked .char-label { display: inline-flex; align-items: center; gap: 0.35rem; }
+  .tips-picked .char-icon { width: 1.25rem; height: 1.25rem; }
+  .tips-picked .opb-count { color: var(--text-dim); font-weight: 400; }
+  .tips-panel { display: none; }
+  .tips-controls.expanded .tips-panel { display: flex; flex-direction: column; gap: 10px; box-sizing: border-box; padding: 0.6rem 0.75rem; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-panel); }
 }
 
 /* Hall of Fame (/hall-of-fame, site/boot.js): the showcase's table in compact rows, three items to a row,

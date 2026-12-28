@@ -50,6 +50,13 @@ def main():
                 if args.shots:
                     page.screenshot(path=f"{args.shots}/{name}-{width}.png")
 
+            phone = width <= 700
+            clear = "#shared-filter-clear-phone" if phone else "#shared-filters-clear"
+
+            def toggle_bar():   # phones keep the pills and the page's own rows inside the closed bar
+                if phone:
+                    page.locator("#shared-filter-summary").click()
+
             def change(patch, name):
                 page.evaluate("p => { applySharedFilterState({ ...liveSharedFilterState(), ...p }); rerenderCurrentPage(); }", patch)
                 assert pills().count() == 1 and active(), (name, patch, pills().all_inner_texts())
@@ -65,11 +72,14 @@ def main():
                     patches += [{"char": "IRONCLAD"}, {"players": "solo"}, {"mods": "modded"}, {"ascs": []}]
                 for patch in patches:
                     change(patch, name)
-                    # The pill row shows with the bar closed, and its pill resets just that filter.
+                    # Desktop: the pill row shows with the bar closed. Phones: Clear shows there, the pills once open.
                     assert page.locator("#shared-filter-summary").get_attribute("aria-expanded") == "false"
-                    assert pills().first.is_visible()
+                    assert pills().first.is_visible() != phone
+                    assert page.locator(clear).is_visible()
+                    toggle_bar()
                     assert pills().first.get_attribute("aria-label").startswith("Remove ")
                     pills().first.click()
+                    toggle_bar()
                     assert pills().count() == 0 and not active(), (name, patch, pills().all_inner_texts())
                     assert page.evaluate("sharedFilterStateEquals(liveSharedFilterState(), SHARED_FILTER_HARDCODED_DEFAULTS)"), (name, patch)
 
@@ -86,7 +96,7 @@ def main():
             tab("overview")
             assert pills().count() == 0, labels()
             change({"modes": ["daily"]}, "overview")
-            page.locator("#shared-filters-clear").click()
+            page.locator(clear).click()
             assert pills().count() == 0
             tab("detail")
             assert labels() == ["Solo ×"], labels()
@@ -98,14 +108,17 @@ def main():
             stored = page.evaluate("k => localStorage.getItem(k)", KEY)
             load("detail", "?" + urlencode({"filters": json.dumps({**saved, "players": "solo"})}))
             assert labels() == ["Solo ×"]
-            page.locator(".tag-filter-summary").last.click()
+            if phone:
+                toggle_bar()
+            else:
+                page.locator(".tag-filter-summary").last.click()
             page.locator("#detail-act-filter [data-act='3']").click()
             assert labels() == ["Solo ×", "Act 3 ×"], labels()
             total = page.evaluate("DATA.runsData.length")
             shown = page.evaluate("detailListRuns().length")
             assert page.locator("#shared-filter-summary strong").inner_text() == f"{shown:,} of {total:,} runs"
             shot("runs-pills")
-            page.locator("#shared-filters-clear").click()
+            page.locator(clear).click()
             assert pills().count() == 0 and "filters=" not in page.url, page.url
             assert page.evaluate("k => localStorage.getItem(k)", KEY) == stored
             assert page.locator("#shared-filter-presets").input_value() == "default"
@@ -154,7 +167,7 @@ def main():
                 page.evaluate("""() => { detailActs.add(3);
                     applySharedFilterState({ ...liveSharedFilterState(), modes: ["standard"], runModes: ["daily"] });
                     rerenderCurrentPage(); }""")
-                page.locator("#shared-filters-clear").click()
+                page.locator(clear).click()
                 state, acts = page.evaluate("[liveSharedFilterState(), [...detailActs]]")
                 default = page.evaluate("SHARED_FILTER_HARDCODED_DEFAULTS")
                 want = ({"modes": ["standard"], "runModes": default["runModes"]} if name == "seeds"
@@ -173,6 +186,25 @@ def main():
             load(f"detail/{ts}")
             assert page.locator("#detail-content").is_visible()
             assert page.locator(f".detail-run-item.active[data-ts='{ts}']").count() == 1
+            if phone:
+                # The Favorites select follows a switch made with the buttons on a wider window.
+                page.evaluate("localStorage.clear()")   # the run-link case above saved an empty date range
+                load("relics")
+                page.set_viewport_size({"width": 900, "height": height})
+                page.locator("#relics-who-all").click()
+                page.set_viewport_size({"width": width, "height": height})
+                assert page.locator("#relics-fav-selects option:checked").inner_text() == "All players"
+
+                # Cards and Relics share the act: the page left behind redraws with the new pick.
+                load("cards")
+                toggle_bar()
+                page.locator("#cards-act-group [data-act='1']").click()
+                tab("relics")
+                tab("cards")
+                page.locator("#cards-act-group [data-act='2']").click()
+                tab("relics")
+                page.locator("#relics-act-group .active", has_text="Act 2").wait_for(state="attached")
+                assert "Act 2" in page.locator("#shared-filter-bar .filters-text").inner_text()
             page.context.close()
         browser.close()
     assert not errors, errors

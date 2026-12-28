@@ -149,10 +149,111 @@ function activeFilterPills(page = currentPage) {
       } };
     });
   if (page === "detail") pills.push(...detailListPills());
+  // Phones keep these pages' own filter rows inside this bar (syncPageFilterRows), so the bar names them too.
+  if (isPhone() && page === "cards") pills.push(...cardsPagePills());
+  if (isPhone() && page === "relics") pills.push(...relicsPagePills());
+  if (isPhone() && page === "events") pills.push(...eventsPagePills());
   return pills;
 }
 
+// Phones: the page's own filter rows live in the shared bar's panel, so none of them take the screen until it is
+// opened. The nodes themselves move there for the page on show, and back to their own place on another page or
+// a wider window. The Runs list's folding filters show their chips flat there, so their heading is no button.
+const PHONE_FILTER_ROWS = {
+  cards: ["cards-filter-bar"],
+  relics: ["relics-filter-bar"],
+  events: ["events-act-chips"],
+  seeds: ["seeds-clear-btn"],
+  detail: ["detail-tag-filter", "detail-partner-filter", "detail-act-filter"],
+};
+const filterRowHomes = new Map();
+function syncPageFilterRows() {
+  const slot = document.getElementById("filter-page-slot");
+  const wanted = isPhone() ? PHONE_FILTER_ROWS[currentPage] || [] : [];
+  const focused = document.activeElement;
+  let movedFocus = false;
+  Object.values(PHONE_FILTER_ROWS).flat().forEach(id => {
+    const node = document.getElementById(id), moved = node.parentNode === slot;
+    if (wanted.includes(id) === moved) return;
+    movedFocus ||= node.contains(focused);
+    if (moved) filterRowHomes.get(node).replaceWith(node);
+    else {
+      const home = document.createComment(id);
+      node.before(home);
+      filterRowHomes.set(node, home);
+      slot.append(node);
+    }
+    // In the panel the chips always show, so their heading is a plain heading: no button role or state.
+    const heading = node.querySelector(".tag-filter-summary");
+    if (!heading) return;
+    heading.tabIndex = moved ? 0 : -1;
+    if (moved) {
+      heading.removeAttribute("role");
+      heading.removeAttribute("aria-level");
+      heading.setAttribute("aria-expanded", String(node.classList.contains("expanded")));
+    } else {
+      heading.setAttribute("role", "heading");
+      heading.setAttribute("aria-level", "3");
+      heading.removeAttribute("aria-expanded");
+    }
+  });
+  // Moving a node drops its focus: give it back, or to the summary where the control is now out of sight.
+  if (!movedFocus) return;
+  focused.focus({ preventScroll: true });
+  if (document.activeElement !== focused) document.getElementById("shared-filter-summary").focus({ preventScroll: true });
+}
+
+// The phone Filters control (.filters-ctl in dashboard.css): its gold count of filters that differ from the
+// defaults, and the joined clear button, both only while some are on. The OP runs page uses it too (site/boot.js).
+function setFiltersCount(ctl, count) {
+  ctl.classList.toggle("on", count > 0);
+  ctl.querySelector(".filters-count").textContent = count || "";
+  ctl.querySelector(".filters-x").hidden = !count;
+}
+
+// Phones: the Favorites button groups as small selects beside the heading. The buttons stay the state: a
+// select lists them, shows the active one and clicks it. `groups` is [[accessible name, buttons]].
+function mirrorFavSelects(host, groups) {
+  const shown = groups.filter(([, buttons]) => buttons.length);
+  while (host.children.length > shown.length) host.lastChild.remove();
+  shown.forEach(([name, buttons], i) => {
+    const select = host.children[i] || host.appendChild(document.createElement("select"));
+    select.setAttribute("aria-label", name);
+    select.replaceChildren(...[...buttons].map((b, j) => new Option(b.textContent, j)));
+    select.selectedIndex = [...buttons].findIndex(b => b.classList.contains("active"));
+    select.onchange = () => buttons[select.selectedIndex].click();
+  });
+}
+
+// The phone bar's text: the run count and the named filters. What two lines can't hold becomes "+N more",
+// fitted again when the box changes width.
+const summaryFits = new WeakMap();
+const summaryFitter = new ResizeObserver(entries => entries.forEach(({ target, contentRect }) => {
+  const fit = summaryFits.get(target), width = Math.round(contentRect.width);
+  if (width === fit.width) return;
+  fit.width = width;
+  fit.draw();
+}));
+function fitFilterSummary(box, shownRuns, items) {
+  const draw = () => {
+    let shown = items.length;
+    const write = () => {
+      const more = shown < items.length ? ` +${items.length - shown} more` : "";
+      box.innerHTML = `<strong>${shownRuns}</strong>${escapeHtml(items.slice(0, shown).join("") + more)}`;
+    };
+    write();
+    while (isPhone() && shown > 0 && box.scrollHeight > box.clientHeight + 1) { shown--; write(); }
+  };
+  if (!summaryFits.has(box)) {
+    summaryFits.set(box, { width: 0 });
+    summaryFitter.observe(box);
+  }
+  summaryFits.get(box).draw = draw;
+  draw();
+}
+
 function updateFilterSummary() {
+  syncPageFilterRows();
   // Overview unlocks only mode, build and date; the rest sit at their defaults there.
   const locked = currentPage === "overview";
   const visible = (currentPage === "detail" ? detailListRuns() : filterRuns()).length;
@@ -174,6 +275,16 @@ function updateFilterSummary() {
   const summaryText = document.querySelector("#shared-filter-summary .filter-summary-text");
   summaryText.innerHTML = `<strong>${shownRuns}</strong>${escapeHtml(modes)}`;
   summaryText.title = shownRuns + modes;
+  // The count and clear button first: they narrow the text that is about to be fitted.
+  setFiltersCount(document.querySelector("#shared-filter-bar .filters-ctl"), pills.length);
+  if (isPhone()) {
+    // Phones hide the pills while the bar is closed, so the text beside the button names them.
+    const named = pills.filter(p => !modes.includes(p.label)).map(p => ` · ${p.label}`);
+    const modeNames = modes ? modes.slice(3).split(", ").map((m, i) => (i ? ", " : " · ") + m) : [];
+    const text = document.querySelector("#shared-filter-bar .filters-text");
+    text.title = shownRuns + modes + named.join("");
+    fitFilterSummary(text, shownRuns, [...modeNames, ...named]);
+  }
 
   const row = document.getElementById("shared-filter-pills");
   row.hidden = !pills.length;
@@ -213,6 +324,14 @@ function clearFilters() {
   const url = new URL(location.href);
   url.searchParams.delete("filters");
   history.replaceState(null, "", url);
+  // On phones the Cards and Relics rows are part of this bar, so their choices clear with it. The search
+  // box stays on the page and keeps its text.
+  if (isPhone() && currentPage === "cards") {
+    clearCardsPageChoices();
+    resetCardsPageToggles();
+  }
+  if (isPhone() && currentPage === "relics") sharedActiveAct = 0;
+  if (isPhone() && currentPage === "events") eventsAct = "all";
   if (currentPage === "overview") {
     applySharedFilterState({ ...liveSharedFilterState(), modes: [...base.modes], builds: [...base.builds],
       allBuilds: base.allBuilds, tsFrom: base.tsFrom, tsTo: base.tsTo });
@@ -235,6 +354,13 @@ document.getElementById("shared-filter-pills").addEventListener("click", e => {
   // The button is gone with the redraw: keep the keyboard's place in the bar.
   (document.querySelector("#shared-filter-pills button") || document.getElementById("shared-filter-summary")).focus({ preventScroll: true });
 });
+
+document.getElementById("shared-filter-clear-phone").addEventListener("click", () => {
+  clearFilters();
+  document.getElementById("shared-filter-summary").focus({ preventScroll: true });
+});
+
+PHONE_MQ.addEventListener("change", updateFilterSummary);
 
 document.addEventListener("click", e => {
   if (!e.target.closest("[data-clear-empty]")) return;
@@ -582,8 +708,8 @@ document.addEventListener("keydown", e => {
 // reached): Escape folds the one holding focus and puts focus back on its button.
 document.addEventListener("keydown", e => {
   if (e.key !== "Escape" || e.defaultPrevented) return;
-  const box = document.activeElement?.closest("#shared-filter-bar.expanded, #detail-side .expanded");
-  const trigger = box?.querySelector("#shared-filter-summary, .tag-filter-summary");
+  const box = document.activeElement?.closest("#shared-filter-bar.expanded, #detail-side .expanded, .op-filters.expanded");
+  const trigger = box?.querySelector(".filter-summary, .tag-filter-summary");
   if (!trigger) return;
   box.classList.remove("expanded");
   trigger.setAttribute("aria-expanded", "false");

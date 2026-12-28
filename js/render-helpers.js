@@ -874,7 +874,8 @@ function loadSiteActStats() {
       // Both pages follow the act, so whichever is not on screen is redrawn on
       // its next visit (as loadSiteStatsForFavs does).
       ["cards", "relics"].forEach(page => {
-        if (currentPage === page) PAGE_RENDERERS[page]();
+        // A missing per-act file drops the pick, so the bar follows the page.
+        if (currentPage === page) { PAGE_RENDERERS[page](); updateFilterSummary(); }
         else pageDirty[page] = true;
       });
     });
@@ -914,6 +915,9 @@ function renderActFilter(groupId, rerender) {
   group.querySelectorAll("[data-act]").forEach(btn => btn.addEventListener("click", () => {
     sharedActiveAct = Number(btn.dataset.act);
     if (sharedActiveAct) loadSiteActStats();
+    // Cards and Relics share the pick: the one not on screen redraws on its next visit.
+    ["cards", "relics"].forEach(page => { if (page !== currentPage) pageDirty[page] = true; });
     rerender();
+    updateFilterSummary();
   }));
 }
