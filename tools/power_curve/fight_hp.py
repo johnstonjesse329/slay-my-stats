@@ -79,13 +79,6 @@ class _History:
         self.waiting = {}   # key -> snapshot values not yet settled against its next hp event
         self.undos = []     # (key, turn seen, [(turn, ref) of each loss taken back])
 
-    def snapshot(self, key, hp, turn):
-        held = self.values.get(key)
-        if held is None:
-            self.values[key] = [hp]
-        elif held[-1] != hp:
-            self.waiting.setdefault(key, []).append((hp, turn))
-
     def event(self, key, d, hp, turn, event):
         held = self.values.get(key)
         if abs(d) >= HP_SENTINEL or hp >= HP_SENTINEL:
@@ -208,6 +201,8 @@ def read(events):
     work = []      # (position, kind, event, args) of what bears on a creature other than the player
     friends, foes, moves, placeholder = set(), set(), {}, set()
     history, names, minions, twins = _History(), {}, set(), set()
+    # A snapshot's HP values are compared here, not in a call: nearly all equal the last one.
+    values, waiting = history.values, history.waiting
     party = seated = False
     for e in events:
         kind = e.get("k")
@@ -238,27 +233,43 @@ def read(events):
         elif kind == "snap":
             a = e.get("a") or {}
             work.append((len(seq), kind, e, a))
-            players, here = 0, set()
+            players, here = 0, None
             for c in a.get("creatures") or []:
-                if c.get("you"):
-                    if "hp" in c:
-                        history.snapshot((PLAYER, c.get("slot", players)), c["hp"], e.get("t") or 0)
+                get = c.get
+                if get("you"):
+                    key, name = (PLAYER, get("slot", players)), None
                     players += 1
                     party = party or players > 1
+                else:
+                    name = get("c")
+                    key = get("combatId")
+                    if key is None:
+                        key = name
+                        here = here or set()
+                        if name in here:
+                            twins.add(name)  # two the log can't tell apart
+                        here.add(name)
+                hp = get("hp")
+                if hp is not None:
+                    held = values.get(key)
+                    if held is None:
+                        values[key] = [hp]
+                    elif held[-1] != hp:
+                        waiting.setdefault(key, []).append((hp, e.get("t") or 0))
+                if name is None:
                     continue
-                name = c.get("c")
-                key = c.get("combatId", name)
-                names[key] = name
-                if "combatId" not in c:
-                    if name in here:
-                        twins.add(name)  # two the log can't tell apart
-                    here.add(name)
-                if "hp" in c:
-                    history.snapshot(key, c["hp"], e.get("t") or 0)
-                for power in c.get("pow") or ():
-                    if "MINION" in power:
-                        minions.update((key, name))
-                moves.setdefault(key, set()).add(c.get("move"))
+                if key not in names:
+                    names[key] = name
+                power = get("pow")
+                if power:
+                    for one in power:
+                        if "MINION" in one:
+                            minions.update((key, name))
+                move, seen = get("move"), moves.get(key)
+                if seen is None:
+                    moves[key] = {move}
+                else:
+                    seen.add(move)
                 if PET_HP <= (c.get("max") or 0) < HP_SENTINEL:
                     placeholder.add(key)
         seq.append(e)
