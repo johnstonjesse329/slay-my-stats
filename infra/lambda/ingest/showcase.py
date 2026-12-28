@@ -27,7 +27,7 @@ import json
 from pathlib import Path
 
 import run as run_py
-from measured import dt  # derive_telemetry, loaded the way measured.py loads it
+from measured import dt, party_fights  # derive_telemetry, loaded the way measured.py loads it
 from tools.power_curve.fight_demand import act_readings, run_reading
 
 WINDOW_DAYS = 30
@@ -124,7 +124,11 @@ def turn_peaks(log, slot=None) -> dict:
     is left out when the log has none: a hit total only exists in logs from a mod that records
     `ovk`. For multiplayer, only events attributed to the uploader's slot count."""
     block, hit, held = {}, {}, 0
-    for e in dt.public_events((log or {}).get("log") or []):  # not the attempts the player quit
+    events = dt.public_events((log or {}).get("log") or [])  # not the attempts the player quit
+    cause = {}
+    for fight_events in party_fights(events):
+        cause.update(dt.fight_hp.causes(fight_events))
+    for e in events:
         a, key = e.get("a") or {}, (e.get("f"), e.get("t"))
         if e.get("k") == "blk" and a.get("c") == "P" and (slot is None or a.get("targetSlot") == slot):
             block[key] = block.get(key, 0) + (a.get("n") or 0)
@@ -133,7 +137,8 @@ def turn_peaks(log, slot=None) -> dict:
             # carry-over included: gains alone miss Block kept from earlier turns.
             held = max([held] + [c.get("blk") or 0 for c in a.get("creatures") or []
                                  if c.get("c") == "P" and (slot is None or c.get("slot") == slot)])
-        elif e.get("k") == "hit" and a.get("by") == "P" and a.get("t") != "P" and "ovk" in a:
+        elif e.get("k") == "hit" and a.get("by") == "P" and a.get("t") != "P" and "ovk" in a \
+                and cause.get(dt.fight_hp.ref(e), "hit") in dt.COUNTED:
             # Damage that got past Block plus the overshoot on a kill: the whole hit.
             if slot is None or (a.get("sourceSlot") == slot and a.get("enemy") is True):
                 hit[key] = hit.get(key, 0) + (a.get("unb") or 0) + (a.get("ovk") or 0)

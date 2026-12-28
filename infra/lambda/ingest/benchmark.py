@@ -104,14 +104,14 @@ ENTRY_FUNCTIONS = ("iter_upload_lines", "_norm_steam_id", "clean_telemetry", "cl
 def _code_version():
     """A hash of the files whose logic decides a cached upload: this module, the fight parser, the
     showcase facts (and the synergy table they read), the Hall of Fame's entry, run.py, and how an
-    event log is read (handler's ENTRY_FUNCTIONS and telemetry limits, derive_telemetry, measured, records: a tile's and the Hall of Fame's
+    event log is read (handler's ENTRY_FUNCTIONS and telemetry limits, derive_telemetry, fight_hp, measured, records: a tile's and the Hall of Fame's
     turn records come from the log). Each is found through its module's
     `__file__`, so it is the file in the Lambda bundle; one that can't be read counts as empty
     rather than breaking the import. power_data.json is not here: only `table` reads it, and
     `run_fights` doesn't."""
     h = hashlib.sha256(b"upload-cache-1")
     for path in (__file__, fight_demand.__file__, showcase.__file__, run_module.__file__, showcase._SYNERGY_FILE,
-                 pick_screens.__file__, PICK_CARDS_FILE, measured.dt.__file__, measured.__file__, run_records.__file__,
+                 pick_screens.__file__, PICK_CARDS_FILE, measured.dt.__file__, measured.dt.fight_hp.__file__, measured.__file__, run_records.__file__,
                  hall.__file__):
         try:
             h.update(Path(path).read_bytes())

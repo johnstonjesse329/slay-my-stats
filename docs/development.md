@@ -262,7 +262,7 @@ any stack since; otherwise it diffs afresh. Prod's validation diff always runs. 
 `--method=direct`.
 
 Any change to `run.py` or the handler shows up in `cdk diff` as new code for the Lambdas, since they bundle
-both, along with `measured.py`, `tools/power_curve/derive_telemetry.py`, a card-cost table cut from your local
+both, along with `measured.py`, `tools/power_curve/derive_telemetry.py` and `fight_hp.py`, a card-cost table cut from your local
 `card_data.json`, and the known IDs cut from it and `relic_data.json` (so synth needs the game data; without it
 the energy chart's Card cost line is flat and no run is held). To push without validating or deploying, use `SKIP_DEPLOY=1 git push`.
 

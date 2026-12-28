@@ -244,7 +244,8 @@ class EnemyHealth(unittest.TestCase):
                     deltas = [e["a"]["d"] for e in r.of(f) if e["k"] == "hp"
                               and e["a"].get("c") != PLAYER and not sentinel(e["a"]["d"])
                               and (e["a"].get("hp") or 0) < dt.HP_SENTINEL]
-                    self.assertEqual(f["enemy_lost"], -sum(d for d in deltas if d < 0))
+                    # HP the game removed by itself (the Fog's bomb, say) is no damage: counted apart.
+                    self.assertEqual(f["enemy_lost"] + f["enemy_uncounted"], -sum(d for d in deltas if d < 0))
                     self.assertEqual(f["enemy_healed"], sum(d for d in deltas if d > 0))
 
     def test_enemy_hp_at_each_snapshot_is_the_hp_events_walked_forward(self):
@@ -583,7 +584,7 @@ class MonsterRules(unittest.TestCase):
                         self.assertTrue(any(x["k"] == "die" and x["a"].get("c") == "livingFog" for x in events[:i]))
                     unhit -= e["a"]["d"]
             self.assertEqual(sum(1 for x in events if x["k"] == "potion-"), 0)
-        self.assertEqual(unhit, sum(f["enemy_unexplained"] for _, f in self.fights("LIVING_FOG")))
+        self.assertEqual(unhit, sum(f["enemy_uncounted"] for _, f in self.fights("LIVING_FOG")))
         self.assertGreater(unhit, 0)
 
 

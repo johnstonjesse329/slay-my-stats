@@ -1317,7 +1317,8 @@ class PublicLogProjection(unittest.TestCase):
         got = self.same_as_removed(quit_early + later, moved(later, 100, 1))  # an unmarked attempt leaves the raw index, as Gamma did
         self.assertEqual((got["fights"][0]["pool"], got["fights"][0]["dmg"]), (10, 10))
         raw = dt.derive({"v": 3, "log": quit_early + later}, {})["fights"][1]  # what the leak did
-        self.assertEqual((raw["pool"], raw["dmg"]), (0, 0))
+        # Who is an ally is read fight by fight, so even the unprojected log doesn't carry it over.
+        self.assertEqual((raw["pool"], raw["dmg"]), (10, 10))
 
     def test_a_malformed_snapshot_in_an_unfinished_attempt_changes_nothing_and_never_raises(self):
         bad = {**ev(8, "snap", why="turn0", round=1, creatures=[5, None], you=[]), "q": 8}

@@ -10,7 +10,7 @@ Badges are never worked out from stats; a run whose file carries none has none.
 """
 from collections import defaultdict
 
-from measured import dt  # derive_telemetry, loaded the way measured.py loads it
+from measured import dt, party_fights  # derive_telemetry, loaded the way measured.py loads it
 
 
 def _slot(a):
@@ -19,6 +19,18 @@ def _slot(a):
         if a.get(key) is not None:
             return a[key]
     return 0
+
+
+def _seatless_party(events):
+    """Several players in the snapshots and no seat on any event: whose turn is whose can't be told."""
+    party = False
+    for e in events:
+        a = e.get("a") or {}
+        if a.get("sourceSlot") is not None or a.get("targetSlot") is not None:
+            return False
+        if not party and e["k"] == "snap":
+            party = sum(1 for c in a.get("creatures") or [] if c.get("you")) > 1
+    return party
 
 
 def records(log, slot):
@@ -39,6 +51,10 @@ def records(log, slot):
         if e["k"] == "fight0":
             encounters[e["f"]] = (e["a"].get("enc") or "").replace("ENCOUNTER.", "")
 
+    cause = {}                    # fight_hp.py's reading of every hit on a creature
+    for fight_events in party_fights(ev):
+        cause.update(dt.fight_hp.causes(fight_events))
+
     plays = defaultdict(set)      # (fight, turn) -> card instances played by hand
     dmg = defaultdict(int)        # (fight, turn) -> dealt + overkill
     dealt = defaultdict(int)
@@ -50,13 +66,15 @@ def records(log, slot):
     best_over = None              # the most overkill one hit carried past an enemy's last HP
     over_total = 0
     blk_total = 0
-    for e in ev:
+    # With no way to tell the seats apart, no seat gets turn records.
+    seatless = _seatless_party(ev)
+    for e in () if seatless else ev:
         a, k = e["a"], e["k"]
         key = (e["f"], e["t"])
         if k == "play1" and a.get("auto") is False and _slot(a) == slot:
             plays[key].add(a.get("instance") if a.get("instance") is not None else e["q"])
-        elif k == "hit" and a.get("by") == "P" and a.get("t") != "P" and a.get("enemy", True) \
-                and _slot(a) == slot and a.get("t") not in ("Osty", "Byrdpip"):
+        elif k == "hit" and a.get("by") == "P" and a.get("t") != "P" \
+                and cause.get(dt.fight_hp.ref(e), "hit") in dt.COUNTED and _slot(a) == slot:
             n = a.get("total") or 0
             over = a.get("ovk") or 0
             # A turn's damage is what its hits swung for: dealt (capped by an enemy's HP left) plus
@@ -108,7 +126,7 @@ def records(log, slot):
         "largestHit": best_hit if has_card_hits else None,
         # Only logs from a mod that records `ovk` can say; an older one has no overkill to show.
         "mostOverkill": best_over,
-        "overkillTotal": over_total if has_ovk else None,
+        "overkillTotal": over_total if has_ovk and not seatless else None,
         "energyInTurn": energy,
         "events": len(ev), "truncated": bool(log.get("truncated")),
         "attributed": bool(new_mod and has_card_hits),

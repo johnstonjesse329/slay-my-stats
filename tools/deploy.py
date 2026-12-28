@@ -114,7 +114,7 @@ from the commit the tests last passed on, kept in `slay-my-stats-tests-ok` in th
 means run) runs `python -m unittest` on each module in TEST_MODULES, as listed in the deployed commit's
 own copy of this file (each in its own
 process) with the infra venv's python on the build: the run.py help checks, the local-runs scan, the Lambda
-tests and the derivation-version guard (it hashes the stored-log reading, derive_telemetry.py included). It streams to the deploy log, prints
+tests and the derivation-version guard (it hashes the stored-log reading, derive_telemetry.py and fight_hp.py included). It streams to the deploy log, prints
 `Tests: N passed`, and any failure, error or test that cannot load (a missing boto3 included) aborts
 the push. There is no skip switch; a site-only push skips it, and prod skips it for the commit gamma
 already passed.
@@ -2290,7 +2290,7 @@ def require_feedback_table(commit: str | None) -> None:
 # What the ingest test gate watches: run.py (the parser and its help text), the Lambda code and the tests.
 # A push that changes none of these (a site-only nit) skips the gate.
 TEST_FILES = ("run.py", "infra/lambda", "infra/tests", "tools/power_curve/derive_telemetry.py",
-              "tools/deploy.py")   # this file holds the gate's module list and allowed skips
+              "tools/power_curve/fight_hp.py", "tools/deploy.py")   # this file holds the gate's module list and allowed skips
 # Each module runs in its own process: test_measured patches measured.measured at import, which must not
 # reach test_ingest. test_measured holds DerivationVersionGuard (pins what the stored-log reading publishes);
 # test_log_health holds the cut-off-log rule and the logHealth sanitizer.
