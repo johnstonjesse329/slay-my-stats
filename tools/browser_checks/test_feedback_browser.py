@@ -266,7 +266,11 @@ def check_board(page, notes, about, replies, state, name):
     expect(board.locator('details.row')).to_have_count(1)
     expect(board.locator(f'details.row[data-id="{first}"]')).to_have_count(1)
     assert state.get('unread_notes_calls') == 1, state
+    if page.evaluate('innerWidth') <= 600:  # phones: Status sits in the folded panel
+        board.locator('#filters-toggle').click()
     board.get_by_label('Status').select_option('open')
+    if page.evaluate('innerWidth') <= 600:
+        board.locator('#filters-toggle').click()
     expect(board.locator('details.row')).to_have_count(2)
     expect(board.locator('details.bucket')).to_have_count(0)
     # One closed line per note: its article is not shown until the row is opened.
@@ -330,6 +334,8 @@ def check_board(page, notes, about, replies, state, name):
     page.reload()
     expect(board.get_by_label('Status')).to_have_value('new')  # still one unread: the board opens on it again
     expect(board.locator('details.row')).to_have_count(1)
+    if page.evaluate('innerWidth') <= 600:  # the reload folded the panel again
+        board.locator('#filters-toggle').click()
     board.get_by_label('Status').select_option('all')
     expect(board.locator('article')).to_have_count(2)
     expect(bar).to_have_text('1')
@@ -430,6 +436,8 @@ def check_board(page, notes, about, replies, state, name):
     assert 'count' in page.evaluate("sessionStorage.getItem('smst-feedback-unread')") and \
         page.evaluate("JSON.parse(sessionStorage.getItem('smst-feedback-unread')).count") == 0
     # Picked by hand, an empty New for you stays empty.
+    if page.evaluate('innerWidth') <= 600:
+        board.locator('#filters-toggle').click()
     board.get_by_label('Status').select_option('new')
     expect(board.locator('#inbox-status')).to_have_text('No notes match.')
     expect(board.get_by_label('Status')).to_have_value('new')
