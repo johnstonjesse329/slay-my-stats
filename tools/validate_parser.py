@@ -135,21 +135,16 @@ def validate_run(data: dict, steam_id: str) -> list[str]:
                                 f"cards_gained says {expected}")
                 break
 
-    # (previous node, fight node): HP on entering a fight is what the previous node ended on.
-    fights = [(p, n) for p, n in zip([None, *nodes], nodes) if n.get("map_point_type") in ("elite", "boss")]
+    fights = [n for n in nodes if n.get("map_point_type") in ("elite", "boss")]
     if len(parsed["fights"]) != len(fights):
         problems.append(f"[{tag}] {len(parsed['fights'])} fights parsed for {len(fights)} elite/boss nodes")
     else:
-        for f, (before, node) in zip(parsed["fights"], fights):
+        for f, node in zip(parsed["fights"], fights):
             ps, err = labelled_stats(node, steam_id, idx)
             if err:
                 problems.append(f"[{tag}] fight {f['enc']}: {err}")
                 break
-            last, last_err = labelled_stats(before, steam_id, idx) if before else (None, None)
-            if last and not last_err and (last.get("max_hp") or 0) > 0:
-                hp_before = last.get("current_hp", 0)
-            else:       # no earlier record: back the fight's damage and healing out of its end HP
-                hp_before = ps.get("current_hp", 0) + ps.get("damage_taken", 0) - ps.get("hp_healed", 0)
+            hp_before = ps.get("current_hp", 0) + ps.get("damage_taken", 0) - ps.get("hp_healed", 0)
             turns = (node.get("rooms") or [{}])[0].get("turns_taken", 0)
             if f["hp"] != hp_before or f["turns"] != turns:
                 problems.append(f"[{tag}] fight {f['enc']}: hp/turns are not the uploader's")

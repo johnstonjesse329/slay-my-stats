@@ -40,7 +40,6 @@ import re          # for cleaning up the text a mod reports about itself
 import sys         # for reading command-line arguments and exiting with an error code
 import webbrowser  # for opening the finished HTML file in the default browser
 from collections import Counter
-from itertools import groupby
 from pathlib import Path             # a modern, cross-platform way to work with file paths
 
 
@@ -370,99 +369,14 @@ def _node_type(node: dict, default: str = "") -> str:
     return ntype
 
 
-def _hp_entering(prev_node: dict | None, ps: dict, idx: int):
-    """
-    The seat's HP on entering a node: its current_hp on the previous node, when
-    that node recorded one (max_hp above 0). Otherwise (the first node, or a
-    previous node with no record for this seat) it is backed out of this node's
-    own stats, current_hp + damage_taken - hp_healed. That sum goes wrong where
-    a death or an abandon zeroed the HP, so it is only the fallback.
-    """
-    stats = (prev_node or {}).get("player_stats") or []
-    prev = stats[idx] if 0 <= idx < len(stats) else None
-    if isinstance(prev, dict) and _plain_number(prev.get("max_hp")) > 0 and "current_hp" in prev:
-        return _plain_number(prev["current_hp"])
-    return ps.get("current_hp", 0) + ps.get("damage_taken", 0) - ps.get("hp_healed", 0)
-
-
-# Choose-a-card screens that write only the cards NOT taken to card_choices; the
-# taken one is only in cards_gained (the game's LeadPaperweight, HeftyTablet,
-# MassiveScroll, EventModel.SelectCardsToAddToDeckFromGrid and BlitzRunModel).
-SCREEN_RELICS = ("RELIC.LEAD_PAPERWEIGHT", "RELIC.HEFTY_TABLET", "RELIC.MASSIVE_SCROLL")
-# event -> (the option that opens the screen, how many cards it takes)
-SCREEN_EVENTS = {"EVENT.BRAIN_LEECH": ("SHARE_KNOWLEDGE", 1),
-                 "EVENT.ROOM_FULL_OF_CHEESE": ("GORGE", 2)}
-BLITZ_START_PICKS = 3
-# Relics that hand over unnamed cards at the same node: how many.
-RANDOM_CARD_RELICS = {"RELIC.ARCANE_SCROLL": 1, "RELIC.SCROLL_BOXES": 3}
-CURSE_CARDS = frozenset("CARD." + name for name in (
-    "ASCENDERS_BANE", "BAD_LUCK", "CLUMSY", "CURSE_OF_THE_BELL", "DEBT", "DECAY", "DOUBT",
-    "ENTHRALLED", "FOLLY", "GREED", "GUILTY", "INJURY", "NORMALITY", "POOR_SLEEP", "REGRET",
-    "SHAME", "SPORE_MIND", "WRITHE"))
-# Cards relics hand over by name, never offered on the screens above.
-HANDED_CARDS = frozenset("CARD." + name for name in (
-    "APOTHEOSIS", "APPARITION", "BRIGHTEST_FLAME", "DOWSING", "NEOWS_FURY", "RELAX", "WHISTLE", "WISH"))
-
-
-def screen_picks(node: dict, ps: dict, *, blitz_start: bool = False) -> list[str]:
-    """
-    The cards taken on this node's choose-a-card screens, which card_choices
-    leaves out. The screen is identified by its source (the relic or event taken
-    here, or Blitz's opening draft) and needs its unpicked cards on record, so a
-    card that was merely handed over is never read as a pick. Empty when the
-    screen was skipped.
-    """
-    choices = ps.get("card_choices") or []
-    if not any(not c.get("was_picked") for c in choices):
-        return []
-    relics = [r.get("choice") for r in ps.get("relic_choices") or [] if r.get("was_picked")]
-    relics += [rid for rid in (_ancient_relic_id(a) for a in ps.get("ancient_choice") or []
-                               if a.get("was_chosen")) if rid not in relics]
-    screens = sum(1 for rid in relics if rid in SCREEN_RELICS)
-    event_picks = 0
-    for room in node.get("rooms") or []:
-        option, count = SCREEN_EVENTS.get(room.get("model_id"), ("", 0))
-        if option and any(f".options.{option}." in ((e.get("title") or {}).get("key") or "")
-                          for e in ps.get("event_choices") or []):
-            event_picks = count
-    if blitz_start:
-        event_picks = BLITZ_START_PICKS
-    if not screens and not event_picks:
-        return []
-
-    # One entry per card taken: the Hoarder modifier adds every card three times in a row.
-    gained = []
-    for cid, run_of in groupby(c.get("id") for c in ps.get("cards_gained") or []):
-        size = len(list(run_of))
-        gained += [cid] * (size // 3 if size % 3 == 0 else size)
-    for choice in choices:      # a card reward on the same node records its own pick
-        cid = (choice.get("card") or {}).get("id")
-        if choice.get("was_picked") and cid in gained:
-            gained.remove(cid)
-    gained = [cid for cid in gained if cid and cid not in CURSE_CARDS | HANDED_CARDS
-              and not cid.startswith(("CARD.STRIKE_", "CARD.DEFEND_"))]
-    if event_picks:
-        return list(dict.fromkeys(gained))[:event_picks]
-
-    # Relic screens: cards arrive in the order the relics were obtained.
-    spare = len(gained) - sum(RANDOM_CARD_RELICS.get(rid, 0) for rid in relics)
-    taken, pos = [], 0
-    for rid in relics:
-        pos += RANDOM_CARD_RELICS.get(rid, 0)
-        if rid in SCREEN_RELICS and len(taken) < spare and pos < len(gained):
-            taken.append(gained[pos])
-            pos += 1
-    return taken
-
-
 def extract_fights(data: dict, char: str, asc: int, won: bool, local_idx: int = 0) -> list[dict]:
     """
     Walk map_point_history and emit one record per elite or boss node.
 
     Pre-fight state is recovered from the node's own player_stats:
-        hp_before   = current_hp on the previous node, else (first node, or no
-                      record there) current_hp + damage_taken - hp_healed
-                      (see _hp_entering)
+        hp_before   = current_hp + damage_taken - hp_healed
+                      (damage and heals both occur during the fight;
+                       backing them out gives entering HP)
         cards_before = cards in the final deck whose floor_added_to_deck
                       is at most the fight's 0-based node index (the added
                       floor is 1-based, so that is every earlier node;
@@ -471,8 +385,8 @@ def extract_fights(data: dict, char: str, asc: int, won: bool, local_idx: int = 
                       cardsLost) that were added by then and lost at or after
                       this node
         strikes_before / defends_before = the same, for Strike / Defend cards
-        relics_before = relics in the final list added on an earlier node
-        potions_before = accumulated potions picked up minus those used or discarded,
+        relics_before = same logic applied to relics
+        potions_before = accumulated potions picked up minus those used,
                          counting only events before this fight's floor
 
     A fight is won iff hp_after > 0 — the player survived this specific
@@ -501,26 +415,23 @@ def extract_fights(data: dict, char: str, asc: int, won: bool, local_idx: int = 
         for node in act:
             ps = player_stats_at(node, local_idx)
             gained = sum(1 for pc in ps.get("potion_choices", []) if pc.get("was_picked"))
-            used   = len(ps.get("potion_used", [])) + len(ps.get("potion_discarded", []))
+            used   = len(ps.get("potion_used", []))
             timeline_potions.append(gained - used)
             floor_idx += 1
 
     # Convert to cumulative so timeline_potions[i] = net potions after floor i.
     cumulative = 0
     for i in range(len(timeline_potions)):
-        # Never below none: a few saves use a potion they never recorded gaining.
-        cumulative = max(0, cumulative + timeline_potions[i])
+        cumulative += timeline_potions[i]
         timeline_potions[i] = cumulative
 
     fights = []
     floor_idx = 0
-    prev = None     # the node before this one, across acts
     for act in mph:
         if not isinstance(act, list):
             continue
         for node in act:
             ntype = node.get("map_point_type")
-            before, prev = prev, node
             if ntype not in ("elite", "boss"):
                 floor_idx += 1
                 continue
@@ -531,8 +442,9 @@ def extract_fights(data: dict, char: str, asc: int, won: bool, local_idx: int = 
 
             hp_after  = ps.get("current_hp",    0)
             dmg       = ps.get("damage_taken",  0)
+            healed    = ps.get("hp_healed",     0)
             max_hp    = ps.get("max_hp",         0)
-            hp_before = _hp_entering(before, ps, local_idx)
+            hp_before = hp_after + dmg - healed
 
             # Cards and relics owned entering this fight.
             # Cards held entering this fight: final-deck cards added on an earlier node
@@ -545,7 +457,7 @@ def extract_fights(data: dict, char: str, asc: int, won: bool, local_idx: int = 
             cards_before   = len(held_ids)
             strikes_before = sum(1 for cid in held_ids if cid.startswith("CARD.STRIKE_"))
             defends_before = sum(1 for cid in held_ids if cid.startswith("CARD.DEFEND_"))
-            relics_before  = sum(1 for r in relics  if r.get("id") and r.get("floor_added_to_deck", 9999) <= floor_idx)
+            relics_before  = sum(1 for r in relics  if r.get("id") and r.get("floor_added_to_deck", 9999) < floor_idx)
 
             # Potions held entering this floor = cumulative after the *previous* floor.
             potions_before = timeline_potions[floor_idx - 1] if floor_idx > 0 else 0
@@ -582,20 +494,15 @@ def extract_timeline(data: dict, local_idx: int = 0, *, strict_seat: bool = Fals
     Walk map_point_history and emit one record per node visited.
     Used by the Run Detail page to show a per-floor event timeline.
     `local_idx` selects the uploading player's stats in a multiplayer run.
-    hpBefore is the HP the previous floor ended on (_hp_entering), and
-    cardsRewarded includes cards taken on choose-a-card screens (screen_picks).
     """
     mph = data.get("map_point_history", [])
     nodes = []
     floor_idx = 0
-    prev = None     # the node before this one, across acts
-    blitz = data.get("game_mode") == "blitz"
     for act_idx, act in enumerate(mph):
         if not isinstance(act, list):
             continue
         act_num = act_idx + 1
         for node in act:
-            before, prev = prev, node
             ntype = _node_type(node, "unknown")
             rooms = node.get("rooms", [])
             enc_id = rooms[0].get("model_id", "") if rooms else ""
@@ -618,7 +525,7 @@ def extract_timeline(data: dict, local_idx: int = 0, *, strict_seat: bool = Fals
             dmg      = ps.get("damage_taken", 0)
             healed   = ps.get("hp_healed",    0)
             max_hp   = ps.get("max_hp",       0)
-            hp_before = _hp_entering(before, ps, local_idx)
+            hp_before = hp_after + dmg - healed
 
             gold = ps.get("current_gold", None)
 
@@ -656,7 +563,6 @@ def extract_timeline(data: dict, local_idx: int = 0, *, strict_seat: bool = Fals
                     bought[e[0]] -= 1               # unmarked shelf entry that was bought
                 else:
                     cards_skipped.append(e[0])
-            cards_rewarded += screen_picks(node, ps, blitz_start=blitz and floor_idx == 0)
             card_picked = cards_rewarded[0] if cards_rewarded else (cards_bought[0] if cards_bought else None)
 
             relics_bought   = []
@@ -2232,8 +2138,6 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
 
     # Tally every card and relic offered to the local player, recording where each appeared.
     # cardsOffered / relicsOffered: { id: [{floor, type, enc}] }
-    # A card taken on a choose-a-card screen is added as an offered and picked
-    # entry from cards_gained (screen_picks): card_choices lists only the others.
     # restChoices: { HEAL: n, SMITH: n, ... } — count of each choice made at rest sites.
     cards_offered: dict[str, list] = {}
     event_cards_gained: dict[str, list] = {}
@@ -2269,8 +2173,6 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
             entries = [[cid, bool(cc.get("was_picked"))]
                        for cc in ps.get("card_choices", [])
                        for cid in [cc.get("card", {}).get("id", "")] if cid]
-            entries += [[cid, True] for cid in screen_picks(
-                node, ps, blitz_start=data.get("game_mode") == "blitz" and floor_idx == 0)]
             for e in entries:                       # flagged picks claim first
                 if e[1] and bought.get(e[0]):
                     bought[e[0]] -= 1
