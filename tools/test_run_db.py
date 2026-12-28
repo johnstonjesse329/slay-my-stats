@@ -211,6 +211,14 @@ class DeckAtFight(unittest.TestCase):
                     | run_db.ADVICE_VALUES_FIELDS | {"id", "upgrade", "mark", "marks"})
         self.assertEqual(sorted(written - columned), [], "give the new help field a column in tools/run_db.py")
 
+    def test_a_pending_help_field_with_a_column_is_allowed_to_be_blank(self):
+        pending = json.loads((Path(__file__).resolve().parent / "helplog_fields.json").read_text(encoding="utf-8"))["pending"]
+        columns = {c.split()[0] for c in run_db.SCHEMA["advice_asked"].replace("\n", " ").split(",")}
+        allowed = json.loads(run_db.COLUMN_ALLOWLIST.read_text(encoding="utf-8"))
+        self.assertEqual([n for n in pending if n in columns and f"advice_asked.{n}" not in allowed], [],
+                         "no mod release writes these yet, so every full build fails on the blank column: add an "
+                         "advice_asked.<name> entry to tools/run_db_column_allowlist.json")
+
     def test_deck_going_into_each_fight(self):
         r = run_one()
         # Elite in room 5: final deck cards added by 5 (Strike 1, A 3) + cards lost after 5 (Defend lost 6)

@@ -82,5 +82,6 @@
  "advice_asked.call_trigger": "Blank unless it happens: the mod writes it only on that event (see HelpLog.cs), so a long stretch without one is normal.",
  "advice_asked.call_raw": "Blank unless it happens: the mod writes it only on that event (see HelpLog.cs), so a long stretch without one is normal.",
  "advice_asked.repeats": "Blank unless a shop visit logged several entries (stock changes after a purchase).",
- "advice_asked.extra": "Blank unless it happens: the mod writes it only on that event (see HelpLog.cs), so a long stretch without one is normal."
+ "advice_asked.asks": "Blank until the mod release that writes it is out (helplog_fields.json lists it as pending).",
+ "advice_asked.extra":"Blank unless it happens: the mod writes it only on that event (see HelpLog.cs), so a long stretch without one is normal."
 }
