@@ -2070,9 +2070,12 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
   .rh-outcome { font-size: var(--fs-xl); }
   /* The party's marks are five chips: tighter, and out under the share button's padding, so the two pills share a line and the acts follow. */
   .rh-result:has(.ram-multi) { margin-right: -2.6rem; }
-  .ram-multi { gap: 4px; margin-bottom: 4px; }
-  .ram-multi .ram-act, .ram-multi .ram-run { padding: 5px 5px; gap: 0.15rem; font-size: var(--fs-sm); }
-  .ram-multi .keep-bars { height: 14px; }
+  .rh-result .run-act-marks { gap: 4px; }
+  .run-act-marks .ram-act, .run-act-marks .ram-run { padding: 5px 5px; gap: 0.15rem; font-size: var(--fs-sm); }
+  .run-act-marks .ram-act .keep-bars, .run-act-marks .ram-run .keep-bars { height: 14px; }
+  /* The acts move as one group: where the chips don't fit a line, Run stays above all of them. */
+  .run-act-marks .ram-acts { display: inline-flex; gap: 4px; }
+  .ram-multi { margin-bottom: 4px; }
   .ram-multi .ram-run .keep-bars { display: none; }
   .detail-run-header-stats .run-headline-label { white-space: normal; }
   .rh-stats-phone { padding: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-panel); }
@@ -3867,6 +3870,7 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 /* The run's reading under its header: the same two meters as the hover. */
 .run-act-marks { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 8px; }
 .ram-act { display: inline-flex; align-items: center; gap: 0.35rem; }
+.ram-acts { display: contents; }
 /* With the party's pill too the marks take the header's width, so the two pills sit on one line and the acts under them. */
 .run-act-marks.ram-multi { width: 100%; }
 /* The run reading leads the act readings; each is a dark chip. */
@@ -4351,8 +4355,10 @@ html:not(:has(body[data-page]:not([data-page="overview"]))) { scroll-padding-top
      scrolls away there). The floor charts' player and act picker docks under it while its charts are on screen, so
      switching never means scrolling back up. The Jump-to bar is 44px buttons + padding + border tall here. */
   body[data-page="detail"] #shared-filter-bar { position: static; }
-  .detail-section-nav { padding-block: 0.2rem; }
-  #page-overview, #detail-content, .detail-section-nav { --detail-nav-h: calc(44px + 0.4rem + 2px); }
+  #detail-content, .detail-section-nav { --detail-nav-h: calc(44px + 0.8rem + 2px); }
+  /* The Run page's bar is slimmer than the Overview's. */
+  #detail-content .detail-section-nav { padding-block: 0.2rem; }
+  #detail-content, #detail-content .detail-section-nav { --detail-nav-h: calc(44px + 0.4rem + 2px); }
   #detail-content .detail-floor-controls { position: sticky; top: calc(var(--detail-nav-h) - 2px); }
   #detail-content .detail-floor-controls .keep-actpick { position: static; }
 

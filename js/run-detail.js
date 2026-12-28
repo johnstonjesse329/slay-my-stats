@@ -4728,8 +4728,8 @@ function runActMarksHtml(run, party = null) {
     const tone = x.op ? "op" : x.verdict, word = x.op ? "OP" : KEEP_WORDS[x.verdict];
     return `<span class="ram-run">${name}${keepBarsHtml(tone, 4, `${name}: ${word}`)}<b class="ram-word ${tone}">${word}</b></span>`;
   };
-  if (!party) return `<span class="run-act-marks">${actHtml}${mark("Run", r)}</span>`;
-  return `<span class="run-act-marks ram-multi">${actHtml}${mark("Party", party.reading)}${mark(you, r)}</span>`;
+  if (!party) return `<span class="run-act-marks"><span class="ram-acts">${actHtml}</span>${mark("Run", r)}</span>`;
+  return `<span class="run-act-marks ram-multi"><span class="ram-acts">${actHtml}</span>${mark("Party", party.reading)}${mark(you, r)}</span>`;
 }
 
 // The Everyone view's grid at the top of the run card: the party's average, then each player,
