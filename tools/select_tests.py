@@ -48,6 +48,7 @@ ALWAYS = (
     "infra/tests/test_check_styles.py",         # check_styles over every stylesheet and writer
     "infra/tests/test_deploy.py",               # git ls-files: every UI file is in a ui_checks list
     "infra/tests/test_dread_icon_labels.py",    # every js/*.js
+    "infra/tests/test_month_fetch_options.py",  # every js/*.js and site/*.js
     "infra/tests/test_no_syntax_warnings.py",   # every ingest source
     "infra/tests/test_s3_reads_guard.py",       # every tools/**/*.py
     "infra/tests/test_secrets_not_in_lambda_env.py",  # secrets guard over the synthesized stacks

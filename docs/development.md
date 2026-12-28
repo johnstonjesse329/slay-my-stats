@@ -161,7 +161,8 @@ daily run; one that starts during it waits for it to finish. Logs and `last.json
   not run them.
 - **Stalled month downloads.** `python tools/check_month_stall.py` (after `python build_site.py`; needs node) serves
   a local profile over HTTP/2, stalls, resets or slows its month downloads, and fails if the page does not recover
-  or show its error as it should. It is run by hand and never touches a live site.
+  or show its error as it should. It also reloads in one browser to check that kept month files are asked about
+  again (304 when unchanged, new contents when not); `--only warm` times a first load and a reload. It is run by hand and never touches a live site.
 - **Other flags.** `--files` runs a subset, `--workers` sets parallelism, `--no-baseline` treats every failure
   as new, `--collect-check` compares the total with `pytest --collect-only`. `--clean-new` deletes new untracked
   tempfile folders in `tools/` or `infra/`; without it new entries are only reported.

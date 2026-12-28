@@ -246,10 +246,10 @@ function runDetailHash(ts) {
   return `detail/${ts}${view ? "/" + view : ""}`;
 }
 
-// A partner's copy of a run, from their profile: their summary names the month it is in, and the
-// month file is fetched with the same key boot.js's loadRuns uses, so it is the browser's cached
-// copy when they have been visited. Null when it can't be had; a failure isn't kept, so the next
-// click tries again.
+// A partner's copy of a run, from their profile: their summary names the month it is in. A month
+// file can be rewritten while its run list stays the same, so the browser asks the server each time
+// ("no-cache") and keeps its own copy when nothing changed. Null when it can't be had; a failure
+// isn't kept, so the next click tries again.
 const partnerDocs = new Map(), partnerCopies = new Map();
 function loadPartnerCopy(slug, ts) {
   const key = `${slug}/${ts}`;
@@ -261,8 +261,7 @@ function loadPartnerCopy(slug, ts) {
     if (!doc.months) return (doc.runs || []).find(r => r.ts === ts) || null;
     const month = Object.keys(doc.months).find(m => (doc.months[m] || []).includes(ts));
     if (!month) return null;
-    const list = doc.months[month];
-    const resp = await fetch(`${base}/${month}.json.gz?v=${list.length}-${list[list.length - 1] || 0}-${doc.v || 0}`);
+    const resp = await fetch(`${base}/${month}.json.gz`, { cache: "no-cache" });
     return resp.ok ? ((await resp.json()).runs || []).find(r => r.ts === ts) || null : null;
   })().catch(() => null).then(run => {
     if (!run) { partnerCopies.delete(key); partnerDocs.delete(slug); }

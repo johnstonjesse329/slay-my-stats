@@ -43,7 +43,8 @@ branch's own build and on the `origin/main` baseline; `ship.py` runs it again on
         {"selector": "...", "text": "..."},     attr: ["name", "value"]
         {"selector": "...", "topmost": true},   topmost: true: nothing is painted over the first match
         {"selector": "...", "style": ["font-size", "24px"]},   style: ["css-property", "computed value"] of the first match
-        {"selector": "...", "new": true, "visible": true}
+        {"selector": "...", "new": true, "visible": true},
+        {"request": "regex", "min": 1},         in place of a selector: count requests, with min or max
       ]
     }
   ]
@@ -60,6 +61,10 @@ branch's own build and on the `origin/main` baseline; `ship.py` runs it again on
 - `style` compares the first match's computed style exactly, so write the value as the browser reports it (`24px`, not
   `1.5rem`; `rgb(255, 0, 0)`, not `red`). The property is in CSS spelling (`font-size`). No match fails.
 - Each expectation waits up to 5 seconds for its condition; a failed assertion is never retried.
+- `{"request": "<regex>", "min": 1}` (or `"max": 0`) counts the requests the check's page made to its own site, from
+  the start of the load. The regex is searched in each request's path and query (a `/auth/` path keeps no query), with
+  `{player}` replaced. Cached answers count too. A failure shows the pattern and the count, never the addresses. It is
+  for a change that shows only in what is requested; `ready_when` must name something drawn after those requests.
 - Write the user-visible delta: counts per mode, per-character cards for a named character, the legacy element gone,
   exact text. A positive loaded state always comes before a negative assertion.
 

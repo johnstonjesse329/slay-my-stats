@@ -105,6 +105,7 @@ UPLOAD_STAMP_RX = re.compile(r"\d{8}T\d{6}Z")  # never the whole name: its rando
 STEP_KEYS = {"click", "tap", "select", "fill", "wait_for", "pick_files", "scroll"}
 EXPECT_OPS = {"count", "min", "max", "absent", "visible", "text", "attr", "topmost", "style"}
 EXPECT_KEYS = EXPECT_OPS | {"selector", "new"}
+REQUEST_KEYS = {"request", "min", "max", "new"}   # an expectation that counts requests instead of elements
 SLUG_RX = re.compile(r"^[A-Za-z0-9_.-]+$")
 CSS_PROP_RX = re.compile(r"^-{0,2}[a-z][a-z0-9-]*$")   # the CSS spelling (font-size), not the DOM one (fontSize)
 
@@ -155,9 +156,34 @@ def _validate_patch_runs(where: str, v) -> list[str]:
     return out
 
 
+def _request_pattern(pattern: str, player: str) -> str:
+    return pattern.replace("{player}", re.escape(player))
+
+
+def _validate_request(where: str, e: dict) -> list[str]:
+    out = _unknown(where, e, REQUEST_KEYS)
+    if not _is_str(e["request"]):
+        out.append(f"{where}: request must be a non-empty regular expression")
+    else:
+        try:
+            re.compile(_request_pattern(e["request"], "player"))
+        except re.error as ex:
+            out.append(f"{where}: request is not a valid regular expression ({ex})")
+    ops = [k for k in ("min", "max") if k in e]
+    if len(ops) != 1:
+        out.append(f"{where}: a request expectation needs exactly one of min, max (got {len(ops)})")
+    elif not _is_nat(e[ops[0]]):
+        out.append(f"{where}: {ops[0]} must be a non-negative integer")
+    if "new" in e and not isinstance(e["new"], bool):
+        out.append(f"{where}: new must be true or false")
+    return out
+
+
 def _validate_expect(where: str, e) -> list[str]:
     if not isinstance(e, dict):
         return [f"{where}: an expectation is an object like {{\"selector\": \"...\", \"count\": 1}}"]
+    if "request" in e:
+        return _validate_request(where, e)
     out = _unknown(where, e, EXPECT_KEYS)
     if not _is_str(e.get("selector")):
         out.append(f"{where}: selector must be a non-empty string")
@@ -629,9 +655,34 @@ TOPMOST_JS = """el => {
 }"""
 
 
-def evaluate(page, e: dict, timeout_ms: int | None = None):
-    """One expectation against the page: (ok, operator, expected, observed). Auto-waits up to timeout_ms."""
+def _record_requests(page, url: str) -> list[str]:
+    """A list that fills with the path and query of each same-origin request the page makes. Nothing else about a
+    request is kept, and no query of a sign-in path. Listening leaves the browser cache on; page.route would not."""
+    origin = urllib.parse.urlsplit(url)[:2]
+    seen = []
+
+    def started(request):
+        u = urllib.parse.urlsplit(request.url)
+        if u[:2] == origin:
+            seen.append(u.path + (f"?{u.query}" if u.query and not u.path.startswith("/auth/") else ""))
+    page.on("request", started)
+    return seen
+
+
+def evaluate(page, e: dict, timeout_ms: int | None = None, requests: list[str] | None = None, player: str = DEFAULT_PLAYER):
+    """One expectation against the page: (ok, operator, expected, observed). Auto-waits up to timeout_ms.
+    `requests` is _record_requests' list, for a "request" expectation."""
     timeout_ms = EXPECT_TIMEOUT_MS if timeout_ms is None else timeout_ms
+    if "request" in e:
+        rx = re.compile(_request_pattern(e["request"], player))
+        op = "min" if "min" in e else "max"
+
+        def counted():
+            page.wait_for_timeout(1)   # lets Playwright deliver the request events that are waiting
+            n = sum(1 for r in requests if rx.search(r))
+            return (n >= e[op] if op == "min" else n <= e[op]), n
+        ok, obs = _poll(counted, timeout_ms)
+        return ok, op, e[op], obs
     loc = page.locator(e["selector"])
     if "count" in e:
         ok, obs = _poll(lambda: (loc.count() == e["count"], loc.count()), timeout_ms)
@@ -862,7 +913,7 @@ def _drop_held(held: list) -> None:
 #
 # `patch_runs` adds {"id": mod, "version": "1.0"} to the `mods` list of ONE run in the browser's in-flight copy of a
 # profile's month file. Nothing is written to disk or S3. The site reads /users/<slug>.json.gz (the summary, whose
-# "months" keys name the month files) and then /users/<slug>/<YYYY-MM>.json.gz?v=... with fetch(...).json(), which
+# "months" keys name the month files) and then /users/<slug>/<YYYY-MM>.json.gz with fetch(...).json(), which
 # decodes gzip transparently, so the route serves the patched copy as plain JSON.
 
 class PatchError(Exception):
@@ -933,6 +984,7 @@ def _run_check(page, chk: dict, url: str, label: str, baseline: bool, res: Resul
     with nothing added, when a first try should be repeated."""
     folder = _stub_upload(page, chk["upload_stub"], url) if chk.get("upload_stub") else None
     patch = _patch_runs_route(page, url, player, chk["patch_runs"]) if chk.get("patch_runs") else None
+    requests = _record_requests(page, url)
     try:
         page.goto(url, wait_until="domcontentloaded", timeout=GOTO_TIMEOUT_MS)
     except Exception as e:
@@ -974,13 +1026,14 @@ def _run_check(page, chk: dict, url: str, label: str, baseline: bool, res: Resul
                      + (": the baseline could not show anything" if baseline else ""), baseline)
             return
     for e in chk["expect"]:
+        target = f"request {e['request']}" if "request" in e else e["selector"]
         try:
-            ok, op, want, got = evaluate(page, e)
+            ok, op, want, got = evaluate(page, e, requests=requests, player=player)
         except Exception as ex:
-            res.fail(f"{label}: {url}: {e['selector']} could not be evaluated ({str(ex).splitlines()[0][:160]})")
+            res.fail(f"{label}: {url}: {target} could not be evaluated ({str(ex).splitlines()[0][:160]})")
             continue
         new = bool(e.get("new"))
-        where = f"{label}: {url}: {e['selector']} {op} expected {want!r}, observed {got!r}"
+        where = f"{label}: {url}: {target} {op} expected {want!r}, observed {got!r}"
         if baseline:
             if new and ok:
                 res.fail(f"{where}: marked new but it already passes on the baseline, so it proves nothing")
