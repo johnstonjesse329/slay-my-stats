@@ -12,6 +12,7 @@ recorded for this exact tip), so a run can be interrupted anywhere and started a
 Exit codes: 0 done, 1 a step failed, 2 a step could not be checked, 3 waiting for approval. The last line says which
 and gives the next command. This module never rolls prod back by itself.
 """
+import contextlib
 import json
 import os
 import re
@@ -21,6 +22,7 @@ import sys
 import time
 from pathlib import Path
 
+import export_check
 import release
 import ship
 
@@ -28,7 +30,9 @@ DONE, FAILED, UNCHECKED, APPROVAL = 0, 1, 2, 3
 CMD = "python tools/release.py run"
 STACK = "SlayMyStatsStack"
 RETRY_AFTER_S = 65   # the upload check's account has a 60 s cooldown, which the gamma smoke test also starts
-CHECKS = ("upload", "prod")
+CHECKS = ("upload", "aws", "prod")
+PROD_OK_FILE = "slay-my-stats-prod-ok"   # written by deploy.py after a prod deploy's last step
+APPROVAL_EXPORTS = Path("local_data") / "deploy-build-approval"
 
 # What can change the signed-in upload path: the stack, the site's upload page script, and every tracked file the
 # ingest Lambda's bundle is built from (slay_my_stats_stack.py: INGEST_COPIED_*, _CopyIngestSources,
@@ -44,7 +48,7 @@ LAMBDA_INPUTS = (
     "tools/power_curve/gamma_curves.py",
 )
 UPLOAD_DIRS = ("infra/",)
-UPLOAD_FILES = (*LAMBDA_INPUTS, "site/upload.js")
+UPLOAD_FILES = (*LAMBDA_INPUTS, "site/upload.js", "site/pages/upload.html", "site/boot.js")
 
 
 class Stop(Exception):
@@ -84,13 +88,18 @@ def upload_needed(repo, c: dict) -> bool:
 
 
 def settled(c: dict, name: str) -> bool:
-    """A "passed" result for this tip, or a waiver for this tip of one that could not run."""
+    """A "passed" result for this tip, or a waiver for this tip of one that could not run (or of a prod failure that
+    is only one-off events)."""
     r = (c.get("checks") or {}).get(name) or {}
     r = r if r.get("tip") == c["tip"] else {}
     if r.get("verdict") == "passed":
         return True
     w = (c.get("waivers") or {}).get(name) or {}
-    return w.get("tip") == c["tip"] and r.get("verdict") != "failed"
+    return w.get("tip") == c["tip"] and waivable(name, r)
+
+
+def waivable(name: str, r: dict) -> bool:
+    return r.get("verdict") != "failed" or (name == "prod" and r.get("events_only") is True)
 
 
 def approval_written(c: dict) -> bool:
@@ -113,8 +122,9 @@ def status_lines(c: dict) -> list[str]:
         return []
     r = (c.get("checks") or {}).get("prod") or {}
     what = {"failed": "found a NEW problem", "unchecked": "COULD NOT CHECK"}.get(r.get("verdict"), "has not run")
+    ok = "a one-off event" if r.get("events_only") else "an unchecked"
     return [f"  !!! PROD IS DEPLOYED and the prod comparison {what}: {r.get('detail', '')}".rstrip(": "),
-            f"      Run `{CMD}` until it passes (or a person waives an unchecked result)."]
+            f"      Run `{CMD}` until it passes (or a person waives {ok} result)."]
 
 
 def update(repo, c: dict, change) -> dict:
@@ -127,8 +137,8 @@ def update(repo, c: dict, change) -> dict:
         return cur
 
 
-def record(repo, c: dict, name: str, verdict: str, detail: str) -> dict:
-    entry = {"tip": c["tip"], "verdict": verdict, "at": release.now(), "detail": detail}
+def record(repo, c: dict, name: str, verdict: str, detail: str, **extra) -> dict:
+    entry = {"tip": c["tip"], "verdict": verdict, "at": release.now(), "detail": detail, **extra}
     return update(repo, c, lambda cur: cur.setdefault("checks", {}).__setitem__(name, entry))
 
 
@@ -140,9 +150,9 @@ def cmd_waive(repo, check: str, reason: str, say=print) -> int:
         raise release.Refused("--reason is required.")
     c = release.read_state(repo).get("release")
     r = ((c or {}).get("checks") or {}).get(check) or {}
-    if not c or r.get("tip") != c["tip"] or r.get("verdict") != "unchecked":
-        raise release.Refused(f"only a check that COULD NOT run on the current tip can be waived; {check} is "
-                              f"{r.get('verdict', 'not run')}. Run: {CMD}")
+    if not c or r.get("tip") != c["tip"] or r.get("verdict") not in ("unchecked", "failed") or not waivable(check, r):
+        raise release.Refused(f"only a check that COULD NOT run on the current tip (or a prod failure that is only "
+                              f"one-off events) can be waived; {check} is {r.get('verdict', 'not run')}. Run: {CMD}")
     w = {"tip": c["tip"], "reason": reason.strip(), "at": release.now()}
     update(repo, c, lambda cur: cur.setdefault("waivers", {}).__setitem__(check, w))
     say(f"release: {check} waived for tip {c['tip'][:7]} ({reason.strip()}). A waiver is a person's decision: "
@@ -165,6 +175,43 @@ def aws_lines(output: str) -> list[str]:
         elif line == "Resources" or line in ("IAM Statement Changes", "IAM Policy Changes"):
             out.append(line)
     return out
+
+
+def context_values(f: Path) -> list[str] | None:
+    """Every string in a cdk.context.json, longest first; None when it cannot be read."""
+    try:
+        todo, found = [json.loads(f.read_text(encoding="utf-8-sig"))], set()
+    except (OSError, ValueError):
+        return None
+    while todo:
+        v = todo.pop()
+        if isinstance(v, (dict, list)):
+            todo += v.values() if isinstance(v, dict) else v
+        elif isinstance(v, str) and v:
+            found.add(v)
+    return sorted(found, key=len, reverse=True)
+
+
+ERROR_LINE = re.compile(r"^\s*(❌|Error|.*Error:)")
+
+
+def error_lines(output: str, values: list | None) -> list[str]:
+    """The error lines of a failed cdk run, every context value masked; none when the values are unknown."""
+    if values is None:
+        return []
+    out = []
+    for line in output.splitlines():
+        if ERROR_LINE.match(line):
+            for v in values:
+                line = line.replace(v, "***")
+            out.append(line.rstrip()[:160])
+    return out
+
+
+def healthy(before: dict) -> list[str]:
+    """What the before report could not read; empty when it can be compared against."""
+    bad = [f"{r['name']}: {r['evidence']}" for r in before["checks"] if r.get("crashed")]
+    return bad + (["check list: a check was dropped or renumbered"] if before.get("dropped") else [])
 
 
 # ---- the run ----
@@ -191,13 +238,18 @@ class Run:
         except release.Refused as e:
             raise Stop(UNCHECKED, f"could not read what {stage} serves: {e}")
 
-    def gamma_pass(self, tip: str) -> bool:
-        f = release.common_dir(self.repo) / release.GAMMA_OK_FILE
+    def passed(self, stage: str, tip: str) -> bool:
+        """deploy.py's own record that every step of a deploy of `tip` to `stage` passed."""
+        f = release.common_dir(self.repo) / (release.GAMMA_OK_FILE if stage == "gamma" else PROD_OK_FILE)
         return f.is_file() and f.read_text(encoding="utf-8").strip() == tip
 
     def merged(self, names: list) -> bool:
         c = self.rel()
         if not c or set(c["members"]) != set(names) or c.get("kind") == "undo":
+            return False
+        entries = release.read_state(self.repo)["entries"]
+        if any(n in entries and entries[n]["state"] == "ready" and entries[n]["sha"] != c["members"][n]
+               for n in names):
             return False
         if c["state"] == "deployed":
             return True
@@ -249,7 +301,7 @@ class Run:
         branch = "GAMMA" if stage == "gamma" else "BASE"
         extra = ["--confirm-prod", tip[:7]] if confirm else []
         pushed = self.origin(branch) == tip
-        live = pushed and self.served(stage) == tip and (stage == "prod" or self.gamma_pass(tip))
+        live = pushed and self.served(stage) == tip and self.passed(stage, tip)
         if not live:
             args = [stage, *(["--redeploy", tip] if pushed else []), *extra]
             rc, _ = self.tool(c, "ship.py", *args)
@@ -259,8 +311,9 @@ class Run:
             seen = self.served(stage)
             if seen != tip:
                 raise Stop(FAILED, f"{stage} serves {seen[:7]}, not {tip[:7]}, after ship.py (exit {rc}).")
-            if stage == "gamma" and not self.gamma_pass(tip):
-                raise Stop(FAILED, f"gamma deployed {tip[:7]} but recorded no pass (exit {rc}).")
+            if not self.passed(stage, tip):
+                raise Stop(FAILED, f"{stage} serves {tip[:7]} but its deploy recorded no pass: a later step failed "
+                                   f"(ship.py exit {rc}).")
         c = self.rel()
         recorded = c["state"] == "deployed" if stage == "prod" else bool(c.get("gamma_deployed_at"))
         if not recorded and release.mark_shipped(self.repo, stage, tip, say=self.say):
@@ -290,24 +343,41 @@ class Run:
             raise Stop(UNCHECKED, "the upload check could not run. A person may accept that with "
                                   '`release.py waive upload --reason "..."`.')
 
+    @contextlib.contextmanager
+    def export(self, tip: str):
+        """A clean export of the tip with the ignored inputs cdk needs (the release worktree lacks them)."""
+        import deploy
+        from run_tests import pid_alive
+        deploy.LOCAL = self.main_dir
+        with export_check.exported(deploy, self.main_dir, tip, pid_alive, self.say, APPROVAL_EXPORTS) as out:
+            yield out
+
     def aws_changes(self, c: dict, files: list) -> list[str] | None:
-        """The filtered cdk diff, or None when neither the stack nor a Lambda input changed. The raw output can hold
-        secrets: it is never printed or saved."""
-        if not any(n in LAMBDA_INPUTS or n.startswith(UPLOAD_DIRS) for n in files):
+        """The filtered cdk diff, or None when neither the stack, a Lambda input nor the set of site pages changed.
+        The raw output can hold secrets: it is never saved, and only masked error lines of a failure are printed."""
+        pages = release.glines(self.repo, "diff", "--name-only", "--no-renames", "--diff-filter=AD",
+                               f"{self.origin('BASE')}..{c['tip']}", "--", "site/pages/*.html")
+        if not pages and not any(n in LAMBDA_INPUTS or n.startswith(UPLOAD_DIRS) for n in files):
             return None
-        wt = self.worktree(c)
-        ctx_src, ctx = self.main_dir / "infra" / "cdk.context.json", wt / "infra" / "cdk.context.json"
-        if ctx_src.is_file() and not ctx.exists():
-            ctx.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ctx_src, ctx)
         env = _env()
         venv = self.main_dir / "infra" / ".venv" / ("Scripts" if os.name == "nt" else "bin")
         env["PATH"] = f"{venv}{os.pathsep}{env.get('PATH', '')}"
         env["SMS_PICK_LAYER_CACHE"] = str(self.main_dir / "local_data" / "layer-cache")
-        self.say("run: cdk diff (a minute or two; only its resource lines are kept)...")
-        rc, out = self.runner.run(["cdk", "diff", STACK, "--no-color"], wt / "infra", env, capture=True)
+        self.say("run: cdk diff on a clean export (a few minutes; only its resource lines are kept)...")
+        try:
+            with self.export(c["tip"]) as out_dir:
+                rc, out = self.runner.run(["cdk", "diff", STACK, "--no-color"], out_dir / "infra", env, capture=True)
+                errors = error_lines(out, context_values(out_dir / "infra" / "cdk.context.json"))
+        except Exception as e:  # noqa: BLE001 -- no export, no verdict
+            rc, out, errors = None, "", []
+            self.say(f"run: the export for cdk diff failed: {type(e).__name__}")
         if rc != 0 or "Number of stacks" not in out:
-            raise Stop(UNCHECKED, f"cdk diff did not finish (exit {rc}); run it by hand to see why.")
+            for line in errors:
+                self.say(f"  {line}")
+            record(self.repo, c, "aws", "unchecked", f"cdk diff did not finish (exit {rc})")
+            raise Stop(UNCHECKED, f"cdk diff did not finish (exit {rc}). A person may accept that with "
+                                  '`release.py waive aws --reason "..."`.')
+        record(self.repo, c, "aws", "passed", "cdk diff read")
         return aws_lines(out)
 
     def approval(self) -> None:
@@ -316,7 +386,10 @@ class Run:
         if not approval_written(c):
             main = self.origin("BASE")
             files = release.glines(self.repo, "diff", "--name-only", "--no-renames", f"{main}..{c['tip']}")
-            aws = self.aws_changes(c, files)
+            waived = (c.get("waivers") or {}).get("aws") or {}
+            waived = waived if waived.get("tip") == c["tip"] and settled(c, "aws") else None
+            aws = None if waived else self.aws_changes(c, files)
+            c = self.rel()
             entries = release.read_state(self.repo)["entries"]
             text = [f"# Release {c['id']}: {c['tip']}", "", "## Members"]
             text += [f"- {b} {s[:7]}: {entries.get(b, {}).get('summary', '')}" for b, s in c["members"].items()]
@@ -331,7 +404,9 @@ class Run:
                 text.append(f"- intent {stage}: {release.intent_state(c, stage, c['tip'])}")
             up = (c.get("checks") or {}).get("upload") or {}
             text.append("- upload: " + (up.get("verdict", "not run") if upload_needed(self.repo, c) else "not needed"))
-            if aws is not None:
+            if waived:
+                text += ["", f"AWS changes: NOT CHECKED, waived: {waived['reason']}"]
+            elif aws is not None:
                 text += ["", "## AWS changes (cdk diff, resource lines only)", "", "```", *(aws or ["(none)"]), "```"]
             diff = release.git(self.repo, "diff", f"{main}..{c['tip']}").stdout
             text += ["", f"## git diff {main[:7]}..{c['tip'][:7]}", "", "~~~~diff", diff.rstrip(), "~~~~", ""]
@@ -363,22 +438,40 @@ class Run:
             raise Stop(UNCHECKED, f"prod_check did not produce a report (exit {rc}).")
         return doc
 
+    def saved_before(self, saved: Path, tip: str) -> dict | None:
+        """The saved before-report, only when it is whole and for this tip."""
+        try:
+            kept = json.loads(saved.read_text(encoding="utf-8"))
+            assert kept["tip"] == tip and isinstance(kept["main"], str) and isinstance(kept["report"]["checks"], list)
+        except (OSError, ValueError, KeyError, TypeError, AssertionError):
+            return None
+        return kept
+
     def prod(self) -> None:
         c = self.rel()
         tip = c["tip"]
         saved = self.main_dir / "output" / "releases" / f"{c['id']}.before.json"
         pushed = self.origin("BASE") == tip
-        kept = None
-        if pushed and saved.is_file():
-            try:
-                kept = json.loads(saved.read_text(encoding="utf-8"))
-                kept = kept if kept.get("tip") == tip else None
-            except ValueError:
-                kept = None
+        kept = self.saved_before(saved, tip) if pushed else None
+        if pushed and not kept:   # main already has the tip: a report taken now would not be a "before"
+            if not settled(c, "prod"):
+                record(self.repo, c, "prod", "unchecked", "no before report")
+                self.rollback_help(c, None)
+                raise Stop(UNCHECKED, "there is no saved before-report for this tip, so prod cannot be compared. A "
+                                      'person may accept that with `release.py waive prod --reason "..."`.')
+            self.deploy("prod", confirm=tip[:7])
+            return
         if not kept:
             kept = {"tip": tip, "main": self.origin("BASE"), "report": self.report(c)}
+            bad = healthy(kept["report"])
+            if bad:
+                for line in bad:
+                    self.say(f"COULD NOT CHECK: {line}")
+                raise Stop(UNCHECKED, "prod's health could not be read; fix that first. Nothing was shipped to prod.")
             saved.parent.mkdir(parents=True, exist_ok=True)
-            saved.write_text(json.dumps(kept), encoding="utf-8")
+            tmp = saved.with_name(saved.name + ".tmp")
+            tmp.write_text(json.dumps(kept), encoding="utf-8")
+            os.replace(tmp, saved)
         before = saved.with_name(f"{c['id']}.before-report.json")
         before.write_text(json.dumps(kept["report"]), encoding="utf-8")
         try:
@@ -396,6 +489,7 @@ class Run:
         try:
             result = self.report(c, "--against", str(before))["comparison"]
             new, unchecked = result["new"], result["unchecked"]
+            new_state = result.get("new_state")
         except (Stop, KeyError, TypeError) as e:
             record(self.repo, c, "prod", "unchecked", str(e))
             raise Stop(UNCHECKED, "the prod comparison could not run.")
@@ -404,20 +498,26 @@ class Run:
         for x in unchecked:
             self.say(f"COULD NOT CHECK: {x}")
         verdict = "failed" if new else "unchecked" if unchecked else "passed"
-        record(self.repo, c, "prod", verdict, "; ".join(new or unchecked)[:500])
+        events_only = verdict == "failed" and new_state is not None and not new_state
+        record(self.repo, c, "prod", verdict, "; ".join(new or unchecked)[:500],
+               **({"events_only": True} if events_only else {}))
         if new:
-            raise Stop(FAILED, "prod has a NEW problem since before this release.")
+            raise Stop(FAILED, "prod has a NEW problem since before this release."
+                               + (" It is only one-off events, which a rerun cannot undo: a person may accept them with "
+                                  '`release.py waive prod --reason "..."`.' if events_only else ""))
         if unchecked:
             raise Stop(UNCHECKED, "part of prod could not be checked.")
 
-    def rollback_help(self, c: dict, previous: str) -> None:
+    def rollback_help(self, c: dict, previous: str | None) -> None:
         if self.origin("BASE") != c["tip"]:
             return
         self.say("run: nothing is rolled back automatically. If prod must go back:")
         if c["members"]:
             self.say(f"  python tools/release.py undo {' '.join(c['members'])}   (a new release through every gate; "
                      "slower, and leaves main and gamma right)")
-        if previous != c["tip"]:
+        if previous is None:
+            self.say("  the previous main commit is unknown (no saved before-report), so there is no redeploy command.")
+        elif previous != c["tip"]:
             self.say(f"  python tools/ship.py gamma --redeploy {previous} --rollback, then\n"
                      f"  python tools/ship.py prod --redeploy {previous} --rollback --confirm-prod {previous[:7]}   "
                      "(faster: serves the previous commit; the branches keep the change)")
@@ -446,10 +546,7 @@ class Run:
             if c["state"] != "deployed" and not approval_written(c):
                 raise Stop(FAILED, f"no approval file was written for tip {tip[:7]}, so there is nothing approved.")
         if c["state"] == "deployed":   # prod has it: only what is left of the after-checks
-            saved = self.main_dir / "output" / "releases" / f"{c['id']}.before.json"
             if c.get("approval") and (not settled(c, "prod") or release.intent_state(c, "prod", tip) == "missing"):
-                if not saved.is_file():
-                    raise Stop(UNCHECKED, "there is no saved before-report to compare prod with.")
                 self.prod()
             return
         gamma = self.origin("GAMMA")
@@ -494,6 +591,7 @@ class Run:
                 self.say("  approval: " + ("given" if deployed or c.get("approved") == c["tip"] else "waiting"))
             line(f"{stage} push", deployed or self.origin(key) == c["tip"])
             line(f"{stage} serves the tip", deployed or serves(stage))
+            line(f"{stage} deploy passed", self.passed(stage, c["tip"]))
             line(f"{stage} recorded", deployed or (stage == "gamma" and bool(c.get("gamma_deployed_at"))))
             line(f"{stage} intent", release.intent_state(c, stage, c["tip"]) != "missing")
         line("prod comparison", settled(c, "prod"))

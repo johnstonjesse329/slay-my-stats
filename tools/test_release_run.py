@@ -4,9 +4,11 @@
 
 Nothing real is started: ship.py, the upload check, the prod check and cdk are played by Fake.
 """
+import contextlib
 import json
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -93,9 +95,9 @@ class Fake:
             sh(t.work, "git", "push", "-q", "origin", f"{tip}:refs/heads/{branch}")
             self.point(f"{stage}:push")
         t.live[stage] = tip
-        if stage == "gamma":
-            (release.common_dir(t.work) / release.GAMMA_OK_FILE).write_text(tip)
-        else:
+        name = release.GAMMA_OK_FILE if stage == "gamma" else release_run.PROD_OK_FILE
+        (release.common_dir(t.work) / name).write_text(tip)
+        if stage != "gamma":
             self.problems += self.broke_by_deploy
         self.point(f"{stage}:deploy")
         if not redeploy:
@@ -138,6 +140,19 @@ class World(Env):
             self.fake.point("merge")
             return rc
 
+        exports = tempfile.TemporaryDirectory()
+        self.addCleanup(exports.cleanup)
+
+        @contextlib.contextmanager
+        def export(run, tip):
+            ctx = Path(exports.name) / "infra" / "cdk.context.json"
+            ctx.parent.mkdir(exist_ok=True)
+            ctx.write_text(json.dumps({"gammaSessionSecret": SECRET}), encoding="utf-8")
+            yield Path(exports.name)
+
+        p = mock.patch.object(release_run.Run, "export", export)
+        p.start()
+        self.addCleanup(p.stop)
         for target, new in (("served_sha", lambda repo, stage: self.live[stage]), ("cmd_merge", merged),
                             ("intent_ready", lambda *a, **kw: None)):
             p = mock.patch.object(release, target, new)
@@ -265,6 +280,111 @@ class Failures(World):
         self.assertIn("NEW: site: fresh", self.out())
         self.assertIn("release.py undo a", self.out())
         self.assertIn("ship.py prod --redeploy", self.out())
+
+
+class Recovery(World):
+    def half_prod(self, args):
+        """A prod deploy that serves the tip and then fails a later step."""
+        tip = self.rel()["tip"]
+        self.fake.calls.append("ship " + " ".join(args))
+        if "--redeploy" not in args:
+            sh(self.work, "git", "push", "-q", "origin", f"{tip}:refs/heads/main")
+        self.live["prod"] = tip
+        return 1, "ship prod"
+
+    def test_failed_prod_deploy_is_not_shipped(self):
+        self.approve()
+        self.fake.ship = self.half_prod
+        self.assertEqual(self.cont(), 1, self.out())
+        self.assertIn("recorded no pass", self.out())
+        self.assertIn("exit 1", self.out())
+        self.assertEqual(self.rel()["state"], "active")
+        self.assertEqual(self.cont(), 1, self.out())
+        self.assertIn("ship prod --redeploy", self.fake.calls[-1])
+        self.assertEqual(self.go(dry_run=True), 0)
+        self.assertIn("prod deploy passed: to do", self.out())
+
+    def test_new_commits_on_a_shipped_branch_make_a_new_release(self):
+        self.approve()
+        self.assertEqual(self.cont(), 0, self.out())
+        old = self.rel()["id"]
+        self.branch("a", {"a2.txt": "new"}, frm="origin/a")
+        self.ready("a")
+        self.assertEqual(self.go("a"), 3, self.out())
+        self.assertNotEqual(self.rel()["id"], old)
+
+    def test_lost_before_report_takes_no_new_baseline(self):
+        self.approve()
+        self.fake.fail["compare"] = 2
+        self.assertEqual(self.cont(), 2, self.out())
+        saved = next((self.work / "output" / "releases").glob("*.before.json"))
+        saved.write_text("{", encoding="utf-8")
+        self.assertEqual(self.go(), 2, self.out())
+        self.assertIn("previous main commit is unknown", self.out())
+        self.assertEqual(self.fake.calls.count("before"), 1)
+        release_run.cmd_waive(self.work, "prod", "looked", say=self.sayfn)
+        self.assertEqual(self.go(), 0, self.out())
+
+    def test_unreadable_prod_health_ships_nothing(self):
+        self.approve()
+        real = self.fake.prod_check
+
+        def crashed(label, args):
+            rc, out = real(label, args)
+            doc = json.loads(out)
+            doc["checks"][0]["crashed"] = True
+            return rc, json.dumps(doc)
+
+        self.fake.prod_check = crashed
+        self.assertEqual(self.cont(), 2, self.out())
+        self.assertIn("health could not be read", self.out())
+        self.assertNotIn("ship prod", self.fake.calls)
+
+    def compare_with(self, new_state):
+        self.approve()
+        real = self.fake.prod_check
+
+        def check(label, args):
+            rc, out = real(label, args)
+            doc = json.loads(out)
+            if label == "compare":
+                doc["comparison"] = {"new": ["uploads: errors"], "unchecked": [], "still": [], **new_state}
+            return rc, json.dumps(doc)
+
+        self.fake.prod_check = check
+        self.assertEqual(self.cont(), 1, self.out())
+
+    def test_one_off_event_can_be_waived(self):
+        self.compare_with({"new_state": []})
+        self.assertIn("waive prod", self.out())
+        release_run.cmd_waive(self.work, "prod", "one-off", say=self.sayfn)
+        self.assertEqual(self.go(), 0, self.out())
+
+    def test_other_failures_cannot(self):
+        for state in ({}, {"new_state": ["uploads: errors"]}):
+            with self.subTest(state):
+                self.compare_with(state)
+                self.assertNotIn("waive prod", self.out())
+                with self.assertRaises(release.Refused):
+                    release_run.cmd_waive(self.work, "prod", "r")
+            self.doCleanups()
+            self.setUp()
+
+
+class Aws(World):
+    def test_failed_diff_masks_and_can_be_waived(self):
+        self.add({"site/pages/new.html": "<p>x</p>"})
+        self.fake.cdk_out = f"noise {SECRET}\nError: bad {SECRET} " + "x" * 300
+        self.fake.fail["cdk"] = 1
+        self.assertEqual(self.go("a"), 2, self.out())
+        self.assertIn("Error: bad *** x", self.out())
+        self.assertNotIn(SECRET, self.out())
+        self.assertNotIn("noise", self.out())
+        release_run.cmd_waive(self.work, "aws", "read it in the console", say=self.sayfn)
+        self.assertEqual(self.go(), 3, self.out())
+        text = Path(self.rel()["approval"]["path"]).read_text(encoding="utf-8")
+        self.assertIn("AWS changes: NOT CHECKED, waived: read it in the console", text)
+        self.assertEqual(self.fake.calls.count("cdk"), 1)
 
 
 class Upload(World):
