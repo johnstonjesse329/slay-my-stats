@@ -67,6 +67,19 @@ def stop_server(proc):
             proc.wait(10)
 
 
+# The profiles the browser checks open unless --profile names another: picking "the first suitable one" let a
+# data refresh change what they test.
+POPUPS_PROFILE = "antonii"     # check_popups: needs a solo and a multiplayer run
+OVERFLOW_PROFILE = "atkins"    # check_overflow and the checks built on it: need a linked multiplayer run too
+
+
+def pinned_slug(slug):
+    """`slug`, one of the pinned profiles; exits naming it when local data has no such profile."""
+    if slug not in local_slugs():
+        sys.exit(f"browser checks: the pinned profile '{slug}' is not in the local profile index; sync it, or pass --profile")
+    return slug
+
+
 def local_slugs():
     path = Path(os.environ.get("SMS_LOCAL_USERS") or ROOT / "local_data" / "users") / "_index.json.gz"
     try:
