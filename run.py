@@ -2802,13 +2802,17 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
 </nav>
 
 <nav class="filter-bar filter-bar-2row" id="shared-filter-bar" aria-label="Filters">
-  <button type="button" class="filter-summary" id="shared-filter-summary" aria-expanded="false">
-    <span class="filter-label">Filters</span>
-    <span class="filter-summary-text"></span>
-    <span class="filter-summary-caret" aria-hidden="true">▾</span>
-  </button>
+  <div class="filter-head">
+    <button type="button" class="filter-summary" id="shared-filter-summary" aria-expanded="false">
+      <span class="filter-label">Filters</span>
+      <span class="filter-summary-text"></span>
+      <span class="filter-summary-caret" aria-hidden="true">▾</span>
+    </button>
+    <button type="button" class="toggle-btn" id="shared-filter-clear-phone" aria-label="Clear filters" hidden>Clear</button>
+  </div>
   <div class="filter-pills" id="shared-filter-pills" hidden></div>
   <p class="filter-lock-note">Greyed-out filters are locked on this page.</p>
+  <div id="filter-page-slot"></div>
 
   <div class="filter-row">
     <span class="filter-section">Runs</span>

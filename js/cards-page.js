@@ -80,6 +80,42 @@ function clearCardsPageFilters() {
     b.classList.toggle("active", b.id === `cards-${kind}-all`)));
 }
 
+// The two ticks on by default and the one off by default, as [checkbox id, default, name when changed, setter].
+const CARDS_TOGGLES = [
+  ["cards-include-colorless", true, "No colorless", on => { cardsIncludeColorless = on; }, () => cardsIncludeColorless],
+  ["cards-since-change", true, "All card versions", on => { cardsSinceChange = on; }, () => cardsSinceChange],
+  ["cards-include-other-chars", false, "Other characters' cards", on => { cardsIncludeOtherChars = on; }, () => cardsIncludeOtherChars],
+];
+
+function setCardsToggle(id, on, set) {
+  set(on);
+  document.getElementById(id).checked = on;
+}
+
+function resetCardsPageToggles() {
+  CARDS_TOGGLES.forEach(([id, def, , set]) => setCardsToggle(id, def, set));
+}
+
+// This page's rows as pills for the shared bar (activeFilterPills, js/page-nav.js).
+function cardsPagePills() {
+  const pills = [];
+  if (activeAct()) pills.push({ label: `Act ${activeAct()}`, remove: () => { sharedActiveAct = 0; } });
+  [["type", cardsActiveType, v => { cardsActiveType = v; }], ["rarity", cardsActiveRarity, v => { cardsActiveRarity = v; }]]
+    .forEach(([kind, value, set]) => {
+      if (value === "all") return;
+      pills.push({ label: document.getElementById(`cards-${kind}-${value}`).textContent, remove: () => {
+        set("all");
+        document.querySelectorAll(`[id^="cards-${kind}-"]`).forEach(b => b.classList.toggle("active", b.id === `cards-${kind}-all`));
+      } });
+    });
+  CARDS_TOGGLES.forEach(([id, def, label, set, get]) => {
+    // "Other characters' cards" does nothing, and is not offered, with every character showing.
+    if (get() === def || (id === "cards-include-other-chars" && sharedActiveChar === "ALL")) return;
+    pills.push({ label, remove: () => setCardsToggle(id, def, set) });
+  });
+  return pills;
+}
+
 const RARITY_COLOR = { Common: "#ccc", Uncommon: "#aad4ff", Rare: "#ffd700" };
 const TYPE_COLOR   = { Attack: "#e05c5c", Skill: "#5b9bd5", Power: "#c49fe8" };
 
@@ -173,6 +209,7 @@ function globalCardTallies() {
 function renderCardsPage() {
   renderCardFavorites();
   renderActFilter("cards-act-group", renderCardsPage);
+  if (currentPage === "cards") updateFilterSummary();
   const raw  = aggregateCards();
   const global = globalCardTallies();
   const wait = global && actPending() ? "…" : "—";

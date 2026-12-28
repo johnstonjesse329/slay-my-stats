@@ -1126,6 +1126,9 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
 .filter-bar-2row.filters-active { box-shadow: inset 3px 0 var(--gold); }
 .filter-bar-2row.filters-active .filter-summary-text { color: var(--text); }
 .filter-summary-text strong { color: var(--text); font-weight: 700; }
+/* Phone-only parts (the phone block below): the wrapper adds no box and its Clear never shows. */
+.filter-head { display: contents; }
+#shared-filter-clear-phone, #filter-page-slot { display: none; }
 .filter-pills { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .filter-pills[hidden], .empty-action[hidden] { display: none; }
 .empty-action { margin-bottom: 0.75rem; }
@@ -4373,6 +4376,23 @@ html:not(:has(body[data-page]:not([data-page="overview"]))) { scroll-padding-top
 
   /* Hit areas of at least 44px, from padding and min-height. */
   .filter-bar-2row .filter-summary { min-height: 44px; }
+
+  /* The closed bar is one row: the summary (two lines at most) and, when something is filtered, Clear beside it. */
+  .filter-head { display: flex; align-items: center; gap: 0.5rem; }
+  .filter-bar-2row .filter-head .filter-summary { flex: 1; min-width: 0; }
+  .filter-bar-2row .filter-summary-text { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  #shared-filter-clear-phone:not([hidden]) { display: block; flex: none; min-width: 44px; }
+  .filter-bar-2row:not(.expanded) .filter-pills { display: none; }
+  #shared-filters-clear { display: none; }
+
+  /* The page's own filter rows, moved into the open panel (syncPageFilterRows). */
+  .filter-bar-2row.expanded #filter-page-slot { display: flex; flex-direction: column; gap: 0.6rem; }
+  #filter-page-slot:empty { display: none !important; }
+  #filter-page-slot > .filter-bar, #shared-filter-bar #filter-page-slot > div { margin: 0; padding: 0; border: 0; background: none; }
+  #filter-page-slot .tag-filter-summary { pointer-events: none; }
+  #filter-page-slot .tag-filter-text, #filter-page-slot .tag-filter-caret { display: none; }
+  #filter-page-slot .tag-filter-summary .filter-label { border: 0; }
+  #shared-filter-bar #filter-page-slot .tag-filter-chips { display: flex; margin: 0.35rem 0 0; padding: 0; border: 0; }
   .toggle-btn, .run-tag-btn, .char-btn, #shared-filter-bar .toggle-btn, #shared-filter-bar label, #shared-filter-bar input[type=date],
   .filter-pills .pill, .detail-section-nav .toggle-btn, .seed-show-more, .asc-milestone-open { min-height: 44px; }
   .asc-milestone-open { display: inline-flex; align-items: center; padding-inline: 0.25rem; }

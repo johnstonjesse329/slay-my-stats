@@ -110,6 +110,10 @@ function clearRelicsPageFilters() {
   document.getElementById("relics-name-filter").value = "";
 }
 
+function relicsPagePills() {
+  return activeAct() ? [{ label: `Act ${activeAct()}`, remove: () => { sharedActiveAct = 0; } }] : [];
+}
+
 function renderRelicsTable() {
   const raw = aggregateRelics();
   const global = globalRelicTallies();
@@ -239,6 +243,7 @@ function bindRelicTips(root, selector, idOf, picOnly = false) {
 function renderRelicsPage() {
   loadSiteStatsForFavs();
   renderActFilter("relics-act-group", renderRelicsPage);
+  if (currentPage === "relics") updateFilterSummary();
   const act = activeAct();
   const all = actPending() ? null : favTalliesAll(act);
   const box = document.getElementById("relics-favorites");

@@ -149,10 +149,41 @@ function activeFilterPills(page = currentPage) {
       } };
     });
   if (page === "detail") pills.push(...detailListPills());
+  // Phones keep these pages' own filter rows inside this bar (syncPageFilterRows), so the bar names them too.
+  if (isPhone() && page === "cards") pills.push(...cardsPagePills());
+  if (isPhone() && page === "relics") pills.push(...relicsPagePills());
   return pills;
 }
 
+// Phones: the page's own filter rows live in the shared bar's panel, so none of them take the screen until it is
+// opened. The nodes themselves move there for the page on show, and back to their own place on another page or
+// a wider window. The Runs list's folding filters show their chips flat there, so their heading is no button.
+const PHONE_FILTER_ROWS = {
+  cards: ["cards-filter-bar"],
+  relics: ["relics-filter-bar"],
+  detail: ["detail-tag-filter", "detail-partner-filter", "detail-act-filter"],
+};
+const filterRowHomes = new Map();
+function syncPageFilterRows() {
+  const slot = document.getElementById("filter-page-slot");
+  const wanted = isPhone() ? PHONE_FILTER_ROWS[currentPage] || [] : [];
+  Object.values(PHONE_FILTER_ROWS).flat().forEach(id => {
+    const node = document.getElementById(id), moved = node.parentNode === slot;
+    if (wanted.includes(id) === moved) return;
+    if (moved) filterRowHomes.get(node).replaceWith(node);
+    else {
+      const home = document.createComment(id);
+      node.before(home);
+      filterRowHomes.set(node, home);
+      slot.append(node);
+    }
+    const heading = node.querySelector(".tag-filter-summary");
+    if (heading) heading.tabIndex = moved ? 0 : -1;
+  });
+}
+
 function updateFilterSummary() {
+  syncPageFilterRows();
   // Overview unlocks only mode, build and date; the rest sit at their defaults there.
   const locked = currentPage === "overview";
   const visible = (currentPage === "detail" ? detailListRuns() : filterRuns()).length;
@@ -172,8 +203,11 @@ function updateFilterSummary() {
   // The pick pages' default modes hide runs of their own, so those pages name the modes beside the count.
   const modes = PICK_PAGES.includes(currentPage) ? ` · ${namedModes(sharedActiveModes).join(", ") || "No modes"}` : "";
   const summaryText = document.querySelector("#shared-filter-summary .filter-summary-text");
-  summaryText.innerHTML = `<strong>${shownRuns}</strong>${escapeHtml(modes)}`;
-  summaryText.title = shownRuns + modes;
+  // Phones hide the pills while the bar is closed, so the summary names them.
+  const named = isPhone() ? pills.filter(p => !modes.includes(p.label)).map(p => ` · ${p.label}`).join("") : "";
+  summaryText.innerHTML = `<strong>${shownRuns}</strong>${escapeHtml(modes + named)}`;
+  summaryText.title = shownRuns + modes + named;
+  document.getElementById("shared-filter-clear-phone").hidden = !pills.length;
 
   const row = document.getElementById("shared-filter-pills");
   row.hidden = !pills.length;
@@ -213,6 +247,11 @@ function clearFilters() {
   const url = new URL(location.href);
   url.searchParams.delete("filters");
   history.replaceState(null, "", url);
+  // On phones the page's own rows are part of this bar, so they clear with it.
+  if (isPhone()) {
+    PAGE_OWN_FILTERS[currentPage]?.()[1]();
+    if (currentPage === "cards") resetCardsPageToggles();
+  }
   if (currentPage === "overview") {
     applySharedFilterState({ ...liveSharedFilterState(), modes: [...base.modes], builds: [...base.builds],
       allBuilds: base.allBuilds, tsFrom: base.tsFrom, tsTo: base.tsTo });
@@ -235,6 +274,13 @@ document.getElementById("shared-filter-pills").addEventListener("click", e => {
   // The button is gone with the redraw: keep the keyboard's place in the bar.
   (document.querySelector("#shared-filter-pills button") || document.getElementById("shared-filter-summary")).focus({ preventScroll: true });
 });
+
+document.getElementById("shared-filter-clear-phone").addEventListener("click", () => {
+  clearFilters();
+  document.getElementById("shared-filter-summary").focus({ preventScroll: true });
+});
+
+PHONE_MQ.addEventListener("change", updateFilterSummary);
 
 document.addEventListener("click", e => {
   if (!e.target.closest("[data-clear-empty]")) return;
