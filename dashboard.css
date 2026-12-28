@@ -277,6 +277,8 @@ html { -webkit-tap-highlight-color: transparent; }
   .pb-win-tap[aria-expanded=true] { background: rgba(255,255,255,0.07); border-radius: 4px; }
   .pb-sep { margin: 0; }
   .pb-table td { white-space: nowrap; }
+  /* "2h 14m" is wider than a phone column: it wraps between the hours and the minutes. */
+  .pb-table tr.pb-time td { white-space: normal; }
   .pb-table .pb-rng { display: none; }
   .pb-phone-only { display: inline; }
   .pb-med { all: unset; display: inline; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
@@ -4264,6 +4266,7 @@ html:not(:has(body[data-page]:not([data-page="overview"]))) { scroll-padding-top
 .fold-all { display: none; }
 @media (max-width: 700px) {
   .fold-all:not([hidden]) { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; }
+  #overview-fold-all:not([hidden]) { display: flex; width: fit-content; margin-left: auto; }
   details.event-card > summary { cursor: pointer; list-style: none; min-height: 44px; margin-bottom: 0; }
   details.event-card > summary::-webkit-details-marker { display: none; }
   details.event-card[open] > summary { margin-bottom: 0.7rem; }
