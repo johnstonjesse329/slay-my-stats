@@ -139,9 +139,10 @@ def relevant(rows: list[dict]) -> list[dict]:
         found[r["pid"]] = {"kind": kind, "sub": sub, "pid": r["pid"], "ppid": r.get("ppid"), "cmd": cmd,
                            "pids": [r["pid"]], "created": r.get("created"), "owner": None}
         above, walked = by_pid.get(r.get("ppid")), set()
-        while kind == "run_tests" and above and above["pid"] not in walked:
+        starter = r'release\.py"?\s+(ready|run)\b' if kind == "run_tests" else r'release\.py"?\s+ready\b'
+        while kind != "release" and above and above["pid"] not in walked:
             walked.add(above["pid"])
-            if re.search(r'release\.py"?\s+(ready|run)\b', above.get("cmd") or ""):
+            if re.search(starter, above.get("cmd") or ""):
                 found[r["pid"]]["owner"] = above["pid"]
                 break
             above = by_pid.get(above.get("ppid"))
@@ -151,6 +152,13 @@ def relevant(rows: list[dict]) -> list[dict]:
             p["pids"] += outer["pids"]
             p["created"] = min(p["created"], outer["created"])
             found.pop(outer["pid"])
+    # a process in between that is gone or not listed: the export's folder still names the ready it belongs to
+    readies = {pid: p["pid"] for p in found.values() if p["sub"] == "ready" and p["kind"] == "release"
+               for pid in p["pids"]}
+    for p in found.values():
+        folder = re.search(r"ready-builds[\\/][0-9a-f]{7,40}-(\d+)", p["cmd"])
+        if folder and not p["owner"] and p["kind"] != "release":
+            p["owner"] = readies.get(int(folder[1]))
     return list(found.values())
 
 
@@ -568,7 +576,7 @@ def release_procs(s: dict) -> list[dict]:
 
 
 def deploying(s: dict) -> list[dict]:
-    return [p for p in s["procs"] if p["kind"] in ("ship", "deploy")]
+    return [p for p in s["procs"] if p["kind"] in ("ship", "deploy") and not p.get("owner")]
 
 
 def release_open(s: dict) -> bool:
@@ -1090,10 +1098,21 @@ def render(s: dict) -> str:
     running = [t for t in s["tests"] if t not in waiting]
     on = []
     what = headline(s)
+    ready = sorted((p for p in s["procs"] if p["kind"] == "release" and p["sub"] == "ready"),
+                   key=lambda p: p["created"])
+
+    def list_ready():
+        for p in ready[:3]:
+            said = cut(p["summary"] or p["branch"] or "summary not recorded").rstrip(".")
+            add("Now", f"Checking before queueing: {said}. Running for {span(now - p['created'])}.")
+        if len(ready) > 3:
+            add("Now", f"{count_of(len(ready) - 3, 'more check is', 'more checks are')} running.")
+
     if active:
         doing = (["running its tests"] if any(t["release"] for t in running) else []) + \
                 ([f"deploying to {d['stage']}"] if d and not what else []) + \
-                [f"running the {p['kind'].split('_')[0]} check" for p in s["procs"] if p["kind"].endswith("_check")]
+                [f"running the {p['kind'].split('_')[0]} check" for p in s["procs"]
+                 if p["kind"].endswith("_check") and not p.get("owner")]
         idle = "just started" if not r["gamma"] and not r["checks"] else "between steps"
         state = "ready for prod" if j["approval"] else " and ".join(dict.fromkeys(doing)) or (
             f"at the step: {step}" if step and step != "just started" else step or (
@@ -1101,6 +1120,8 @@ def render(s: dict) -> str:
         if r["prod"] and r["checks"].get("prod", {}).get("verdict") in (None, "running"):
             what = "The last checks on prod are still running"
         add("Now", (f"{what}." if what else f"Release {num(r['id'])} is {state}.") + f" {cut('; '.join(r['summaries']))}")
+        if len(ready) > 1:
+            list_ready()
         if r["gamma"]:
             on.append(f"It went live on gamma (the test site) at {clock(r['gamma'])}.")
         if r["checks"].get("tests", {}).get("verdict") == "passed":
@@ -1111,6 +1132,8 @@ def render(s: dict) -> str:
         pass  # the headline says it
     elif rec and release_procs(s):
         add("Now", f"A new release: {step}.")
+    elif side_job(s) and len(ready) > 1:
+        list_ready()
     elif side_job(s):
         p = min((x for x in s["procs"] if x["kind"] == "release"), key=lambda x: x["sub"] != "ready")
         said = cut(p["summary"]) if p.get("summary") else side_job(s)
@@ -1250,6 +1273,37 @@ def work_keys(s: dict) -> list[str]:
         f"{p['kind']}:{p['pid']}:{int(p['created'])}" for p in s.get("procs", []) if not p.get("owner")]
 
 
+def current_keys(s: dict) -> list[str]:
+    """work_keys, and each check before queueing: one starts beside a release or a test run, which have the keys."""
+    ready = [f"release:{p['pid']}:{int(p['created'])}" for p in s.get("procs", [])
+             if p["kind"] == "release" and p.get("sub") == "ready"]
+    return list(dict.fromkeys(work_keys(s) + ready))
+
+
+def start_line(s: dict, new: list, going: list) -> str | None:
+    """"Work started.", or the names of what joined announced work. None when only test runs joined: they are
+    told by follow_test_runs."""
+    if not going:
+        return STARTED
+    by_key = {f"{p['kind']}:{p['pid']}:{int(p['created'])}": p for p in s["procs"]}
+    said = []
+    for key in new:
+        p = by_key.get(key)
+        if key.startswith(("tests:", "run_tests:")):
+            continue
+        if p is None:  # an open release's key is its id
+            said.append(f"release {num(key)}")
+        elif p["kind"] != "release":
+            said.append(p["kind"].replace("_", " "))
+        elif p["sub"] == "ready":
+            what = cut(p["summary"] or p["branch"] or "a change").rstrip(".")
+            said.append(f"checking {what} before it joins the release queue")
+        else:
+            what = (p["sub"] == "run" and starting(s)) or side_job({**s, "procs": [p]}) or "a release run"
+            said.append(what[0].lower() + what[1:])
+    return f"Also started: {'; '.join(said)}." if said else None
+
+
 def settle(cur: dict) -> None:
     """Leave out test runs outside a release that are too young to mention: most end at once."""
     young = {t["pid"] for t in cur["tests"] if not t["release"] and cur["now"] - t["created"] < BRIEF_RUN_S}
@@ -1304,10 +1358,10 @@ def compare(memory: dict, cur: dict) -> tuple[list, list]:
     if j["approval"] and r["approval_at"] and r["approval_at"] > since:
         notes.append(ready_note(r, cur["now"]))
     try:  # work the old state already had has not started now
-        before = set(work_keys(last or {}))
+        before = set(current_keys(last or {}))
     except (KeyError, TypeError, AttributeError):
         before = set()
-    memory["started"] = memory.get("started", []) + [k for k in work_keys(cur) if k in before]
+    memory["started"] = memory.get("started", []) + [k for k in current_keys(cur) if k in before]
     posts += [STARTED] if is_running(cur) else []
     return posts + [f"Failed: {text}" for kind, _, text in j["problems"] if kind == "FAILED"], notes
 
@@ -1351,9 +1405,12 @@ def watch(state: Path, look, every_s: float, poll_s: float, ack: str | None, clo
             found, notes = compare(work, cur)
             running = is_running(cur)  # an unreadable process list keeps what ran before
             started = work.get("started", [])
-            keys = [k for k in work_keys(cur) if k not in started]
-            if STARTED in found and not keys:
-                found.remove(STARTED)
+            on = current_keys(cur)
+            keys = [k for k in on if k not in started]
+            if STARTED in found:
+                line = start_line(cur, keys, [k for k in on if k in started]) if keys else None
+                at = found.index(STARTED)
+                found[at:at + 1] = [line] if line else []
             if running:
                 work["started"] = (started + keys)[-200:]
             follow_test_runs(work, cur, found, notes)

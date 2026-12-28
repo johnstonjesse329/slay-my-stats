@@ -846,3 +846,76 @@ def test_a_different_job_after_idle_says_it_started(repo):
     repo.procs = [proc(20, "python tools/run_tests.py", created=T0 + 200)]
     again = watch(repo, T0 + 300, ack_of(idle))
     assert "Work started." in again
+
+
+READY_A = 'python tools/release.py ready a --summary "First fix"'
+READY_B = 'python tools/release.py ready c --summary "Second fix."'
+
+
+def test_a_second_ready_is_named_and_both_are_listed(repo):
+    repo.state(release(state="deployed", deployed_at=stamp(T0)))
+    repo.procs = [proc(80, READY_A, created=T0 + 60)]
+    first = watch(repo, T0 + 100)
+    assert first.split("\n")[1] == "Work started."
+    repo.procs.append(proc(90, READY_B, created=T0 + 160))
+    second = watch(repo, T0 + 200, ack_of(first))
+    assert second.split("\n")[1] == "Also started: checking Second fix before it joins the release queue."
+    assert "Now:** Checking before queueing: First fix. Running for 2 min." in second
+    assert "Now:** Checking before queueing: Second fix. Running for 40 sec." in second
+    third = watch(repo, T0 + 230, ack_of(second), every=60)  # a restart
+    assert "started" not in third and "Still running." in third
+
+
+def test_a_test_run_after_a_ready_is_told_once(repo):
+    repo.state(release(state="deployed", deployed_at=stamp(T0)))
+    repo.procs = [proc(80, READY_A)]
+    first = watch(repo, T0 + 30)
+    repo.procs.append(proc(20, "python tools/run_tests.py", created=T0 + 40))
+    second = watch(repo, T0 + 200, ack_of(first), every=1)
+    assert "Work started." not in second and "Also started" not in second
+    assert second.count("Another test run is running.") == 1
+    repo.procs.append(proc(90, READY_B, created=T0 + 210))  # the test run holds the work keys
+    third = watch(repo, T0 + 300, ack_of(second))
+    assert third.split("\n")[1] == "Also started: checking Second fix before it joins the release queue."
+    repo.procs.pop(1)
+    fourth = watch(repo, T0 + 400, ack_of(third))
+    assert "Work started." not in fourth and "Also started" not in fourth
+
+
+def test_a_ready_beside_an_open_release_is_named(repo):
+    repo.procs = [RUN]
+    first = watch(repo, T0 + 30)
+    repo.procs = [RUN, proc(80, READY_A, created=T0 + 40), proc(90, READY_B, created=T0 + 40)]
+    second = watch(repo, T0 + 60, ack_of(first))
+    assert "Also started: checking First fix before" in second and "; checking Second fix before" in second
+    assert second.count("Now:** Checking before queueing") == 2 and "Release R2 is" in second
+
+
+def export_child(pid, ready, ppid):
+    tree = rf"X:\r\local_data\ready-builds\abc1234-{ready}"
+    return proc(pid, rf"python X:\w\tools\export_check.py --child {tree} X:\r base sha {tree}-tree",
+                ppid=ppid, created=T0 + 90)
+
+
+@pytest.mark.parametrize("between", [False, True])  # the export check's parent is the ready, or is not listed
+def test_a_ready_owns_what_it_starts(repo, between):
+    repo.state(release(state="deployed", deployed_at=stamp(T0)))
+    readies = [proc(52592, READY_A, created=T0 + 60), proc(57844, READY_B, created=T0 + 60)]
+    repo.procs = readies
+    first = watch(repo, T0 + 100)
+    assert "Work started." in first
+    repo.procs = readies + [export_child(57868, 52592, 999 if between else 52592),
+                            export_child(43548, 57844, 999 if between else 57844)]
+    assert [p["owner"] for p in repo.look(T0 + 120)["procs"]] == [None, None, 52592, 57844]
+    second = watch(repo, T0 + 130, ack_of(first), every=1)
+    assert "started" not in second and "finished" not in second
+    repo.procs = readies
+    third = watch(repo, T0 + 200, ack_of(second), every=1)
+    assert "started" not in third and "finished" not in third
+
+
+def test_an_export_check_run_by_hand_is_work(repo):
+    repo.state(release(state="deployed", deployed_at=stamp(T0)))
+    repo.procs = [export_child(57868, 52592, 999)]
+    assert repo.look(T0 + 100)["procs"][0]["owner"] is None
+    assert "Work started." in watch(repo, T0 + 100)
