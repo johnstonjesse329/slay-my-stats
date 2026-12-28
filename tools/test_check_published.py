@@ -2,6 +2,8 @@
 import copy
 import gzip
 import json
+import pickle
+import re
 
 import pytest
 
@@ -41,13 +43,13 @@ def log():
 
 def page():
     floors = [{"type": "ancient", "hpBefore": 80, "cardsRewarded": ["CARD.ZAP"], "cardsSkipped": ["CARD.BONK"]},
-              {"type": "monster", "hpBefore": 70}, {"type": "boss", "hpBefore": 60}]
+              {"type": "monster", "hpBefore": 70}, {"type": "boss", "act": 1, "hpBefore": 60}]
     return {
         "ts": TS, "won": True, "asc": 3, "char": "TESTER", "seed": "SEED", "build": "v1", "mode": "standard",
         "mp": False, "floor": 3, "mins": 10.0, "goldGained": 30, "timeline": floors,
         "finalDeck": [{"id": "CARD.BONK", "upgrade": 0}, {"id": "CARD.ZAP", "upgrade": 1}],
         "finalRelics": [{"id": "RELIC.ROCK"}, {"id": "RELIC.HEFTY_TABLET"}],
-        "fights": [{"enc": "ENCOUNTER.MADE_UP_BOSS", "won": True, "hp": 60, "potions": 1, "relics": 2}],
+        "fights": [{"type": "boss", "enc": "ENCOUNTER.MADE_UP_BOSS", "won": True, "hp": 60, "potions": 1, "relics": 2}],
         "records": {"cardsInTurn": {"n": 1}, "energyInTurn": {"n": 4}},
     }
 
@@ -58,6 +60,25 @@ def totals():
             "relics": {"RELIC.ROCK": [1, 1], "RELIC.HEFTY_TABLET": [1, 1]},
             "ascPicks": {"3": {"chars": {"TESTER": [1, 1]}, "picks": {}}},
             "records": {"fastestWin": {"slug": SLUG, "char": "TESTER", "mins": 10.0, "ts": TS}}}, "multi": {}}
+
+
+def key(**changes):
+    """The made-up answer key: the one run of page(), as if read by hand from its run file."""
+    expected = {"won": True, "ascension": 3, "floors": 3, "final_deck_size": 2, "final_relic_count": 2,
+                "gold_gained_total": 30,
+                "fights": [{"floor": 3, "kind": "boss", "encounter": "MADE_UP_BOSS", "result": "won",
+                            "hp_entering": 60, "potions_held": ["POTION.X"], "relics_held": ["A", "B"]}],
+                "choose_a_card_picks": [{"floor": 1, "screen": "HEFTY_TABLET", "picked": ["ZAP+1"],
+                                         "turned_down": ["BONK"]}], **changes}
+    return {"player": SLUG, "runs": [{"start_time": TS, "version": "v1", "expected": expected}]}
+
+
+@pytest.fixture(autouse=True)
+def made_up_key(tmp_path_factory, monkeypatch):
+    path = tmp_path_factory.mktemp("key") / "answer_key.json"
+    path.write_text(json.dumps(key()), encoding="utf-8")
+    monkeypatch.setattr(cp, "KEY", path)
+    return path
 
 
 def write(path, doc):
@@ -105,8 +126,10 @@ CORRUPTIONS = {
     "potions_held": corrupt(["fights", 0, "potions"], 0),
     "relics_held": corrupt(["fights", 0, "relics"], 1),
     "fight_result": corrupt(["fights", 0, "won"], False),
+    "boss_deaths": corrupt(["timeline", 2, "act"], 2),
     "cards_in_turn": corrupt(["records", "cardsInTurn", "n"], 2),
     "energy_in_turn": corrupt(["records", "energyInTurn", "n"], 3),
+    "answer_key": corrupt(["fights", 0, "hp"], 59),
 }
 
 
@@ -366,6 +389,58 @@ def test_a_coop_log_without_seats_is_not_judged():
     assert cp.log_facts(log(), 0, solo=False)["unjudged"] == "no seats"
 
 
+def chest(removed=()):
+    """A relic picked on floor 2 that the final list does not hold."""
+    raw = run_file()
+    stats = raw["map_point_history"][0][1]["player_stats"][0]
+    stats["relic_choices"] = [{"choice": "RELIC.GONE", "was_picked": True}]
+    raw["map_point_history"][0][2]["player_stats"][0]["relics_removed"] = list(removed)
+    return raw
+
+
+@pytest.mark.parametrize("removed, relics", [((), 2), (("RELIC.GONE",), 3)])
+def test_a_picked_relic_counts_only_when_it_was_held(tmp_path, removed, relics):
+    pub = page()
+    pub["fights"][0]["relics"] = relics
+    assert not cp.failures(cp.check(folder(tmp_path, pub, raw=chest(removed)), GAME, {"relics_held"})[2])
+    pub["fights"][0]["relics"] = 5 - relics
+    assert cp.failures(cp.check(folder(tmp_path, pub, raw=chest(removed)), GAME, {"relics_held"})[2])
+
+
+def key_failures(data):
+    return [(f["field"], f["published"], f["expected"]) for f in cp.failures(cp.check(data, GAME, {"answer_key"})[2])]
+
+
+def test_a_key_run_that_is_not_published_fails(tmp_path):
+    pub = {**page(), "ts": TS + 1}
+    assert key_failures(folder(tmp_path, pub)) == [("runs", "not published", "published")]
+
+
+def test_a_pick_with_turned_down_cards_is_expected_in_cards_rewarded(tmp_path):
+    pub = page()
+    pub["timeline"][0]["cardsRewarded"] = []
+    assert key_failures(folder(tmp_path, pub)) == [("timeline[0].cardsRewarded", "missing", ["ZAP"])]
+
+
+@pytest.mark.parametrize("gained, offered, bad", [(True, False, 0), (False, False, 1), (True, True, 1)])
+def test_a_pick_with_no_turned_down_cards_is_a_gain_and_no_offer(tmp_path, made_up_key, gained, offered, bad):
+    pick = {"floor": 1, "screen": "BRAIN_LEECH", "picked": ["ZAP"], "turned_down": None}
+    made_up_key.write_text(json.dumps(key(choose_a_card_picks=[pick])), encoding="utf-8")
+    at = {"CARD.ZAP": [{"floor": 0, "picked": True}]}
+    pub = {**page(), "eventCardsGained": at if gained else {}, "cardsOffered": at if offered else {}}
+    assert len(key_failures(folder(tmp_path, pub))) == bad
+    made_up_key.write_text(json.dumps(key(choose_a_card_picks=[{**pick, "screen": "SEA_GLASS"}])), encoding="utf-8")
+    assert not key_failures(folder(tmp_path, pub))
+
+
+def test_the_committed_key_names_one_player_and_no_account():
+    import re
+    from pathlib import Path
+    text = (Path(cp.__file__).parent / "answer_key.json").read_text(encoding="utf-8")
+    doc = json.loads(text)
+    assert len(doc["runs"]) == 22 and doc["player"] == "splitswigs" and not re.search(r"\d{15,}", text)
+
+
 def test_diff_lists_each_changed_value(tmp_path):
     old, new = folder(tmp_path / "old"), tmp_path / "new"
     pub = copy.deepcopy(page())
@@ -374,7 +449,84 @@ def test_diff_lists_each_changed_value(tmp_path):
     assert cp.diff(old, new) == [{"run": f"{SLUG} {TS}", "field": "timeline[1].hpBefore", "old": 70, "new": 71}]
 
 
+def two_acts():
+    """A run that beat Act 1's boss and died to Act 2's."""
+    raw, pub = run_file(), page()
+    raw["map_point_history"].append([node("boss", 0)])
+    raw.update(win=False, killed_by_encounter="ENCOUNTER.MADE_UP_BOSS")
+    pub.update(won=False, floor=4)
+    pub["timeline"].append({"type": "boss", "act": 2, "hpBefore": 50})
+    pub["fights"].append({"type": "boss", "enc": "ENCOUNTER.MADE_UP_BOSS", "won": False})
+    return raw, pub
+
+
+def boss_deaths(data):
+    return cp.check(data, GAME, {"boss_deaths"})
+
+
+def test_a_death_at_the_second_acts_boss_passes(tmp_path):
+    raw, pub = two_acts()
+    checked, passed, found = boss_deaths(folder(tmp_path, pub, raw=raw))
+    assert checked["boss_deaths"] == passed["boss_deaths"] == 1 and found == []
+
+
+def test_a_death_filed_under_the_wrong_act_fails(tmp_path):
+    raw, pub = two_acts()
+    pub["fights"][0]["won"], pub["fights"][1]["won"] = False, True
+    found = cp.failures(boss_deaths(folder(tmp_path, pub, raw=raw))[2])
+    assert [(f["field"], f["published"], f["expected"]) for f in found] == [("boss deaths", [1], [2])]
+
+
+def test_an_abandoned_runs_boss_death_is_excepted_but_its_acts_are_not(tmp_path):
+    raw, pub = two_acts()
+    raw.update(was_abandoned=True, killed_by_encounter="NONE.NONE")
+    found = boss_deaths(folder(tmp_path / "a", pub, raw=raw))[2]
+    assert [f["field"] for f in found] == ["boss deaths"] and cp.failures(found) == []
+    # the other way round: the file names the boss as the killer and the page stores it as won
+    raw["killed_by_encounter"], pub["fights"][1]["won"] = "ENCOUNTER.MADE_UP_BOSS", True
+    found = boss_deaths(folder(tmp_path / "c", pub, raw=raw))[2]
+    assert [f["expected"] for f in found] == [[2]] and cp.failures(found) == []
+    raw["killed_by_encounter"], pub["fights"][1]["won"] = "NONE.NONE", False
+    pub["timeline"][3]["act"] = 3
+    assert [f["field"] for f in cp.failures(boss_deaths(folder(tmp_path / "b", pub, raw=raw))[2])] == [
+        "boss reached", "boss deaths"]
+
+
+def test_an_earlier_acts_wrong_death_fails_on_an_abandoned_run(tmp_path):
+    raw, pub = two_acts()
+    raw.update(was_abandoned=True, killed_by_encounter="NONE.NONE")
+    pub["fights"][0]["won"] = False  # act 1's boss was beaten; act 2's is the one quit at
+    found = cp.failures(boss_deaths(folder(tmp_path, pub, raw=raw))[2])
+    assert [(f["field"], f["published"], f["expected"]) for f in found] == [("boss deaths", [1, 2], [])]
+
+
 def test_the_check_shares_no_page_code():
     import re
     source = open(cp.__file__, encoding="utf-8").read()
     assert not re.search(r"^\s*(from|import)\s+(run|handler|records|build_site)\b", source, re.M)
+
+
+@pytest.mark.parametrize("seed, passes", [("TWO WORDS", True), ("ONEWORD", False)])
+def test_a_missing_run_with_a_seed_the_upload_check_refuses_passes(tmp_path, seed, passes):
+    data = folder(tmp_path)
+    add_copy(data, missing_run(seed=seed))
+    checked, passed, found = cp.check(data, GAME, {"completeness"})
+    assert (not cp.failures(found)) is passes and (passed == checked) is passes
+    assert [f["exception"] for f in found] == [cp.UNSAFE_SEED if passes else None]
+
+
+def test_the_seed_pattern_is_the_upload_checks():
+    handler = (cp.ROOT / "infra" / "lambda" / "ingest" / "handler.py").read_text(encoding="utf-8")
+    assert f'SAFE_STRING_RE = re.compile(r"{cp.SAFE_SEED.pattern}")' in handler
+
+
+def test_a_failed_player_check_raises_a_safe_error_that_crosses_processes(monkeypatch):
+    def boom(*a):
+        raise KeyError("private")
+
+    monkeypatch.setattr(cp, "check_player", boom)
+    with pytest.raises(cp.PlayerCheckFailed) as err:
+        cp._job(())
+    back = pickle.loads(pickle.dumps(err.value))
+    assert type(back) is cp.PlayerCheckFailed
+    assert re.fullmatch(r"a player's check failed: KeyError at line \d+", str(back))

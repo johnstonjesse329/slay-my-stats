@@ -70,6 +70,7 @@ INTENT_CHECKS = "intent-checks/*.json"
 INSTALLERS = {
     "tools/install_build_watch.ps1": ("infra/tests/test_build_watch.py", "tools/test_select_tests.py"),
     "tools/install_daily_tests.ps1": ("tools/test_daily_tests.py", "tools/test_select_tests.py"),
+    "tools/install_daily_data_check.ps1": ("tools/test_daily_data_check.py", "tools/test_select_tests.py"),
 }
 # ALWAYS entries whose result a css, js or site file, or an intent check, cannot change.
 NOT_WEB = {

@@ -1,0 +1,96 @@
+{
+  "branch": "claude/project-thread-df0vxm",
+  "summary": "Overview counts Act 1 and Act 2 boss deaths, and the boss win % table has an act switch",
+  "acceptance": [
+    "Run statistics has Act 1 boss deaths and Act 2 boss deaths rows",
+    "The boss win % table switches between Act 1, Act 2 and Final",
+    "Final shows the same figures as before"
+  ],
+  "player": "splitswigs",
+  "checks": [
+    {
+      "name": "Act boss death rows and the final boss table, runs up to a fixed date",
+      "path": "/u/{player}",
+      "ready_when": "#final-boss-win-table tr.total-row",
+      "steps": [
+        {
+          "click": "#shared-filter-summary"
+        },
+        {
+          "fill": [
+            "#shared-date-to",
+            "2026-06-30"
+          ]
+        }
+      ],
+      "expect": [
+        {
+          "selector": ".pb-table td[data-col=\"Total\"] [data-tip=\"76 of 495 runs\"]",
+          "count": 1,
+          "new": true
+        },
+        {
+          "selector": ".pb-table td[data-col=\"Total\"] [data-tip=\"47 of 495 runs\"]",
+          "count": 1,
+          "new": true
+        },
+        {
+          "selector": "#final-boss-win-table tr.total-row td.all-col:has-text(\"111W / 145 runs\")",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "Boss win % on Act 1",
+      "path": "/u/{player}",
+      "ready_when": "#final-boss-win-table tr.total-row",
+      "steps": [
+        {
+          "click": "#shared-filter-summary"
+        },
+        {
+          "fill": [
+            "#shared-date-to",
+            "2026-06-30"
+          ]
+        },
+        {
+          "click": "#boss-win-act [data-act=\"1\"], #overview-final-boss:not(:has(#boss-win-act)) h3"
+        }
+      ],
+      "expect": [
+        {
+          "selector": "#final-boss-win-table tr.total-row td.all-col:has-text(\"322W / 398 runs\")",
+          "count": 1,
+          "new": true
+        }
+      ]
+    },
+    {
+      "name": "Boss win % on Act 2",
+      "path": "/u/{player}",
+      "ready_when": "#final-boss-win-table tr.total-row",
+      "steps": [
+        {
+          "click": "#shared-filter-summary"
+        },
+        {
+          "fill": [
+            "#shared-date-to",
+            "2026-06-30"
+          ]
+        },
+        {
+          "click": "#boss-win-act [data-act=\"2\"], #overview-final-boss:not(:has(#boss-win-act)) h3"
+        }
+      ],
+      "expect": [
+        {
+          "selector": "#final-boss-win-table tr.total-row td.all-col:has-text(\"181W / 228 runs\")",
+          "count": 1,
+          "new": true
+        }
+      ]
+    }
+  ]
+}

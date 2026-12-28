@@ -284,6 +284,16 @@ class Happy(World):
         self.assertIn("t::broken", Path(self.rel()["approval"]["path"]).read_text(encoding="utf-8"))
         self.assertEqual(self.cont(), 0, self.out())
 
+    def test_daily_data_check_warning_is_its_own_line_and_never_blocks(self):
+        folder = self.work / "local_data" / "daily_data_check"
+        folder.mkdir(parents=True)
+        (folder / "last.json").write_text(json.dumps({"status": "finished", "verdict": "failed"}), encoding="utf-8")
+        self.approve()
+        line = "WARNING (daily data check): the last daily data check did not pass: failed"
+        self.assertIn("\n" + line, "\n" + self.out())
+        self.assertIn("- " + line, Path(self.rel()["approval"]["path"]).read_text(encoding="utf-8"))
+        self.assertEqual(self.cont(), 0, self.out())
+
     def test_wrong_sha(self):
         self.approve()
         self.assertEqual(self.go(confirm="deadbee"), 1)
