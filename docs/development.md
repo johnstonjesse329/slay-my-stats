@@ -93,7 +93,10 @@ selection and the reason for each file without running anything. `tools/select_t
   runner's own tests.
 - Tests that scan the tree always run (`ALWAYS`; `tools/test_select_tests.py` fails when a new one is missing). A
   change to web files alone leaves out the ones that read no web file (`NOT_WEB`).
-- `run.py`, the runner and selector, `conftest.py`, `local_game_data.py`, requirements, test fixtures, a file a
+- An edit to `run.py` that only changes the bodies of page-building functions selects the tests that use page building
+  or read `run.py` as text. Any other `run.py` edit runs the full suite. An edit to the runner, its lock or the
+  selector selects their tests and the tests that import or name them.
+- `conftest.py`, `local_game_data.py`, requirements, test fixtures, a file a
   `conftest.py` imports (directly or not) and any file not
   listed above (other data files included) run the full suite.
 

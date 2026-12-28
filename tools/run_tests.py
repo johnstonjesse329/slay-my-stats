@@ -223,7 +223,7 @@ def left_out(discovered: list[Path], root: Path, base: str = "origin/main") -> l
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import select_tests
     import ui_checks
-    picked, _ = select_tests.select(root, ui_checks.changed_since(base, cwd=root), list(rel))
+    picked, _ = select_tests.select(root, ui_checks.changed_since(base, cwd=root), list(rel), base=base)
     return [rel[n] for n in optional if n not in picked]
 
 
@@ -234,7 +234,7 @@ def changed_files(discovered: list[Path], root: Path, base: str, listing: bool) 
     import ui_checks
     rel = {f.relative_to(root).as_posix(): f for f in discovered}
     changed = ui_checks.changed_since(base, cwd=root)
-    picked, reason = select_tests.select(root, changed, list(rel))
+    picked, reason = select_tests.select(root, changed, list(rel), base=base)
     print(f"Changed since {base}: {'unknown' if changed is None else len(changed)} file(s); "
           f"running {len(picked)} of {len(rel)} test files" + (f" (full suite: {reason})" if reason else ""))
     if listing:

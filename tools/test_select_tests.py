@@ -94,7 +94,7 @@ def test_a_deleted_module_still_selects_its_importers(tree):
     assert list(st.select(tree[0], ["tools/helper.py"], tree[1])[0]) == ["tools/test_imports.py"]
 
 
-@pytest.mark.parametrize("path", ["run.py", "tools/run_tests.py", "tools/conftest.py", "infra/requirements.txt",
+@pytest.mark.parametrize("path", ["run.py", "tools/conftest.py", "infra/requirements.txt",
                                   "some_data.json", "githooks/pre-commit",
                                   "infra/tests/fixtures/x.gz", "new_thing.py"])
 def test_full_suite(tree, path):
@@ -188,3 +188,94 @@ def test_the_runners_recorded_data_selects_only_its_tests(tree, path):
     tests = [*tree[1], "tools/test_run_tests.py", "infra/tests/test_deploy.py"]
     picked, reason = st.select(tree[0], [path], tests)
     assert (sorted(picked), reason) == (["infra/tests/test_deploy.py", "tools/test_run_tests.py"], "")   # plus ALWAYS
+
+
+RUN_PY = (ROOT / "run.py").read_text(encoding="utf-8")
+
+
+def _insert(source: str, function: str, code: str) -> str:
+    """`source` with `code` as the first statement of a top-level function."""
+    node = next(n for n in ast.parse(source).body if getattr(n, "name", None) == function)
+    stmt = node.body[1] if isinstance(node.body[0], ast.Expr) and len(node.body) > 1 else node.body[0]
+    lines = source.split("\n")
+    lines.insert(stmt.lineno - 1, " " * stmt.col_offset + code)
+    return "\n".join(lines)
+
+
+def _replace(old: str, new: str) -> str:
+    assert old in RUN_PY, old
+    return RUN_PY.replace(old, new, 1)
+
+
+@pytest.fixture(scope="module")
+def real():
+    tests = [p.relative_to(ROOT).as_posix() for p in run_tests.discover(ROOT)]
+    return tests, st.Graph(ROOT, st.py_files(ROOT), [])
+
+
+def _pick(monkeypatch, real, edited, base=RUN_PY, changed=("run.py",)):
+    tests, graph = real
+    monkeypatch.setitem(graph.text, "run.py", edited)
+    monkeypatch.setattr(st, "Graph", lambda *_: graph)
+    monkeypatch.setattr(st, "base_text", lambda *_: base)
+    return st.select(ROOT, list(changed), tests, base="x")
+
+
+PAGE = _insert(_insert(RUN_PY, "dashboard_body_html", "extra = '<p>one</p>'"),
+               "dashboard_body_html", "extra = '<p>two</p>'")
+
+
+def test_a_page_edit_of_run_py_is_narrow(monkeypatch, real):
+    picked, reason = _pick(monkeypatch, real, PAGE)
+    assert reason == "" and len(picked) < len(real[0]) / 2, (reason, sorted(picked))
+    names = {Path(t).name for t in picked}
+    assert {"test_tips.py", "test_whats_new.py", "test_check_styles.py", "test_deploy.py",
+            "test_jump_bar.py"} <= names
+    assert not set(st.NOT_PAGE) & {t for t, why in picked.items() if why.startswith("always")}
+
+
+def test_comments_between_definitions_do_not_count(monkeypatch, real):
+    edited = PAGE.replace("\ndef parse_run(", "\n# note\n\ndef parse_run(", 1)
+    assert _pick(monkeypatch, real, edited)[1] == ""
+
+
+@pytest.mark.parametrize("edited", [
+    _insert(RUN_PY, "parse_run", "extra = 1"),
+    _insert(PAGE, "parse_run", "extra = 1"),                                    # page edit plus parser edit
+    _insert(RUN_PY, "main", "extra = 1"),
+    _replace("PARSER_VERSION = ", "PARSER_VERSION = 1 + "),
+    _replace("\nimport ", "\nimport colorsys\nimport "),
+    _replace("\ndef build_html(", "\ndef _new_helper():\n    return ''\n\n\ndef build_html("),
+    _replace('def dashboard_body_html(subtitle: str = ""', 'def dashboard_body_html(subtitle: str = "x"'),
+    _replace("\ndef build_html(", "\ndef build_html(:"),
+], ids=["parser", "page+parser", "main", "constant", "import", "new-helper", "signature", "syntax"])
+def test_other_edits_of_run_py_are_the_full_suite(monkeypatch, real, edited):
+    picked, reason = _pick(monkeypatch, real, edited)
+    assert len(picked) == len(real[0]) and reason
+
+
+def test_a_page_helper_that_parser_code_also_calls_is_the_full_suite(monkeypatch, real):
+    base = _insert(RUN_PY, "build_html", "extra = strip_prefix('x', 'y')")      # strip_prefix is the parser's too
+    picked, reason = _pick(monkeypatch, real, _insert(base, "strip_prefix", "extra = 1"), base=base)
+    assert len(picked) == len(real[0]) and reason
+
+
+def test_an_unreadable_base_of_run_py_is_the_full_suite(monkeypatch, real):
+    picked, reason = _pick(monkeypatch, real, PAGE, base=None)
+    assert len(picked) == len(real[0]) and "run.py" in reason
+    monkeypatch.undo()
+    assert st.base_text(ROOT, "no-such-ref", "run.py") is None
+
+
+def test_a_helper_the_parser_also_uses_is_not_page_only():
+    source = ("def esc(x):\n    return x\ndef build_html(r):\n    return esc(r)\n"
+              "def dashboard_body_html():\n    return ''\n")
+    assert "esc" in st._page_only(st._statements(source), set())
+    for extra in ("def parse(x):\n    return esc(x)\n", "T = {'k': esc}\n", "N = 'esc'\n"):
+        assert "esc" not in st._page_only(st._statements(source + extra), set()), extra
+
+
+def test_runner_edits_run_the_runners_tests(real):
+    picked, reason = st.select(ROOT, list(st.RUNNER), real[0])
+    assert reason == "" and set(st.RUNNER_TESTS) <= set(picked)
+    assert "infra/tests/test_ingest.py" not in picked

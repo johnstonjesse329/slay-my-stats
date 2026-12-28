@@ -14,6 +14,14 @@ Anything the selector cannot classify selects the whole suite. What it can class
   test whose source names the file. Most of the repo imports run.py or build_site.py for parsing alone.
 - A .py file a conftest.py reaches, or an ASSETS file whose naming modules a conftest.py reaches: the whole suite.
 - RUNNER_DATA (the runner's recorded timings and known failures): the runner's own tests.
+- RUNNER (the runner, its lock and this selector): RUNNER_TESTS plus every test that imports or names one of them.
+- run.py: a "page edit" is picked like a web change; any other edit, or any doubt, is the whole suite. It is a page
+  edit only if the base and working-tree versions both parse, have the same top-level statements in the same order,
+  and every changed statement is a page-only function with the same signature and decorators. Page-only: one of SEEDS
+  or a helper of theirs that only page-only functions and main() reference in run.py, that no non-test .py file but
+  build_site.py references, and that nothing looks up indirectly; both versions must agree. A page edit selects tests
+  that use page rendering or a changed function (or something in run.py/build_site.py that reaches it), tests that
+  read run.py as text, and ALWAYS less NOT_PAGE when the only other changes are web files.
 - ALWAYS: tests that scan the tree, so any file can change their result. Added to every selection, except
   that a change to web files alone (WEB) leaves out NOT_WEB, the ones that read no web file.
 
@@ -54,7 +62,13 @@ NOT_WEB = {
     "tools/test_no_detached_process.py": "reads tools/*.py only",
     "tools/test_versioned_game_data.py": "game data fixtures and tools/**/*.py",
 }
+# ALWAYS entries whose result a page edit in run.py cannot change. derive() callers are any .py file, run.py included.
+NOT_PAGE = set(NOT_WEB) - {"tools/power_curve/test_derive_telemetry.py"}
 PAGE_SOURCES = ("run.py", "build_site.py")
+SEEDS = ("dashboard_body_html", "build_html")
+# run.py read as source: by name in a string, or through the module.
+_READS_RUN = re.compile(r"getsource|\brun\.__file__")
+_NAMES_RUN = re.compile(r"(?<![\w-])run\.py\b")
 _WEB_STRING = re.compile(r"(js|site)(/.*)?|(.*/)?[\w*-]+\.js|(.*/)?dashboard\.css")
 # Scanning calls that only reach test fixtures or a temp folder (tools/test_select_tests.py).
 NOT_TREE_SCAN = {
@@ -66,11 +80,13 @@ NOT_TREE_SCAN = {
 }
 
 # Full suite even though some could be traced: everything depends on them, or they decide what runs.
-FULL = ("run.py", "tools/run_tests.py", "tools/run_lock.py", "tools/select_tests.py", "tools/local_game_data.py",
+FULL = ("tools/local_game_data.py",
         "conftest.py", "*/conftest.py", "*requirements*", "infra/tests/fixtures/*")
 # Only the runner reads these.
 RUNNER_DATA = ("tools/test_timings.json", "tools/test_baseline_failures.json")
 RUNNER_TEST = "tools/test_run_tests.py"
+RUNNER = ("tools/run_tests.py", "tools/run_lock.py", "tools/select_tests.py")
+RUNNER_TESTS = (RUNNER_TEST, "tools/test_run_lock.py", "tools/test_select_tests.py")
 MODULES = ("tools/*.py", "infra/lambda/*.py", "infra/slay_my_stats/*.py", "infra/tests/test_*.py",
            "infra/app.py", "build_site.py")
 ASSETS = ("js/*.js", "site/*", "dashboard.css", "docs/*", "images/*", "intent-checks/*", "README.md")
@@ -169,9 +185,149 @@ class Graph:
         return seen
 
 
-def select(root: Path, changed, tests: list[str]) -> tuple[dict, str]:
+def base_text(root: Path, base: str | None, path: str) -> str | None:
+    """`path` as it is in commit `base`, or None if that cannot be read."""
+    if not base:
+        return None
+    r = subprocess.run(["git", "show", "--end-of-options", f"{base}:{path}"], cwd=root, capture_output=True,
+                       stdin=subprocess.DEVNULL)
+    if r.returncode:
+        return None
+    return r.stdout.decode("utf-8", "replace").replace("\r\n", "\n")
+
+
+def _refs(node) -> set:
+    """Every name a piece of code mentions: variables, attributes, imports and strings outside docstrings."""
+    docs = {id(n.value) for n in ast.walk(node) if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)}
+    out = set()
+    for n in ast.walk(node):
+        if isinstance(n, ast.Name):
+            out.add(n.id)
+        elif isinstance(n, ast.Attribute):
+            out.add(n.attr)
+        elif isinstance(n, ast.alias):
+            out.update(n.name.split("."))
+        elif isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs:
+            out.add(n.value)
+    return out
+
+
+def _looks_up_by_name(tree, aliases: set | None = None) -> bool:
+    """Code that can reach a function of run.py without spelling its name. `aliases` are the names another file
+    binds run.py to; None means `tree` is part of run.py itself."""
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Subscript) and ast.unparse(n) in (
+                "sys.modules[__name__]" if aliases is None else "sys.modules['run']",):
+            return True
+        if aliases is None:
+            if isinstance(n, ast.Name) and n.id in ("globals", "locals", "eval", "exec"):
+                return True
+        elif isinstance(n, ast.Attribute) and n.attr == "__dict__" and ast.unparse(n.value) in aliases:
+            return True
+        elif (isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in ("getattr", "vars")
+                and n.args and ast.unparse(n.args[0]) in aliases
+                and not (len(n.args) > 1 and isinstance(n.args[1], ast.Constant))):
+            return True
+    return False
+
+
+def _statements(source: str) -> list:
+    """(name or None, node, source text with decorators) for each top-level statement."""
+    lines = source.split("\n")
+    out = []
+    for n in ast.parse(source).body:
+        first = min([n.lineno, *(d.lineno for d in getattr(n, "decorator_list", ()))])
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names = [n.name]
+        else:
+            names = [x.id for x in ast.walk(n) if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Store)]
+        out.append((tuple(names), n, "\n".join(lines[first - 1:n.end_lineno])))
+    return out
+
+
+def _page_only(statements: list, outside: set) -> set:
+    """The SEEDS and their helpers that nothing but page code and main() references."""
+    funcs = {names[0]: n for names, n, _ in statements if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    refs = [(n.name if getattr(n, "name", None) in funcs else None, _refs(n)) for _, n, _ in statements]
+    used = {name: r for name, r in refs if name}
+    page, todo = set(), [s for s in SEEDS if s in funcs]
+    while todo:
+        name = todo.pop()
+        if name not in page and name != "main":
+            page.add(name)
+            todo.extend(used[name] & set(funcs))
+    page -= outside
+    while True:
+        bad = {p for p in page for owner, r in refs if p in r and owner != p and owner not in page | {"main"}}
+        if not bad:
+            return page
+        page -= bad
+
+
+def page_edit(root: Path, graph: "Graph", base: str | None) -> set | None:
+    """The changed function names if run.py's change since `base` is a page edit, else None."""
+    old, new = base_text(root, base, "run.py"), graph.text.get("run.py")
+    if old is None or new is None:
+        return None
+    try:
+        before, after = _statements(old), _statements(new.replace("\r\n", "\n"))
+    except (SyntaxError, ValueError):
+        return None
+    names = [s[0] for s in after]
+    defined = [x for n in names for x in n]
+    if [s[0] for s in before] != names or any(s not in defined for s in SEEDS):
+        return None
+    changed = set()
+    for (_, a, a_text), (name, b, b_text) in zip(before, after):
+        if a_text == b_text:
+            continue
+        if type(a) is not type(b) or not isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return None
+
+        def head(f):
+            return [ast.dump(x) for x in (f.args, *f.decorator_list, *([f.returns] if f.returns else []))]
+        if head(a) != head(b) or defined.count(name[0]) != 1:
+            return None
+        changed.add(name[0])
+    outside = set()
+    for f, text in graph.text.items():
+        if f in ("run.py", "tools/select_tests.py") or Path(f).name.startswith("test_"):   # SEEDS only names them
+            continue
+        if "run" not in text and not any(c in text for c in changed):
+            continue
+        tree = ast.parse(text)
+        aliases = {a.asname or a.name for n in ast.walk(tree) if isinstance(n, ast.Import)
+                   for a in n.names if a.name == "run"}
+        if _looks_up_by_name(tree, aliases):
+            return None
+        if f != "build_site.py":
+            outside |= _refs(tree) & changed
+    for statements in (before, after):
+        if any(_looks_up_by_name(n) for _, n, _ in statements):
+            return None
+        if not changed <= _page_only(statements, outside):
+            return None
+    return changed
+
+
+def _through(root: Path, changed: set) -> set:
+    """`changed` plus everything in PAGE_SOURCES that reaches one of them."""
+    used = {}
+    for source in PAGE_SOURCES:
+        if (root / source).is_file():
+            for names, n, _ in _statements((root / source).read_text(encoding="utf-8", errors="replace")):
+                for name in names:
+                    used.setdefault(name, set()).update(_refs(n))
+    found = set(changed)
+    while more := {k for k in used if k not in found and used[k] & found}:
+        found |= more
+    return found - {"main"}
+
+
+def select(root: Path, changed, tests: list[str], base: str | None = None) -> tuple[dict, str]:
     """(test file -> why, "") for a partial run, or (every test -> why, reason) for the full suite.
-    `changed` None means the diff could not be read."""
+    `changed` None means the diff could not be read. `base` is the commit `changed` was taken against; without it
+    a run.py change is the full suite."""
     def full(reason):
         return {t: "full suite" for t in tests}, reason
 
@@ -180,20 +336,68 @@ def select(root: Path, changed, tests: list[str]) -> tuple[dict, str]:
     for path in changed:
         if _match(path, FULL):
             return full(f"{path} changes what every test sees")
-        if not (path.endswith(".py") and _match(path, MODULES)) and not _match(path, ASSETS + RUNNER_DATA):
+        if (not (path.endswith(".py") and _match(path, MODULES))
+                and not _match(path, ASSETS + RUNNER_DATA + RUNNER + ("run.py",))):
             return full(f"{path} cannot be classified")
     graph = Graph(root, py_files(root), changed)
     if graph.broken:
         return full(f"{graph.broken[0]} does not parse")
-    web_only = bool(changed) and all(_match(p, WEB) for p in changed)
+    edited = None
+    if "run.py" in changed:
+        edited = page_edit(root, graph, base)
+        if edited is None:
+            return full("run.py changed beyond its page functions, or that could not be checked")
+    others = [p for p in changed if p != "run.py" or edited is None]
+    web_only = bool(changed) and all(_match(p, WEB) for p in others)
     by_sight = web_only and not any(p.startswith("site/pages/") for p in changed)
-    picked = {t: "always (scans the tree)" for t in ALWAYS if t in tests and not (web_only and t in NOT_WEB)}
-    renders = re.compile(r"\b(%s)\b" % "|".join(sorted(page_names(root)))) if by_sight else None
-    for path in changed:
+    skip = (NOT_PAGE if edited is not None else NOT_WEB) if web_only else ()
+    picked = {t: "always (scans the tree)" for t in ALWAYS if t in tests and t not in skip}
+    renders = None
+    if by_sight or edited is not None:
+        names = page_names(root) | (_through(root, edited) if edited is not None else set())
+        renders = re.compile(r"\b(%s)\b|\brun\.main\b" % "|".join(sorted(names)))
+    if edited is not None:
+        def reads(f):
+            return bool(_READS_RUN.search(graph.text.get(f, ""))
+                        or any(_NAMES_RUN.search(x) for x in graph.strings.get(f, ())))
+        for f in graph.text:
+            if Path(f).name == "conftest.py" and (renders.search(graph.text[f]) or reads(f)):
+                return full(f"run.py's page is used by {f}")
+        found = {}
+        for t in tests:
+            if renders.search(graph.text.get(t, "")):
+                found[t] = "uses page rendering, and run.py's page changed"
+            elif reads(t):
+                found[t] = "reads run.py as text"
+        for t in list(found):    # a test that imports one of those tests
+            for f in graph.dependents({t}) - {t}:
+                if f in tests:
+                    found.setdefault(f, f"imports {t}")
+        for t, why in found.items():
+            if t not in picked or picked[t].startswith("always"):
+                picked[t] = why
+    for path in others:
         name = Path(path).name
         if path in RUNNER_DATA:
             if RUNNER_TEST in tests and picked.get(RUNNER_TEST, "always").startswith("always"):
                 picked[RUNNER_TEST] = f"reads {path}"
+            continue
+        if path in RUNNER:
+            stem = Path(path).stem
+            conftest = next((f for f in sorted(graph.dependents({path})) if Path(f).name == "conftest.py"), None)
+            if conftest:
+                return full(f"{path} is used by {conftest}")
+            for t in tests:
+                if t == path:
+                    why = "changed"
+                elif t in RUNNER_TESTS:
+                    why = "a test of the test runner"
+                elif t in graph.users.get(stem, ()) or name in graph.text.get(t, ""):
+                    why = f"imports or names {name}"
+                else:
+                    continue
+                if t not in picked or picked[t].startswith("always"):
+                    picked[t] = why
             continue
         if _match(path, ASSETS):
             words = {name, *Path(path).parts[:-1]}
