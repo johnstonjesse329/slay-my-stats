@@ -60,6 +60,33 @@ class Rule(unittest.TestCase):
             self.assertEqual(run_db.shop_base("card", rarity, colorless=True), round(product))
 
 
+class Earlier(unittest.TestCase):
+    cards = {"CARD.T": {"title": "Taunt", "rarity": "Common"}, "CARD.A": {"title": "Salvo", "rarity": "Uncommon"},
+             "CARD.B": {"title": "Splash", "rarity": "Rare"}, "CARD.O": {"title": "Outbreak", "rarity": "Rare"}}
+
+    def note(self, version, date, *lines):
+        return {"title": f"Patch Notes - {version}", "date": date, "contents": "".join(f"[*]{x}\n" for x in lines)}
+
+    def test_changes_come_from_the_notes_first_version_first(self):
+        notes = [
+            self.note("v0.111.0", 1, "Changed [b]Salvo and Splash[/b] cards: swapped rarities, Splash is now Rare"),
+            self.note("v0.111.1", 2, "Changed [b]Salvo and Splash[/b] cards: swapped rarities.",
+                      "Changed [b]Taunt[/b] card: Block down. Rarity decreased from Uncommon \u2192 Common.",
+                      'Reworked [b]Outbreak[/b] card: Uncommon - Power - "A rare thing." \u2192 Rare - Skill - "B."')]
+        got = shop.earlier_rarities(notes, self.cards)
+        self.assertEqual({k: [(e["before"], e["rarity"]) for e in v] for k, v in got.items()},
+                         {"CARD.A": [("v0.111.0", "Rare")], "CARD.B": [("v0.111.0", "Uncommon")],
+                          "CARD.O": [("v0.111.1", "Uncommon")], "CARD.T": [("v0.111.1", "Uncommon")]})
+
+    def test_an_unread_rarity_note_fails(self):
+        with self.assertRaises(ValueError):
+            shop.rarity_changes("Changed Taunt card: it is of a lower rarity now")
+
+    @unittest.skipUnless(shop.CARD_DATA.exists(), "card_data.json is not on this machine")
+    def test_the_checked_in_section_matches_the_notes(self):
+        self.assertEqual(shipped()["earlier"], shop.earlier_from_files())
+
+
 class DiscountRelics(unittest.TestCase):
     def test_the_percentages_come_from_the_relics_themselves(self):
         got = shop.discount_relics()
@@ -70,6 +97,30 @@ class DiscountRelics(unittest.TestCase):
 class PagePrice(unittest.TestCase):
     """shopPriceOf (js/card-face.js) through whatIfPrice (js/whatif.js), with each
     version's card data in DATA as js/game-builds.js puts it there."""
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_a_run_without_its_own_data_takes_the_earlier_rarity(self):
+        face = (ROOT / "js" / "card-face.js").read_text(encoding="utf-8")
+        cards = (ROOT / "js" / "cards-page.js").read_text(encoding="utf-8")
+        builds = (ROOT / "js" / "game-builds.js").read_text(encoding="utf-8")
+        data = {"shopPrices": shipped(),
+                "gameBuilds": {"latest": "v0.115.0", "first": "v0.111.0",
+                               "builds": {"v0.111.0": {}, "v0.115.0": {}}, "mappings": {"v0.111.1": "v0.111.0"}},
+                "cardData": {"CARD.TAUNT": {"rarity": "Common"}, "CARD.BLOODLETTING": {"rarity": "Uncommon"}}}
+        versions = ["v0.108.0", "v0.109.0", "v0.111.0", "v0.111.1", "UNKNOWN", None]
+        script = "\n".join([
+            "const DATA = %s; let gameDataWanted = null;" % json.dumps(data),
+            "const cardInfo = id => DATA.cardData[id] || null;",
+            cards[cards.index("const buildNums"):cards.index('// "v0.113.0')],
+            builds[builds.index("function gameDataFor"):builds.index("// Whether a build has game data")],
+            face[face.index("function shopPriceOf"):face.index("// The relics the run was holding")],
+            "console.log(JSON.stringify(%s.map(build => { gameDataWanted = {build};"
+            " return [shopPriceOf('CARD.TAUNT'), shopPriceOf('CARD.BLOODLETTING')]; })));" % json.dumps(versions),
+        ])
+        out = json.loads(subprocess.run([shutil.which("node"), "-e", script], capture_output=True,
+                                        text=True, check=True).stdout)
+        # v0.111.0 has its own data, so nothing overrides it
+        self.assertEqual(out, [[75, 50], [75, 75], [50, 75], [50, 75], [50, 75], [50, 75]])
 
     @unittest.skipUnless(shutil.which("node"), "node not installed")
     def test_prices_follow_the_runs_card_data(self):
@@ -91,6 +142,7 @@ class PagePrice(unittest.TestCase):
             "const DATA = {shopPrices: %s, cardData: {}};" % json.dumps(shipped()),
             "const cardInfo = id => DATA.cardData[id] || null;",
             "const relicInfo = () => null; const fmtRelicLabel = id => id;",
+            "const rarityForRun = (id, rarity) => rarity;",
             fn(face, "shopPriceOf"), fn(face, "shopDiscountOf"), fn(whatif, "whatIfPrice"),
             "const run = (cards, ids, relics = []) => { DATA.cardData = cards;"
             " return ids.map(id => whatIfPrice(id, relics)?.price ?? null); };",

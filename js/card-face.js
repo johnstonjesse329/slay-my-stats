@@ -368,18 +368,28 @@ function cardUpgradeFloors(deck, added, timeline) {
 
 // What the shop asks for a card: the game's rule (shop_prices.json,
 // tools/derive_shop_prices.py) applied to the card's rarity and pool in the data
-// now in DATA, which on a run's page is that run's game version. The shop's roll
-// around it is not saved. null when the table or the card's rarity is missing.
+// now in DATA, which on a run's page is that run's game version. A run with no
+// game data of its own is drawn with another version's, so a card whose rarity
+// changed since takes its old one (table.earlier). The shop's roll around the
+// price is not saved. null when the table or the card's rarity is missing.
 function shopPriceOf(id) {
   const table = DATA.shopPrices;
   const card = cardInfo(id);
   if (!table || !card?.rarity) return null;
-  const base = table.base[card.rarity] ?? table.default;
+  const base = table.base[rarityForRun(id, card.rarity)] ?? table.default;
   if (card.pool !== "colorless") return base;
   // Godot's Mathf.RoundToInt on a float product: halves go to the even number.
   const price = Math.fround(base * Math.fround(table.colorlessMultiplier));
   const low = Math.floor(price);
   return price - low === 0.5 ? low + (low % 2) : Math.round(price);
+}
+
+// The rarity a card had in the shown run's version: today's unless that version
+// is known, has no game data of its own and predates a change.
+function rarityForRun(id, rarity) {
+  const build = gameDataWanted?.build;
+  if (!buildNums(build).length || gameDataFor(build)?.approximate === false) return rarity;
+  return DATA.shopPrices.earlier?.[id]?.find(e => buildBefore(build, e.before))?.rarity ?? rarity;
 }
 
 // The relics the run was holding by a floor, from the timeline's own relic
