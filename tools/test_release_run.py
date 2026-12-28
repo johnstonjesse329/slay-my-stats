@@ -765,6 +765,47 @@ class Aws(World):
 
 
 class Upload(World):
+    def test_missing_player_is_not_waited_on_and_leaves_the_suite_running(self):
+        self.add({"run.py": "x = 1\n"})
+        self.fake.upload_rcs = [3]
+        self.assertEqual(self.go("a"), 2, self.out())
+        self.assertEqual(self.slept, [])
+        self.assertEqual(self.fake.calls.count("upload"), 1)
+        self.assertEqual(self.rel()["checks"]["upload"]["verdict"], "unchecked")
+        self.assertIn("upload_check.py --seed (needs AWS credentials), then python tools/release.py run",
+                      self.out().splitlines()[-1])
+        self.assertNotIn("tests kill", self.fake.calls)
+        self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "running")
+        self.assertIn("The test suite keeps running and the next run picks it up.", self.out())
+
+    def test_unchecked_leaves_the_suite_running(self):
+        self.add({"run.py": "x = 1\n"})
+        self.fake.upload_rcs = [2, 2]
+        self.assertEqual(self.go("a"), 2, self.out())
+        self.assertNotIn("tests kill", self.fake.calls)
+        self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "running")
+        self.assertIn("keeps running", self.out())
+
+    def test_failed_stops_the_suite(self):
+        self.add({"run.py": "x = 1\n"})
+        self.fake.upload_rcs = [1]
+        self.assertEqual(self.go("a"), 1, self.out())
+        self.assertEqual(self.fake.calls[-2:], ["upload", "tests kill"])
+        self.assertNotIn("tests", self.rel()["checks"])
+        self.assertNotIn("keeps running", self.out())
+
+    def test_infra_tests_alone_need_no_check(self):
+        self.add({"infra/tests/test_x.py": "x = 1\n", "tools/x.py": "x = 1\n"})
+        self.assertEqual(self.go("a"), 3, self.out())
+        self.assertNotIn("upload", self.fake.calls)
+        self.assertNotIn("cdk", self.fake.calls)
+
+    def test_infra_tests_beside_the_lambda_still_need_it(self):
+        self.add({"infra/tests/test_x.py": "x = 1\n", "infra/lambda/x.py": "x = 1\n"})
+        self.assertEqual(self.go("a"), 3, self.out())
+        self.assertIn("upload", self.fake.calls)
+        self.assertIn("cdk", self.fake.calls)
+
     def test_needed_and_passed_with_one_retry(self):
         self.add({"run.py": "x = 1\n"})
         self.fake.upload_rcs = [2, 0]

@@ -29,6 +29,7 @@ import export_check
 import local_game_data
 import release
 import ship
+import upload_check
 import worktree_setup
 
 DONE, FAILED, UNCHECKED, APPROVAL = 0, 1, 2, 3
@@ -57,6 +58,11 @@ LAMBDA_INPUTS = (
 )
 UPLOAD_DIRS = ("infra/",)
 UPLOAD_FILES = (*LAMBDA_INPUTS, "site/upload.js", "site/pages/upload.html", "site/boot.js")
+
+
+def infra_change(name: str) -> bool:
+    """Whether a changed file is part of what infra deploys; its tests are not."""
+    return name.startswith(UPLOAD_DIRS) and not name.startswith("infra/tests/")
 
 
 class Stop(Exception):
@@ -188,7 +194,7 @@ def _env() -> dict:
 def upload_needed(repo, c: dict) -> bool:
     main = release.rev(repo, f"origin/{release.settings(repo)['BASE']}")
     names = release.glines(repo, "diff", "--name-only", "--no-renames", f"{main}..{c['tip']}")
-    return any(n in UPLOAD_FILES or n.startswith(UPLOAD_DIRS) for n in names)
+    return any(n in UPLOAD_FILES or infra_change(n) for n in names)
 
 
 def settled(c: dict, name: str) -> bool:
@@ -583,6 +589,9 @@ class Run:
             rc, _ = self.tool(c, *args)
         verdict = {0: "passed", 1: "failed"}.get(rc, "unchecked")
         record(self.repo, c, "upload", verdict, f"upload_check.py exit {rc}")
+        if rc == upload_check.PLAYER_MISSING:   # waiting cannot bring the player back
+            raise Stop(UNCHECKED, "the upload check could not run: the test player is missing on gamma.",
+                       f"python tools/upload_check.py --seed (needs AWS credentials), then {CMD}")
         if verdict == "failed":
             raise Stop(FAILED, "the upload check FAILED on gamma.")
         if verdict == "unchecked":
@@ -603,7 +612,7 @@ class Run:
         The raw output can hold secrets: it is never saved, and only masked error lines of a failure are printed."""
         pages = release.glines(self.repo, "diff", "--name-only", "--no-renames", "--diff-filter=AD",
                                f"{self.origin('BASE')}..{c['tip']}", "--", "site/pages/*.html")
-        if not pages and not any(n in LAMBDA_INPUTS or n.startswith(UPLOAD_DIRS) for n in files):
+        if not pages and not any(n in LAMBDA_INPUTS or infra_change(n) for n in files):
             return None
         env = _env()
         venv = self.main_dir / "infra" / ".venv" / ("Scripts" if os.name == "nt" else "bin")
@@ -812,7 +821,17 @@ class Run:
         tests = self.start_tests()
         try:
             self.deploy("gamma")
+        except BaseException:
+            self.stop_tests(tests)
+            raise
+        try:
             self.upload_proof()
+        except Stop as e:
+            if e.code == UNCHECKED and tests and tests[0]:   # says nothing about the suite: leave it and its record
+                raise Stop(e.code, f"{e.why} The test suite keeps running and the next run picks it up.",
+                           e.nxt) from e
+            self.stop_tests(tests)
+            raise
         except BaseException:
             self.stop_tests(tests)
             raise

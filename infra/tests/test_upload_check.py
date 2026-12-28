@@ -55,6 +55,8 @@ class FakeSite:
             res = ({"status": "done", "slug": "tester", "added": 1, "duplicates": 0} if first
                    else {"status": "done", "slug": "tester", "added": 0, "duplicates": 1})
             return 200, {}, gzip.compress(json.dumps(res).encode())
+        if path.startswith("/users/uploadchecktest.json.gz"):
+            return self.over.get("player", (200, {}, b""))
         if path.startswith("/users/tester.json.gz"):
             ts = next(int(json.loads(gzip.decompress(self._run_body(c)))["start_time"]) for c in self.calls if c[1] == S3_URL)
             return 200, {}, json.dumps({"months": {"2026-12": [ts]}}).encode()
@@ -97,13 +99,32 @@ class UploadCheckTests(unittest.TestCase):
         code, lines = run_main(site)
         self.assertEqual(code, 0, lines)
         text = "\n".join(lines)
-        for step in ("version", "authorize", "send", "result", "profile", "replay", "no cookie", "bad origin"):
+        for step in ("version", "player", "authorize", "send", "result", "profile", "replay", "no cookie", "bad origin"):
             self.assertIn(f"PASS  {step}", text)
         self.assertIn("uploadId id2", text)
         self.assertIn("slug tester", text)
         # the positive upload happens before any negative (the no-cookie call)
         urls = [(c[1], "Cookie" in c[2]) for c in site.calls]
         self.assertLess(urls.index((S3_URL, False)), urls.index((uc.ORIGIN + "/auth/upload", False)))
+
+    def test_missing_player_is_exit_3_with_no_upload_and_no_polling(self):
+        for status in (403, 404):
+            site, clock = FakeSite(player=(status, {}, b"")), Clock()
+            code, lines = run_main(site, clock=clock)
+            self.assertEqual(code, 3, lines)
+            self.assertEqual(lines[-1], "NOT PROVEN: the test player is missing on gamma; run "
+                                        "tools/upload_check.py --seed (needs AWS credentials)")
+            self.assertEqual([c[0] for c in site.calls], ["GET", "GET"])  # build.json, the profile
+            self.assertIn("?cb=", site.calls[1][1])
+            self.assertIn("Cookie", site.calls[1][2])
+            self.assertEqual(clock.t, Clock().t)
+
+    def test_player_step_other_statuses(self):
+        for status, want in ((429, 2), (500, 1)):
+            site = FakeSite(player=(status, {}, b""))
+            code, lines = run_main(site)
+            self.assertEqual(code, want, lines)
+            self.assertFalse(any(c[0] == "POST" for c in site.calls))
 
     def test_other_hosts_refused_without_any_request(self):
         for host in ("slay-my-stats.com", "www.slay-my-stats.com", "gamma.slay-my-stats.com.evil.test"):
@@ -376,6 +397,15 @@ class SeedCleanupTest(unittest.TestCase):
             self.assertEqual(self.store.objs[k], v)
         self.assertEqual([p["slug"] for p in self.h._unpack(self.store.objs[self.h.INDEX_KEY])["players"]], ["bob"])
 
+    def test_cleanup_puts_an_empty_player_back(self):
+        uc.seed(self.store, TEST_STEAM, self.out)
+        empty = self.h._unpack(self.store.objs[f"users/{uc.TEST_SLUG}.json.gz"])
+        self.store.objs[f"users/{uc.TEST_SLUG}.json.gz"] = b"has-runs"
+        self.store.objs[f"users/{uc.TEST_SLUG}/2026-12.json.gz"] = b"x"
+        uc.cleanup(self.store, TEST_STEAM, True, self.out)
+        self.assertEqual(self.h._unpack(self.store.objs[f"users/{uc.TEST_SLUG}.json.gz"]), empty)
+        self.assertEqual(sorted(self.store.objs), [f"ids/{TEST_STEAM}.json.gz", f"users/{uc.TEST_SLUG}.json.gz"])
+
     def test_in_scope_refuses_other_keys(self):
         ok = lambda k: uc.in_scope(self.h, k, TEST_STEAM, uc.TEST_SLUG, ["UPLOADIDUPLOAD01"])
         for k in (f"ids/{OTHER}.json.gz", "users/bob.json.gz", "users/_index.json.gz", f"raw/{OTHER}/x",
@@ -447,8 +477,19 @@ class SeedCleanupTest(unittest.TestCase):
         self.assertIn(f"ids/{TEST_STEAM}.json.gz", self.store.objs)
         self.assertEqual(uc.main(["--cleanup", "--config", str(cfg)], out=lines.append, store=self.store), 0)
         self.assertIn(f"ids/{TEST_STEAM}.json.gz", self.store.objs)  # dry run
+        self.assertIn("then puts the empty test player back", "\n".join(lines))
         self.assertEqual(uc.main(["--cleanup", "--yes", "--config", str(cfg)], out=lines.append, store=self.store), 0)
-        self.assertNotIn(f"ids/{TEST_STEAM}.json.gz", self.store.objs)
+        self.assertIn(f"ids/{TEST_STEAM}.json.gz", self.store.objs)  # put back
+        del lines[:]
+        both = ["--cleanup", "--remove-player", "--config", str(cfg)]
+        self.assertEqual(uc.main(both, out=lines.append, store=self.store), 0)
+        self.assertIn("leaves no test player", "\n".join(lines))
+        self.assertEqual(uc.main([*both, "--yes"], out=lines.append, store=self.store), 0)
+        self.assertEqual(self.store.objs, {})
+        self.assertEqual(uc.main(["--remove-player", "--config", str(cfg)], out=lines.append, store=self.store), 2)
+        self.assertEqual(uc.main(["--seed", "--remove-player", "--config", str(cfg)], out=lines.append,
+                                 store=self.store), 2)
+        self.assertEqual(self.store.objs, {})
         self.assertEqual(uc.main(["--yes", "--config", str(cfg)], out=lines.append, store=self.store), 2)
 
 
