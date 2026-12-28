@@ -15,6 +15,7 @@ and gives the next command. This module never rolls prod back by itself.
 """
 import contextlib
 import filecmp
+import importlib
 import json
 import os
 import re
@@ -437,13 +438,19 @@ class Run:
         self.watching, self.moved, self.suite_base = False, "", ""   # the suite this run waits for
 
     def daily_warning(self) -> str:
-        """The daily test run's warning, or "". It never blocks or changes a verdict."""
-        try:
-            import daily_tests
-            line = daily_tests.warning_line(self.main_dir / "local_data" / "daily_tests")
-        except Exception as e:  # noqa: BLE001
-            line = f"the daily test result could not be read ({type(e).__name__})."
-        return f"WARNING (daily tests): {line}" if line else ""
+        """The daily test run's and daily data check's warnings, one line each, or "". They never block or change
+        a verdict."""
+        lines = []
+        for module, what, result in (("daily_tests", "daily tests", "daily test"),
+                                     ("daily_data_check", "daily data check", "daily data check")):
+            try:
+                folder = self.main_dir / "local_data" / module
+                line = importlib.import_module(module).warning_line(folder)
+            except Exception as e:  # noqa: BLE001
+                line = f"the {result} result could not be read ({type(e).__name__})."
+            if line:
+                lines.append(f"WARNING ({what}): {line}")
+        return "\n".join(lines)
 
     # evidence
 
@@ -762,7 +769,7 @@ class Run:
             text.append(left_out_line(suite))
             text.append("- upload: " + (up.get("verdict", "not run") if upload_needed(self.repo, c) else "not needed"))
             if warning := self.daily_warning():
-                text.append(f"- {warning}")
+                text += [f"- {line}" for line in warning.splitlines()]
             if waived:
                 text += ["", f"AWS changes: NOT CHECKED, waived: {waived['reason']}"]
             elif aws is not None:

@@ -2,6 +2,8 @@
 import copy
 import gzip
 import json
+import pickle
+import re
 
 import pytest
 
@@ -60,6 +62,25 @@ def totals():
             "records": {"fastestWin": {"slug": SLUG, "char": "TESTER", "mins": 10.0, "ts": TS}}}, "multi": {}}
 
 
+def key(**changes):
+    """The made-up answer key: the one run of page(), as if read by hand from its run file."""
+    expected = {"won": True, "ascension": 3, "floors": 3, "final_deck_size": 2, "final_relic_count": 2,
+                "gold_gained_total": 30,
+                "fights": [{"floor": 3, "kind": "boss", "encounter": "MADE_UP_BOSS", "result": "won",
+                            "hp_entering": 60, "potions_held": ["POTION.X"], "relics_held": ["A", "B"]}],
+                "choose_a_card_picks": [{"floor": 1, "screen": "HEFTY_TABLET", "picked": ["ZAP+1"],
+                                         "turned_down": ["BONK"]}], **changes}
+    return {"player": SLUG, "runs": [{"start_time": TS, "version": "v1", "expected": expected}]}
+
+
+@pytest.fixture(autouse=True)
+def made_up_key(tmp_path_factory, monkeypatch):
+    path = tmp_path_factory.mktemp("key") / "answer_key.json"
+    path.write_text(json.dumps(key()), encoding="utf-8")
+    monkeypatch.setattr(cp, "KEY", path)
+    return path
+
+
 def write(path, doc):
     path.parent.mkdir(parents=True, exist_ok=True)
     with gzip.open(path, "wt", encoding="utf-8") as f:
@@ -108,6 +129,7 @@ CORRUPTIONS = {
     "boss_deaths": corrupt(["timeline", 2, "act"], 2),
     "cards_in_turn": corrupt(["records", "cardsInTurn", "n"], 2),
     "energy_in_turn": corrupt(["records", "energyInTurn", "n"], 3),
+    "answer_key": corrupt(["fights", 0, "hp"], 59),
 }
 
 
@@ -367,6 +389,58 @@ def test_a_coop_log_without_seats_is_not_judged():
     assert cp.log_facts(log(), 0, solo=False)["unjudged"] == "no seats"
 
 
+def chest(removed=()):
+    """A relic picked on floor 2 that the final list does not hold."""
+    raw = run_file()
+    stats = raw["map_point_history"][0][1]["player_stats"][0]
+    stats["relic_choices"] = [{"choice": "RELIC.GONE", "was_picked": True}]
+    raw["map_point_history"][0][2]["player_stats"][0]["relics_removed"] = list(removed)
+    return raw
+
+
+@pytest.mark.parametrize("removed, relics", [((), 2), (("RELIC.GONE",), 3)])
+def test_a_picked_relic_counts_only_when_it_was_held(tmp_path, removed, relics):
+    pub = page()
+    pub["fights"][0]["relics"] = relics
+    assert not cp.failures(cp.check(folder(tmp_path, pub, raw=chest(removed)), GAME, {"relics_held"})[2])
+    pub["fights"][0]["relics"] = 5 - relics
+    assert cp.failures(cp.check(folder(tmp_path, pub, raw=chest(removed)), GAME, {"relics_held"})[2])
+
+
+def key_failures(data):
+    return [(f["field"], f["published"], f["expected"]) for f in cp.failures(cp.check(data, GAME, {"answer_key"})[2])]
+
+
+def test_a_key_run_that_is_not_published_fails(tmp_path):
+    pub = {**page(), "ts": TS + 1}
+    assert key_failures(folder(tmp_path, pub)) == [("runs", "not published", "published")]
+
+
+def test_a_pick_with_turned_down_cards_is_expected_in_cards_rewarded(tmp_path):
+    pub = page()
+    pub["timeline"][0]["cardsRewarded"] = []
+    assert key_failures(folder(tmp_path, pub)) == [("timeline[0].cardsRewarded", "missing", ["ZAP"])]
+
+
+@pytest.mark.parametrize("gained, offered, bad", [(True, False, 0), (False, False, 1), (True, True, 1)])
+def test_a_pick_with_no_turned_down_cards_is_a_gain_and_no_offer(tmp_path, made_up_key, gained, offered, bad):
+    pick = {"floor": 1, "screen": "BRAIN_LEECH", "picked": ["ZAP"], "turned_down": None}
+    made_up_key.write_text(json.dumps(key(choose_a_card_picks=[pick])), encoding="utf-8")
+    at = {"CARD.ZAP": [{"floor": 0, "picked": True}]}
+    pub = {**page(), "eventCardsGained": at if gained else {}, "cardsOffered": at if offered else {}}
+    assert len(key_failures(folder(tmp_path, pub))) == bad
+    made_up_key.write_text(json.dumps(key(choose_a_card_picks=[{**pick, "screen": "SEA_GLASS"}])), encoding="utf-8")
+    assert not key_failures(folder(tmp_path, pub))
+
+
+def test_the_committed_key_names_one_player_and_no_account():
+    import re
+    from pathlib import Path
+    text = (Path(cp.__file__).parent / "answer_key.json").read_text(encoding="utf-8")
+    doc = json.loads(text)
+    assert len(doc["runs"]) == 22 and doc["player"] == "splitswigs" and not re.search(r"\d{15,}", text)
+
+
 def test_diff_lists_each_changed_value(tmp_path):
     old, new = folder(tmp_path / "old"), tmp_path / "new"
     pub = copy.deepcopy(page())
@@ -430,3 +504,29 @@ def test_the_check_shares_no_page_code():
     import re
     source = open(cp.__file__, encoding="utf-8").read()
     assert not re.search(r"^\s*(from|import)\s+(run|handler|records|build_site)\b", source, re.M)
+
+
+@pytest.mark.parametrize("seed, passes", [("TWO WORDS", True), ("ONEWORD", False)])
+def test_a_missing_run_with_a_seed_the_upload_check_refuses_passes(tmp_path, seed, passes):
+    data = folder(tmp_path)
+    add_copy(data, missing_run(seed=seed))
+    checked, passed, found = cp.check(data, GAME, {"completeness"})
+    assert (not cp.failures(found)) is passes and (passed == checked) is passes
+    assert [f["exception"] for f in found] == [cp.UNSAFE_SEED if passes else None]
+
+
+def test_the_seed_pattern_is_the_upload_checks():
+    handler = (cp.ROOT / "infra" / "lambda" / "ingest" / "handler.py").read_text(encoding="utf-8")
+    assert f'SAFE_STRING_RE = re.compile(r"{cp.SAFE_SEED.pattern}")' in handler
+
+
+def test_a_failed_player_check_raises_a_safe_error_that_crosses_processes(monkeypatch):
+    def boom(*a):
+        raise KeyError("private")
+
+    monkeypatch.setattr(cp, "check_player", boom)
+    with pytest.raises(cp.PlayerCheckFailed) as err:
+        cp._job(())
+    back = pickle.loads(pickle.dumps(err.value))
+    assert type(back) is cp.PlayerCheckFailed
+    assert re.fullmatch(r"a player's check failed: KeyError at line \d+", str(back))
