@@ -1,62 +1,31 @@
 {
   "branch": "claude/project-thread-cx5wsg",
-  "summary": "Hall of Fame records are grouped as Decks, Wins and Fights, all shown without menus",
+  "summary": "Hall of Fame has a Jump to bar, and the A10 list is its own last section",
   "acceptance": [
-    "The Hall of Fame's groups are headed Decks, Wins and Fights",
-    "No record is hidden behind a menu: all record tables and the flawless table are on the page"
+    "A Jump to bar with four links is on the Hall of Fame, on desktop and on a phone",
+    "The A10 list is a section of its own with its own heading"
   ],
   "checks": [
     {
-      "name": "Hall of Fame groups",
+      "name": "Hall of Fame jump bar and A10 section",
       "path": "/hall-of-fame",
       "ready_when": "#hall-of-fame .hof-feat",
       "expect": [
-        {
-          "selector": "#hall-of-fame .hof-top:nth-of-type(1) h2",
-          "text": "Decks",
-          "new": true
-        },
-        {
-          "selector": "#hall-of-fame .hof-top:nth-of-type(2) h2",
-          "text": "Wins",
-          "new": true
-        },
-        {
-          "selector": "#hall-of-fame .hof-top:nth-of-type(3) h2",
-          "text": "Fights",
-          "new": true
-        },
-        {
-          "selector": "#hall-of-fame select",
-          "absent": true,
-          "new": true
-        },
-        {
-          "selector": "#hall-of-fame .hof-feat .showcase-runs:visible",
-          "count": 8
-        },
-        {
-          "selector": "#hall-of-fame .hof-flawless .showcase-runs:visible",
-          "count": 1
-        }
+        {"selector": "#hall-of-fame .detail-section-nav [data-section]:visible", "count": 4, "new": true},
+        {"selector": "#hall-of-fame #hof-a10 > h2", "visible": true, "new": true},
+        {"selector": "#hall-of-fame .hof-feat .showcase-runs:visible", "count": 8}
       ]
     },
     {
-      "name": "Hall of Fame on a phone",
+      "name": "Hall of Fame jump bar and A10 section on a phone",
       "path": "/hall-of-fame",
       "viewport": [390, 844],
       "touch": true,
       "ready_when": "#hall-of-fame .hof-feat",
       "expect": [
-        {
-          "selector": "#hall-of-fame .hof-feat .showcase-runs:visible",
-          "count": 8,
-          "new": true
-        },
-        {
-          "selector": "#hall-of-fame .hof-flawless .showcase-runs:visible",
-          "count": 1
-        }
+        {"selector": "#hall-of-fame .detail-section-nav [data-section]:visible", "count": 4, "new": true},
+        {"selector": "#hall-of-fame #hof-a10 > h2", "visible": true, "new": true},
+        {"selector": "#hall-of-fame .hof-feat .showcase-runs:visible", "count": 8}
       ]
     }
   ]
