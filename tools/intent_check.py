@@ -92,8 +92,9 @@ def spec_path(branch: str) -> str:
     return f"intent-checks/{branch_slug(branch)}.json"
 
 
-TOP_KEYS = {"branch", "summary", "acceptance", "player", "rederive", "checks"}
+TOP_KEYS = {"branch", "summary", "acceptance", "player", "rederive", "reparse", "checks"}
 CHECK_KEYS = {"name", "path", "viewport", "ready_when", "steps", "expect", "upload_stub", "patch_runs", "touch"}
+UPLOAD_NAME_RX = re.compile(r"^\d{8}T\d{6}Z-[A-Za-z0-9_-]{16}(?:\.mod)?\.ndjson\.gz$")
 STEP_KEYS = {"click", "tap", "select", "fill", "wait_for", "pick_files", "scroll"}
 EXPECT_OPS = {"count", "min", "max", "absent", "visible", "text", "attr", "topmost", "style"}
 EXPECT_KEYS = EXPECT_OPS | {"selector", "new"}
@@ -172,6 +173,25 @@ def _validate_expect(where: str, e) -> list[str]:
     return out
 
 
+def _validate_reparse(obj: dict) -> list[str]:
+    v = obj["reparse"]
+    if not isinstance(v, dict):
+        return ["spec: reparse must be {\"uploads\": [\"<upload file name>\"]}"]
+    out = _unknown("spec reparse", v, {"uploads"})
+    ups = v.get("uploads")
+    if not (isinstance(ups, list) and ups and all(isinstance(u, str) and UPLOAD_NAME_RX.match(u) for u in ups)):
+        out.append("spec: reparse.uploads must be a non-empty list of raw upload file names, without a folder "
+                   "(the folder is the player's own, so no Steam id goes in the spec)")
+    if obj.get("rederive") is not True:
+        out.append("spec: reparse needs \"rederive\": true")
+    return out
+
+
+def reparse_uploads(spec: dict) -> list[str]:
+    """The raw upload file names a validated spec asks the local runs to re-parse (empty without "reparse")."""
+    return list((spec.get("reparse") or {}).get("uploads", ()))
+
+
 def validate_spec(obj, branch: str) -> list[str]:
     """Every problem with a parsed spec (an empty list = valid). A typo in a key or operator is an error."""
     if not isinstance(obj, dict):
@@ -188,6 +208,8 @@ def validate_spec(obj, branch: str) -> list[str]:
         out.append("spec: player must be a profile slug")
     if "rederive" in obj and not isinstance(obj["rederive"], bool):
         out.append("spec: rederive must be true or false")
+    if "reparse" in obj:
+        out += _validate_reparse(obj)
     checks = obj.get("checks")
     if not (isinstance(checks, list) and checks):
         return out + ["spec: checks must be a non-empty list"]
@@ -345,11 +367,26 @@ def _kill_tree(proc: subprocess.Popen) -> None:
 
 
 SCRATCH_ROOT = Path(os.environ.get("SMS_INTENT_SCRATCH") or r"D:\smst-intent-scratch")
+# Runs in the worktree. With upload names (a spec's "reparse") each of those raw uploads first goes through the
+# worktree's own ingest (handler.process_upload), which replaces just the runs it holds in the scratch profile.
+# The parser needs the game data a fresh worktree lacks, so it is borrowed first, as the build does; Steam is
+# never asked.
 REDERIVE = ("import sys, json\n"
-            "wt, root, sid, slug = sys.argv[1:5]\n"
+            "from pathlib import Path\n"
+            "wt, root, sid, slug, main = sys.argv[1:6]\n"
+            "uploads = sys.argv[6:]\n"
             "sys.path[:0] = [wt, wt + '/infra/lambda/ingest', wt + '/tools', wt + '/tools/power_curve']\n"
+            "if uploads:\n"
+            "    import preview\n"
+            "    preview.sync_inputs(Path(main), preview.ROOT, preview.borrowed_names(Path(main))[0])\n"
             "import handler, rebuild_profiles as rp\n"
-            "print(json.dumps(rp.rederive_measured(handler.DirStore(root), sid, slug, redo=True)))\n")
+            "store = handler.DirStore(root)\n"
+            "handler.steam_branches = lambda: {}\n"
+            "for name in sorted(uploads):\n"
+            "    got = handler.process_upload('raw/%s/%s' % (sid, name), store, lookup_name=lambda _: None) or {}\n"
+            "    if got.get('status') != 'done' or got.get('slug') != slug or not got.get('added', 0) + got.get('duplicates', 0):\n"
+            "        sys.exit('re-parsing %s gave no run of this profile: %s' % (name, got))\n"
+            "print(json.dumps(rp.rederive_measured(store, sid, slug, redo=True)))\n")
 
 
 def _steam_id_of(main: Path, slug: str) -> str:
@@ -365,11 +402,12 @@ def _steam_id_of(main: Path, slug: str) -> str:
 
 
 @contextlib.contextmanager
-def rederived_users(worktree, player: str, slug: str, label: str, scratch_root=None):
+def rederived_users(worktree, player: str, slug: str, label: str, scratch_root=None, reparse=()):
     """A scratch copy of `player`'s stored profile and event logs, re-derived with `worktree`'s OWN code (a subprocess
     in the worktree: the baseline's reading for the baseline, the branch's for the branch), yielded as a users folder
     for SMS_LOCAL_USERS. Lives at <scratch>/<slug>/<label>, created fresh and removed afterwards; the main checkout's
-    local_data is only read. Anything that stops the re-derivation raises IntentError: never a pass."""
+    local_data is only read. `reparse` names raw uploads under local_data/raw/<the player's id>/ to re-parse into the copy
+    first. Anything that stops either step raises IntentError: never a pass."""
     wt = Path(worktree).resolve()
     main = main_checkout(wt)
     root = Path(scratch_root) if scratch_root else SCRATCH_ROOT
@@ -384,13 +422,29 @@ def rederived_users(worktree, player: str, slug: str, label: str, scratch_root=N
         logs = main / "local_data" / "telemetry" / sid
         if not (src_users / f"{player}.json.gz").is_file() or not logs.is_dir():
             raise IntentError(f"rederive: {player} has no stored profile or no stored event logs under {main / 'local_data'}")
+        raw = main / "local_data" / "raw" / sid
+        for name in reparse:
+            if not (raw / name).is_file():
+                raise IntentError(f"reparse: the raw upload {name} is missing. Copy it from raw/<{player}'s Steam id>/{name} "
+                                  f"in the data bucket (or a pinned copy of it) to {main / 'local_data' / 'raw'}"
+                                  f"{os.sep}<that id>{os.sep}{name}")
         (dest / "users").mkdir(parents=True)
         for f in src_users.iterdir():
             if f.is_file() and (f.name.startswith("_") or f.name.startswith(player + ".")):
                 shutil.copy2(f, dest / "users" / f.name)
         shutil.copytree(src_users / player, dest / "users" / player)
         shutil.copytree(logs, dest / "telemetry" / sid)
-        p = subprocess.run([_python(main), "-c", REDERIVE, str(wt), str(dest), sid, player], cwd=wt,
+        if reparse:
+            (dest / "raw" / sid).mkdir(parents=True)
+            (dest / "ids").mkdir()
+            for f in (main / "local_data" / "ids").glob(f"{sid}.*"):  # how ingest finds the profile
+                shutil.copy2(f, dest / "ids" / f.name)
+            for name in reparse:
+                shutil.copy2(raw / name, dest / "raw" / sid / name)
+            for extra in ("coop", "builds"):  # what ingest reads besides the profile: partner games, game versions
+                if (main / "local_data" / extra).is_dir():
+                    shutil.copytree(main / "local_data" / extra, dest / extra)
+        p = subprocess.run([_python(main), "-c", REDERIVE, str(wt), str(dest), sid, player, str(main), *reparse], cwd=wt,
                            stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace")
         try:
             got = json.loads(p.stdout.strip().splitlines()[-1]) if p.returncode == 0 and p.stdout.strip() else None
@@ -411,16 +465,16 @@ def rederived_users(worktree, player: str, slug: str, label: str, scratch_root=N
 
 @contextlib.contextmanager
 def serve_local(worktree, players=(), startup_s: float = 180.0, *, rederive: bool = False, slug: str = "intent",
-                label: str = "branch"):
+                label: str = "branch", reparse=()):
     """As _serve_local. With `rederive` (a spec's "rederive": true) the first player's stored profile is copied to a
     scratch folder and re-derived with the worktree's own code first (rederived_users), and the build is served from
-    that copy; without it nothing changes."""
+    that copy; without it nothing changes. `reparse` (a spec's "reparse") is passed on to rederived_users."""
     if not rederive:
         with _serve_local(worktree, players, startup_s) as url:
             yield url
         return
     player = (players or (DEFAULT_PLAYER,))[0]
-    with rederived_users(worktree, player, slug, label) as users, _serve_local(worktree, players, startup_s, users) as url:
+    with rederived_users(worktree, player, slug, label, reparse=reparse) as users, _serve_local(worktree, players, startup_s, users) as url:
         yield url
 
 

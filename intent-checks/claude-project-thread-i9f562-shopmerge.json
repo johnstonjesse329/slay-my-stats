@@ -6,6 +6,8 @@
     "Run 1797294726 shows 42 asked (40 of 41 followed), not 43 (41 of 42)"
   ],
   "player": "splitswigs",
+  "rederive": true,
+  "reparse": {"uploads": ["20261215T010812Z-5y4l8_JWHWpzsdaG.mod.ndjson.gz"]},
   "checks": [
     {
       "name": "One shop visit is one screen",

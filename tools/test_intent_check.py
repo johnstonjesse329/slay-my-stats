@@ -61,6 +61,18 @@ class Validate(unittest.TestCase):
         self.has(lambda o: o.update(rederive=1), "rederive must be true or false")
         self.has(lambda o: o.update(rederived=True), "unknown key 'rederived'")
 
+    def test_reparse_takes_bare_upload_names_and_needs_rederive(self):
+        name = "20260101T000000Z-AAAAAAAAAAAAAAAA.mod.ndjson.gz"
+        good = {"uploads": [name]}
+        self.assertEqual(self.problems(lambda o: o.update(rederive=True, reparse=good)), [])
+        self.has(lambda o: o.update(reparse=good), "reparse needs")
+        for bad in ({"uploads": []}, {"uploads": ["raw/1/" + name]}, {"uploads": name}, {}):
+            self.has(lambda o: o.update(rederive=True, reparse=bad), "reparse.uploads must be")
+        self.has(lambda o: o.update(rederive=True, reparse=[name]), "reparse must be")
+        self.has(lambda o: o.update(rederive=True, reparse={**good, "all": True}), "unknown key 'all'")
+        self.assertEqual(ic.reparse_uploads({"reparse": good}), [name])
+        self.assertEqual(ic.reparse_uploads({}), [])
+
     def test_patch_runs_schema(self):
         def add(v):
             return lambda o: o["checks"][0].update(patch_runs=v)
@@ -504,7 +516,7 @@ class Rederive(unittest.TestCase):
     def test_a_scratch_copy_is_derived_with_the_worktrees_code_and_removed(self):
         cmd, kw = self.run_derive("baseline")
         self.assertEqual(kw["cwd"], self.wt.resolve())
-        self.assertEqual(cmd[4:], [str(self.scratch / "feat-x" / "baseline"), "111", "pat"])
+        self.assertEqual(cmd[4:], [str(self.scratch / "feat-x" / "baseline"), "111", "pat", str(self.main)])
         self.assertEqual(cmd[3], str(self.wt.resolve()))  # the code that reads the logs is this worktree's own
         self.assertEqual(self.during, ["telemetry/111/1.json.gz", "users/_index.json.gz", "users/pat.json.gz",
                                        "users/pat/2026-12.json.gz"])
@@ -547,6 +559,28 @@ class Rederive(unittest.TestCase):
         with self.assertRaisesRegex(ic.IntentError, "scratch folder"):
             with ic.rederived_users(self.wt, "pat", "feat-x", "branch", scratch_root=self.base / "no-drive" / "scratch"):
                 pass
+
+    def test_reparse_copies_only_the_listed_uploads_and_hands_them_to_the_worktree(self):
+        data = self.main / "local_data"
+        (data / "raw" / "111").mkdir(parents=True)
+        (data / "coop").mkdir()
+        (data / "coop" / "s.json.gz").write_bytes(b"seed")
+        for name in ("a.ndjson.gz", "b.ndjson.gz"):
+            (data / "raw" / "111" / name).write_bytes(b"raw")
+        with ic.rederived_users(self.wt, "pat", "feat-x", "branch", scratch_root=self.scratch,
+                                reparse=["a.ndjson.gz"]):
+            pass
+        cmd, _ = self.calls[-1]
+        self.assertEqual(cmd[-1], "a.ndjson.gz")
+        self.assertEqual([p for p in self.during if p.startswith(("raw/", "coop/"))], ["coop/s.json.gz", "raw/111/a.ndjson.gz"])
+        self.assertIn("ids/111.json.gz", self.during)
+
+    def test_a_missing_upload_is_refused_by_name_before_anything_runs(self):
+        with self.assertRaisesRegex(ic.IntentError, r"raw upload gone\.ndjson\.gz is missing. Copy it from .*local_data"):
+            with ic.rederived_users(self.wt, "pat", "feat-x", "branch", scratch_root=self.scratch,
+                                    reparse=["gone.ndjson.gz"]):
+                pass
+        self.assertEqual(self.calls, [])
 
     def test_serve_local_serves_the_scratch_users_only_when_asked(self):
         seen = []
