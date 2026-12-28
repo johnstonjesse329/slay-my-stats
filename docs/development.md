@@ -83,7 +83,7 @@ only inside a command line string. Run the full suite before shipping.
   and also errors in teardown counts once (the teardown error is judged separately, as `<id> [teardown]`). A sharded file's shards must together cover exactly the ids that
   `--collect-only` lists, or the file is a CRASH.
 - **Temp folders and load.** Each child gets its own `TMP`/`TEMP`/`TMPDIR` inside `local_data/run_tests_<pid>_<start>/`
-  (on the repo's drive), and one thread each for OpenMP, MKL, OpenBLAS and NumExpr (bytecode goes there too). Each also gets `RUN_DB_PROCESSES=2`, the size of `tools/run_db.py`'s parse pool, unless you set it yourself (unset or empty, `run_db.py` uses one process per CPU). `--workers N` sets how many test processes run at once (default: one per CPU, at most 12). The folder is removed after
+  (on the repo's drive), and one thread each for OpenMP, MKL, OpenBLAS and NumExpr (bytecode goes there too). Each also gets `RUN_DB_PROCESSES=2`, the size of `tools/run_db.py`'s parse pool, unless you set it yourself (unset or empty, `run_db.py` uses one process per CPU). `--workers N` sets how many test processes run at once (default: one per CPU, at most 12). `run_tests.py`, `ui_checks.py` and the export check keep their processes off logical CPU 0 (`tools/cpu_affinity.py`). The folder is removed after
   the run (residue is reported and fails the run); a start-up sweep removes only folders whose runner is dead.
   After the run, any new top-level entry in `tools/` or `infra/` fails it (a new `__pycache__` written by a test that runs `python -I` is removed and mentioned). Tests that pass `dir=` to `tempfile` write
   where they say and must clean up after themselves.

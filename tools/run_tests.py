@@ -1201,4 +1201,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    import cpu_affinity
+    cpu_affinity.avoid_cpu0()   # every process this run starts inherits it
     sys.exit(main())

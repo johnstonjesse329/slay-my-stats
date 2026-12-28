@@ -102,8 +102,10 @@ def run(repo, ref: str = "HEAD", base: str = "origin/gamma", say=print, deploy=N
     started = time.monotonic()
     out = None
     try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import cpu_affinity
+        cpu_affinity.avoid_cpu0()   # the export and the child's processes inherit it
         if deploy is None:
-            sys.path.insert(0, str(Path(__file__).resolve().parent))
             import deploy
         if alive is None:
             from run_tests import pid_alive as alive
