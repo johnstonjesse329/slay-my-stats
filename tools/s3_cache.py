@@ -82,6 +82,7 @@ class ObjectCache:
         self.root = Path(base)
         self.stage_dir = self.root / stage
         self._synced: dict[str, Path] = {}
+        self.last_etags: dict[str, str] = {}  # of the keys the last sync() kept, as it listed them
         self.last_stats = {"listed": 0, "reused": 0, "downloaded": 0, "deleted": 0}
 
     # -- plumbing ---------------------------------------------------------
@@ -154,6 +155,7 @@ class ObjectCache:
         manifest = self._load_manifest()
         live = {}
         every = set()
+        etags = {}
         todo = []
         reused = 0
         for key, etag, size in listing:
@@ -162,6 +164,7 @@ class ObjectCache:
                 continue
             path = self._path(key)
             live[key] = path
+            etags[key] = etag
             have = manifest.get(key)
             if have and have.get("etag") == etag and have.get("size") == size and path.is_file():
                 reused += 1
@@ -198,6 +201,7 @@ class ObjectCache:
         if todo or deleted:
             self._save_manifest(manifest)
 
+        self.last_etags = etags
         self._synced.update(live)
         for k in [k for k in self._synced if k.startswith(prefix) and k not in live]:
             del self._synced[k]
