@@ -761,7 +761,7 @@ class UiSelection(unittest.TestCase):
     def test_check_names_and_weights(self):
         names = [c.name for c in self.uc.CHECKS]
         self.assertEqual(len(names), len(set(names)))
-        self.assertEqual({c.name: c.weight for c in self.uc.CHECKS}["popups"], 3)
+        self.assertEqual({c.name: c.weight for c in self.uc.CHECKS}["popups"], 2)
 
 
 class UiJobs(unittest.TestCase):

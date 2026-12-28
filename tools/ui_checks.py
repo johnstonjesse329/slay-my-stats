@@ -34,7 +34,7 @@ The unit of work is a job: a check plus the pages and window sizes it is told to
 by pages), so the long checks stop being the long pole. A check that carries browser state from tab to tab
 (check_popups hovers one open page through the tabs, check_polish and check_keyboard keep one page, check_charts
 and check_layout_shift go through a fixed chain) stays whole. The jobs run concurrently as subprocesses under a
-weighted slot cap (a job that opens three browsers weighs 3), each with a hard timeout whose whole process tree
+weighted slot cap (a job that runs two browsers at once weighs 2), each with a hard timeout whose whole process tree
 is killed (counted as "could not run", printed loudly). All jobs finish, then their output prints in table
 order. Exit codes of a check: 0 clean, 1 failed, anything else (2 is its own "could not run") could not run.
 
@@ -63,22 +63,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# Slots running at once. A job weighs 1 unless it runs several browsers itself. Benchmark of the first version
-# (all 12 checks whole: cap 3 = 229 s, cap 4 = 221 s, cap 6 = 153 s); raised to 9 to cut the wall time of the
-# long jobs, which no longer queue behind each other. UI_CHECKS_CAP (or --cap) overrides it.
+# Slots running at once. A job weighs 1 unless it runs several browsers side by side, then one per browser.
+# Full run measured on a 6-core, 12-thread machine: cap 9 = 98 s, cap 12 = 141 s, cap 16 = 149 s. More slots than
+# this make the browsers starve each other, so the default does not grow with the cores.
+# UI_CHECKS_CAP (or --cap) overrides it.
 DEFAULT_CAP = 9
-# The most slots the default ever opens, however many cores there are. Measured on a 12-core machine: the plan of a
-# full run is about 870 slot-seconds, so at 9 slots it is slot-bound (about 96 s against the 82 s of the longest job).
-MAX_DEFAULT_CAP = 12
 
 
-def default_cap(cores=None) -> int:
-    """Slots to run at once: UI_CHECKS_CAP if set, else one per core, at least DEFAULT_CAP and at most MAX_DEFAULT_CAP."""
+def default_cap() -> int:
+    """Slots to run at once: UI_CHECKS_CAP if set, else DEFAULT_CAP."""
     env = os.environ.get("UI_CHECKS_CAP")
-    if env:
-        return int(env)
-    cores = os.cpu_count() or DEFAULT_CAP if cores is None else cores
-    return max(DEFAULT_CAP, min(MAX_DEFAULT_CAP, cores))
+    return int(env) if env else DEFAULT_CAP
 # A check estimated above this many seconds is split into jobs (by window size, then by page).
 SPLIT_S = 40
 # The two desktop windows the site is designed and used at; the by-hand run of check_popups covers more.
@@ -154,7 +149,7 @@ CHECKS = (
           page_flag="--pages", size_flag="--sizes", sizes=NUMBERS_SIZES, fixed_s=1, size_s=3, unit_s=2.6, usual_s=60),
     Check("cls_still", "check_cls.py", args=("--still",), pages=("overview",),
           size_flag="--still-sizes", sizes=CLS_STILL_SIZES, fixed_s=2, size_s=38, usual_s=150),
-    Check("popups", "check_popups.py", args=("--sizes", POPUP_SIZES), weight=3, group="popups",
+    Check("popups", "check_popups.py", args=("--sizes", POPUP_SIZES), weight=2, group="popups",
           pages=("overview", "solo-run", "multi-run", "cards", "relics", "events", "seeds"), usual_s=75),
     Check("partners_sections", "check_partners_sections.py", pages=("partners",), group="partners",
           own_files=("tools/partners_pages.py",), usual_s=15),
@@ -617,7 +612,7 @@ def main(argv=None) -> int:
     g.add_argument("--all", action="store_true", help="run every check (the nightly sweep)")
     g.add_argument("--list", action="store_true", help="print the table")
     ap.add_argument("--full-cls", action="store_true", help="with --all: also the full check_cls run (~6 min)")
-    ap.add_argument("--cap", type=int, help=f"slots running at once (default {DEFAULT_CAP} to {MAX_DEFAULT_CAP}: one per core; UI_CHECKS_CAP also sets it)")
+    ap.add_argument("--cap", type=int, help=f"slots running at once (default {DEFAULT_CAP}; UI_CHECKS_CAP also sets it)")
     ap.add_argument("--dry-run", action="store_true", help="print the selection and run nothing")
     args = ap.parse_args(argv)
     if args.list:
