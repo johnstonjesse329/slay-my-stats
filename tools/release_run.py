@@ -162,8 +162,17 @@ def end_tree(pid: int) -> None:
             os.killpg(pid, signal.SIGKILL)
 
 
+def log_result(r: dict) -> int | None:
+    """What the last line of a suite's log says: 0 green, 1 not green, None when the suite wrote no result."""
+    try:
+        lines = Path(r["log"]).read_text(encoding="utf-8", errors="replace").rstrip().splitlines()
+    except (KeyError, OSError):
+        return None
+    return {"RESULT: green": 0, "RESULT: not green": 1}.get(lines[-1] if lines else "")
+
+
 class Adopted:
-    """A suite an interrupted run left going. Its exit code is gone, so the log's last line is the verdict."""
+    """A suite an earlier run left going. Its exit code is gone, so the log's last line is the verdict."""
 
     def __init__(self, r: dict, sleep):
         self.r, self.pid, self.sleep = r, r["pid"], sleep
@@ -172,11 +181,7 @@ class Adopted:
         """0 green, 1 not green, None when the log cannot tell."""
         while alive(self.r):
             self.sleep(5)
-        try:
-            lines = Path(self.r["log"]).read_text(encoding="utf-8", errors="replace").rstrip().splitlines()
-        except OSError:
-            return None
-        return {"RESULT: green": 0, "RESULT: not green": 1}.get(lines[-1] if lines else "")
+        return log_result(self.r)
 
     def kill(self) -> None:
         if alive(self.r):
@@ -432,12 +437,13 @@ class Run:
                 end_tree(r["pid"])
 
     def stop_tests(self, started: tuple | None) -> None:
-        """This run is giving up: end the suite and drop its "running" record."""
+        """This run is giving up: end the suite and drop its "running" record, unless it already has its result."""
         if not started or not started[0]:
             return
         started[0].kill()
         c = self.rel()
-        if (((c or {}).get("checks") or {}).get("tests") or {}).get("verdict") == "running":
+        r = ((c or {}).get("checks") or {}).get("tests") or {}
+        if r.get("verdict") == "running" and log_result(r) is None:
             with contextlib.suppress(release.Refused):
                 update(self.repo, c, lambda cur: cur["checks"].pop("tests", None))
 
@@ -445,16 +451,20 @@ class Run:
 
     def start_tests(self) -> tuple | None:
         """(handle, log) of the full suite for this tip, None when it already passed. A handle of None could not
-        start. A suite an interrupted run left going for this tip is waited for, not started again."""
+        start. A suite an earlier run left going for this tip is waited for, or its result read if it has finished,
+        not started again."""
         c = self.rel()
         if settled(c, "tests"):
             self.say("run: full test suite: done.")
             return None
         self.end_other_suites(c["tip"])
         r = (c.get("checks") or {}).get("tests") or {}
-        if r.get("verdict") == "running" and r.get("tip") == c["tip"] and alive(r):
-            self.say(f"run: the full test suite from an interrupted run is still going (output in {r['log']}).")
-            return Adopted(r, self.sleep), Path(r["log"])
+        if r.get("verdict") == "running" and r.get("tip") == c["tip"]:
+            running = alive(r)
+            if running or log_result(r) is not None:
+                self.say(f"run: the full test suite from an earlier run {'is still going' if running else 'has finished'} "
+                         f"(output in {r['log']}).")
+                return Adopted(r, self.sleep), Path(r["log"])
         wt = self.worktree(c)
         dirty = self.dirty(wt)
         if dirty:
@@ -828,7 +838,7 @@ class Run:
             self.upload_proof()
         except Stop as e:
             if e.code == UNCHECKED and tests and tests[0]:   # says nothing about the suite: leave it and its record
-                raise Stop(e.code, f"{e.why} The test suite keeps running and the next run picks it up.",
+                raise Stop(e.code, f"{e.why} The test suite is left to finish and the next run uses its result.",
                            e.nxt) from e
             self.stop_tests(tests)
             raise

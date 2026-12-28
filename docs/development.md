@@ -377,7 +377,7 @@ removed afterwards.
 `run --continue <sha7>` is the approval: it runs the prod check, ships prod, and compares the prod check with the one
 from before. After an interruption, plain `run` carries on from what is already done (an `undo` release too), and
 `run --dry-run` lists the steps. Exit codes: 0 done, 1 failed, 2 could not check, 3 waiting for approval.
-When the upload check could not run, the stop leaves the test suite running and the next `run` picks it up; a
+When the upload check could not run, the stop leaves the test suite running and the next `run` uses its result; a
 missing test player is not retried, and the stop names the `--seed` command.
 
 A stage counts as live only when its deploy passed every step: `deploy.py` then writes `slay-my-stats-gamma-ok` or
@@ -386,16 +386,16 @@ readied again with new commits is merged into a new release. If prod's health ca
 that crashes or SKIPs counts), nothing
 ships to prod. If `main` already has the tip and there is no saved before-report, the prod comparison is unchecked.
 
-The full suite runs once per release, on the final merged commit, after any test run already going (it passes
-`--base` with the `origin/main` commit, and `--all` too when game data changed), with its
-output in `output/releases/<release id>.tests-<pid>.log`. The release worktree must have no uncommitted files
-when it starts, and one that gained any while it ran leaves the result unchecked. If `run` is killed while the suite
-runs on, the next `run` waits for it and reads the verdict from the log's last line (`RESULT: green`); a suite still
-running for an older tip is ended. Branches run only what they need. A failed or unchecked run
-stops before approval, cannot be waived, and runs again on the next `run`. A release already on prod is never
-deployed again: every `run` of a release that was approved checks prod still serves it with a recorded pass, and stops
-if not, naming the undo command (or, when prod serves the tip without a pass, the `ship.py prod --redeploy` command
-first).
+The full suite runs once per release, on the final merged commit, after any test run already going (it passes `--base`
+with the `origin/main` commit, and `--all` too when game data changed), with its output in
+`output/releases/<release id>.tests-<pid>.log`. The release worktree must have no uncommitted files when it starts, and one that gained any while
+it ran leaves the result unchecked. If `run` is killed, or stops on the upload check, while the suite runs on, the next
+`run` waits for it, or takes it as it is if it has finished, and reads the verdict from the log's last line
+(`RESULT: green` or `RESULT: not green`); a suite that died without that line is started again; a suite still running for an
+older tip is ended. Branches run only what they need. A failed or unchecked run stops before approval, cannot be
+waived, and runs again on the next `run`. A release already on prod is never deployed again: every `run` of a release
+that was approved checks prod still serves it with a recorded pass, and stops if not, naming the undo command (or, when
+prod serves the tip without a pass, the `ship.py prod --redeploy` command first).
 
 `ship.py prod` is refused without the approval file, a passing full suite and,
 when the upload path changed, a passing upload check for

@@ -615,10 +615,42 @@ class Killed(World):
         self.assertEqual(self.go(), 3, self.out())
         self.assertIn("tests start", self.fake.calls)
 
-    def test_dead_one_starts_again(self):
-        proc = self.left_running("TOTAL collected=1\nRESULT: green\n")
+    def finished(self, log_text):
+        proc = self.left_running(log_text)
         proc.kill()
         proc.wait()
+
+    def test_a_finished_green_one_is_used(self):
+        self.finished("TOTAL collected=1\nRESULT: green\n")
+        self.assertEqual(self.go(dry_run=True), 0)
+        self.assertIn("full test suite: to do", self.out())
+        self.assertEqual(self.go(), 3, self.out())
+        self.assertNotIn("tests start", self.fake.calls)
+        self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "passed")
+
+    def test_a_finished_red_one_fails_without_a_rerun(self):
+        self.finished("TOTAL collected=1\nRESULT: not green\n")
+        self.assertEqual(self.go(), 1, self.out())
+        self.assertNotIn("tests start", self.fake.calls)
+        self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "failed")
+
+    def test_a_finished_one_survives_a_failed_deploy(self):
+        self.finished("TOTAL collected=1\nRESULT: green\n")
+        self.fake.fail["ship gamma"] = 1
+        self.assertEqual(self.go(), 1, self.out())
+        del self.fake.fail["ship gamma"]
+        self.assertEqual(self.go(), 3, self.out())
+        self.assertNotIn("tests start", self.fake.calls)
+
+    def test_a_dead_one_without_a_result_starts_again(self):
+        self.finished("TOTAL collected=1\n")
+        self.assertEqual(self.go(), 3, self.out())
+        self.assertIn("tests start", self.fake.calls)
+
+    def test_a_finished_one_for_another_tip_is_not_used(self):
+        self.finished("TOTAL collected=1\nRESULT: green\n")
+        with release.queue(self.work) as data:
+            data["release"]["checks"]["tests"]["tip"] = "0" * 40
         self.assertEqual(self.go(), 3, self.out())
         self.assertIn("tests start", self.fake.calls)
 
@@ -776,7 +808,7 @@ class Upload(World):
                       self.out().splitlines()[-1])
         self.assertNotIn("tests kill", self.fake.calls)
         self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "running")
-        self.assertIn("The test suite keeps running and the next run picks it up.", self.out())
+        self.assertIn("The test suite is left to finish and the next run uses its result.", self.out())
 
     def test_unchecked_leaves_the_suite_running(self):
         self.add({"run.py": "x = 1\n"})
@@ -784,7 +816,7 @@ class Upload(World):
         self.assertEqual(self.go("a"), 2, self.out())
         self.assertNotIn("tests kill", self.fake.calls)
         self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "running")
-        self.assertIn("keeps running", self.out())
+        self.assertIn("left to finish", self.out())
 
     def test_failed_stops_the_suite(self):
         self.add({"run.py": "x = 1\n"})
@@ -792,7 +824,7 @@ class Upload(World):
         self.assertEqual(self.go("a"), 1, self.out())
         self.assertEqual(self.fake.calls[-2:], ["upload", "tests kill"])
         self.assertNotIn("tests", self.rel()["checks"])
-        self.assertNotIn("keeps running", self.out())
+        self.assertNotIn("left to finish", self.out())
 
     def test_infra_tests_alone_need_no_check(self):
         self.add({"infra/tests/test_x.py": "x = 1\n", "tools/x.py": "x = 1\n"})
