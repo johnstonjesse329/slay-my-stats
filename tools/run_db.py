@@ -1455,6 +1455,26 @@ def pool_processes():
     return int(value) if value else None
 
 
+class _InProcess:
+    """Stands in for a pool of one: same calls, no process to spawn."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def imap(self, fn, items, chunksize=1):
+        return map(fn, items)
+
+    imap_unordered = imap
+
+
+def worker_pool():
+    n = pool_processes()
+    return _InProcess() if n == 1 else multiprocessing.Pool(n)
+
+
 def load_file(path):
     """do_file plus what the incremental bookkeeping needs: (path, rows, skips, runs seen, parser version)."""
     try:
@@ -1791,7 +1811,7 @@ def load_telemetry_logs(con, folder, data, scratch, rematch_all=False):
     sinks = {t: Sink(scratch, f"tel_{t}") for t in TEL_TABLES if t != "card_play_rate"}
     try:
         if todo:
-            with multiprocessing.Pool(pool_processes()) as pool:
+            with worker_pool() as pool:
                 for f, (key, rows) in zip(todo, pool.imap(tel_log_rows, [(str(f), tiers[f]) for f in todo], chunksize=4)):
                     if rows is None:
                         summaries += 1
@@ -2114,7 +2134,7 @@ def _build(args, holder):
     sinks = {k: Sink(scratch, k) for k in list(SCHEMA) + ["run_files"]}
     loaded = []  # (key, size, mtime_ns, parser, runs seen, skips, counts)
     try:
-        with multiprocessing.Pool(pool_processes()) as pool:
+        with worker_pool() as pool:
             for path, rows, sk, n, parser in pool.imap_unordered(load_file, [str(stat[k][0]) for k in to_load], chunksize=2):
                 key = Path(path).relative_to(data).as_posix()
                 rows["run_files"] = [(r[0], key) for r in rows["runs"]]

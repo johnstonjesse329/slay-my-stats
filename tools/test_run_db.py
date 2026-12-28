@@ -21,6 +21,18 @@ import run_db  # noqa: E402
 
 S, D = "CARD.STRIKE_IRONCLAD", "CARD.DEFEND_IRONCLAD"
 
+# The inputs here are a few records, so starting a parse pool costs far more than parsing them in this process.
+# PoolSize still builds once with a real pool.
+_POOL_ENV = unittest.mock.patch.dict("os.environ", {"RUN_DB_PROCESSES": "1"})
+
+
+def setUpModule():
+    _POOL_ENV.start()
+
+
+def tearDownModule():
+    _POOL_ENV.stop()
+
 
 def node(floor, typ, enc="", act=1, **extra):
     return {"act": act, "floor": floor, "type": typ, "enc": enc, "hpBefore": 50, "hpAfter": 40, "maxHp": 80,
@@ -1345,6 +1357,21 @@ class PoolSize(unittest.TestCase):
             self.assertIsNone(run_db.pool_processes())
             del os.environ["RUN_DB_PROCESSES"]
             self.assertIsNone(run_db.pool_processes())
+
+    def test_a_real_pool_builds_the_same_tables_as_parsing_in_process(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "cards.json").write_text(json.dumps({S: {"title": "Strike", "type": "Attack", "rarity": "Basic"}}))
+            write_month(tmp, "alice", "2026-01", [run_one()])
+            write_month(tmp, "bob", "2026-01", [run_two()])
+            alone, pooled = tmp / "out" / "alone.duckdb", tmp / "out" / "pooled.duckdb"
+            run_db.build(args_for(tmp, alone))
+            real = run_db.multiprocessing.Pool
+            with unittest.mock.patch.dict("os.environ", {"RUN_DB_PROCESSES": "2"}), \
+                    unittest.mock.patch.object(run_db.multiprocessing, "Pool", wraps=real) as pool:
+                run_db.build(args_for(tmp, pooled))
+            pool.assert_called_once_with(2)
+            self.assertEqual(dump(pooled), dump(alone))
 
 
 class BetaBuilds(unittest.TestCase):
