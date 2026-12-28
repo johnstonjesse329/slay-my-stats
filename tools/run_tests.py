@@ -86,6 +86,11 @@ A failed or timed-out collect check, or a count mismatch, also exits non-zero.
 Ctrl-C stops queued files and kills running ones.
 Child runs drop PYTEST_ADDOPTS, GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE.
 
+LEFT OUT: tests of our own workflow tools (TOOL_TESTS) and finished-study tests (tools/power_curve/ except
+STUDY_KEPT) run only when the difference from origin/main, uncommitted files included, selects them
+(tools/select_tests.py); if it cannot be read or classified, everything runs. The summary counts what was left
+out; --all runs it too, and --files, --calibrate and --update-* always work on the full set.
+
 --changed [BASE] (default origin/main) runs only the files the difference from BASE needs, chosen by
 tools/select_tests.py; --list prints them with the reason and runs nothing.
 """
@@ -150,6 +155,39 @@ def discover(root: Path) -> list[Path]:
     for pat in PATTERNS:
         found.update(p for p in root.glob(pat) if p.is_file())
     return sorted(found)
+
+
+# Tests of our own workflow tools. Not here, so always run: test_feedback_batch (production feedback data),
+# test_worktree_remove (guards the main checkout's local data), test_intent_check (session cookie handling).
+TOOL_TESTS = (
+    "infra/tests/test_ship.py",
+    "tools/test_check_pushed_history.py",
+    "tools/test_install_shared_hooks.py",
+    "tools/test_post_checkout.py",
+    "tools/test_release.py",
+    "tools/test_run_tests.py",
+    "tools/test_whats_at.py",
+)
+# power_curve tests that always run; the others there belong to finished studies.
+STUDY_KEPT = ("test_data_coverage.py", "test_derive_telemetry.py", "test_fight_demand.py", "test_real_runs.py")
+
+
+def is_optional(rel: str) -> bool:
+    folder, _, name = rel.rpartition("/")
+    return rel in TOOL_TESTS or (folder == "tools/power_curve" and name not in STUDY_KEPT)
+
+
+def left_out(discovered: list[Path], root: Path) -> list[Path]:
+    """The optional test files the difference from origin/main does not select."""
+    rel = {f.relative_to(root).as_posix(): f for f in discovered}
+    optional = [n for n in rel if is_optional(n)]
+    if not optional:
+        return []
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import select_tests
+    import ui_checks
+    picked, _ = select_tests.select(root, ui_checks.changed_since("origin/main", cwd=root), list(rel))
+    return [rel[n] for n in optional if n not in picked]
 
 
 def changed_files(discovered: list[Path], root: Path, base: str, listing: bool) -> list[Path]:
@@ -866,6 +904,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--changed", nargs="?", const="origin/main", metavar="BASE",
                     help="run only the files the changes since BASE (default origin/main) need")
     ap.add_argument("--list", action="store_true", help="with --changed: print the selection and why, run nothing")
+    ap.add_argument("--all", action="store_true",
+                    help="also run the tool and study tests the diff against origin/main does not select")
     ap.add_argument("--workers", type=int, default=min(os.cpu_count() or 1, 12))
     ap.add_argument("--cap", type=float, default=240, help="per-file seconds")
     ap.add_argument("--deadline", type=float, default=570, help="whole-run seconds")
@@ -910,8 +950,15 @@ def main(argv: list[str] | None = None) -> int:
     if a.changed is not None and (a.files or a.calibrate or a.update_baseline or a.update_timings):
         ap.error("--changed cannot be combined with --files, --calibrate or --update-*")
 
+    if a.all and a.changed is not None:
+        ap.error("--all cannot be combined with --changed")
+
     discovered = discover(root)
     files = discovered
+    omitted: list[Path] = []
+    if not (a.all or a.files or a.calibrate or a.update_baseline or a.update_timings or a.changed is not None):
+        omitted = left_out(discovered, root)
+        files = [f for f in discovered if f not in omitted]
     if a.changed is not None:
         files = changed_files(discovered, root, a.changed, a.list)
         if a.list:
@@ -1197,6 +1244,9 @@ def main(argv: list[str] | None = None) -> int:
     if a.changed is not None and len(files) + len(nodata_results) < len(discovered):
         print(f"PARTIAL RUN: only the test files the changes since {a.changed} need "
               f"({len(files) + len(nodata_results)} of {len(discovered)}), not the full suite.")
+    if omitted:
+        print(f"LEFT OUT: {len(omitted)} tool and study test file(s) the diff against origin/main does not "
+              "select; run them with --all, or name them with --files.")
     return 1 if (new or bad_status or unclean or not_run) else 0
 
 
