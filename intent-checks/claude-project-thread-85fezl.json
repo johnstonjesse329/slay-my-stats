@@ -1,0 +1,46 @@
+{
+  "branch": "claude/project-thread-85fezl",
+  "summary": "A profile page says it is loading runs, and a month download that stalls is backed up",
+  "acceptance": [
+    "While a profile's months are still downloading, the page says Loading runs",
+    "The note is gone once the Overview is drawn",
+    "The note is gone on a link to another tab once the page has loaded"
+  ],
+  "checks": [
+    {
+      "name": "Desktop says it is loading while the months are held",
+      "path": "/u/{player}",
+      "hold_months": true,
+      "ready_when": "#player-name",
+      "expect": [
+        {"selector": "#profile-loading-note", "text": "Loading runs", "new": true}
+      ]
+    },
+    {
+      "name": "Phone says it is loading while the months are held",
+      "path": "/u/{player}",
+      "viewport": [390, 844],
+      "hold_months": true,
+      "ready_when": "#player-name",
+      "expect": [
+        {"selector": "#profile-loading-note", "text": "Loading runs", "new": true}
+      ]
+    },
+    {
+      "name": "No note once the Overview is drawn",
+      "path": "/u/{player}",
+      "ready_when": "#asc-tracker-cards .asc-card",
+      "expect": [
+        {"selector": "#profile-loading-note", "absent": true}
+      ]
+    },
+    {
+      "name": "No note on a link to the Cards tab",
+      "path": "/u/{player}#cards",
+      "ready_when": "#page-cards[data-ready] #cards-name-filter",
+      "expect": [
+        {"selector": "#profile-loading-note", "absent": true}
+      ]
+    }
+  ]
+}

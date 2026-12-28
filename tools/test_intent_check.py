@@ -77,6 +77,16 @@ class Validate(unittest.TestCase):
         self.assertEqual(ic.reparse_uploads({"reparse": good}), [name])
         self.assertEqual(ic.reparse_uploads({}), [])
 
+    def test_hold_months_schema(self):
+        def add(v):
+            return lambda o: o["checks"][0].update(hold_months=v)
+        for v in (True, False):
+            obj = good()
+            add(v)(obj)
+            self.assertEqual(ic.validate_spec(obj, obj["branch"]), [])
+        for v in ("true", 1, None):
+            self.has(add(v), "hold_months must be true or false")
+
     def test_patch_runs_schema(self):
         def add(v):
             return lambda o: o["checks"][0].update(patch_runs=v)
@@ -754,6 +764,53 @@ class PatchedRunsBrowser(unittest.TestCase):
         self.addCleanup(setattr, ProfileServer, "EMPTY", False)
         res = self.run_it({"mod": "SpeedX", "which": "newest"}, 1)
         self.assertTrue(any("patch_runs" in f for f in res.failures), res.failures)
+
+
+@unittest.skipUnless(HAVE_PW, "Playwright is not installed here (use infra\\.venv\\Scripts\\python.exe)")
+class HeldMonthsBrowser(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        class Server(ProfileServer):
+            def do_GET(self):
+                if not self.path.startswith("/p/"):
+                    return super().do_GET()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(("<p id=load>Loading</p>" + PROFILE_HTML).encode())
+        cls.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.url = f"http://127.0.0.1:{cls.srv.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def setUp(self):
+        for name, v in (("EXPECT_TIMEOUT_MS", 400), ("READY_TIMEOUT_MS", 900), ("STALL_PENDING_S", 0.4)):
+            p = mock.patch.object(ic, name, v)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def run_it(self, hold, ready="#load", expect=None):
+        c = {"name": "t", "path": "/p/{player}", "ready_when": ready,
+             "expect": [expect or {"selector": "#r", "text": "0"}]}
+        if hold is not None:
+            c["hold_months"] = hold
+        spec = {"branch": "feat/x", "summary": "s", "acceptance": ["a"], "player": "zed", "checks": [c]}
+        return ic.run_spec([spec], self.url)
+
+    def test_month_files_stay_unanswered_only_when_asked(self):
+        hidden = {"selector": "#r[hidden]", "count": 1}
+        self.assertEqual(self.run_it(True, expect=hidden).failures, [])
+        self.assertFalse(self.run_it(True, ready="#r").ok)
+        self.assertEqual(self.run_it(False, ready="#r").failures, [])
+        self.assertEqual(self.run_it(None, ready="#r").failures, [])
+
+    def test_a_held_month_is_not_a_stalled_download(self):
+        with mock.patch.object(ic, "READY_TIMEOUT_MS", 1500):
+            res = self.run_it(True, ready="#r")
+        self.assertEqual((res.ok, res.inconclusive, res.retries), (False, True, 0), res.failures)
 
 
 class StallServer(ProfileServer):

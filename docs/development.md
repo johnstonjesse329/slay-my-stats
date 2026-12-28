@@ -159,6 +159,9 @@ daily run; one that starts during it waits for it to finish. Logs and `last.json
   no `def test_`, `class Test` or unittest.
 - **Browser checks.** The browser checks live in `tools/browser_checks` and are run by hand; the suite does
   not run them.
+- **Stalled month downloads.** `python tools/check_month_stall.py` (after `python build_site.py`; needs node) serves
+  a local profile over HTTP/2, stalls, resets or slows its month downloads, and fails if the page does not recover
+  or show its error as it should. It is run by hand and never touches a live site.
 - **Other flags.** `--files` runs a subset, `--workers` sets parallelism, `--no-baseline` treats every failure
   as new, `--collect-check` compares the total with `pytest --collect-only`. `--clean-new` deletes new untracked
   tempfile folders in `tools/` or `infra/`; without it new entries are only reported.

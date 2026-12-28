@@ -100,7 +100,7 @@ def spec_path(branch: str) -> str:
 
 
 TOP_KEYS = {"branch", "summary", "acceptance", "player", "rederive", "reparse", "checks"}
-CHECK_KEYS = {"name", "path", "viewport", "ready_when", "steps", "expect", "upload_stub", "patch_runs", "touch"}
+CHECK_KEYS = {"name", "path", "viewport", "ready_when", "steps", "expect", "upload_stub", "patch_runs", "touch", "hold_months"}
 UPLOAD_STAMP_RX = re.compile(r"\d{8}T\d{6}Z")  # never the whole name: its random suffix is a lookup token
 STEP_KEYS = {"click", "tap", "select", "fill", "wait_for", "pick_files", "scroll"}
 EXPECT_OPS = {"count", "min", "max", "absent", "visible", "text", "attr", "topmost", "style"}
@@ -234,6 +234,8 @@ def validate_spec(obj, branch: str) -> list[str]:
             out += _validate_patch_runs(where, c["patch_runs"])
         if "touch" in c and not isinstance(c["touch"], bool):
             out.append(f"{where}: touch must be true or false")
+        if "hold_months" in c and not isinstance(c["hold_months"], bool):
+            out.append(f"{where}: hold_months must be true or false")
         if not _is_str(c.get("name")):
             out.append(f"{where}: name must be a non-empty string")
         path = c.get("path")
@@ -689,9 +691,11 @@ def _need_playwright():
 
 
 class DataWatch:
-    """A check page's run-data requests (same-origin /users/ paths ending .json or .json.gz), timed."""
+    """A check page's run-data requests (same-origin /users/ paths ending .json or .json.gz), timed.
+    `ignore` matches URLs the check holds on purpose: those are never a stall."""
 
-    def __init__(self, page, url: str):
+    def __init__(self, page, url: str, ignore: re.Pattern | None = None):
+        self.ignore = ignore
         self.origin = urllib.parse.urlsplit(url)[:2]
         self.requests = {}   # request -> {"file", "start", "end", "failed", "status"}
         self.page_error = False
@@ -704,7 +708,7 @@ class DataWatch:
     def _started(self, request):
         u = urllib.parse.urlsplit(request.url)
         if (u[:2] == self.origin and u.path.startswith("/users/") and u.path.endswith((".json", ".json.gz"))
-                and u.path not in STALL_OPTIONAL):
+                and u.path not in STALL_OPTIONAL and not (self.ignore and self.ignore.search(request.url))):
             self.requests[request] = {"file": u.path, "start": time.monotonic(), "end": None, "failed": False, "status": 0}
 
     def _answered(self, response):
@@ -771,8 +775,10 @@ def run_spec(specs, base_url: str, *, cookie: str | None = None, shots_dir=None,
                                                   "secure": True, "httpOnly": True, "sameSite": "Lax"}])
                         page = context.new_page()
                         stall = None
+                        held = _hold_months(page) if chk.get("hold_months") else []
                         try:
-                            stall = _run_check(page, chk, url, label, baseline, res, player, DataWatch(page, url), first_try)
+                            watch = DataWatch(page, url, MONTH_RX if chk.get("hold_months") else None)
+                            stall = _run_check(page, chk, url, label, baseline, res, player, watch, first_try)
                         finally:
                             failed = len(res.failures) > before
                             if shots and (stall or failed or keep_shots):
@@ -781,6 +787,7 @@ def run_spec(specs, base_url: str, *, cookie: str | None = None, shots_dir=None,
                                 with contextlib.suppress(Exception):
                                     page.screenshot(path=str(f))
                                     res.shots.append(str(f))
+                            _drop_held(held)
                             context.close()
                         if not stall:
                             break
@@ -828,6 +835,27 @@ def _stub_upload(page, stub: dict, url: str = "") -> str:
     page.route("**/users/_uploads/U1.json.gz", answer)
     page.route(f"{scheme}://upload-stub.test/**", answer)
     return folder
+
+
+# ---- Held month files ----
+#
+# `hold_months` leaves every month-file request of a check unanswered, so the page stays in its loading state on any
+# stage. The held requests are aborted once the check's verdict and screenshot are taken.
+
+MONTH_RX = re.compile(r"/users/[^/?]+/\d{4}-\d{2}\.json\.gz(\?.*)?$")
+
+
+def _hold_months(page) -> list:
+    """Leave every month-file request unanswered; returns the held routes, for _drop_held."""
+    held = []
+    page.route(MONTH_RX, lambda route: held.append(route))
+    return held
+
+
+def _drop_held(held: list) -> None:
+    for route in held:
+        with contextlib.suppress(Exception):
+            route.abort()
 
 
 # ---- Patched runs ----
