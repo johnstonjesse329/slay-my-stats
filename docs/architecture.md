@@ -389,12 +389,14 @@ the players and builds. After a patch, refresh the game data and deploy. If the 
 pins their text) or the accepted ID
 list changed, the deploy runs `tools/rebuild_profiles.py --all` and `tools/rebuild_stats.py`; a changed log reading also
 runs `tools/rebuild_profiles.py --measured --all` first, which lists each player's stored logs once, re-reads those logs and replaces (or removes) each
-run's per-floor numbers and records. That pass never drops a floor the stored log is missing (no fight there, or the log
-stops inside it): the fuller log in the player's original upload is stored first (`restored`; `raw/` is only read), and where no
-log has the floor its row and the run's records stay as published (`kept`, listed, not a failure). Abandoned fights are removed
-as before. `--backup-dir <folder>` (the deploy passes `local_data/rebuild-backups/<stage>-derivation<N>-<sha7>`) saves every month
+run's per-floor numbers and records. Where that pass would lose a floor a run publishes, the fuller log
+in the player's original upload is stored first (`restored`; `raw/` is only read). A floor still lost is removed only if its last
+attempt was abandoned; otherwise its row stays (`kept`, listed, not a failure), with the published records unless another floor
+of the run was removed. `--backup-dir <folder>` (the deploy passes `local_data/rebuild-backups/<stage>-derivation<N>-<sha7>`) saves every month
 file and log the pass replaces, under its key, and `tools/measured_diff.py <backup> <data folder or s3://bucket>` lists what
-changed; copying the folder back over the data restores it (only while nothing has been written since). To undo a reading
+changed; `<key>` in the folder is what was there before the first write, and `<key>.<hash>` is other contents a later
+try replaced (an upload landed in between). Copying the `*.json.gz` files back over the data restores it (only while nothing has
+been written since). To undo a reading
 otherwise, ship the old reading under a new, higher version (`tools/release.py ready` refuses a lower one); the Hall of Fame,
 the OP runs file and the rating cutoffs follow at the next nightly benchmark run. Each stage records
 its own last successful rebuild in its private data bucket. The first deploy without a record rebuilds once.
