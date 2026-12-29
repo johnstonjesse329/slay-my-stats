@@ -51,6 +51,7 @@ INGEST_DIR = Path(__file__).resolve().parents[1] / "lambda" / "ingest"
 RUN_PY = Path(__file__).resolve().parents[2] / "run.py"
 # Likewise the event-log reading the Keeping Up numbers come from, and the card costs
 # it prices plays with, cut from the local game data (tools/build_measured_cards.py).
+RELIC_ROLLS_PY = RUN_PY.with_name("relic_rolls.py")  # run.py imports it
 CARD_VERSIONS = Path(__file__).resolve().parents[2] / "card_versions.json"  # the build each card was last changed in
 RELIC_PRICES = Path(__file__).resolve().parents[2] / "relic_prices.json"  # shop list prices run.py judges shelves by
 SHOP_PRICES_SEED = RUN_PY.with_name("shop_prices_seed.py")  # run.py imports it
@@ -112,7 +113,7 @@ def _write_pick_cards(out_path: Path, synergy_json: Path, with_builds: bool = Fa
 # Every plain file _CopyIngestSources copies into the bundle. _ingest_asset_hash() hashes these same
 # tuples, so a file added to the bundle can't be left out of the hash (a change to it alone would not
 # redeploy the Lambda). Required files must exist; optional ones are skipped when absent.
-INGEST_COPIED_REQUIRED = (RUN_PY, SHOP_PRICES_SEED, RELIC_PRICES, DERIVE_PY, FIGHT_HP_PY, KEPT_PY, BUILDS_POLICY)
+INGEST_COPIED_REQUIRED = (RUN_PY, RELIC_ROLLS_PY, SHOP_PRICES_SEED, RELIC_PRICES, DERIVE_PY, FIGHT_HP_PY, KEPT_PY, BUILDS_POLICY)
 INGEST_COPIED_OPTIONAL = (CARD_VERSIONS, MOD_ADVICE, POWER_DATA)
 INGEST_COPIED_TOOLS = (FIGHT_DEMAND_PY,)  # copied into tools/power_curve/
 

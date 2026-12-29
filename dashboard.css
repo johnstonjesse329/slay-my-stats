@@ -4446,7 +4446,17 @@ html:not(:has(body[data-page]:not([data-page="overview"]))) { scroll-padding-top
 .opb-nums { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.3rem; }
 .opb-pager .opb-num { min-width: 40px; padding: 0.3rem 0.4rem; }
 .opb-pager .opb-num[aria-current="page"] { color: #fff; border-color: transparent; background: var(--raise); }
-@media (max-width: 700px) { .opb-pager .opb-num:not([aria-current]) { display: none; } .opb-pager .opb-gap { display: none; } .opb-range { flex-basis: 100%; text-align: center; } }
+/* On a phone every paged list's pager (.list-pager) is one line, Prev, range, Next, stuck to the
+   bottom of the screen while its own list (the pager's parent) is on it. The side padding keeps
+   Next clear of the Feedback tab on the right edge (site/feedback.js). */
+@media (max-width: 700px) {
+  div.list-pager, nav.list-pager { position: sticky; bottom: 0; z-index: 20; flex-wrap: nowrap; justify-content: center; gap: 6px; padding: 6px 24px calc(6px + env(safe-area-inset-bottom, 0px)); background: var(--bg-deep); border-top: 1px solid var(--hairline); white-space: nowrap; }
+  div.list-pager[hidden], nav.list-pager[hidden] { display: none; }
+  .list-pager button { min-height: 44px; padding: 0 0.7rem; }
+  .list-pager .opb-nums { display: none; }
+  .list-pager .opb-range { order: 1; }
+  .list-pager .opb-nums + button { order: 2; }
+}
 @media (max-width: 420px) { .opb-meta { flex-wrap: wrap; } }
 .opb-records { display: flex; flex-wrap: wrap; gap: 0.3rem 0.9rem; font-size: var(--fs-sm); }
 .opb-rec { display: inline-flex; align-items: center; gap: 0.3rem; }
@@ -4592,19 +4602,34 @@ html.profile-loading:not(.profile-elsewhere) #page-overview > * { display: none;
 /* A run opened before its sections are drawn (a multiplayer run waits for its partners' copies): the
    floor charts are static markup, so they would paint alone at the top and be pushed down. */
 #detail-run-header:empty ~ #detail-floor-charts { display: none; }
-/* "Loading runs" under the band (site/boot.js addLoadingNote). Out of the flow, so it moves nothing when it
-   comes or goes, and unseen for its first half second, so a fast load never flashes it. It has no top, so it
-   sits where it would in #main-content without positioning it: a link to another tab keeps profile-loading on. */
+/* The spinner: a page's first load (site/boot.js addLoadingNote) and a tab or run being opened (js/page-nav.js
+   loadingNote). Out of the flow, so it moves nothing when it comes or goes, and unseen for its first 150 ms,
+   so a fast draw never flashes it. */
+.loading-note { display: flex; justify-content: center; align-items: center; gap: 8px; position: absolute;
+  left: 0; right: 0; margin: 0; font-size: var(--fs-md); font-weight: 400; color: var(--text-dim); opacity: 0;
+  animation: loading-note-in 1ms linear 150ms forwards; }
+.loading-note i { display: inline-block; font-style: normal; animation: upload-spin 1s linear infinite; }
+@keyframes loading-note-in { to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .loading-note i { animation: none; } }
+/* Opening: the spinner stands where the content will. A tab's old content is not laid out; a run's stays laid
+   out, unseen, so the page keeps its height (js/run-detail.js holdRunArea). */
+.is-opening { position: relative; }
+/* The spinner stays under the filter bar however far down the reader is. No height, so it moves nothing. */
+.is-opening > .loading-note { position: sticky; top: var(--filter-bar-h, 0px); z-index: 10; height: 0; width: 100%; grid-column: 1 / -1; align-items: flex-start; }
+.is-opening > .loading-note > * { position: relative; top: 48px; }
+.is-opening:not(#detail-content) > :not(.loading-note) { display: none !important; }
+#detail-content.is-opening { scroll-margin-top: var(--filter-bar-h, 0px); }
+#detail-content.is-opening > :not(.loading-note) { opacity: 0 !important; pointer-events: none; transition: none; }
+@media (max-width: 900px) { .is-opening > .loading-note > * { top: 32px; } }
+/* The first load's note has no top, so it sits where it would in #main-content without positioning it: a link
+   to another tab keeps profile-loading on. While it shows, an opened run needs no second spinner. */
 .profile-loading-note { display: none; }
-html.profile-loading .profile-loading-note { display: flex; justify-content: center; align-items: center; gap: 8px;
-  position: absolute; left: 0; right: 0; margin: 48px 0 0; font-size: var(--fs-md); font-weight: 400;
-  color: var(--text-dim); opacity: 0; animation: profile-loading-in 1ms linear 500ms forwards; }
-.profile-loading-note i { display: inline-block; font-style: normal; animation: upload-spin 1s linear infinite; }
+html.profile-loading .profile-loading-note { display: flex; margin-top: 48px; }
+/* A sibling rule, never :has() on an ancestor of the page: that is rechecked for every element a draw adds. */
+.profile-loading-note ~ .is-opening > .loading-note, .profile-loading-note ~ * .is-opening > .loading-note { display: none; }
 /* The text changes after 8 s. Its box is as wide as the longer text (data-later) from the start, so the
    centred note does not shift the spinner and words sideways. */
 .profile-loading-note span { display: grid; white-space: nowrap; }
 .profile-loading-note span::after { content: attr(data-later); height: 0; overflow: hidden; visibility: hidden; }
-@keyframes profile-loading-in { to { opacity: 1; } }
 @media (max-width: 900px) { html.profile-loading .profile-loading-note { margin-top: 32px; } }
-@media (prefers-reduced-motion: reduce) { .profile-loading-note i { animation: none; } }
 .help-tip-sub { color: var(--text-faint); }

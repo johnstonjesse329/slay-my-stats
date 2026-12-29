@@ -74,7 +74,7 @@ QUIET_CAP_S = 10.0       # a page still busy after this long is inconclusive
 # when the entry ends in "/", else as the exact path. Everything build_site.py / run.py read from the
 # repo root (or import from tools/) is either here or in UI_EXCLUDED; tools/test_intent_check.py enforces it.
 UI_PATHS = (
-    "build_site.py", "run.py", "shop_prices_seed.py", "dashboard.css", "js/", "site/", "vendor/",
+    "build_site.py", "run.py", "relic_rolls.py", "shop_prices_seed.py", "dashboard.css", "js/", "site/", "vendor/",
     "badge_catalog.json", "card_versions.json", "encounter_slots.json", "event_catalog.json", "shop_prices.json",
     "relic_prices.json",
     "encounter_art/",
@@ -107,7 +107,7 @@ def spec_path(branch: str) -> str:
 
 
 TOP_KEYS = {"branch", "summary", "acceptance", "player", "rederive", "reparse", "checks"}
-CHECK_KEYS = {"name", "path", "viewport", "ready_when", "steps", "expect", "upload_stub", "patch_runs", "touch", "hold_months"}
+CHECK_KEYS = {"name", "path", "viewport", "ready_when", "steps", "expect", "upload_stub", "patch_runs", "hall_stub", "touch", "hold_months"}
 UPLOAD_STAMP_RX = re.compile(r"\d{8}T\d{6}Z")  # never the whole name: its random suffix is a lookup token
 STEP_KEYS = {"click", "tap", "select", "fill", "wait_for", "pick_files", "scroll", "swipe"}
 EXPECT_OPS = {"count", "min", "max", "absent", "visible", "text", "attr", "topmost", "style"}
@@ -151,11 +151,21 @@ def _validate_step(where: str, s) -> list[str]:
 
 PATCH_KEYS = {"mod", "which"}
 PATCH_WHICH = {"newest"}
+ROLLS_PATCH_KEYS = {"relic_rolls", "which", "with"}   # which "linked": the newest run shared with that one player
 
 
 def _validate_patch_runs(where: str, v) -> list[str]:
     if not isinstance(v, dict):
         return [f"{where}: patch_runs must be {{\"mod\": \"SpeedX\", \"which\": \"newest\"}}"]
+    if "relic_rolls" in v:
+        out = _unknown(f"{where} patch_runs", v, ROLLS_PATCH_KEYS)
+        if not (isinstance(v["relic_rolls"], list) and v["relic_rolls"] and all(isinstance(c, dict) for c in v["relic_rolls"])):
+            out.append(f"{where}: patch_runs.relic_rolls must be a non-empty list of chests")
+        if not (isinstance(v.get("with"), str) and SLUG_RX.match(v["with"])):
+            out.append(f"{where}: patch_runs.with must be a profile slug")
+        if v.get("which") != "linked":
+            out.append(f"{where}: patch_runs.which must be linked with relic_rolls")
+        return out
     out = _unknown(f"{where} patch_runs", v, PATCH_KEYS)
     if not (isinstance(v.get("mod"), str) and SLUG_RX.match(v["mod"])):
         out.append(f"{where}: patch_runs.mod must be a mod id (letters, digits, _ . -)")
@@ -199,6 +209,15 @@ def _validate_chart_updates(where: str, e: dict) -> list[str]:
     if "new" in e and not isinstance(e["new"], bool):
         out.append(f"{where}: new must be true or false")
     return out
+
+
+HALL_KEYS = {"v", "built", "chars", "feats", "views", "flawless", "streaks", "a10", "a10_by"}   # infra/lambda/ingest/hall.py build()
+
+
+def _validate_hall_stub(where: str, v) -> list[str]:
+    if not (isinstance(v, dict) and isinstance(v.get("feats"), dict)):
+        return [f"{where}: hall_stub is the users/_hall.json.gz document: an object with a \"feats\" object"]
+    return _unknown(f"{where} hall_stub", v, HALL_KEYS)
 
 
 def _validate_expect(where: str, e) -> list[str]:
@@ -282,6 +301,8 @@ def validate_spec(obj, branch: str) -> list[str]:
             out.append(f"{where}: upload_stub needs {{\"files\": [{{\"name\", \"text\"}}], \"result\": {{...}}}}")
         if "patch_runs" in c:
             out += _validate_patch_runs(where, c["patch_runs"])
+        if "hall_stub" in c:
+            out += _validate_hall_stub(where, c["hall_stub"])
         if "touch" in c and not isinstance(c["touch"], bool):
             out.append(f"{where}: touch must be true or false")
         if "hold_months" in c and not isinstance(c["hold_months"], bool):
@@ -1063,6 +1084,18 @@ def _drop_held(held: list) -> None:
             route.abort()
 
 
+def _stub_hall(page, doc: dict) -> dict:
+    """Answer the Hall of Fame page's /users/_hall.json.gz request with `doc`, in the browser only. Returns a
+    state dict whose `served` counts the answers (the caller fails the check when there was none)."""
+    state = {"served": 0}
+
+    def answer(route):
+        state["served"] += 1
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(doc))
+    page.route(re.compile(r"/users/_hall\.json\.gz(\?.*)?$"), answer)
+    return state
+
+
 # ---- Patched runs ----
 #
 # `patch_runs` adds {"id": mod, "version": "1.0"} to the `mods` list of ONE run in the browser's in-flight copy of a
@@ -1103,6 +1136,25 @@ def patch_month(doc: dict, mod: str, which: str = "newest") -> dict:
     return out
 
 
+def linked_ts(coop: dict, slug: str) -> int:
+    """The newest of the player's runs that the _coop file links to `slug` and nobody else; PatchError when none."""
+    runs = coop.get("runs") if isinstance(coop, dict) else None
+    found = [int(ts) for ts, v in (runs or {}).items() if [w.get("slug") for w in v.get("with") or []] == [slug]]
+    if not found:
+        raise PatchError(f"no run of this profile is linked with only {slug}")
+    return max(found)
+
+
+def patch_rolls(doc: dict, ts: int, chests: list) -> dict | None:
+    """A copy of a decoded month file whose run at `ts` has relicRolls = chests, or None when it holds no such run."""
+    runs = doc.get("runs") if isinstance(doc, dict) else None
+    if not any(r.get("ts") == ts for r in runs or []):
+        return None
+    out = json.loads(json.dumps(doc))
+    next(r for r in out["runs"] if r.get("ts") == ts)["relicRolls"] = chests
+    return out
+
+
 def encode_gz(doc: dict) -> bytes:
     return gzip.compress(json.dumps(doc).encode("utf-8"))
 
@@ -1119,6 +1171,17 @@ def _patch_runs_route(page, url: str, player: str, cfg: dict) -> dict:
             return route.fallback()
         try:
             month = rx.search(route.request.url).group(1)
+            if "relic_rolls" in cfg:   # whichever month holds the linked run
+                coop = json.loads(gunzip_if_needed(
+                    page.context.request.get(f"{origin}/users/{player}/_coop.json.gz").body()))
+                real = route.fetch()
+                patched = patch_rolls(json.loads(gunzip_if_needed(real.body())), linked_ts(coop, cfg["with"]),
+                                      cfg["relic_rolls"])
+                if patched is None:
+                    return route.fallback()
+                state["applied"] += 1
+                return route.fulfill(status=real.status, content_type="application/json",
+                                     body=json.dumps(patched).encode("utf-8"))
             summary = json.loads(gunzip_if_needed(page.context.request.get(f"{origin}/users/{player}.json.gz").body()))
             if month != newest_month(summary):
                 return route.fallback()
@@ -1143,6 +1206,7 @@ def _run_check(page, chk: dict, url: str, label: str, baseline: bool, res: Resul
     requests = _record_requests(page, url)
     charts = (ChartUpdates(page, url, MONTH_RX if chk.get("hold_months") else None)
               if any("chart_updates" in e for e in chk["expect"]) else None)
+    hall = _stub_hall(page, chk["hall_stub"]) if "hall_stub" in chk else None
     try:
         page.goto(url, wait_until="domcontentloaded", timeout=GOTO_TIMEOUT_MS)
     except Exception as e:
@@ -1158,7 +1222,7 @@ def _run_check(page, chk: dict, url: str, label: str, baseline: bool, res: Resul
                  "so nothing was asserted" + (f" (second try: {stall[0]} {stall[1]})" if stall else ""), True)
         return
     if patch is not None and (patch["applied"] < 1 or patch["error"]):
-        res.fail(f"{label}: {url}: patch_runs could not patch the newest run (patched {patch['applied']}"
+        res.fail(f"{label}: {url}: patch_runs could not patch its run (patched {patch['applied']}"
                  + (f", {patch['error']}" if patch["error"] else "") + "): inconclusive, nothing was asserted", True)
         return
     for s in chk.get("steps", []):
@@ -1188,6 +1252,10 @@ def _run_check(page, chk: dict, url: str, label: str, baseline: bool, res: Resul
             res.fail(f"{label}: {url}: step {json.dumps(s)} failed ({str(e).splitlines()[0][:160]})"
                      + (": the baseline could not show anything" if baseline else ""), baseline)
             return
+    if hall is not None and not hall["served"]:
+        res.fail(f"{label}: {url}: hall_stub: the page never requested /users/_hall.json.gz: inconclusive, "
+                 "nothing was asserted", True)
+        return
     for e in chk["expect"]:
         target = (f"request {e['request']}" if "request" in e
                   else f"chart_updates {e['chart_updates']}" if "chart_updates" in e else e["selector"])

@@ -5,6 +5,7 @@ r"""js/partners.js: matching a team's runs and the record math, under node.
 The file's top is plain functions; this loads it with a stub DATA/document and calls them.
 """
 import json
+import random
 import subprocess
 import unittest
 from pathlib import Path
@@ -18,7 +19,7 @@ const stubs = { charIconHtml: c => `[${c}]`, escapeHtml: s => String(s).replace(
   DREAD_ASC: 11, runAsc: r => r.mode === "dread" ? 11 : r.asc, ascHtml: a => a === 11 ? "<dread/>" : `A${a}`, encLabel: l => `L:${l.enc}`, fmtInt: n => Number(n).toLocaleString("en-US") };
 const box = { ...stubs, DATA: { profile: input.profile || null, runsData: input.runsData || [], cardCoop: input.coop || [] }, document: { getElementById: () => null } };
 vm.createContext(box);
-vm.runInContext(src + "\n;globalThis.api = { partnersTeamSlugs, partnersTeamKey, partnersTeamLinks, partnersTeamMatch, partnersExact, partnersSummary, partnersFastest, partnersEnabled, partnersRecords, partnersLineups, partnersFavoriteCards, partnersFavMinRuns, partnersSynergies, partnersGroupSets, partnersLinked, partnersRateCount, partnersElites, partnersUnmatched, partnersExactLink, partnersPct, partnersRowHtml, partnersRecordCell, partnersCardsHtml, partnersLineupsHtml, partnersShowRow, partnersDisagree, partnersBosses, partnersLethal, partnersAscRange, partnersAscHtml, partnersCombat };", box);
+vm.runInContext(src + "\n;globalThis.api = { partnersTeamSlugs, partnersTeamKey, partnersTeamLinks, partnersTeamMatch, partnersExact, partnersSummary, partnersFastest, partnersEnabled, partnersRecords, partnersRolls, partnersRollsRow, partnersLineups, partnersFavoriteCards, partnersFavMinRuns, partnersSynergies, partnersGroupSets, partnersLinked, partnersRateCount, partnersElites, partnersUnmatched, partnersExactLink, partnersPct, partnersRowHtml, partnersRecordCell, partnersCardsHtml, partnersLineupsHtml, partnersShowRow, partnersDisagree, partnersBosses, partnersLethal, partnersAscRange, partnersAscHtml, partnersCombat };", box);
 const a = box.api;
 const slugs = input.slugs;
 const links = a.partnersTeamLinks(input.owner, slugs);
@@ -32,7 +33,7 @@ console.log(JSON.stringify({
   players: m.matched.map(x => x.players.map(p => p.slug)),
   exact: a.partnersExact(m.matched).map(x => x.owner.run.ts),
   summary: a.partnersSummary(m.matched), fastest: a.partnersFastest(m.matched),
-  records: a.partnersRecords(m.matched, input.players), elites: a.partnersElites(m.matched), unmatchedExact: a.partnersUnmatched(links, slugs, a.partnersExact(m.matched)), lineups: a.partnersLineups(m.matched),
+  records: a.partnersRecords(m.matched, input.players), rolls: a.partnersRolls(m.matched, input.players ?? n), elites: a.partnersElites(m.matched), unmatchedExact: a.partnersUnmatched(links, slugs, a.partnersExact(m.matched)), lineups: a.partnersLineups(m.matched),
   fav: Array.from({ length: n }, (_, i) => a.partnersFavoriteCards(m.matched, i, coopIds, 5, a.partnersFavMinRuns(m.matched.length))),
   favMin: [1, 9, 10, 40].map(a.partnersFavMinRuns),
   synOwner: a.partnersSynergies(m.matched, 0, run => new Set(run.syn || [])),
@@ -48,7 +49,7 @@ console.log(JSON.stringify({
 
 def run_node(payload):
     out = subprocess.run(["node", "-e", HARNESS, str(ROOT / "js" / "partners.js")], input=json.dumps(payload),
-                         capture_output=True, text=True, check=True)
+                         capture_output=True, text=True, encoding="utf-8", check=True)
     return json.loads(out.stdout)
 
 
@@ -404,6 +405,128 @@ class Round2(unittest.TestCase):
         self.assertIn("Show all 9 lineups", few)
         self.assertIn("Show fewer", many)
         self.assertNotIn("data-partners-lineups", fewer_btn)  # 8 or fewer: no button
+
+
+def chest(floor, who, got_seat, seats=2, **kw):
+    """One logged award of one relic that the seats in `who` rolled for; got_seat won it."""
+    rolls = [{"relic": 0, "who": who, "rounds": []}] if len(who) > 1 else []
+    return {"floor": floor, "relics": ["X"], "votes": [0 if s in who else -1 for s in range(seats)],
+            "got": [got_seat], "rolls": rolls, **kw}
+
+
+class Rolls(unittest.TestCase):
+    """Run 1: amy and bob. Seats are each copy's own: amy's copy lists amy first, bob's may list bob first."""
+
+    def rolls(self, mine=None, theirs=None, amy_seat=0, bob_view=(1, 0)):
+        bob_seat, amy_in_bobs = bob_view
+        o = {"ts": 1, "won": True, "coop": {"i": amy_seat, "with": [link("bob", 101, 1 - amy_seat if amy_seat is not None else 1)]}}
+        b = {"ts": 101, "won": True}
+        if mine is not None:
+            o["relicRolls"] = mine
+        if theirs is not None:
+            b["relicRolls"] = theirs
+        return run_node(pair([o], [b], {"101": {"i": bob_seat, "with": [link("amy", 1, amy_in_bobs)]}}))["rolls"]
+
+    def test_two_copies_of_one_run_count_once(self):
+        log = [chest(9, [0, 1], 0)]
+        self.assertEqual(self.rolls(log, log), [{"won": 1, "lost": 0}, {"won": 0, "lost": 1}])
+
+    def test_copies_with_different_seat_orders(self):
+        # In bob's copy bob is seat 0 and amy seat 1: the second floor is only in his copy, and bob won it.
+        got = self.rolls([chest(9, [0, 1], 0)], [chest(9, [0, 1], 1), chest(20, [0, 1], 0)], bob_view=(0, 1))
+        self.assertEqual(got, [{"won": 1, "lost": 1}, {"won": 1, "lost": 1}])
+
+    def test_three_players_with_one_out(self):
+        # amy, bob and a stranger at seat 2: the stranger beat amy, bob was not in that roll.
+        got = self.rolls([chest(9, [0, 2], 2, seats=3), chest(20, [0, 1, 2], 1, seats=3)])
+        self.assertEqual(got, [{"won": 0, "lost": 2}, {"won": 1, "lost": 0}])
+
+    def test_only_the_partners_copy_has_a_log(self):
+        self.assertEqual(self.rolls(None, [chest(9, [0, 1], 1)]), [{"won": 0, "lost": 1}, {"won": 1, "lost": 0}])
+
+    def test_a_copy_with_an_unknown_seat_is_skipped(self):
+        log = [chest(9, [0, 1], 0)]
+        self.assertEqual(self.rolls(log, None, amy_seat=None), [None, None])
+        self.assertEqual(self.rolls(log, [chest(9, [0, 1], 1)], amy_seat=None, bob_view=(1, 0)),
+                         [{"won": 0, "lost": 1}, {"won": 1, "lost": 0}])
+
+    def test_blitz_two_rounds_on_one_floor_both_count(self):
+        log = [chest(9, [0, 1], 0, blitz=True), chest(9, [0, 1], 1, blitz=True, round=1)]
+        self.assertEqual(self.rolls(log), [{"won": 1, "lost": 1}, {"won": 1, "lost": 1}])
+
+    def test_no_log_hides_the_row_and_a_log_with_no_roll_shows_zero(self):
+        self.assertEqual(self.rolls(), [None, None])
+        self.assertEqual(self.rolls([chest(9, [0], 0)]), [{"won": 0, "lost": 0}] * 2)
+        none, zero, some = call(pair([], [], {}), "api.partnersRollsRow([null, null])",
+                                "api.partnersRollsRow([{won: 0, lost: 0}, null])", "api.partnersRollsRow([{won: 2, lost: 1}, {won: 1, lost: 2}])")
+        self.assertEqual(none, "")
+        self.assertIn('aria-label="0 won, 0 lost">0–0</b>', zero)
+        self.assertIn('aria-label="2 won, 1 lost">2–1</b>', some)
+        self.assertIn("Rock paper scissors<small>won–lost</small>", some)
+
+
+# The real matching and partnersRolls over many runs, one node call. Per run: [matched runs, cells].
+ROLL_RUNS = """(S => S.map(s => {
+  const coops = new Map(s.slugs.map(x => [x, s.members[x].coop]));
+  const copies = new Map(s.slugs.map(x => [x, new Map(s.members[x].runs.map(r => [r.ts, r]))]));
+  const m = api.partnersTeamMatch(api.partnersTeamLinks(s.owner, s.slugs), "amy", s.slugs, coops, copies);
+  return [m.matched.length, api.partnersRolls(m.matched, s.slugs.length + 1)];
+}))"""
+
+
+def made_up_run(rng, ts):
+    """One run generated from the truth: who sat in the party, every chest and who won each roll. Returns
+    (its copies for the page, the won/lost each team member should get). Every copy lists the party in its
+    own order and may miss chests or the whole log; a party member can be someone not on the team."""
+    slugs = ["bob", "cy", "dee"][:rng.randint(1, 3)]
+    team = ["amy", *slugs]
+    party = team + [f"stranger{n}" for n in range(rng.randint(len(team), 4) - len(team))]
+    blitz = rng.random() < 0.3
+    chests = []  # (floor, award, [(players in the roll, winner)])
+    for floor in sorted(rng.sample(range(2, 40), rng.randint(1, 4))):
+        for award in range(2 if blitz else 1):
+            rolls, free = [], rng.sample(party, len(party))
+            while len(free) > 1 and rng.random() < 0.6:
+                size = rng.randint(2, len(free))
+                who, free = free[:size], free[size:]
+                rolls.append((who, rng.choice(who)))
+            chests.append((floor, award, rolls))
+    orders = {s: rng.sample(party, len(party)) for s in team}
+    stamp = {s: ts + n for n, s in enumerate(team)}
+    copies, logged = {}, set()
+    for slug in team:
+        order = orders[slug]
+        mine = []
+        for n, (floor, award, rolls) in enumerate(chests):
+            if rng.random() < 0.35:
+                continue
+            logged.add(n)
+            got = [order.index(winner) for _, winner in rolls] or [-1]
+            mine.append({"floor": floor, **({"blitz": True} if blitz else {}), **({"round": 1} if award else {}),
+                         "relics": ["X"] * len(got), "got": got,
+                         "rolls": [{"relic": i, "who": sorted(order.index(p) for p in who), "rounds": []}
+                                   for i, (who, _) in enumerate(rolls)]})
+        copies[slug] = {"ts": stamp[slug], "won": True, **({"relicRolls": mine} if mine else {})}
+    coop = {s: {"i": orders[s].index(s), "with": [link(t, stamp[t], orders[s].index(t)) for t in team if t != s]}
+            for s in team}
+    payload = {"owner": [{**copies["amy"], "coop": coop["amy"]}], "slugs": slugs,
+               "members": {s: {"runs": [copies[s]], "coop": {str(stamp[s]): coop[s]}} for s in slugs}}
+    cells = [None] * len(team)
+    if logged:
+        rolled = [roll for n in logged for roll in chests[n][2]]
+        cells = [{"won": sum(w == s for who, w in rolled if s in who),
+                  "lost": sum(w != s for who, w in rolled if s in who)} for s in team]
+    return payload, cells
+
+
+class GeneratedRolls(unittest.TestCase):
+    def test_won_and_lost_match_the_generated_truth(self):
+        rng = random.Random(20260701)
+        runs = [made_up_run(rng, 1000 * n) for n in range(1, 401)]
+        got = call(pair([], [], {}), f"{ROLL_RUNS}({json.dumps([p for p, _ in runs])})")[0]
+        self.assertEqual(got, [[1, cells] for _, cells in runs])
+        self.assertTrue(any(c is None for _, cells in runs for c in cells))  # a run no copy logged
+        self.assertGreater(sum(c["won"] for _, cells in runs for c in cells if c), 100)
 
 
 def node(act, floor, kind, enc=None, hp=None, **kw):

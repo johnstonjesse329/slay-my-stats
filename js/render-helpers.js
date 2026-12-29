@@ -326,6 +326,8 @@ function renderAscTracker() {
     .sort((a, b) => a.ts - b.ts);
 
   const dread = DATA.runsData.filter(run => run.mode === "dread").sort((a, b) => a.ts - b.ts);
+  // As in the personal bests, an assisted run stays in the records but neither extends nor breaks a streak.
+  const streaksOf = runs => winStreaks(runs.filter(run => !runIsAssisted(run)));
   // An observed Dread run establishes access even if older runs are missing.
   // Otherwise infer it from recorded A10 wins across the core character roster.
   const coreChars = DATA.characters;
@@ -341,10 +343,10 @@ function renderAscTracker() {
     // Past A10 sits Dread: the game's top-bar gem, lit by a Dread win and carrying the
     // best Dread win streak the way the game's top bar carries the current one.
     const dreadRuns = dread.filter(run => run.char === char && mode.test(run));
-    const d = winStreaks(dreadRuns);
+    const d = winStreaks(dreadRuns), streak = streaksOf(dreadRuns);
     const gemTip = !d.runs ? "Dread · no runs yet"
-      : `Dread · ${fmtRecord(d.wins, d.runs - d.wins)}\nBest win streak ${d.best} · current ${d.current}`;
-    const gem = `<span class="asc-dread${d.wins ? " asc-dread-won" : ""}" data-tip="${gemTip}">${d.best ? `<b>${d.best}</b>` : ""}</span>`;
+      : `Dread · ${fmtRecord(d.wins, d.runs - d.wins)}\nBest win streak ${streak.best} · current ${streak.current}`;
+    const gem = `<span class="asc-dread${d.wins ? " asc-dread-won" : ""}" data-tip="${gemTip}">${streak.best ? `<b>${streak.best}</b>` : ""}</span>`;
     const recordHtml = (wins, losses) => `<span class="asc-record-win">${fmtInt(wins)}W</span><span class="asc-record-separator"> / </span><span class="asc-record-loss">${fmtInt(losses)}L</span>`;
     const dreadStatus = d.runs ? recordHtml(d.wins, d.runs - d.wins)
       : dreadReached ? "not attempted" : "not yet reached";
@@ -391,13 +393,13 @@ function renderAscTracker() {
     // Dread's header is the word plus the gem; the gem's alt is empty so a screen reader hears it once.
     if (dr.length) groups.push([dreadLabelHtml("full", "detail-run-dread"), dr]);
     const rows = groups.map(([difficulty, attempts]) => {
-      const first = attempts[0], win = attempts.find(run => run.won), streak = winStreaks(attempts);
+      const first = attempts[0], win = attempts.find(run => run.won), record = winStreaks(attempts);
       const calendarDay = ts => { const d = new Date(ts * 1000); return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()); };
       const days = win ? Math.round((calendarDay(win.ts) - calendarDay(first.ts)) / 86400000) + 1 : 0;
       // Days alone hide how often they tried: runs up to and including the first win go beside them.
       const tries = win ? attempts.indexOf(win) + 1 : 0;
       const toWin = win ? `${tries} ${tries === 1 ? "run" : "runs"}<br>${days} ${days === 1 ? "day" : "days"}` : "—";
-      return `<tr><th scope="row">${difficulty}</th><td class="asc-ms-date">${fmtDate(first.ts)}</td><td class="asc-ms-date">${win ? fmtDate(win.ts) : "—"}</td><td class="asc-ms-tries">${toWin}</td><td><span class="asc-record-win">${streak.wins}W</span> / <span class="asc-record-loss">${streak.runs - streak.wins}L</span></td><td>${streak.best}</td></tr>`;
+      return `<tr><th scope="row">${difficulty}</th><td class="asc-ms-date">${fmtDate(first.ts)}</td><td class="asc-ms-date">${win ? fmtDate(win.ts) : "—"}</td><td class="asc-ms-tries">${toWin}</td><td><span class="asc-record-win">${record.wins}W</span> / <span class="asc-record-loss">${record.runs - record.wins}L</span></td><td>${streaksOf(attempts).best}</td></tr>`;
     }).join("");
     return rows ? `<p class="asc-dialog-note">Days count calendar dates inclusively.</p><div class="asc-milestone-scroll"><table><thead><tr><th>Difficulty</th><th>First attempt</th><th>First win</th><th>To first win</th><th>W/L</th><th>Best streak</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p>No runs yet.</p>`;
   };
@@ -417,10 +419,10 @@ function renderAscTracker() {
   document.getElementById("asc-tracker-stats").innerHTML =
     `<div class="asc-group">` +
     ASC_TRACKER_MODES.map(mode => statsHtml("", `<b>${charsWon(a10, mode)} / ${total}</b>A${maxAsc} ${modeName(mode)}`)).join("") +
-    ASC_TRACKER_MODES.map(mode => statsHtml("", `<b>${winStreaks(standard.filter(run => run.asc >= maxAsc && mode.test(run))).best}</b>A${maxAsc} ${modeName(mode)} streak`)).join("") +
+    ASC_TRACKER_MODES.map(mode => statsHtml("", `<b>${streaksOf(standard.filter(run => run.asc >= maxAsc && mode.test(run))).best}</b>A${maxAsc} ${modeName(mode)} streak`)).join("") +
     `</div><div class="asc-group asc-group-dread">` +
     ASC_TRACKER_MODES.map(mode => statsHtml("asc-stat-dread", `<b>${charsWon(dread, mode)} / ${total}</b>${dreadLabel} ${modeName(mode)}`)).join("") +
-    ASC_TRACKER_MODES.map(mode => statsHtml("asc-stat-dread", `<b>${winStreaks(dread.filter(mode.test)).best}</b>${dreadLabel} ${modeName(mode)} streak`)).join("") +
+    ASC_TRACKER_MODES.map(mode => statsHtml("asc-stat-dread", `<b>${streaksOf(dread.filter(mode.test)).best}</b>${dreadLabel} ${modeName(mode)} streak`)).join("") +
     `</div>`;
 
   const el = document.getElementById("asc-tracker-cards");

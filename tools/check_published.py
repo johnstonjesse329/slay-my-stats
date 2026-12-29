@@ -115,6 +115,8 @@ import shop_prices_seed  # noqa: E402
 from derive_telemetry import fight_hp, public_events  # noqa: E402
 from game_builds import build_key  # noqa: E402
 from game_data_resolver import Resolver  # noqa: E402
+import relic_rolls  # noqa: E402  (only for the reasons of dropped chests)
+import relic_rolls_replay  # noqa: E402
 
 MONTHS = "????-??.json.gz"
 KEY = ROOT / "tools" / "answer_key.json"  # runs of one public profile, read by hand from their run files
@@ -181,6 +183,10 @@ FINAL = "final"  # key of the informational counts of the facts a final version 
 UNLOGGED_LOSS = "energy lost with nothing logged, allowed in closing the fight"
 LEFT_OUT = "figure left out of a fight with an undone turn"
 NO_RECORD = "record left out of a run with an undone turn"
+ROLLS_DROPPED = "relic chest dropped"  # keys of the informational counts of the logged multiplayer chests
+ROLLS_REPLAY = "relic rolls replayed from the seed"
+ROLLS_LOGGED = "runs with a chest log"
+QUIT_BEFORE_CHEST_SAVE = "the run was quit before the game saved the chest's relics"
 RECORDS = (("cards", "cardsInTurn"), ("energy", "energyInTurn"), ("block", "blockInTurn"))
 # (slug, start_time) of the one run whose log has neither the payment nor the play of some cards.
 UNLOGGED_CARDS = ("akura", 1797728723)
@@ -920,6 +926,36 @@ def log_facts(log, seat, solo, flagged=(), party=1, bread=()):
 
 
 # -- One run ------------------------------------------------------------------
+
+def logged_chests(doc):
+    """(published form expected, the raw entries) of a multiplayer run file's logged chests; None as the
+    expected form when the page should have no relicRolls (no list, or nothing in it readable). The last entry of a floor and round counts, of the first 40, with only the
+    contract's keys. Worked out here, not with relic_rolls.py: an entry the site dropped shows as missing."""
+    mod = doc.get("slay_my_stats_mod")
+    raw = mod.get("chests") if isinstance(mod, dict) else None
+    if len(doc.get("players") or []) < 2 or not isinstance(raw, list):
+        return None, []
+    kept = {}
+    for c in raw[:40]:
+        if not isinstance(c, dict):
+            continue
+        entry = {k: c[k] for k in ("floor", "round", "blitz", "relics", "votes", "got") if k in c}
+        rolls = c.get("rolls")
+        entry["rolls"] = [{k: r.get(k) for k in ("relic", "who", "rounds")}
+                          for r in (rolls if isinstance(rolls, list) else []) if isinstance(r, dict)]
+        key = repr((c.get("floor"), c.get("round")))
+        kept.pop(key, None)
+        kept[key] = entry
+    return list(kept.values()) or None, raw
+
+
+def chest_reasons(doc):
+    """Why the site drops entries of a run's chest log. Only the reasons are the site's; nothing published
+    is compared with them."""
+    raw = logged_chests(doc)[1]
+    dropped = relic_rolls.clean(raw, len(doc.get("players") or []))[1] if raw else []
+    return Counter(r for r in dropped if r != "replaced")
+
 
 class NotJudged(Exception):
     """The source cannot prove this figure either way."""
@@ -2060,6 +2096,41 @@ def abandoned_death(run, field, published, expected):
     return earlier(published) == earlier(expected)
 
 
+def rule_relic_rolls(run):
+    """The logged multiplayer chests: what was published is what was logged, and on each chest floor the
+    relics of the shelf that the run file gives each seat are the ones the log gives that seat (in Blitz the
+    floor's two awards together). A run with no chest log, raw or published, has nothing to check."""
+    want, raw = logged_chests(run.doc)
+    got = run.pub.get("relicRolls")
+    if not raw and got is None:
+        return 0, [], []
+    bad = differs("relicRolls", got, want)
+    bad += [(f"relicRolls dropped: {why}", n, 0) for why, n in sorted(chest_reasons(run.doc).items())]
+    unjudged, floors = [], defaultdict(list)
+    for chest in got or []:
+        floors[chest["floor"]].append(chest)
+    for floor, chests in floors.items():
+        node = run.nodes[floor - 1] if 0 < floor <= len(run.nodes) else {}
+        if not (node.get("map_point_type") == "treasure"
+                or any(r.get("room_type") == "treasure" for r in node.get("rooms") or [])):
+            unjudged.append("the chest's floor is not a treasure room in the run file")
+            continue
+        took = [{str(r.get("choice")).replace("RELIC.", "", 1) for r in ps.get("relic_choices") or []
+                 if r.get("was_picked")} if isinstance(ps, dict) else set()
+                for ps in node.get("player_stats") or []]
+        if floor == len(run.nodes) and not any(took):
+            unjudged.append(QUIT_BEFORE_CHEST_SAVE)
+            continue
+        shelf = {relic for c in chests for relic in c["relics"] if relic}
+        logged = [(seat, relic) for c in chests for relic, seat in zip(c["relics"], c["got"]) if seat >= 0]
+        for seat in range(max([len(took), *(s + 1 for s, _ in logged)])):
+            mine = {relic for s, relic in logged if s == seat}
+            theirs = took[seat] & shelf if seat < len(took) else set()
+            if mine != theirs:
+                bad.append((f"relicRolls floor {floor} seat {seat}", sorted(map(str, mine)), sorted(theirs)))
+    return 1, bad, unjudged
+
+
 @dataclass(frozen=True)
 class Rule:
     name: str
@@ -2100,6 +2171,7 @@ RULES = [
          rule_shop_replay),
     Rule("shop_verdict", "relicsOffered skipped and void gold shop rows", "the replayed price and the gold held",
          rule_shop_verdict),
+    Rule("relic_rolls", "relicRolls", "slay_my_stats_mod.chests and player_stats.relic_choices", rule_relic_rolls),
     Rule("site_totals", "users/_stats.json.gz", "a count of the published runs"),
     Rule("answer_key", "the published run", "tools/answer_key.json, read by hand"),
 ]
@@ -2397,6 +2469,13 @@ def check_player(data, account, slug, rule_names, since):
             continue
         doc = published_copy(copies[ts])
         seat = seat_of(doc, account)
+        if "relic_rolls" in rule_names:
+            checked.update({(ROLLS_DROPPED, why): n for why, n in chest_reasons(doc).items()})
+            if logged_chests(doc)[1] or pub.get("relicRolls") is not None:
+                checked[ROLLS_LOGGED, "runs"] += 1
+            if run_chests := pub.get("relicRolls"):
+                checked.update({(ROLLS_REPLAY, how): n
+                                for how, n in relic_rolls_replay.replay(doc, run_chests).items()})
         run = None
         if seat is not None:
             facts, others = None, []
@@ -2435,6 +2514,8 @@ def check_player(data, account, slug, rule_names, since):
                 checked[LACKS_FIGHT, str((mod.get("version") if isinstance(mod, dict) else None) or "unknown")] += 1
             for why in unjudged:
                 note(rule.name, ts, pub.get("build"), rule.field, None, None, unjudged=why)
+            if rule.name == "relic_rolls" and not bad and set(unjudged) == {QUIT_BEFORE_CHEST_SAVE}:
+                checked[ROLLS_LOGGED, "quit before the save"] += 1
             if not bad and (unjudged or not n):
                 continue  # nothing for the rule, or only part of it could be judged: never a pass
             checked[rule.name] += 1
@@ -2533,6 +2614,15 @@ def failures(found):
     return [f for f in found if not f["exception"] and not f["unjudged"]]
 
 
+def unchecked(rule_names, checked):
+    """The rules among rule_names that checked nothing without an excuse. relic_rolls is excused while no
+    run has a chest log, or while every run that has one was quit before the game saved the chest."""
+    empty = [r.name for r in RULES if r.name in rule_names and not checked[r.name]]
+    if "relic_rolls" in empty and checked[ROLLS_LOGGED, "runs"] == checked[ROLLS_LOGGED, "quit before the save"]:
+        empty.remove("relic_rolls")
+    return empty
+
+
 def report(rule_names, checked, passed, found):
     lines = [f"{'rule':<15} {'checked':>8} {'passed':>8} {'excepted':>8} {'unjudged':>8} {'bad runs':>8} {'players':>7}"]
     unexplained = defaultdict(list)
@@ -2558,13 +2648,20 @@ def report(rule_names, checked, passed, found):
         lines += _replay_lines(checked)
     lines += [f"energy ledger, {key[1]}: {n}"
               for key, n in sorted((k, v) for k, v in checked.items() if isinstance(k, tuple) and k[0] == LEDGER)]
+    lines += [f"{key[0]}, {key[1]}: {n}"
+              for key, n in sorted((k, v) for k, v in checked.items()
+                                   if isinstance(k, tuple) and k[0] in (ROLLS_DROPPED, ROLLS_REPLAY))]
     lines += [f"{UNSIGNED_RISE}: {f['run']} {f['ts']} fight {at['fight']} turn {at['turn']} seat {at['seat']}"
               for f in found if f["unjudged"] == UNSIGNED_RISE for at in [f["expected"]]]
     lines += [f"final versions, {key[1]}: {n}"
               for key, n in sorted((k, v) for k, v in checked.items() if isinstance(k, tuple) and k[0] == FINAL)]
     lines += [f"{f['exception']}: {f['run']} {f['ts']} {f['field']}: {f['published']}"
               for f in found if f["exception"] == UNLOGGED_LOSS]
-    empty = [r.name for r in RULES if r.name in rule_names and not checked[r.name]]
+    empty = unchecked(rule_names, checked)
+    if "relic_rolls" in rule_names and not checked["relic_rolls"] and "relic_rolls" not in empty:
+        why = ("every run with a chest log was quit before the chest was saved" if checked[ROLLS_LOGGED, "runs"]
+               else "no run has a chest log")
+        lines.append(f"nothing to check, {why}: relic_rolls")
     lines += [f"FAILED, nothing checked: {name}" for name in empty]
     for rule in RULES:
         by_version = defaultdict(dict)

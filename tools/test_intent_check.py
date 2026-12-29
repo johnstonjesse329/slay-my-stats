@@ -124,6 +124,19 @@ class Validate(unittest.TestCase):
         self.has(add({"mod": "SpeedX", "which": "oldest"}), "patch_runs.which")
         self.has(add({"mod": "SpeedX"}), "patch_runs.which")
         self.has(add("SpeedX"), "patch_runs must be")
+        rolls = {"relic_rolls": [{"floor": 9}], "which": "linked", "with": "bob"}
+        self.has(add({**rolls, "relic_rolls": []}), "patch_runs.relic_rolls")
+        self.has(add({**rolls, "with": "b ob"}), "patch_runs.with")
+        self.has(add({**rolls, "which": "newest"}), "patch_runs.which")
+        self.has(add({**rolls, "mod": "SpeedX"}), "mod")
+
+    def test_hall_stub_schema(self):
+        def add(v):
+            return lambda o: o["checks"][0].update(hall_stub=v)
+        self.assertEqual(self.problems(add({"v": 1, "feats": {}})), [])
+        for bad in ("x", {}, {"feats": []}):
+            self.has(add(bad), "hall_stub is the users/_hall.json.gz document")
+        self.has(add({"feats": {}, "feat": {}}), "unknown key 'feat'")
 
     def test_slug(self):
         self.assertEqual(ic.branch_slug("Feat/Both_View--2"), "feat-both-view-2")
@@ -524,6 +537,51 @@ class Runner(unittest.TestCase):
         self.assertTrue(seen[0].endswith("/p/dflt"), seen)
 
 
+HALL_HTML = """<!doctype html><html><body><div id="r" hidden></div><script>
+const show = t => { const r = document.getElementById('r'); r.textContent = t; r.hidden = false; };
+if (location.pathname === '/asks') fetch('/users/_hall.json.gz', {cache: 'no-cache'}).then(r => r.json()).then(d => show(d.feats.k));
+else show('stubbed');
+</script></body></html>"""
+
+
+class HallPage(Quiet):
+    def do_GET(self):
+        body = HALL_HTML.encode()
+        self.send_response(404 if self.path.startswith("/users/") else 200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+@unittest.skipUnless(HAVE_PW, "Playwright is not installed here (use infra\\.venv\\Scripts\\python.exe)")
+class HallStubBrowser(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), HallPage)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.url = f"http://127.0.0.1:{cls.srv.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def run_it(self, path):
+        c = {"name": "t", "path": path, "ready_when": "#r", "hall_stub": {"feats": {"k": "stubbed"}},
+             "expect": [{"selector": "#r", "text": "stubbed"}]}
+        spec = {"branch": "feat/x", "summary": "s", "acceptance": ["a"], "checks": [c]}
+        with mock.patch.object(ic, "EXPECT_TIMEOUT_MS", 400):
+            return ic.run_spec([spec], self.url)
+
+    def test_the_page_gets_the_specs_document(self):
+        self.assertEqual(self.run_it("/asks").failures, [])
+
+    def test_a_page_that_never_asks_fails(self):
+        res = self.run_it("/silent")  # its expectation would pass: only the missing request fails it
+        self.assertTrue(res.inconclusive)
+        self.assertTrue(any("never requested" in f for f in res.failures), res.failures)
+
+
 class NoPlaywright(unittest.TestCase):
     def test_missing_playwright_is_an_error_never_a_skip(self):
         with mock.patch.dict(sys.modules, {"playwright": None, "playwright.sync_api": None}):
@@ -754,6 +812,17 @@ class PatchedRuns(unittest.TestCase):
         for s in ({}, {"months": {}}, {"runs": []}):
             with self.assertRaises(ic.PatchError):
                 ic.newest_month(s)
+
+    def test_linked_run_is_the_newest_shared_with_only_that_player(self):
+        coop = {"runs": {"5": {"with": [{"slug": "bob"}]}, "9": {"with": [{"slug": "bob"}, {"slug": "cy"}]},
+                         "7": {"with": [{"slug": "bob"}]}, "8": {"with": [{"slug": "cy"}]}}}
+        self.assertEqual(ic.linked_ts(coop, "bob"), 7)
+        with self.assertRaises(ic.PatchError):
+            ic.linked_ts(coop, "dee")
+        out = ic.patch_rolls(self.DOC, 7, [{"floor": 9}])
+        self.assertEqual([r.get("relicRolls") for r in out["runs"]], [None, None, [{"floor": 9}]])
+        self.assertNotIn("relicRolls", self.DOC["runs"][2])
+        self.assertIsNone(ic.patch_rolls(self.DOC, 6, [{"floor": 9}]))
 
     def test_route_lets_head_through_and_patches_the_get(self):
         page = mock.Mock()

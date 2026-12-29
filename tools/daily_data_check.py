@@ -312,7 +312,7 @@ def check(s3, work: Path, cache_root: Path, started: dt.datetime, say, workers: 
     if aside:
         found = [f for f in found if (f["run"], f["ts"]) not in aside]
         say(f"set aside {len(aside)} runs uploaded during the check")
-    return checked, passed, found, [r.name for r in cp.RULES if not checked[r.name]]
+    return checked, passed, found, cp.unchecked([r.name for r in cp.RULES], checked)
 
 
 def prune(folder: Path) -> None:

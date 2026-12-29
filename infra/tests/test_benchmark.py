@@ -137,9 +137,10 @@ class UploadFights(unittest.TestCase):
 
     def test_long_run_is_read(self):
         # Prod's benchmark failed on 11-22 and 11-23 on mod runs over 4 MB.
-        big = json.dumps({**RUN, "pad": "x" * (12 * 1024 * 1024)}).encode()
+        run = {**RUN, "ascension": 7}
+        big = json.dumps({**run, "pad": "x" * (12 * 1024 * 1024)}).encode()
         self.assertEqual(self.fights(gz(big), KEY.replace(".ndjson", ".mod.ndjson")),
-                         {1: {"fights": [{"build": (0, 106)}]}})
+                         {1: {"fights": [{"build": (0, 106)}], "streak": benchmark.hall.streak_record(run)}})
 
     def test_bad_upload_is_skipped_and_logged(self):
         out = io.StringIO()
@@ -214,7 +215,7 @@ class BadRuns(unittest.TestCase):
         out = io.StringIO()
         with mock.patch.object(benchmark, "run_fights", flaky), contextlib.redirect_stdout(out):
             got = benchmark.upload_fights(FakeStore({KEY: upload(run_doc(7), run_doc(8))}), KEY)
-        self.assertEqual(list(got), [8])
+        self.assertEqual([start for start, entry in got.items() if "fights" in entry], [8])
         self.assertIn("benchmark_skipped_run", out.getvalue())
         self.assertIn("KeyError", out.getvalue())
 
