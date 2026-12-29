@@ -3116,6 +3116,16 @@ class S3Store:
         pages = self._s3.get_paginator("list_objects_v2").paginate(Bucket=self._bucket, Prefix=prefix)
         return [(o["Key"], o["LastModified"].timestamp()) for page in pages for o in page.get("Contents", [])]
 
+    def list_sizes(self, prefix, limit):
+        """[(key, size in bytes)] under the prefix in key order, at most `limit`: no further
+        listing pages are asked for once that many are known."""
+        found = []
+        for page in self._s3.get_paginator("list_objects_v2").paginate(Bucket=self._bucket, Prefix=prefix):
+            found += [(o["Key"], o["Size"]) for o in page.get("Contents", [])]
+            if len(found) >= limit:
+                break
+        return found[:limit]
+
     def presign_post(self, key, max_bytes, expires):
         """A form POST straight to S3 for exactly this key. The size cap is
         part of the signed policy, so S3 itself refuses anything bigger."""
@@ -3191,6 +3201,10 @@ class DirStore:
             return []
         files = ((f.relative_to(self._root).as_posix(), f) for f in folder.rglob("*") if f.is_file())
         return [(k, f.stat().st_mtime) for k, f in files if k.startswith(prefix) and not k.endswith(".meta.json")]
+
+    def list_sizes(self, prefix, limit):
+        keys = sorted(self.list(prefix))[:limit]
+        return [(k, self._path(k).stat().st_size) for k in keys]
 
 
 # ---------------------------------------------------------------------------
@@ -3866,7 +3880,7 @@ def views_section(store, day: str, logs=None, log_prefix: str | None = None,
     follow as their own section, compared over two weeks. `logs` is a store over the
     access-log bucket; CloudFront names each file <prefix><distribution>.<day>-<hour>...,
     so one listing finds the day's. Reading stops at the VIEWS_MAX_* limits, and the
-    sections then say the day is partial. The day's totals go into `tally` as PageViews and
+    sections then name the day as partial, for as long as it is in their window. The day's totals go into `tally` as PageViews and
     Visitors, for the adoption row and the dashboard; `counted` gets the day's counts, the
     earlier days' and the page speed figures (None if they failed), for digest_html."""
     if logs is None:
@@ -3877,26 +3891,28 @@ def views_section(store, day: str, logs=None, log_prefix: str | None = None,
     partial = []
 
     def rows():
-        keys = logs.list(prefix)
+        # One past the file limit is enough to know there are more.
+        files = logs.list_sizes(prefix, VIEWS_MAX_FILES + 1)
+        known = f"at least {len(files):,}" if len(files) > VIEWS_MAX_FILES else f"{len(files):,}"
         size = 0
 
-        def stop(limit, files):
-            partial.append(f"partial: stopped at {limit} ({files:,} of {len(keys):,} log files read)")
+        def stop(limit, read):
+            partial.append(f"partial: stopped at {limit} ({read:,} of {known} log files read)")
 
         def late():
             return clock() - started >= VIEWS_MAX_SECONDS
 
-        for n, key in enumerate(keys):
+        for n, (key, listed) in enumerate(files):
             if n >= VIEWS_MAX_FILES:
                 return stop(f"{VIEWS_MAX_FILES:,} files", n)
             if late():
                 return stop(f"{VIEWS_MAX_SECONDS} s", n)
+            size += listed
+            if size > VIEWS_MAX_BYTES:
+                return stop(f"{VIEWS_MAX_BYTES / (1024 * 1024):g} MB of gzipped log", n)
             got = logs.get(key)
             if not got:
                 continue
-            size += len(got[0])
-            if size > VIEWS_MAX_BYTES:
-                return stop(f"{VIEWS_MAX_BYTES / (1024 * 1024):g} MB of gzipped log", n)
             for i, row in enumerate(views.read_log(got[0])):
                 if i % 10_000 == 9_999 and late():
                     return stop(f"{VIEWS_MAX_SECONDS} s", n)
@@ -3935,12 +3951,10 @@ def views_section(store, day: str, logs=None, log_prefix: str | None = None,
             speed_ok = False  # only page speed reads this far back
             speed_failed(type(e).__name__)
     headline, text = views.format_views(today, earlier, SITE_DOMAIN)
-    if note:
-        text = f"{note}\n{text}"
     figures = None
     if speed_ok:
         try:
-            figures = speed.summary([today] + earlier + older, day, note)
+            figures = speed.summary([today] + earlier + older, day)
             text += f"\n\nPage speed\n----------\n{speed.format_text(figures)}"
         except Exception as e:  # noqa: BLE001
             figures = None

@@ -457,7 +457,8 @@ can be missing. `tools/visit_sources.py` reads the same logs by hand, for page-l
 Requests from crawlers and automated (headless) browsers are left out of all of it.
 
 One day's read stops after 25 MB of gzipped log, 4,000 files or 60 seconds (`VIEWS_MAX_*` in `handler.py`),
-and the email then says the day is partial and why.
+and the email then names that day as partial, and why, for as long as it is in a section's window. A file that
+would pass the size limit is not fetched, and the listing stops once it is past the file limit.
 
 **Page speed.** The site also asks for `/perf.txt` to report how long a page took to be shown, how slow taps
 were and which errors it hit. `infra/lambda/ingest/speed.py` reads those from the same pass over the same rows. It

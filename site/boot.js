@@ -902,6 +902,7 @@
         window.SmsSpeed?.shown("tips");
       }).catch(() => window.SmsSpeed?.failed());
     };
+    script.onerror = () => window.SmsSpeed?.failed();
     document.body.appendChild(script);
   }
 
@@ -924,14 +925,15 @@
     startHomeFetches();
     const players = await loadPlayers();
     // A sign-in that arrived on /#upload has taken #main-content in the meantime.
-    if (window.uploadPanelActive) { window.SmsSpeed?.shown("upload"); return; }
+    // No page is named here or below: /#upload signed out ends on the home page, and a sign-in can land late.
+    if (window.uploadPanelActive) { window.SmsSpeed?.shown(); return; }
     if (players && players.length) {
       const charts = await showSiteStats(main, players);
       showRecentUploads(main, players);
       await showShowcase(main, dashboard);
       if (charts) main.append(charts);
     }
-    if (players) window.SmsSpeed?.shown("home"); else window.SmsSpeed?.failed();
+    if (players) window.SmsSpeed?.shown(); else window.SmsSpeed?.failed();
   }
 
   // ---- The band ---------------------------------------------------------------
@@ -1515,7 +1517,8 @@
     script.src = "/app.js";
     // The bundle has drawn the first page once it has run. A link to another tab leaves
     // profile-loading on until the Overview is drawn, so the class alone would keep the note.
-    script.onload = script.onerror = removeLoadingNote;
+    script.onload = removeLoadingNote;
+    script.onerror = () => { removeLoadingNote(); window.SmsSpeed?.failed(); };
     document.body.appendChild(script);
   }
 
@@ -1699,7 +1702,7 @@
     let runs, links, index;
     try {
       const [history, partners, players, benchmark] = await Promise.all([
-        loadRuns(slug, userDoc), coopPromise, profileIndex, loadFightBenchmark(),
+        loadRuns(slug, userDoc).then(history => { window.SmsSpeed?.data(); return history; }), coopPromise, profileIndex, loadFightBenchmark(),
       ]);
       [runs, links, index] = [history, partners, players];
       if (benchmark) catalog.fightDemand = benchmark;
@@ -1717,7 +1720,6 @@
     window.DATA.gameBuilds = gameBuilds;
     window.DATA.confirmedVersions = confirmedVersions;
     window.DATA.profile = { slug, name: userDoc.name };
-    window.SmsSpeed?.data();
     loadAppScript();
   }
 

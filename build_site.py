@@ -883,7 +883,7 @@ def site_code() -> str:
     h = hashlib.sha256((_HERE / "vendor" / "chart.umd.js").read_bytes())
     files = [*(_HERE / "js" / n for n in SHARED_JS), _HERE / "dashboard.css", _SITE_BOOT_JS,
              *(_HERE / "site" / n for n in ("speed.js", "upload.js", "upload.css", "players.css", "feedback.js",
-                                            "whats-new.js"))]
+                                            "whats-new.js", "tips.js"))]
     for text in (run.read_dashboard_js(skip=SHARED_JS), *(f.read_text(encoding="utf-8") for f in files)):
         h.update(text.encode("utf-8"))
     return h.hexdigest()[:8]
@@ -957,7 +957,7 @@ def build_index_html() -> str:
   <link rel="icon" type="image/png" href="/node_icons/elite.png">
   <script>{early}</script>
   <meta name="site-code" content="{site_code()}">
-  <script defer src="{asset("speed.js")}"></script>
+  <script defer referrerpolicy="no-referrer" src="{asset("speed.js")}"></script>
   <script defer src="{asset("chart.js")}"></script>
   <link rel="stylesheet" href="{asset("dashboard.css")}">
   <link rel="stylesheet" href="{asset("upload.css")}">

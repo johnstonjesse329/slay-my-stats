@@ -57,6 +57,7 @@ slay-my-stats/
 │   ├── lambda/ingest/feedback.py              the gamma feedback inbox (session check, notes, replies, resolve)
 │   ├── lambda/ingest/reactions.py             What's new reactions and who asked for a post, kept in the feedback table
 │   ├── lambda/ingest/views.py                 page views, counted from CloudFront's access logs for the morning digest
+│   ├── lambda/ingest/speed.py                 page speed reports (/perf.txt), read from the same logs for the morning digest
 │   ├── lambda/ingest/digest_html.py           the morning digest as an HTML email (tables), sent through SES
 │   ├── lambda/ingest/health.py                the morning digest's Health section: kill-switch budget (the burst alarm), quiet failures, mod log health, rebuilds, scheduled jobs
 │   ├── lambda/ingest/mod_pack.py              the mod's daily stats snapshot
@@ -82,6 +83,7 @@ slay-my-stats/
 │   ├── browser_checks/      Playwright scripts to run by hand against a local preview (test_whatif.py, test_roster.py, ...); pytest does not collect them
 │   ├── check_month_stall.py browser check, by hand: a player page whose month downloads stall, reset or crawl
 │   ├── check_speed_reports.py browser check, by hand: what a local preview asks /perf.txt for (site/speed.js)
+│   ├── speed_section.py     the page speed section of the digest
 │   ├── stall_server.mjs     the local HTTP/2 server that check puts in front of the preview
 │   ├── smoke_site.py        loads the deployed site as a visitor would (on gamma, also one /auth/upload); deploy.py runs it last
 │   ├── upload_check.py      gamma-only end-to-end check of the signed-in upload (minted test cookie, upload, replay, refusals)

@@ -10,6 +10,8 @@ import json
 from html import escape
 from datetime import datetime, timezone
 
+import views
+
 INK, MUTED, LINK, RULE, SOFT_RULE = "#222", "#888", "#1a5fb4", "#ddd", "#eee"
 WARN = "#b35c00"
 BADGES = {"new": ("#e3f1e3", "#2a7a2a"), "Bug": ("#fbe3e3", "#a12a2a"),
@@ -212,8 +214,7 @@ def _views(today: dict, earlier: list[dict], domain: str) -> str:
              for k, n in runs], right=(1,), size=12)
     sub = (f"{_n(today['views'])} yesterday · {_n(total('views'))} in {span} · "
            f"{_n(today['visitors'])} visitors · {_n(today['loads'])} page loads")
-    if today.get("partial"):
-        sub += f" · {today['partial']}"
+    sub += "".join(f" · {note}" for note in views.partial_notes(days))
     return (_section("Page views", escape(sub)) + _block(
         '<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>'
         f'<td width="50%" style="vertical-align:top;padding-right:12px">{left}</td>'
@@ -228,10 +229,8 @@ def speed_section(report: dict | None) -> str:
     try:
         import speed
         if not report["received"]:
-            return _section("Page speed", "No reports yet.")
-        sub = f"Last 7 days. {speed.footer(report)}"
-        if report["partial"]:
-            sub += f" {report['partial']}"
+            return _section("Page speed", escape(" · ".join(["No reports yet."] + report["partial"])))
+        sub = " · ".join([f"Last 7 days. {speed.footer(report)}"] + report["partial"])
         out = [_section("Page speed", escape(sub))]
         for title, head, rows in speed.tables(report):
             if title:

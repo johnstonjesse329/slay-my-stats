@@ -20,8 +20,11 @@
   const queue = [];
   let sends = 0, code;
   function post(page, t, fields) {
-    if (sends >= 20) return;
-    sends++;
+    // Errors have their own cap of 3. A wait or a count past the limit is sent as the limit; line and column as they are.
+    if (t !== "err") {
+      if (++sends > 60) return;
+      for (const k in fields) if (fields[k] > 120000) fields[k] = 120000;
+    }
     code ||= document.querySelector('meta[name="site-code"]')?.content;
     const phone = matchMedia("(pointer: coarse)").matches && Math.min(screen.width, screen.height) < 600;
     const query = new URLSearchParams({ v: 1, b: code, p: page, d: phone ? "phone" : "desktop", t, ...fields });
@@ -53,7 +56,9 @@
   // done: nothing more to time (shown, left, failed, or the document was hidden when it began).
   const make = (page, key, k, start) => ({ page, key, k, start, done: hidden(), open: 0, taps: {} });
   let view = make(...here(), "load", 0), previous = null;
-  let tapAt = -1e9, navAt = -1e9;   // the last tap, and the last hashchange or popstate
+  // The last tap or click, and the last hashchange or popstate: when it happened (At, the event's own time) and when
+  // its listener ran (Seen), which is later when the page was busy.
+  let tapAt = -1e9, tapSeen = -1e9, navAt = -1e9, navSeen = -1e9;
 
   function close(v, s) {
     v.done = true;
@@ -65,8 +70,8 @@
     if (view.page === page && view.key == null) { view.key = key; return; }
     // Not shown yet and the visitor has done nothing since: the same wait, under its right name.
     if (!view.done && tapAt <= view.start && navAt <= view.start) { view.page = page; view.key = key; view.asked = false; return; }
-    const at = now(), nav = at - navAt < 100 ? navAt : null, since = (nav ?? at) - tapAt;
-    const start = since >= 0 && since <= 100 ? tapAt : nav ?? at;
+    const at = now(), nav = at - navSeen < 500, since = (nav ? navSeen : at) - tapSeen;
+    const start = since >= 0 && since <= 500 ? tapAt : nav ? navAt : at;
     if (!view.done) close(view, "left");
     sendTaps(view);
     previous = view;
@@ -94,6 +99,7 @@
     ".run-modded-tag,.card-tile,.relic-tile,.fav-item,.node-card,.run-boon-wrap,.site-tip";
   const open = new Set();
   let down = null, lastDown = null, tap = null, popup = null;
+  let press = 0, clickedPress = -1;   // pointerdowns and keydowns so far, and the last one whose tap or click is noted
 
   // A tap ends at the first frame after the last thing it set off: its pointerup, click or pop-up.
   function paint(t) {
@@ -103,7 +109,11 @@
       if (!--t.wait) setTimeout(safe(() => commit(t)), Math.max(0, 500 - t.end));
     });
   }
-  function extend(at) { if (tap && !tap.done && at - tap.start <= 500) paint(tap); }
+  // Only what the tap's own press set off, on what was tapped, within half a second.
+  function extend(el) {
+    if (tap && !tap.done && tap.press === press && now() - tap.seen <= 500 && (tap.el.contains(el) || el.contains(tap.el))) paint(tap);
+  }
+  function noteTap(at) { clickedPress = press; tapAt = at; tapSeen = now(); }
   function commit(t) {
     if (t.done || t.wait) return;
     t.done = true;
@@ -132,6 +142,7 @@
   function disturb() { if (popup) popup.disturbed = true; }
   on(window, "pointerdown", e => {
     disturb();
+    press++;
     lastDown = { type: e.pointerType, at: now() };
     down = e.isPrimary && e.button === 0 ? { id: e.pointerId, x: e.clientX, y: e.clientY } : null;
   });
@@ -140,19 +151,25 @@
     const d = down;
     down = null;
     if (!d || e.pointerId !== d.id || e.button !== 0 || Math.hypot(e.clientX - d.x, e.clientY - d.y) >= 10) return;
-    tapAt = e.timeStamp;
+    noteTap(e.timeStamp);
     const el = e.composedPath()[0];
     if (!el.closest?.(TARGET)) return;
-    tap = { v: view, start: e.timeStamp, c: CONTROLS.find(([, sel]) => el.closest(sel))?.[0] || "other", wait: 0, end: 0 };
+    tap = { v: view, el, press, seen: tapSeen, start: e.timeStamp, c: CONTROLS.find(([, sel]) => el.closest(sel))?.[0] || "other", wait: 0, end: 0 };
     open.add(tap);
     view.open++;
     paint(tap);
   });
-  on(window, "click", e => extend(e.timeStamp));
+  on(window, "click", e => {
+    if (!e.isTrusted) return;
+    // A keyboard's click has no pointerup before it. A pointer's keeps the time of its pointerup.
+    if (clickedPress !== press) noteTap(e.timeStamp);
+    extend(e.composedPath()[0]);
+  });
   on(window, "scroll", disturb);
-  on(window, "keydown", disturb);
-  on(window, "hashchange", e => { navAt = e.timeStamp; });
-  on(window, "popstate", e => { navAt = e.timeStamp; });
+  on(window, "keydown", () => { press++; disturb(); });
+  const navigated = e => { navAt = e.timeStamp; navSeen = now(); };
+  on(window, "hashchange", navigated);
+  on(window, "popstate", navigated);
 
   // Event Timing, where the browser has it: the slowest interaction of each view.
   function timed(entry) {
@@ -170,7 +187,7 @@
   // A pop-up opened by a finger that shuts within 700 ms with nothing done to it closed by itself.
   function tipShown(trigger) {
     const at = now();
-    extend(at);
+    if (lastDown && lastDown.type !== "mouse") extend(trigger);   // a mouse's hover is not part of its click
     if (popup?.trigger === trigger) return;
     popup = lastDown && lastDown.type !== "mouse" && at - lastDown.at < 1000
       ? { trigger, at, v: view, field: trigger.closest?.(".run-modded-tag") ? "mx" : "ox" } : null;

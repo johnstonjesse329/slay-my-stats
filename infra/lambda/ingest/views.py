@@ -144,6 +144,12 @@ def _table(rows, cols, width=0):
     return "\n".join([head] + out)
 
 
+def partial_notes(docs: list[dict]) -> list[str]:
+    """A line for each of these day files whose log was only partly read, oldest first."""
+    return [f"{d.get('day')} {d['partial']}" for d in sorted(docs, key=lambda d: d.get("day") or "")
+            if d.get("partial")]
+
+
 def format_views(today: dict, earlier: list[dict], domain: str) -> tuple[str, str]:
     """The email section: yesterday's counts next to the last week's (today plus up to six
     earlier days, whichever were kept), and yesterday's top players, runs and sources."""
@@ -155,7 +161,7 @@ def format_views(today: dict, earlier: list[dict], domain: str) -> tuple[str, st
 
     headline = f"Page views: {today['views']:,} yesterday, {total('views'):,} in {span}"
     cols = ("yesterday", span)
-    parts = [f"Visitors: {today['visitors']:,} yesterday. Page loads: {today['loads']:,}."]
+    parts = partial_notes(days) + [f"Visitors: {today['visitors']:,} yesterday. Page loads: {today['loads']:,}."]
 
     def by(key, label):
         names = sorted({n for d in days for n in d.get(key, {})},

@@ -91,6 +91,14 @@ class Parse(unittest.TestCase):
             with self.subTest(name):
                 self.assertIsNone(parse(q))
 
+    def test_times_up_to_two_minutes(self):
+        for q in (report(ms="120000"), report(dl="120000"),
+                  report(TAPS, ms="120000", ev="120000", m="1", mm="120000", mx="0")):
+            self.assertIsNotNone(parse(q))
+        for q in (report(ms="120001"), report(dl="120001"), report(TAPS, ev="120001"),
+                  report(TAPS, m="1", mm="120001", mx="0")):
+            self.assertIsNone(parse(q))
+
     def test_bad_requests(self):
         self.assertIsNone(parse(status="403"))
         self.assertIsNone(parse(method="POST"))
@@ -187,6 +195,9 @@ class Summary(unittest.TestCase):
         self.assertIn("Page speed", html)
         self.assertIn("Run from a link", html)
         self.assertIn("Median of each view&#x27;s slowest tap", html)
+        self.assertRegex(text, r"Modded pop-ups closed by themselves +1 of 2 taps")
+        self.assertIn("1 of 2 taps", html)
+        self.assertNotIn("Modded taps", text + html)
 
     def test_the_html_escapes_what_it_is_given(self):
         self.got["errors"] = [("<script>", "a&b:1", 1)]
@@ -251,8 +262,11 @@ class Section(unittest.TestCase):
             self.assertNotIn(secret, kept)
         self.assertIn('{"speed_rejected": 1}', printed)
 
-    def assert_partial(self, reason, views_count):
-        headline, text, counted, _ = self.run_section()
+    def assert_partial(self, reason, views_count, files_fetched=None):
+        with patch.object(self.logs, "get", wraps=self.logs.get) as gets:
+            headline, text, counted, _ = self.run_section()
+        if files_fetched is not None:
+            self.assertEqual(gets.call_count, files_fetched)
         self.assertTrue(headline.startswith(f"Page views: {views_count:,} yesterday"), headline)
         self.assertIn(f"partial: stopped at {reason}", text)
         self.assertEqual(self.kept()["views"], views_count)
@@ -268,13 +282,56 @@ class Section(unittest.TestCase):
             self.log(hour, [ping("/"), perf()])
         size = len(next(iter(self.logs.objects.values()))[0])
         with patch.object(handler, "VIEWS_MAX_BYTES", 2 * size + 10):
-            self.assert_partial("", 2)
+            self.assert_partial("", 2, files_fetched=2)
 
     def test_the_file_limit(self):
         for hour in range(3):
             self.log(hour, [ping("/"), perf()])
-        with patch.object(handler, "VIEWS_MAX_FILES", 2):
-            self.assert_partial("2 files (2 of 3 log files read)", 2)
+        for hour in range(3, 9):
+            self.log(hour, [ping("/")])
+        with patch.object(handler, "VIEWS_MAX_FILES", 2), \
+                patch.object(self.logs, "list_sizes", wraps=self.logs.list_sizes) as listed:
+            self.assert_partial("2 files (2 of at least 3 log files read)", 2, files_fetched=2)
+        self.assertEqual(listed.call_args.args[1], 3)
+
+    def test_listing_stops_once_enough_files_are_known(self):
+        asked = []
+
+        class Paginator:
+            def paginate(self, **kw):
+                for n in range(10):
+                    asked.append(n)
+                    yield {"Contents": [{"Key": f"k{n}-{i}", "Size": 7} for i in range(1000)]}
+
+        s3 = handler.S3Store.__new__(handler.S3Store)
+        s3._bucket, s3._s3 = "logs", type("Client", (), {"get_paginator": lambda self, name: Paginator()})()
+        found = s3.list_sizes("k", 4001)
+        self.assertEqual((len(found), found[0], len(asked)), (4001, ("k0-0", 7), 5))
+
+    def test_the_local_store_lists_sizes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = handler.DirStore(tmp)
+            for name, data in (("b", b"22"), ("a", b"1"), ("c", b"333")):
+                store.put(f"site/{name}.gz", data, {}, None)
+            self.assertEqual(store.list_sizes("site/", 2), [("site/a.gz", 1), ("site/b.gz", 2)])
+
+    def test_an_earlier_partial_day_is_named_while_in_the_window(self):
+        for day, speed_part in (("2026-11-15", True), ("2026-11-06", False), ("2026-11-03", True)):
+            doc = {"day": day, "views": 1, "partial": "partial: stopped at 60 s (1 of 2 log files read)"}
+            if speed_part:
+                doc["speed"] = day_doc(day, report())["speed"]
+            self.store.objects[f"analytics/views/{day}.json.gz"] = (handler._pack(doc), 0.0, "e", {})
+        self.log(0, [ping("/")])
+        _, text, counted, _ = self.run_section()
+        page_views, page_speed = text.split("Page speed")
+        html = digest_html._views(counted[0], counted[1], "slay.test")
+        for part in (page_views, html):
+            self.assertIn("2026-11-15 partial: stopped at 60 s", part)
+            self.assertNotIn("2026-11-06", part)  # past Page views' 7 days
+        for part in (page_speed, digest_html.speed_section(counted[2])):
+            self.assertIn("2026-11-15 partial", part)
+            self.assertIn("2026-11-06 partial", part)
+            self.assertNotIn("2026-11-03", part)  # past the two weeks
 
     def test_the_time_limit_inside_one_big_file(self):
         self.log(0, [ping("/")] * 25_000)

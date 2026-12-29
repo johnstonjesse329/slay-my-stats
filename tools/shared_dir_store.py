@@ -81,3 +81,7 @@ class SharedDirStore:
     def list_modified(self, prefix):
         with self._locked():
             return self._store.list_modified(prefix)
+
+    def list_sizes(self, prefix, limit):
+        with self._locked():
+            return self._store.list_sizes(prefix, limit)

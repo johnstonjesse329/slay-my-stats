@@ -184,9 +184,10 @@ def _named(speed: dict, t: str) -> list[dict]:
     return [dict(zip(COLS[t], row)) for row in speed.get(t, [])]
 
 
-def summary(day_docs: list[dict], day: str, partial: str | None = None) -> dict:
+def summary(day_docs: list[dict], day: str) -> dict:
     """The section's figures for the week ending on `day`, beside the week before. `day_docs`
-    are the kept day files (any order; ones without "speed" count as no reports)."""
+    are the kept day files (any order; ones without "speed" count as no reports). Any of them
+    in those two weeks that was only partly read is named."""
     today = date.fromisoformat(day)
     week_start = (today - timedelta(days=WEEK - 1)).isoformat()
     first_day_read = (today - timedelta(days=DAYS_READ - 1)).isoformat()
@@ -207,6 +208,7 @@ def summary(day_docs: list[dict], day: str, partial: str | None = None) -> dict:
         else:
             before_views += rows["view"]
 
+    partial = views.partial_notes([d for d in day_docs if first_day_read <= (d.get("day") or "") <= day])
     out = {"received": sum(map(len, now.values())) + dropped, "dropped": dropped, "partial": partial}
     if not out["received"]:
         return out
@@ -281,9 +283,8 @@ def tables(report: dict) -> list[tuple[str, tuple, list]]:
     taps = report["taps"]
     tap_rows = [("Taps counted", f"{taps['count']:,}"),
                 ("Median of each view's slowest tap", taps["median_slowest"]),
-                ("Modded taps", f"{taps['modded']:,}"),
                 ("Slowest Modded tap", taps["modded_slowest"]),
-                ("Modded pop-ups closed by themselves", f"{taps['modded_closed']:,}"),
+                ("Modded pop-ups closed by themselves", f"{taps['modded_closed']:,} of {taps['modded']:,} taps"),
                 ("Other pop-ups closed by themselves", f"{taps['other_closed']:,}"),
                 (f"Slowest Event Timing duration ({taps['ev_reports']:,} reports)", taps["ev"])]
     out = [
@@ -304,10 +305,8 @@ def tables(report: dict) -> list[tuple[str, tuple, list]]:
 def format_text(report: dict) -> str:
     """The section's plain text, under its "Page speed" heading."""
     if not report["received"]:
-        return "No reports yet."
-    parts = [f"Last 7 days. {footer(report)}"]
-    if report["partial"]:
-        parts.append(report["partial"])
+        return "\n".join(["No reports yet."] + report["partial"])
+    parts = [f"Last 7 days. {footer(report)}"] + report["partial"]
     for title, head, rows in tables(report):
         cells = [head] + rows
         widths = [max(len(str(r[i])) for r in cells) for i in range(len(head))]

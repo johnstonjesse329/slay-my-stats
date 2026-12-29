@@ -82,6 +82,8 @@ function withRunGameData(run, draw) {
   if (gameDataShown && gameDataShown.file === want.file) { gameDataShown = want; return true; }
   loadGameData(want.file).then(catalog => {
     if (gameDataWanted !== run) return;
+    // Left the Runs tab meanwhile: the other tabs keep the default data, and coming back draws the run.
+    if (currentPage !== "detail") { pageDirty.detail = true; return; }
     if (catalog) { setGameData(catalog); gameDataShown = want; } else useDefaultGameData();
     draw();
   });

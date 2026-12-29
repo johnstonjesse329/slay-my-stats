@@ -2,16 +2,17 @@
 Browser check for the page speed reports (site/speed.js): what /perf.txt is asked for. Local only: it starts its
 own preview server and never touches a live site.
 
-    python tools/check_speed_reports.py [--profile SLUG] [-v]     # about a minute
+    python tools/check_speed_reports.py [--browser chromium|webkit] [--profile SLUG] [-v]     # about a minute
 
 Needs dist/ (python build_site.py), Playwright (infra/.venv) and a local profile with a solo run, a run of an
 older game build and a run made with mods (local_data/users, $SMS_LOCAL_USERS, or the main checkout's).
 
 It proves: a run opened by link is timed, and a slow month file and a slow build catalog are in that time (the
 catalog is not in dl); a page left before it was drawn says so; switching runs and tabs is timed once and a filter
-is not; a slow tap names its control; a pop-up that shuts by itself is counted and one that stays is not; a script
+is not; a slow tap names its control and is not lengthened by a later hover or tap; a switch keeps the wait of a
+busy page; a catalog that arrives after the Runs tab was left is not put on the other tabs; a pop-up that shuts by itself is counted and one that stays is not; a script
 error sends its file and line and never its message; no report names the player or a run; an automated browser
-sends nothing; and speed.js does not slow a page down. Exit 1 on a failure, 2 when it cannot run, 0 when clean.
+sends nothing; and speed.js does not slow a page down. What a browser cannot do is printed as SKIP. Exit 1 on a failure, 2 when it cannot run, 0 when clean.
 """
 import argparse
 import asyncio
@@ -51,6 +52,16 @@ HIDE = """() => {
   document.dispatchEvent(new Event('visibilitychange'));
   delete document.visibilityState;
 }"""
+PHONE = {"viewport": {"width": 390, "height": 844}, "has_touch": True, "is_mobile": True}
+# Buttons of the check's own, so a tap on each is all that happens.
+BUTTONS = """document.body.insertAdjacentHTML('beforeend', ['a', 'b'].map((n, i) =>
+  `<button id="t-${n}" style="position:fixed;left:${20 + i * 150}px;top:300px;width:90px;height:50px;z-index:99999">${n}</button>`).join(''));"""
+TIP_OPEN = ".chart-tooltip.tip-live"
+# When the run page was first ready and painted, seen apart from speed.js.
+SEEN_JS = """new MutationObserver((_, watch) => {
+  if (document.querySelector('#page-detail[data-ready]')) {
+    watch.disconnect(); requestAnimationFrame(() => setTimeout(() => { window.__seen = performance.now(); }, 0)); }
+}).observe(document, { subtree: true, attributes: true, childList: true });"""
 # When the Overview was first ready, for the load comparison.
 READY_JS = """new MutationObserver((_, watch) => {
   if (document.querySelector('#page-overview[data-ready]')) { window.__ready = performance.now(); watch.disconnect(); }
@@ -151,9 +162,10 @@ class Visit:
 
 
 class Check:
-    def __init__(self, browser, base, log, profile, verbose):
+    def __init__(self, name, browser, base, log, profile, verbose):
+        self.name, self.coarse = name, True
         self.browser, self.base, self.log, self.profile, self.verbose = browser, base, log, profile, verbose
-        self.sent, self.fails, self.notes = [], [], []
+        self.sent, self.fails, self.notes, self.skips = [], [], [], []
 
     def visit(self, **kwargs):
         return Visit(self.browser, self.base, self.sent, **kwargs)
@@ -183,8 +195,10 @@ class Check:
         return released
 
     async def load(self, run, pattern=None, while_held=None):
-        """(ms, dl) of a run opened by link, ADDED_MS put on the files matching `pattern`."""
+        """(ms, dl, when the check itself saw it ready) of a run opened by link, ADDED_MS put on the files matching
+        `pattern`."""
         async with self.visit() as v:
+            await v.context.add_init_script(SEEN_JS)
             held, released = [], None
             if pattern:
                 async def look():
@@ -199,22 +213,32 @@ class Check:
                 await asyncio.wait_for(released.wait(), 10)
             r = found[0]
             self.expect((r["k"], r["s"], r["p"]) == ("load", "shown", "run"), f"{run} run load sent {r['query']}")
-            return int(r["ms"]), int(r.get("dl", -1)), held
+            seen = await v.page.evaluate("window.__seen || -1")
+            self.expect(seen > 0 and abs(int(r["ms"]) - seen) < 150, f"{run} run: ms {r['ms']}, but it was seen ready at {seen:.0f}")
+            return int(r["ms"]), int(r.get("dl", -1)), seen, held
 
     async def timed_loads(self):
         month = re.compile(rf"/users/{self.profile['slug']}/{self.profile['new']['month']}\.json\.gz")
-        ms, dl, _ = await self.load("new")
-        slow_ms, slow_dl, _ = await self.load("new", month)
-        self.note(f"month file +{ADDED_MS} ms: ms {ms} -> {slow_ms}, dl {dl} -> {slow_dl}")
-        for name, rise in (("ms", slow_ms - ms), ("dl", slow_dl - dl)):
-            self.expect(RISE_MS[0] <= rise <= RISE_MS[1], f"slow month file: {name} rose by {rise} ms, not {RISE_MS}")
+        await self.load("new")   # the browser's first load is much slower than its later ones: not measured
+        ms, dl, seen, _ = await self.load("new")
+        slow_ms, slow_dl, slow_seen, _ = await self.load("new", month)
+        self.note(f"month file +{ADDED_MS} ms: ms {ms} -> {slow_ms}, dl {dl} -> {slow_dl}, "
+                  f"seen ready {seen:.0f} -> {slow_seen:.0f}")
+        self.expect(RISE_MS[0] <= slow_dl - dl <= RISE_MS[1], f"slow month file: dl rose by {slow_dl - dl} ms, not {RISE_MS}")
+        rise, real = slow_ms - ms, slow_seen - seen
+        # A page that had other work to do while the file was held is ready less than the delay later.
+        if self.name == "webkit" and real < RISE_MS[0] and abs(rise - real) < 200:
+            self.skips.append(f"ms rising by the whole delay: {self.name}'s page was ready only {real:.0f} ms later "
+                              f"(it does other work while the file is held); ms rose by {rise}, matching")
+        else:
+            self.expect(RISE_MS[0] <= rise <= RISE_MS[1], f"slow month file: ms rose by {rise} ms, not {RISE_MS}")
 
         catalog = re.compile(rf"/catalog-{re.escape(self.profile['old']['build'])}\.[0-9a-f]+\.json")
-        ms, dl, _ = await self.load("old")
+        ms, dl, _, _ = await self.load("old")
 
         async def ready_early(page):
             return await page.evaluate("!!document.querySelector('#page-detail[data-ready]')")
-        slow_ms, slow_dl, held = await self.load("old", catalog, ready_early)
+        slow_ms, slow_dl, _, held = await self.load("old", catalog, ready_early)
         self.note(f"{self.profile['old']['build']} catalog +{ADDED_MS} ms: ms {ms} -> {slow_ms}, dl {dl} -> {slow_dl}")
         self.expect(held == [False], f"the run was marked ready while its build's catalog was held: {held}")
         self.expect(RISE_MS[0] <= slow_ms - ms <= RISE_MS[1], f"slow catalog: ms rose by {slow_ms - ms} ms, not {RISE_MS}")
@@ -229,17 +253,27 @@ class Check:
     async def left(self):
         before = len(logged_reports(self.log))
         async with self.visit() as v:
+            # What the page asked for, kept: a browser may lose a request made while a page is being left.
+            await v.context.add_init_script("""const send = window.fetch; window.fetch = (url, options) => {
+                if (String(url).startsWith('/perf.txt?')) localStorage.asked = (localStorage.asked || '') + url.slice(10) + ' ';
+                return send(url, options); };""")
             await self.delayed(v.context, re.compile(r"/users/[^/]+/\d{4}-\d{2}\.json\.gz"), 30)
             await v.goto(self.url("new"))
             await v.page.wait_for_timeout(1500)
-            await v.page.goto("about:blank")
+            await v.page.goto(self.base + "/unload-target")
             await asyncio.sleep(1)
+            asked = (await v.page.evaluate("localStorage.asked || ''")).split()
             await v.context.unroute_all(behavior="ignoreErrors")
-        found = logged_reports(self.log)[before:]
-        fields = [{k: x[0] for k, x in parse_qs(q).items()} for q in found]
+        arrived = logged_reports(self.log)[before:]
+        self.sent += [{"query": q, "url": "/perf.txt", "referer": ""} for q in arrived]
+        fields = [{k: x[0] for k, x in parse_qs(q).items()} for q in asked]
         ok = len(fields) == 1 and fields[0].get("s") == "left" and int(fields[0]["ms"]) >= 1000
-        self.expect(ok, f"left before it was drawn: {found}")
-        self.sent += [{"query": q, "url": "/perf.txt", "referer": ""} for q in found]
+        self.expect(ok, f"left before it was drawn: the page asked for {asked}")
+        if ok and not arrived and self.name == "webkit":
+            self.skips.append("arrival of the report of a page navigated away from: speed.js asked for it, but this "
+                              "webkit build did not get it to the server (it does on some runs)")
+        else:
+            self.expect(arrived == asked, f"left before it was drawn: the server got {arrived}, the page asked {asked}")
 
     async def moves(self):
         async with self.visit() as v:
@@ -274,6 +308,7 @@ class Check:
                 found = await v.wait("taps", n)
                 return found[n - 1] if len(found) >= n else {"ms": "-1", "c": "none", "n": "0"}
 
+            timing = await v.page.evaluate("PerformanceObserver.supportedEntryTypes.includes('event')")
             baseline, normal = await tap(1), await tap(2)
             await v.page.evaluate("""document.addEventListener('click', () => {
               const end = performance.now() + 400; while (performance.now() < end); }, true)""")
@@ -282,16 +317,103 @@ class Check:
                       f" (ev {slow.get('ev', 'none')})")
             self.expect(baseline["c"] == slow["c"] == "run-row" and slow["n"] == "1", f"tap reports: {baseline} {slow}")
             self.expect(int(slow["ms"]) >= 400, f"a handler blocked 400 ms reported {slow['ms']} ms")
+            if timing:
+                self.expect(int(slow.get("ev", 0)) >= 400, f"Event Timing of the blocked tap: {slow.get('ev')}")
+            else:
+                self.skips.append(f"ev (Event Timing): {self.name} has no 'event' entries, so none is sent or checked")
             self.expect(0 <= int(normal["ms"]) < int(baseline["ms"]) + 200,
                         f"a normal tap reported {normal['ms']} ms after {baseline['ms']}")
 
+    async def later_hover(self):
+        async with self.visit() as v:
+            await v.goto(self.url("new"))
+            await v.wait("view")
+            await v.page.evaluate(BUTTONS + "document.getElementById('t-b').dataset.tip = 'b';")
+            await v.page.locator("#t-a").click()
+            await v.page.wait_for_timeout(300)
+            await v.page.locator("#t-b").hover()
+            self.expect(await v.page.locator(TIP_OPEN).count() == 1, "the hovered tip did not open")
+            await v.flush()
+            r = (await v.wait("taps") or [{}])[-1]
+            self.note(f"click, then a mouse hover 300 ms later: tap ms {r.get('ms')}")
+            self.expect(r.get("n") == "1" and int(r["ms"]) < 250, f"a hover lengthened the click: {r.get('query')}")
+
+    async def two_taps(self):
+        async with self.visit(**PHONE) as v:
+            await v.goto(self.url("new"))
+            await v.wait("view")
+            # b opens its box on pointerdown, before its own pointerup.
+            await v.page.evaluate(BUTTONS + """const b = document.getElementById('t-b');
+                bindFocusTip(b, () => showFloatingHtmlTooltip(b, 'b'));""")
+            await v.page.locator("#t-a").tap()
+            await v.page.wait_for_timeout(300)
+            await v.page.locator("#t-b").tap()
+            self.expect(await v.page.locator(TIP_OPEN).count() == 1, "the second tap's box did not open")
+            await v.flush()
+            r = (await v.wait("taps") or [{}])[-1]
+            self.note(f"two touch taps 300 ms apart: n {r.get('n')}, slowest ms {r.get('ms')}")
+            self.expect(r.get("n") == "2" and int(r["ms"]) < 250, f"two taps ran into each other: {r.get('query')}")
+
+    async def busy_switch(self):
+        async with self.visit() as v:
+            await v.goto(self.url("new"))
+            await v.wait("view")
+            box = await v.page.locator("#tab-cards").bounding_box()
+            await v.page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+            await v.page.evaluate("""addEventListener('pointerup', e => { window.__up = e.timeStamp; }, true);
+                setTimeout(() => { const end = performance.now() + 900; while (performance.now() < end);
+                  window.__blockEnd = end; }, 50);""")
+            await asyncio.sleep(0.15)
+            # Both sent while the page is busy: one waiting for the other would be let go only after it.
+            await asyncio.gather(v.page.mouse.down(), v.page.mouse.up())
+            found = await v.wait("view", 2)
+            up, end = await v.page.evaluate("[window.__up, window.__blockEnd]")
+            r = found[-1] if len(found) > 1 else {}
+            if up is None or end - up < 650:
+                self.skips.append(f"busy page: {self.name} stamped the tap {round(end - (up or end))} ms before the "
+                                  f"block ended, so the wait cannot be set up (move ms {r.get('ms')})")
+                return
+            self.note(f"tab tapped {round(end - up)} ms before a busy page was free: move ms {r.get('ms')}")
+            self.expect((r.get("k"), r.get("p")) == ("move", "cards") and int(r["ms"]) >= 600,
+                        f"the busy page's wait was lost: {r.get('query')}")
+
+    async def left_tab(self):
+        catalog = re.compile(rf"/catalog-{re.escape(self.profile['old']['build'])}\.[0-9a-f]+\.json")
+        default = "DATA.cardData === gameDataDefault.cardData"
+        async with self.visit() as v:
+            asked, let_go = asyncio.Event(), asyncio.Event()
+
+            async def hold(route):
+                asked.set()
+                await let_go.wait()
+                await route.continue_()
+            await v.context.route(catalog, hold)
+            await v.goto(self.url("old"))
+            await asyncio.wait_for(asked.wait(), 20)
+            await v.page.locator("#tab-cards").click()
+            await v.ready("#page-cards")
+            async with v.page.expect_response(catalog) as response:
+                let_go.set()
+            await (await response.value).finished()
+            await v.page.wait_for_timeout(500)
+            self.expect(await v.page.evaluate(default), "a run's catalog was put on the Cards tab")
+            await v.page.locator("#tab-detail").click()
+            await v.ready()
+            self.expect(await v.page.evaluate(f"!({default})") and await v.page.locator("#detail-content").is_visible(),
+                        "back on Runs, the run was not drawn with its own build's data")
+            back = await v.wait("view", p="run", k="move", s="shown")
+            self.expect(bool(back), f"back on Runs sent {[r['query'] for r in v.got]}")
+
     async def popups(self):
-        phone = {"viewport": {"width": 390, "height": 844}, "has_touch": True, "is_mobile": True}
+        phone = PHONE
         results = {}
         for name, shut_after in (("stays", None), ("forced shut", 200)):
             async with self.visit(**phone) as v:
                 await v.goto(self.url("modded"))
                 await v.wait("view")
+                self.coarse = await v.page.evaluate("matchMedia('(pointer: coarse)').matches")
+                if not self.coarse and name == "stays":
+                    self.skips.append(f"d=phone: {self.name}'s touch context has no coarse pointer, so it reports desktop")
                 tag = v.page.locator("#detail-content .run-modded-tag").first
                 await tag.scroll_into_view_if_needed()
                 await v.page.wait_for_timeout(500)   # the scroll is over before the box opens
@@ -307,7 +429,8 @@ class Check:
                 results[name] = found[-1] if found else {}
         for name, mx in (("stays", "0"), ("forced shut", "1")):
             r = results[name]
-            self.expect((r.get("m"), r.get("mx"), r.get("ox"), r.get("d"), r.get("c")) == ("1", mx, None, "phone", "modded"),
+            d = "phone" if self.coarse else "desktop"
+            self.expect((r.get("m"), r.get("mx"), r.get("ox"), r.get("d"), r.get("c")) == ("1", mx, None, d, "modded"),
                         f"Modded box that {name}: {r.get('query', 'no taps report')}")
 
     async def errors(self):
@@ -375,8 +498,8 @@ class Check:
         self.note(f"{len(self.sent)} reports checked for form and for the player's name and runs")
 
     async def run(self):
-        for step in (self.timed_loads, self.left, self.moves, self.slow_tap, self.popups, self.errors,
-                     self.automated, self.cost):
+        for step in (self.timed_loads, self.left, self.moves, self.slow_tap, self.later_hover, self.two_taps,
+                     self.busy_switch, self.left_tab, self.popups, self.errors, self.automated, self.cost):
             started = time.monotonic()
             try:
                 await step()
@@ -387,12 +510,12 @@ class Check:
         self.private()
 
 
-async def run_all(base, log, profile, verbose):
+async def run_all(name, base, log, profile, verbose):
     from playwright.async_api import async_playwright
     async with async_playwright() as p:
-        browser = await p.chromium.launch()
+        browser = await getattr(p, name).launch()
         try:
-            check = Check(browser, base, log, profile, verbose)
+            check = Check(name, browser, base, log, profile, verbose)
             await check.run()
             if verbose:
                 for r in check.sent:
@@ -405,6 +528,7 @@ async def run_all(base, log, profile, verbose):
 def main():
     ap = argparse.ArgumentParser(description="Check the page speed reports on a local preview.")
     ap.add_argument("--profile", default=DEFAULT_PROFILE)
+    ap.add_argument("--browser", choices=("chromium", "webkit"), default="chromium")
     ap.add_argument("-v", "--verbose", action="store_true", help="time each step and list every report")
     args = ap.parse_args()
     if not (ROOT / "dist" / "index.html").is_file():
@@ -421,7 +545,7 @@ def main():
         os.environ["SMS_LOCAL_USERS"] = str(users)
         profile = read_profile(users, args.profile)
         proc, base, log = start_logged_server(work)
-        check = asyncio.run(run_all(base, log, profile, args.verbose))
+        check = asyncio.run(run_all(args.browser, base, log, profile, args.verbose))
     except (Exception, SystemExit) as exc:   # no verdict: not a pass
         print(f"check_speed_reports: could not finish ({type(exc).__name__}): {str(exc)[:400]}", file=sys.stderr)
         return 2
@@ -430,9 +554,12 @@ def main():
         shutil.rmtree(work, ignore_errors=True)
     for line in check.notes:
         print(line)
+    for why in check.skips:
+        print(f"SKIP {why}")
     for why in check.fails:
         print(f"FAIL {why}")
-    print(f"check_speed_reports: {len(check.fails)} failed ({time.time() - started:.0f} s)")
+    print(f"check_speed_reports ({args.browser}): {len(check.fails)} failed, {len(check.skips)} skipped "
+          f"({time.time() - started:.0f} s)")
     return 1 if check.fails else 0
 
 
