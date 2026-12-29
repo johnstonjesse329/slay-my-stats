@@ -804,7 +804,7 @@ function askPortrait(run) {
 }
 
 function openRun(run, after) {
-  hideSharedTooltip();   // a tap or click that opens a run must not leave its row's tip over it
+  hideSharedTooltip(true);   // a tap or click that opens a run must not leave its row's tip over it
   if (run.ts === detailDrawnTs && !waitingDraw) { renderDetailRun(run); after?.(); return; }
   detailRenderToken++;   // an older draw or partner reply must not land on this run
   if (DATA.profile) window.SmsSpeed?.begin("run", "run:" + run.ts);

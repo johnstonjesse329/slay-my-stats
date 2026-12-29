@@ -102,13 +102,14 @@ function scheduleTipHide(from = null) {
   cancelTipHide();
   tipHideTimer = setTimeout(hideSharedTooltip, TIP_GRACE_MS);
 }
-function hideSharedTooltip() {
+// `onPurpose`: the page closed it because of what the player did, so it did not shut by itself.
+function hideSharedTooltip(onPurpose) {
   cancelTipHide();
   if (tipTrigger?.classList.contains("party-support-example")) floatingTooltipEl?.replaceChildren();
   tipTrigger = null;
   tapTitleTrigger = null;
   tapDataTrigger = null;
-  window.SmsSpeed?.tipHidden();   // site/speed.js counts a tapped box that shuts by itself
+  window.SmsSpeed?.tipHidden(onPurpose === true);   // site/speed.js counts a tapped box that shuts by itself
   if (!floatingTooltipEl) return;
   unwatchPopup(floatingTooltipEl);
   floatingTooltipEl.style.opacity = 0;

@@ -10,7 +10,7 @@ older game build and a run made with mods (local_data/users, $SMS_LOCAL_USERS, o
 It proves: a run opened by link is timed, and a slow month file and a slow build catalog are in that time (the
 catalog is not in dl); a page left before it was drawn says so; switching runs and tabs is timed once and a filter
 is not; a second tab tapped soon after a first is timed from its own tap; a slow tap names its control and is not lengthened by a later hover or tap; a switch keeps the wait of a
-busy page; a catalog that arrives after the Runs tab was left is not put on the other tabs; a pop-up that shuts by itself is counted and one that stays is not; a script
+busy page; a catalog that arrives after the Runs tab was left is not put on the other tabs; a pop-up that shuts by itself is counted, and one that stays or that the page closes on purpose is not; a script
 error sends its file and line and never its message; no report names the player or a run; an automated browser
 sends nothing; and speed.js does not slow a page down. What a browser cannot do is printed as SKIP. Exit 1 on a failure, 2 when it cannot run, 0 when clean.
 """
@@ -444,7 +444,8 @@ class Check:
     async def popups(self):
         phone = PHONE
         results = {}
-        for name, shut_after in (("stays", None), ("forced shut", 200)):
+        # "closed by the page": showPage closes the box because the player moved on.
+        for name, shut in (("stays", None), ("forced shut", "hideSharedTooltip()"), ("closed by the page", "showPage('detail')")):
             async with self.visit(**phone) as v:
                 await v.goto(self.url("modded"))
                 await v.wait("view")
@@ -455,16 +456,17 @@ class Check:
                 await tag.scroll_into_view_if_needed()
                 await v.page.wait_for_timeout(500)   # the scroll is over before the box opens
                 await tag.tap()
-                if shut_after:
-                    await v.page.wait_for_timeout(shut_after)
-                    await v.page.evaluate("hideSharedTooltip()")
+                if shut:
+                    await v.page.wait_for_timeout(200)
+                    await v.page.evaluate(shut)
+                    self.expect(await v.page.locator(".chart-tooltip.tip-live").count() == 0, f"the Modded box was not {name}")
                 else:
                     self.expect(await v.page.locator(".chart-tooltip.tip-live").count() == 1, "the Modded box did not open")
                     await v.page.wait_for_timeout(900)
                 await v.flush()
                 found = await v.wait("taps")
                 results[name] = found[-1] if found else {}
-        for name, mx in (("stays", "0"), ("forced shut", "1")):
+        for name, mx in (("stays", "0"), ("forced shut", "1"), ("closed by the page", "0")):
             r = results[name]
             d = "phone" if self.coarse else "desktop"
             self.expect((r.get("m"), r.get("mx"), r.get("ox"), r.get("d"), r.get("c")) == ("1", mx, None, d, "modded"),
