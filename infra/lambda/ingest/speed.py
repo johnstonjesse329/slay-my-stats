@@ -273,7 +273,7 @@ def summary(day_docs: list[dict], day: str) -> dict:
 
 
 # The section's tables, shared by the text and HTML forms (digest_html.speed_section).
-MAIN_HEAD = ("Page", "Device", "Visits", "Typical", "Slowest quarter over", "Week before", "of which download")
+MAIN_HEAD = ("Page", "Device", "Visits", "Typical", "Slowest quarter over", "Week before", "of which player data")
 
 
 def footer(report: dict) -> str:

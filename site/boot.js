@@ -1603,6 +1603,8 @@
   // app.js calls it on every tab switch (showPage) and run shown (syncRunHash).
   let lastView = "";
   window.noteView = function (tab, run) {
+    // Our own browser checks are not visitors, and WebKit's user agent does not give it away to views.py.
+    if (navigator.webdriver) return;
     const q = new URLSearchParams({ p: location.pathname.replace(/(.)\/$/, "$1") });
     if (tab) q.set("t", tab);
     if (run != null) q.set("r", String(run));
