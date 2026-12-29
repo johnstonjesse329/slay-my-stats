@@ -8,7 +8,9 @@ Keeps the site on its type scale: fails (exit 1) when
   - a pop-up box (POPUP_ROOTS) sets its own size limit (max-height, height,
     max-width, overflow) outside a popup-sizing block, see below, or
   - a click handler uses closest("[data-X]") where <body>/<html> also sets data-X, without a .contains() check, or
-  - a card face (img.cardface) gets a width that is not one of the four sizes, see below.
+  - a card face (img.cardface) gets a width that is not one of the four sizes, see below, or
+  - a stylesheet puts :has() on html, body, #main-content or a #page- section: the browser rechecks it for every
+    element added under it, which slows every draw (HAS_ALLOWED lists the ones already there).
 
     python tools/check_styles.py
 
@@ -458,8 +460,41 @@ def scan_root_closest(path, names):
     return problems
 
 
+# :has() anchored on the whole page or a page section (see the docstring). These only read <body>'s data-page.
+HAS_ALLOWED = {
+    'html:has(body[data-page="detail"])',
+    'html:not(:has(body[data-page]:not([data-page="overview"])))',
+}
+
+
+def page_has_selectors(css):
+    """The compound selectors in `css` that put :has() on html, body, #main-content or a #page- section."""
+    found = []
+    for head in re.findall(r"([^{};]+)\{", re.sub(r"/\*.*?\*/", "", css, flags=re.S)):
+        compound, depth = "", 0
+        for ch in head + ",":
+            if depth == 0 and (ch.isspace() or ch in ",>+~"):
+                outer = compound
+                while "(" in outer:
+                    outer, n = re.subn(r"\([^()]*\)", "", outer)
+                    if not n:
+                        break
+                if ":has(" in compound and re.match(r"(html|body|:root|#main-content|#page-[\w-]+)(?![\w-])", outer):
+                    found.append(compound)
+                compound = ""
+                continue
+            depth += (ch == "(") - (ch == ")")
+            compound += ch
+    return found
+
+
+def check_page_has():
+    return [f"{path.relative_to(ROOT).as_posix()}: {s} puts :has() on the page itself (use a class or a sibling rule)"
+            for path in CSS_FILES for s in page_has_selectors(path.read_text(encoding="utf-8")) if s not in HAS_ALLOWED]
+
+
 def main():
-    problems = check_contrast()
+    problems = check_contrast() + check_page_has()
     root_names = root_data_names([*INLINE_FILES, *ROOT.glob("*.html"), *(ROOT / "site").glob("*.html")])
     for path in CSS_FILES:
         problems += scan_css(path)

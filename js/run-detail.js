@@ -547,12 +547,14 @@ function renderDetailRunList(pageStep = 0) {
   const container = document.getElementById("detail-run-list");
   detailRunPagination.hidden = runs.length <= DETAIL_RUNS_PER_PAGE;
   detailListEmpty = !runs.length;
-  updateFilterSummary();
+  updateFilterSummary(currentPage === "detail" ? runs.length : undefined);
 
   if (detailListEmpty) {
     container.innerHTML = `<div style="color:var(--text-dim);padding:1rem;font-size:var(--fs-sm)">No runs match the current filters. ${emptyClearButtonHtml("detail")}</div>`;
     // The open run is one the filters hide: put it and its Jump to bar away until the list has runs again.
     detailRenderToken++;
+    if (waitingDraw?.page === "detail") { endWaitingDraw(); pageDirty.detail = false; }
+    releaseRunArea();
     beginDraw("detail")();   // the empty list is all there is to draw, whatever run was still loading
     document.getElementById("detail-content").style.display = "none";
     document.getElementById("detail-placeholder").style.display = "none";
@@ -620,17 +622,19 @@ function renderDetailRunList(pageStep = 0) {
       document.getElementById("detail-jump-notice").hidden = true;
       detailSelectedTs = ts;
       syncRunHash();
+      // On a phone the list is a short scroller far above the run: bring the run area up at the tap, and its
+      // header once it is drawn.
+      const phone = window.matchMedia("(max-width: 700px)").matches;
+      openRun(run, () => {
+        if (phone) document.getElementById("detail-run-header")?.scrollIntoView({ block: "start" });
+      });
       container.querySelectorAll(".detail-run-item").forEach(r => {
         const on = +r.dataset.ts === ts;
         r.classList.toggle("active", on);
         r.setAttribute("aria-selected", String(on));
         r.tabIndex = on ? 0 : -1;
       });
-      renderDetailRun(run);
-      // On a phone the list is a short scroller far above the run: bring the run header up after a tap.
-      if (window.matchMedia("(max-width: 700px)").matches) {
-        document.getElementById("detail-run-header")?.scrollIntoView({ block: "start" });
-      }
+      if (phone && waitingDraw) document.getElementById("detail-content").scrollIntoView({ block: "start" });
     });
     bindEnterSpace(el);
     // One Tab stop for the list: arrows move between rows (the open run is the stop), Enter or Space opens.
@@ -657,7 +661,7 @@ function renderDetailRunList(pageStep = 0) {
     if (row.top < box.top || row.bottom > box.bottom) container.scrollTop += row.top - box.top - (box.height - row.height) / 2;
   }
   syncRunHash();
-  renderDetailRun(selected);
+  if (pageStep) openRun(selected); else renderDetailRun(selected);
 }
 
 // ---- Run header ----
@@ -669,12 +673,70 @@ const { markSection: markDetailSection, markEdges: markDetailNavEdges } = setupJ
 // partner's, or the whole party's (see detailView). A partner's copy is fetched first; the tabs
 // say which is coming meanwhile, and a later pick wins over one still loading.
 let detailRenderToken = 0;
+let detailDrawnTs = null;   // the run #detail-content shows
+
+// The run area shows a spinner in place of the run it has, which stays laid out (so the page doesn't move)
+// but unseen and out of reach, until showRunCopy draws the new one.
+function holdRunArea() {
+  const content = document.getElementById("detail-content");
+  if (content.classList.contains("is-opening")) return;
+  // A first visit has no run to keep the height: the section's held height (openDraw) keeps the spinner and list on screen.
+  const held = parseFloat(document.getElementById("page-detail").style.minHeight) || 0;
+  content.style.minHeight = `${Math.max(content.offsetHeight, held)}px`;
+  content.style.display = "";
+  document.getElementById("detail-placeholder").style.display = "none";
+  for (const child of content.children) child.inert = true;
+  content.classList.add("is-opening");
+  content.prepend(loadingNote());
+}
+
+function releaseRunArea() {
+  const content = document.getElementById("detail-content");
+  if (!content.classList.contains("is-opening")) return;
+  clearOpening(content);
+  for (const child of content.children) child.inert = false;
+  content.style.minHeight = "";
+}
+
+// A draw that threw: the spinner goes, and another run's content is not shown under the newly marked row.
+function abandonRunArea(ts) {
+  releaseRunArea();
+  if (ts === detailDrawnTs) return;
+  detailDrawnTs = null;
+  document.getElementById("detail-content").style.display = "none";
+}
+
+// A run picked in the list: marked at once, drawn a frame later (openDraw in js/page-nav.js). The open run
+// picked again is drawn at once. `after` runs when the draw has.
+function openRun(run, after) {
+  if (run.ts === detailDrawnTs && !waitingDraw) { renderDetailRun(run); after?.(); return; }
+  detailRenderToken++;   // an older draw or partner reply must not land on this run
+  if (DATA.profile) window.SmsSpeed?.begin("run", "run:" + run.ts);
+  holdRunArea();
+  openDraw("detail", () => { renderDetailRun(run); after?.(); });
+}
+
 function renderDetailRun(run) {
   if (detailListEmpty) return;
+  // Drawing now replaces a draw still waiting (a filter or sort during the wait).
+  if (waitingDraw?.page === "detail") { endWaitingDraw(); pageDirty.detail = false; }
+  const token = ++detailRenderToken;
   if (DATA.profile && currentPage === "detail") window.SmsSpeed?.begin("run", "run:" + run.ts);
   const drawn = beginDraw("detail");   // ready once the run, and any party copies below, have drawn
+  const fresh = run.ts !== detailDrawnTs;
+  if (fresh) holdRunArea(); else releaseRunArea();
+  try { drawDetailRun(run, token, drawn, fresh); }
+  catch (error) {
+    if (token === detailRenderToken) { abandonRunArea(run.ts); drawn(); }
+    throw error;
+  }
+}
+
+function drawDetailRun(run, token, drawn, fresh) {
   // The run's build data first (js/game-builds.js); by the time it loads, another run may be the selected one.
-  if (!withRunGameData(run, () => { if (run.ts === detailSelectedTs) renderDetailRun(run); else drawn(); })) return;
+  if (!withRunGameData(run, () => {
+    if (token === detailRenderToken && run.ts === detailSelectedTs) renderDetailRun(run); else drawn();
+  })) return;
   renderDetailRunLine(run);   // with the details under it, never ahead of them
   document.getElementById("detail-placeholder").style.display = "none";
   const content = document.getElementById("detail-content");
@@ -685,7 +747,6 @@ function renderDetailRun(run) {
   const who = detailView.who;
   if (who === "all" ? !defaultView : who && !partners.some(p => p.slug === who)) detailView.who = "";
   syncRunHash();
-  const token = ++detailRenderToken;
   detailDamageRuns = [];
   content.classList.remove("party-loading");
   if (!detailView.who) {
@@ -696,13 +757,13 @@ function renderDetailRun(run) {
         detailDamageRuns = copies;
         renderDetailKeepCharts(run);
         renderPartySupport(run, copies);
-      }).then(drawn, drawn);
+      }).finally(drawn);
     } else drawn();
     return;
   }
 
   document.querySelectorAll("#detail-run-header .party-tab").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.who === who)));
-  content.classList.add("party-loading");
+  content.classList.toggle("party-loading", !fresh);   // another run keeps the spinner instead
   const wanted = who === "all" ? partners : partners.filter(p => p.slug === who);
   Promise.all(wanted.map(p => loadPartnerCopy(p.slug, p.ts))).then(copies => {
     if (token !== detailRenderToken) return;
@@ -718,7 +779,10 @@ function renderDetailRun(run) {
       syncRunHash();
       showRunCopy(run, run, `Couldn't load ${wanted[0].name}'s copy of this run.`);
     }
-  }).then(drawn, drawn);
+  }).catch(error => {
+    if (token === detailRenderToken) { content.classList.remove("party-loading"); abandonRunArea(run.ts); }
+    throw error;
+  }).finally(drawn);
 }
 
 // Touch of Orobas swaps the starter relic for its Ancient version. The game's own
@@ -818,6 +882,13 @@ const bindRunCopyLinks = owner =>
 // profile's own (the same run unless a partner's tab is picked), which the Party line, attempts
 // and link belong to.
 function showRunCopy(run, owner, note = "", players = null) {
+  try { fillRunCopy(run, owner, note, players); }
+  catch (error) { abandonRunArea(owner.ts); throw error; }
+  detailDrawnTs = owner.ts;
+  releaseRunArea();
+}
+
+function fillRunCopy(run, owner, note, players) {
   clearPartyView();
   detailOwnerRun = owner;
   if (players) detailParty = players;
