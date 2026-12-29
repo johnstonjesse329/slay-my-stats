@@ -32,7 +32,8 @@ function encLabel(l) {
 
 function locBadge(l) {
   const color   = nodeColor(l.type);
-  const tip     = (l.granted ? "✓ Obtained — " : l.picked ? "✓ Picked — " : "Not picked — ") + encLabel(l);
+  // A "void" row was no known choice (not affordable, price unknown, or a chest vote for a relic not got), so it carries no "Not picked".
+  const tip     = (l.granted ? "✓ Obtained — " : l.picked ? "✓ Picked — " : l.void ? "" : "Not picked — ") + encLabel(l);
   const attrs   = encounterTipAttrs(l.enc, tip) || `data-tip="${escapeHtml(tip)}"`;
   const label   = nodeTypeLabel(l.type);
   const flColor = l.picked ? "#e0e0e0" : "#555";
@@ -72,7 +73,8 @@ let seedOthers = null;    // [{slug, name, seed, char, won, ts, asc, build, mp, 
 function expandSeedLocs(locs) {
   const out = {};
   for (const [id, list] of Object.entries(locs || {})) {
-    out[id] = list.map(([floor, type, enc, picked, granted]) => ({ floor, type, enc, picked: !!picked, ...(granted ? { granted: true } : {}) }));
+    out[id] = list.map(([floor, type, enc, picked, granted, voided]) => ({ floor, type, enc, picked: !!picked,
+      ...(granted ? { granted: true } : {}), ...(voided ? { void: true } : {}) }));
   }
   return out;
 }

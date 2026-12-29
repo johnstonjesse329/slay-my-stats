@@ -62,28 +62,28 @@ class HelperTests(unittest.TestCase):
 
 
 class TallyTests(unittest.TestCase):
-    """[picks, wins, buys, buyWins, offers, skipWins, handedOver] per relic, a won run."""
+    """[obtained, wins, buys, buyWins, offers, skipWins, granted, grantedWins] per relic, a won run."""
 
     def test_touch_upgrade_is_handed_over_not_offered(self):
         got = tally("touch_of_orobas")
-        self.assertEqual(got["RELIC.INFUSED_CORE"], [1, 1, 0, 0, 0, 0, 1])    # was [1, 1, 0, 0, 1, 0, 0]
-        self.assertEqual(got["RELIC.TOUCH_OF_OROBAS"], [1, 1, 0, 0, 1, 0, 0])
-        self.assertEqual(got["RELIC.SAND_CASTLE"], [0, 0, 0, 0, 1, 1, 0])
+        self.assertEqual(got["RELIC.INFUSED_CORE"], [1, 1, 0, 0, 0, 0, 1, 1])    # was [1, 1, 0, 0, 1, 0, 0, 0]
+        self.assertEqual(got["RELIC.TOUCH_OF_OROBAS"], [1, 1, 0, 0, 1, 0, 0, 0])
+        self.assertEqual(got["RELIC.SAND_CASTLE"], [0, 0, 0, 0, 1, 1, 0, 0])
 
     def test_skipped_touch_has_no_upgrade_tally(self):
         got = tally("touch_skipped")
         self.assertNotIn("RELIC.BLACK_BLOOD", got)                              # was offered 1, skipped 1
-        self.assertEqual(got["RELIC.TOUCH_OF_OROBAS"], [0, 0, 0, 0, 1, 1, 0])
+        self.assertEqual(got["RELIC.TOUCH_OF_OROBAS"], [0, 0, 0, 0, 1, 1, 0, 0])
 
     def test_capsule_contents_are_handed_over(self):
         got = tally("large_capsule")
-        self.assertEqual(got["RELIC.LARGE_CAPSULE"], [1, 1, 0, 0, 1, 0, 0])
-        self.assertEqual(got["RELIC.BLOOD_VIAL"], [1, 1, 0, 0, 0, 0, 1])
-        self.assertEqual(got["RELIC.POWER_CELL"], [1, 1, 0, 0, 0, 0, 1])
-        self.assertEqual(tally("small_capsule")["RELIC.PETRIFIED_TOAD"], [1, 1, 0, 0, 0, 0, 1])
+        self.assertEqual(got["RELIC.LARGE_CAPSULE"], [1, 1, 0, 0, 1, 0, 0, 0])
+        self.assertEqual(got["RELIC.BLOOD_VIAL"], [1, 1, 0, 0, 0, 0, 1, 1])
+        self.assertEqual(got["RELIC.POWER_CELL"], [1, 1, 0, 0, 0, 0, 1, 1])
+        self.assertEqual(tally("small_capsule")["RELIC.PETRIFIED_TOAD"], [1, 1, 0, 0, 0, 0, 1, 1])
 
     def test_fool_upgrade_was_and_stays_handed_over(self):
-        self.assertEqual(tally("touch_fool")["RELIC.STORYTELLER"], [1, 1, 0, 0, 0, 0, 1])
+        self.assertEqual(tally("touch_fool")["RELIC.STORYTELLER"], [1, 1, 0, 0, 0, 0, 1, 1])
 
     def test_partial_old_node_with_touch_is_still_partial(self):
         # a node an old profile lists as only the relic taken (Touch + its upgrade) must not read as a 2-relic offer
@@ -91,7 +91,8 @@ class TallyTests(unittest.TestCase):
                    "RELIC.INFUSED_CORE": [{"floor": 16, "type": "ancient", "enc": "EVENT.OROBAS", "picked": True}]}
         picks = {}
         handler._tally_picks(picks, {"char": "DEFECT", "relicsOffered": offered}, True)
-        self.assertEqual(picks["DEFECT"]["relics"], {})   # before, the upgrade made it read as a 2-relic offer
+        self.assertEqual(picks["DEFECT"]["relics"], {   # obtained, but no offer: not a 2-relic one
+            rid: [1, 1, 0, 0, 0, 0, 1, 1] for rid in offered})
 
 
 class ParserTests(unittest.TestCase):
@@ -187,19 +188,19 @@ for (const [name, rec] of Object.entries(input)) {
   const run = { ...rec, won: true, relicsOffered: vm.runInContext('ancientHandedOver', ctx)(rec.relicsOffered, rec.char) };
   ctx.filterRuns = () => [run];
   const agg = vm.runInContext('aggregateRelics()', ctx);
-  out[name] = Object.fromEntries(Object.entries(agg).map(([k, v]) => [k, [v.offered, v.picked, v.skipped, v.granted]]));
+  out[name] = Object.fromEntries(Object.entries(agg).map(([k, v]) => [k, [v.offered, v.picked, v.skipped, v.obtained]]));
 }
 console.log(JSON.stringify(out));"""
         got = self.node(script, RECORDS)
-        # [offered, picked, skipped, handed over]; the upgrade was [1, 1, 0, 0] (offered, picked) before
-        self.assertEqual(got["touch_of_orobas"]["RELIC.INFUSED_CORE"], [0, 1, 0, 1])
-        self.assertEqual(got["touch_of_orobas"]["RELIC.TOUCH_OF_OROBAS"], [1, 1, 0, 0])
+        # [offered, picked, skipped, obtained]; the upgrade was [1, 1, 0] offered and picked before
+        self.assertEqual(got["touch_of_orobas"]["RELIC.INFUSED_CORE"], [0, 0, 0, 1])
+        self.assertEqual(got["touch_of_orobas"]["RELIC.TOUCH_OF_OROBAS"], [1, 1, 0, 1])
         self.assertNotIn("RELIC.BLACK_BLOOD", got["touch_skipped"])
         self.assertEqual(got["touch_skipped"]["RELIC.TOUCH_OF_OROBAS"], [1, 0, 1, 0])
-        self.assertEqual(got["large_capsule"]["RELIC.BLOOD_VIAL"], [0, 1, 0, 1])
-        self.assertEqual(got["large_capsule"]["RELIC.LARGE_CAPSULE"], [1, 1, 0, 0])
-        self.assertEqual(got["small_capsule"]["RELIC.PETRIFIED_TOAD"], [0, 1, 0, 1])
-        self.assertEqual(got["touch_fool"]["RELIC.STORYTELLER"], [0, 1, 0, 1])
+        self.assertEqual(got["large_capsule"]["RELIC.BLOOD_VIAL"], [0, 0, 0, 1])
+        self.assertEqual(got["large_capsule"]["RELIC.LARGE_CAPSULE"], [1, 1, 0, 1])
+        self.assertEqual(got["small_capsule"]["RELIC.PETRIFIED_TOAD"], [0, 0, 0, 1])
+        self.assertEqual(got["touch_fool"]["RELIC.STORYTELLER"], [0, 0, 0, 1])
 
     def test_seed_file_rows_keep_the_handed_over_flag(self):
         got = self.node(self.PRELUDE + "console.log(JSON.stringify(vm.runInContext('expandSeedLocs', ctx)(input)));",

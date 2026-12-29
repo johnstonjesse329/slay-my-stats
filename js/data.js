@@ -66,6 +66,30 @@ function ancientHandedOver(relicsOffered, char) {
   if (fixed.length) out[upgrade] = fixed; else delete out[upgrade];
   return out;
 }
+const countedRelicCache = new WeakMap();  // a run's relicsOffered -> its counted rows, worked out once
+// A run's relic rows as the tallies count them, by the rules of handler.py's _tally_picks (change them
+// together): "void" rows (no choice to be had) are gone, and at an Ancient node recorded as only the
+// relic taken (see _partial_ancient_offers) that relic counts as obtained, not as an offer.
+function countedRelicRows(relicsOffered) {
+  if (!relicsOffered) return {};
+  const kept = countedRelicCache.get(relicsOffered);
+  if (kept) return kept;
+  const seen = {};
+  Object.values(relicsOffered || {}).forEach(locs => locs.forEach(l => {
+    if (l.type === "ancient" && !l.granted) { const k = l.floor + "|" + l.enc; seen[k] = (seen[k] || 0) + 1; }
+  }));
+  const out = {};
+  Object.entries(relicsOffered || {}).forEach(([id, locs]) => {
+    const rows = locs.flatMap(l => {
+      if (l.void) return [];
+      if (l.type === "ancient" && !l.granted && seen[l.floor + "|" + l.enc] === 1) return l.picked ? [{ ...l, granted: true }] : [];
+      return [l];
+    });
+    if (rows.length) out[id] = rows;
+  });
+  countedRelicCache.set(relicsOffered, out);
+  return out;
+}
 DATA.runsData.forEach(run => { if (run.relicsOffered) run.relicsOffered = ancientHandedOver(run.relicsOffered, run.char); });
 
 // The one character roster. Every chart, table and lane iterates DATA.characters, and a

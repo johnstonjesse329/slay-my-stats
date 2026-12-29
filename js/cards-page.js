@@ -420,7 +420,7 @@ PHONE_MQ.addEventListener("change", () => {
 // =========================================================================
 
 // Site-wide totals (/users/_stats.json.gz, the ingest Lambda's picks[char]
-// [kind][id] = [picks, wins, buys, wins when bought]), fetched once. null
+// [kind][id] = [obtained, wins, buys, wins when bought, offers, skip wins, granted, granted wins]), fetched once. null
 // until asked for; false while loading or when there are none (a page built
 // from files has no site).
 let siteStatsForFavs = null;
@@ -472,23 +472,30 @@ const favBuyCounts = (id, char) => {
   return pool === char || pool === "colorless";
 };
 
-// { picks: { char: { cards: {id: [picks, wins, buys, buyWins]}, relics } },
+// { picks: { char: { cards: {id: [obtained, wins, buys, buyWins, -, -, granted, grantedWins]}, relics } },
 //   runs: { char: n } } from the player's filtered runs.
 function favTalliesYou(act = 0) {
   const picks = {}, runs = {};
   filterRuns().forEach(run => {
     runs[run.char] = (runs[run.char] || 0) + 1;
     const byKind = picks[run.char] || (picks[run.char] = { cards: {}, relics: {} });
-    [["cards", run.cardsOffered], ["relics", run.relicsOffered]].forEach(([kind, offered]) => {
+    [["cards", run.cardsOffered], ["relics", countedRelicRows(run.relicsOffered)]].forEach(([kind, offered]) => {
       Object.entries(offered || {}).forEach(([id, locs]) => locs.forEach(loc => {
         if (!loc.picked || (act && offerAct(run, loc.floor) !== act)) return;
-        const q = byKind[kind][id] || (byKind[kind][id] = [0, 0, 0, 0]);
+        const q = byKind[kind][id] || (byKind[kind][id] = [0, 0, 0, 0, 0, 0, 0, 0]);
         q[0]++; q[1] += run.won ? 1 : 0;
-        if (loc.type === "shop") { q[2]++; q[3] += run.won ? 1 : 0; }
+        if (loc.granted) { q[6]++; q[7] += run.won ? 1 : 0; }
+        else if (loc.type === "shop") { q[2]++; q[3] += run.won ? 1 : 0; }
       }));
     });
   });
   return act ? favActScale({ picks, runs }, favTalliesYou(0)) : { picks, runs };
+}
+
+// Whether the totals in use (the acts file's with an act picked, else the main one) have a complete slot 7.
+function siteTotalsGiven(act) {
+  const doc = act ? actStatsFor(act) : siteStatsForFavs;
+  return !!doc && doc.givenVersion === 1;
 }
 
 // The public cohorts track Standard by exact ascension and Dread separately.
@@ -523,7 +530,7 @@ function favTalliesAll(act = 0) {
     Object.entries(m.picks || {}).forEach(([char, kinds]) => {
       const into = picks[char] || (picks[char] = { cards: {}, cardsSince: {}, relics: {}, events: {} });
       ["cards", "cardsSince", "relics"].forEach(kind => Object.entries(kinds[kind] || {}).forEach(([id, q]) => {
-        const have = into[kind][id] || (into[kind][id] = [0, 0, 0, 0, 0, 0, 0]);
+        const have = into[kind][id] || (into[kind][id] = [0, 0, 0, 0, 0, 0, 0, 0]);
         q.forEach((n, i) => { have[i] += n; });
       }));
       // Event choices are objects, not slot lists (see events-page.js).
@@ -533,7 +540,9 @@ function favTalliesAll(act = 0) {
     });
   });
   if (!Object.keys(runs).length) return null;
-  return act ? favActScale({ picks, runs }, favTalliesAll(0)) : { picks, runs };
+  // Without givenVersion slot 7 (granted wins) is not complete, so real-pick win rates of relics are unknown.
+  const tallies = { picks, runs, given: siteTotalsGiven(act) };
+  return act ? favActScale(tallies, favTalliesAll(0)) : tallies;
 }
 
 // One act sees only part of a run's picking, so an act's picks rarely reach the
@@ -563,19 +572,23 @@ function favPicksFor(tallies, slot, chars) {
     const runs = (tallies.runs[char] || 0) * (((tallies.share || {})[char] || {})[slot.kind] ?? 1);
     Object.entries(((tallies.picks[char] || {})[slot.kind]) || {}).forEach(([id, q]) => {
       if (!slot.test(id)) return;
-      const b = byId[id] || (byId[id] = [0, 0, 0, 0, 0]);
+      const b = byId[id] || (byId[id] = [0, 0, 0, 0, 0, 0, 0]);
       b[0] += q[0]; b[1] += q[1]; b[4] += runs;
+      b[5] += q[6] || 0; b[6] += q[7] || 0;
       if (slot.kind === "relics" || favBuyCounts(id, char)) { b[2] += q[2]; b[3] += q[3]; }
     });
   });
   // The site totals also count offers, so an item offered but never taken is
   // in there with no picks: it can't be anyone's favorite.
-  const items = Object.entries(byId).map(([id, q]) => ({ id, picks: q[0], wins: q[1], buys: q[2], buyWins: q[3], runs: q[4] }))
+  // picks and wins count every time it was obtained; real and realWins only the choices (not granted).
+  const unknownReal = slot.kind === "relics" && tallies.given === false;
+  const items = Object.entries(byId).map(([id, q]) => ({ id, picks: q[0], wins: q[1], buys: q[2], buyWins: q[3], runs: q[4],
+    real: q[0] - q[5], realWins: unknownReal ? null : q[1] - q[6] }))
     .filter(it => it.picks > 0);
   const top = (list, key) => list.reduce((best, it) => !best || it[key] > best[key] ? it : best, null);
   const rated = items.filter(it => it.picks >= Math.max(1, Math.ceil(it.runs * FAV_MIN_SHARE))).map(it => ({ ...it, winPct: it.wins / it.picks * 100 }));
   return {
-    picked: top(items, "picks"),
+    picked: top(items.filter(it => it.real > 0), "real"),
     win: top(rated, "winPct"),
     bought: top(items.filter(it => it.buys), "buys"),
   };
@@ -623,7 +636,7 @@ function favPanelHtml(title, tallies, chars) {
     const f = favPicksFor(tallies, slot, chars);
     const p = f.picked, w = f.win, b = f.bought;
     return `<tr><th>${slot.label}</th>
-      ${favCellHtml(slot.kind, p, p && p.wins / p.picks * 100, p && picks(p.picks))}
+      ${favCellHtml(slot.kind, p, p && favMetricFigures("picked", p)[0], p && picks(p.real))}
       ${favCellHtml(slot.kind, w, w && w.winPct, w && `${fmtInt(w.wins)} of ${fmtInt(w.picks)}`)}
       ${favCellHtml(slot.kind, b, b && b.buyWins / b.buys * 100, b && `${fmtInt(b.buys)} bought`)}
     </tr>`;
@@ -655,7 +668,7 @@ function favMetricFigures(metric, it) {
   const picks = n => `${fmtInt(n)} pick${n !== 1 ? "s" : ""}`;
   if (metric === "win")    return [it.winPct, `${fmtInt(it.wins)} of ${fmtInt(it.picks)}`];
   if (metric === "bought") return [it.buyWins / it.buys * 100, `${fmtInt(it.buys)} bought`];
-  return [it.wins / it.picks * 100, picks(it.picks)];
+  return [it.realWins == null ? null : it.realWins / it.real * 100, picks(it.real)];
 }
 
 // One character's row of the favorites grid (Cards and Relics): the character, then per column a

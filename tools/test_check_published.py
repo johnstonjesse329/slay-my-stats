@@ -4,6 +4,7 @@ import gzip
 import json
 import pickle
 import re
+import time
 
 import pytest
 
@@ -30,7 +31,9 @@ def run_file():
                      "deck": [{"id": "CARD.BONK"}, {"id": "CARD.ZAP", "current_upgrade_level": 1}],
                      "relics": [{"id": "RELIC.ROCK"}, {"id": "RELIC.HEFTY_TABLET"}]}],
         "map_point_history": [[
-            node("ancient", 70, relic_choices=[{"choice": "RELIC.HEFTY_TABLET", "was_picked": True}],
+            node("ancient", 70, relic_choices=[{"choice": "RELIC.HEFTY_TABLET", "was_picked": True},
+                                               {"choice": "RELIC.A", "was_picked": False},
+                                               {"choice": "RELIC.B", "was_picked": False}],
                  cards_gained=[{"id": "CARD.ZAP"}], card_choices=[{"card": {"id": "CARD.BONK"}, "was_picked": False}]),
             node("monster", 60, potion_choices=[{"choice": "POTION.X", "was_picked": True}]),
             node("boss", 50),
@@ -57,14 +60,24 @@ def page():
         "records": {"cardsInTurn": {"n": 1, "fight": 0, "turn": 1}, "energyInTurn": {"n": 4, "fight": 0, "turn": 1},
                     "blockInTurn": {"n": 6, "fight": 0, "turn": 1}},
         "measured": [{"floor": 3, "gained": 4}],
+        "relicsOffered": {relic: [{"floor": 0, "type": "ancient", "enc": "EVENT.NEOW", "picked": picked}]
+                          for relic, picked in [("RELIC.HEFTY_TABLET", True), ("RELIC.A", False), ("RELIC.B", False)]},
     }
 
 
+def relic_picks():
+    """The page's one won run: a relic turned down has an offer and no win when skipped."""
+    turned_down = [0, 0, 0, 0, 1, 1, 0, 0]
+    return {"TESTER": {"relics": {"RELIC.HEFTY_TABLET": [1, 1, 0, 0, 1, 0, 0, 0], "RELIC.A": turned_down,
+                                  "RELIC.B": list(turned_down)}}}
+
+
 def totals():
-    return {"allRuns": 1, "solo": {"runs": 1, "wins": 1, "minutes": 10.0, "chars": {"TESTER": [1, 1]},
+    return {"allRuns": 1, "givenVersion": 1, "solo": {"runs": 1, "wins": 1, "minutes": 10.0, "chars": {"TESTER": [1, 1]},
             "cards": {"CARD.BONK": [1, 1], "CARD.ZAP": [1, 1]},
             "relics": {"RELIC.ROCK": [1, 1], "RELIC.HEFTY_TABLET": [1, 1]},
-            "ascPicks": {"3": {"chars": {"TESTER": [1, 1]}, "picks": {}}},
+            "picks": relic_picks(),
+            "ascPicks": {"3": {"chars": {"TESTER": [1, 1]}, "picks": relic_picks()}},
             "records": {"fastestWin": {"slug": SLUG, "char": "TESTER", "mins": 10.0, "ts": TS}}}, "multi": {}}
 
 
@@ -98,6 +111,7 @@ def folder(tmp_path, pub=None, stats=None, events=None, raw=None):
     write(tmp_path / "raw" / ACCOUNT / "a.jsonl.gz", {**(raw or run_file()), "telemetry": {"log": events or log()}})
     write(tmp_path / "ids" / f"{ACCOUNT}.json.gz", {"slug": SLUG})
     write(tmp_path / "users" / SLUG / "2026-09.json.gz", {"runs": [pub]})
+    write(tmp_path / "users" / f"{SLUG}.json.gz", {"parser": 34})
     write(tmp_path / "users" / "_stats.json.gz", stats or totals())
     return tmp_path
 
@@ -109,12 +123,12 @@ def failed(data):
 def test_a_right_page_passes_every_rule(tmp_path):
     checked, passed, found = cp.check(folder(tmp_path), GAME)
     assert found == []
-    rules = set(cp.BY_NAME) - {"choice_gain", "relic_rolls"}  # no chest log on the made-up run
+    rules = set(cp.BY_NAME) - {"choice_gain", "relic_rolls", "relics_afford", "relics_vote", "shop_replay", "shop_verdict"}  # no chest log on the made-up run
     ledger = {(cp.LEDGER, "turns balanced"), (cp.LEDGER, "spend missing")}
     assert set(checked) == rules | ledger and passed == {rule: checked[rule] for rule in rules}
 
 
-CHEST = {"floor": 2, "relics": ["ANCHOR"], "votes": [0, 0], "got": [0],
+LOGGED_CHEST = {"floor": 2, "relics": ["ANCHOR"], "votes": [0, 0], "got": [0],
          "rolls": [{"relic": 0, "who": [0, 1], "rounds": ["PR"]}]}
 
 
@@ -130,17 +144,17 @@ def chest_folder(tmp_path, logged, published):
 
 
 @pytest.mark.parametrize("logged, published, ok", [
-    ([CHEST], [CHEST], True),
-    ([CHEST], None, False),
-    ([CHEST], [], False),
-    ([{**CHEST, "got": [1]}], None, False),                                     # dropped by the site
+    ([LOGGED_CHEST], [LOGGED_CHEST], True),
+    ([LOGGED_CHEST], None, False),
+    ([LOGGED_CHEST], [], False),
+    ([{**LOGGED_CHEST, "got": [1]}], None, False),                                     # dropped by the site
     ([1], None, False),
-    ([{**CHEST, "rolls": 1}], None, False),
-    ([{**CHEST, "rolls": [1]}], None, False),
-    ([{**CHEST, "rolls": "PR"}], None, False),
-    ([{**CHEST, "got": [-1], "votes": [-1, -1], "rolls": []}],
-     [{**CHEST, "got": [-1], "votes": [-1, -1], "rolls": []}], False),           # the run file gave it to seat 0
-    ([{**CHEST, "relics": ["LANTERN"]}], [{**CHEST, "relics": ["LANTERN"]}], False),   # not what the run file gave
+    ([{**LOGGED_CHEST, "rolls": 1}], None, False),
+    ([{**LOGGED_CHEST, "rolls": [1]}], None, False),
+    ([{**LOGGED_CHEST, "rolls": "PR"}], None, False),
+    ([{**LOGGED_CHEST, "got": [-1], "votes": [-1, -1], "rolls": []}],
+     [{**LOGGED_CHEST, "got": [-1], "votes": [-1, -1], "rolls": []}], False),           # the run file gave it to seat 0
+    ([{**LOGGED_CHEST, "relics": ["LANTERN"]}], [{**LOGGED_CHEST, "relics": ["LANTERN"]}], False),   # not what the run file gave
 ])
 def test_logged_chests(tmp_path, logged, published, ok):
     checked, passed, found = cp.check(chest_folder(tmp_path, logged, published), GAME, ["relic_rolls"])
@@ -149,7 +163,7 @@ def test_logged_chests(tmp_path, logged, published, ok):
 
 def test_a_dropped_chest_is_reported_by_reason(tmp_path):
     for n, rolls in enumerate((1, [1], "PR")):
-        found = cp.check(chest_folder(tmp_path / str(n), [{**CHEST, "rolls": rolls}], None), GAME, ["relic_rolls"])[2]
+        found = cp.check(chest_folder(tmp_path / str(n), [{**LOGGED_CHEST, "rolls": rolls}], None), GAME, ["relic_rolls"])[2]
         assert any(f["field"].startswith("relicRolls dropped: ") for f in cp.failures(found))
 
 
@@ -163,15 +177,15 @@ def test_a_last_floor_chest_the_game_never_saved_is_not_judged(last, picked, unj
         raw["map_point_history"] = [[raw["map_point_history"][0][0], second]]
     else:
         raw["map_point_history"][0][1] = second
-    raw["slay_my_stats_mod"] = {"chests": [CHEST]}
-    run = cp.Run({"relicRolls": [CHEST]}, raw, 0, None, GAME)
+    raw["slay_my_stats_mod"] = {"chests": [LOGGED_CHEST]}
+    run = cp.Run({"relicRolls": [LOGGED_CHEST]}, raw, 0, None, GAME)
     _, bad, why = cp.rule_relic_rolls(run)
     assert (bool(why), bool(bad)) == (unjudged, not unjudged)
 
 
 def test_blitz_awards_of_a_floor_are_judged_together():
-    first = {**CHEST, "blitz": True, "relics": ["ANCHOR", None], "got": [0, -1]}
-    second = {**CHEST, "blitz": True, "round": 1, "relics": ["LANTERN"], "got": [1]}
+    first = {**LOGGED_CHEST, "blitz": True, "relics": ["ANCHOR", None], "got": [0, -1]}
+    second = {**LOGGED_CHEST, "blitz": True, "round": 1, "relics": ["LANTERN"], "got": [1]}
     picks = [{"relic_choices": [{"choice": f"RELIC.{r}", "was_picked": True}]} for r in ("ANCHOR", "LANTERN")]
     raw = {"players": [{}, {}], "slay_my_stats_mod": {"chests": [first, second]},
            "map_point_history": [[{}, {"map_point_type": "treasure", "player_stats": picks}, {}]]}
@@ -194,7 +208,7 @@ def test_nothing_judged_is_excused_only_for_a_quit_before_the_chest_was_saved(tm
     last = node(room, 60, relic_choices=[{"choice": "RELIC.OTHER", "was_picked": False}])
     last["player_stats"].append({"current_hp": 60})
     raw["map_point_history"][-1].append(last)
-    chest = {**CHEST, "floor": sum(len(act) for act in raw["map_point_history"])}
+    chest = {**LOGGED_CHEST, "floor": sum(len(act) for act in raw["map_point_history"])}
     raw["slay_my_stats_mod"] = {"chests": [chest]}
     data = folder(tmp_path, raw=raw, pub={**page(), "relicRolls": [chest]})
     checked, passed, found = cp.check(data, GAME, ["relic_rolls"])
@@ -228,6 +242,7 @@ CORRUPTIONS = {
     "cards_in_turn": corrupt(["records", "cardsInTurn", "n"], 2),
     "energy_in_turn": corrupt(["records", "energyInTurn", "n"], 3),
     "answer_key": corrupt(["fights", 0, "hp"], 59),
+    "relics_obtained": corrupt(["relicsOffered", "RELIC.HEFTY_TABLET", 0, "picked"], False),
     # a fight floor with no measured row, though the log has every fight
     "log_coverage": corrupt(["measured"], []),
 }
@@ -592,12 +607,176 @@ def test_a_party_row_shorter_than_the_party_fails(slots, fails):
     assert bool(cp.rule_energy_gained(run)[1]) is fails
 
 
-def test_a_fight_with_a_taken_back_turn_has_no_judged_gain(tmp_path):
-    events = log() + [{"f": 0, "t": 1, "k": "turn0", "a": {"turn": 2, "energy": 3}},
-                      {"f": 0, "t": 1, "k": "turn0", "a": {"turn": 1, "energy": 3}}]
-    checked, passed, found = cp.check(folder(tmp_path, events=numbered(events)), GAME, {"energy_gained"})
-    assert [f["unjudged"] for f in found] == ["a turn in the fight was taken back"]
-    assert not checked["energy_gained"] and not passed["energy_gained"]
+def redone():
+    """Two turns played, back into the first, then both again. Final version: 6 gained, 1.5 spent a
+    turn, 1 then 2 energy left. The raw log holds 12 gained, 7 spent and no play."""
+    def end(level):
+        return 0, "side1", {"side": "Player", "energy": level}
+
+    return seat_log(turn0(), eps(1, 2), end(2), turn0(2), eps(3, 0), turn0(), eps(2, 1), end(1), turn0(2),
+                    eps(1, 2), (0, "fight1", {}))
+
+
+def fight_row(events, **row):
+    pub = {"measured": [{"floor": 1, **row}], "timeline": [{"floor": 0, "turns": 2, "enc": "ENCOUNTER.ONE"}]}
+    doc = {"players": [{}], "map_point_history": [[{"rooms": [{"turns_taken": 2}]}]]}
+    run = cp.Run(pub, doc, 0, cp.log_facts(events, 0, solo=True), GAME)
+    return run, cp.rule_energy_gained(run)
+
+
+FINAL_ROW = {"gained": 6, "spent": 1.5, "resourceTurns": 2, "played": 0.0}
+
+
+@pytest.mark.parametrize("change, failed", [
+    ({}, []),
+    ({"resourceTurns": 3, "spent": 1.0}, ["turns"]),
+    ({"gained": 9}, ["closing"]),
+    ({"gained": 13, "spent": 5.0}, ["bound", "bound"]),
+    ({"gained": 13, "spent": 3.5}, ["closing", "bound"]),
+    ({"played": 0.5}, ["bound"]),
+], ids=["final version", "turns", "energy left over", "spent over the log", "gained over the log", "played"])
+def test_a_fight_with_an_undone_turn_is_judged_on_the_final_facts(change, failed):
+    run, (checked, bad, unjudged) = fight_row(redone(), **{**FINAL_ROW, **change})
+    assert checked and not unjudged
+    if failed == ["bound", "bound"]:
+        assert run.counts["bound failed"] == 2
+    else:
+        assert all(run.counts[f"{fact} failed"] for fact in failed)
+    assert bool(bad) is bool(failed)
+
+
+def test_a_figure_left_out_of_a_fight_with_an_undone_turn_is_listed():
+    _, (checked, bad, unjudged) = fight_row(redone())
+    assert not checked and not bad and unjudged == [cp.LEFT_OUT]
+
+
+@pytest.mark.parametrize("gained, spent, fails", [(3, 1.0, False), (4, 1.0, False), (5, 1.0, True)])
+def test_energy_lost_unlogged_accounts_for_exactly_its_own_amount(gained, spent, fails):
+    """Turn 1: 3 energy, Void takes 1, 1 is left after paying 1."""
+    events = seat_log(turn0(2), turn0(), (0, "draw1", {"targetSlot": 0, "card": "CARD.VOID"}), eps(1, 1),
+                      (0, "fight1", {}))
+    run, (_, bad, _) = fight_row(events, gained=gained, spent=spent, resourceTurns=2)
+    assert bool([b for b in bad if "energy left" in b[0]]) is fails
+    assert bool(run.notes) is (gained == 4)
+
+
+def test_a_turn_gone_back_into_can_end_the_fight():
+    back = (0, "energy+", {"targetSlot": 0, "n": 1, "playerTurn": 1, "energy": 1})
+    events = seat_log(turn0(), eps(2, 1), (0, "side1", {"side": "Player", "energy": 1}), turn0(2), back,
+                      eps(1, 0), (0, "fight1", {}))
+    final = cp.log_facts(events, 0, solo=True)["finals"][0]
+    assert final["end"] == 0 and final["losses"] == []
+
+
+def undone_blocks():
+    """Fight 0 goes back from turn 3 to turn 2; fight 1 has no undo. Raw block 41, 21 without the turn 3
+    that was taken back, best clean turn 9."""
+    return seat_log(turn0(), blk(5, playerTurn=1), turn0(2), blk(7, playerTurn=2), turn0(3),
+                    blk(20, playerTurn=3), turn0(2), (0, "fight1", {}), (1, "fight0", {"enc": "ENCOUNTER.TWO"}),
+                    turn0(f=1), blk(9, f=1))
+
+
+def block_records(**records):
+    run = cp.Run({"records": records}, {"players": [{}]}, 0,
+                 cp.log_facts(undone_blocks(), 0, solo=True), GAME)
+    return cp.rule_block_turn(run)
+
+
+@pytest.mark.parametrize("n, fight, turn, total, fails", [
+    (9, 1, 1, 21, False), (20, 0, 3, 9, False), (8, 1, 1, 21, True), (21, 0, 3, 21, True),
+    (9, 1, 1, 22, True), (9, 1, 1, 8, True),
+], ids=["clean turn", "redone turn", "under the best clean turn", "over the log", "total over", "total under"])
+def test_records_of_a_run_with_an_undone_turn_stay_in_bounds(n, fight, turn, total, fails):
+    found = block_records(blockInTurn={"n": n, "fight": fight, "turn": turn}, blockTotal=total)
+    assert bool(found[1]) is fails
+
+
+@pytest.mark.parametrize("n, turn, row, fails", [
+    (9, 1, {}, True), (20, 3, {}, False), (9, 1, {"gained": 3}, False),
+], ids=["a left-out fight reaches higher", "reaches the left-out fight", "fight not left out"])
+def test_a_record_reaches_every_fight_left_without_gained(n, turn, row, fails):
+    """Fight 1 gains 9 Block in a turn; fight 0, gone back over, logs 20."""
+    pub = {"records": {"blockInTurn": {"n": n, "fight": 1 if turn == 1 else 0, "turn": turn}},
+           "measured": [{"floor": 1, **row}, {"floor": 2, "gained": 3}],
+           "timeline": [{"floor": 0, "turns": 3, "enc": "ENCOUNTER.ONE"},
+                        {"floor": 1, "turns": 1, "enc": "ENCOUNTER.TWO"}]}
+    events = undone_blocks()
+    run = cp.Run(pub, {"players": [{}]}, 0, cp.log_facts(events, 0, solo=True), GAME)
+    assert bool(cp.rule_block_turn(run)[1]) is fails
+
+
+def test_an_energy_gain_before_the_opening_is_not_reached_twice():
+    facts = cp.log_facts(seat_log(gain(3), turn0(energy=7), gain(1), (0, "fight1", {})), 0, solo=True)
+    assert facts["reached"]["energy"][0, 1] == 8
+
+
+@pytest.mark.parametrize("gained, spent, fails", [(6, 1.0, False), (5, 0.5, True)])
+def test_a_fight_with_no_sign_is_compared_exactly(gained, spent, fails):
+    """Two turns that open with 3 and spend 1: a gained that is wrong never earns the weaker rule."""
+    def end(level):
+        return 0, "side1", {"side": "Player", "energy": level}
+
+    events = seat_log(turn0(), eps(1, 2), end(2), turn0(2), eps(1, 2), end(2), (0, "fight1", {}))
+    _, (_, bad, unjudged) = fight_row(events, gained=gained, spent=spent, resourceTurns=2)
+    assert bool(bad) is fails and not unjudged
+
+
+def move(to, frm):
+    return 0, "pile", {"targetSlot": 0, "instance": 5, "from": frm, "to": to}
+
+
+@pytest.mark.parametrize("source, signed", [("Hand", False), ("Discard", True)])
+def test_a_card_out_of_place_counts_its_fight_as_undone(source, signed):
+    events = seat_log(turn0(), blk(5), move("Hand", "Draw"), move("Play", source), (0, "fight1", {}))
+    facts = cp.log_facts(events, 0, solo=True)
+    assert facts["undone"] is signed
+    assert facts["gained"][0][3] is signed
+    assert facts["block"] == (0 if signed else 5)
+    assert facts["block_bounds"] == ((0, 5) if signed else (5, 5))
+
+
+def turn_with_redo(carried=0, redo=True):
+    """One turn: 8 block, taken back and 5 gained instead; the snapshot shows what stood."""
+    def snap(why, block):
+        return 0, "snap", {"why": why, "creatures": [{"you": True, "blk": block}]}
+
+    again = [turn0(), snap("turn0", carried), blk(5)] if redo else []
+    return seat_log(turn0(), snap("turn0", carried), blk(8), *again,
+                    snap("side1", carried + (5 if redo else 8)), (0, "fight1", {}))
+
+
+@pytest.mark.parametrize("carried", [0, 4])
+@pytest.mark.parametrize("total, fails", [(5, False), (10, True), (4, True)])
+def test_block_total_is_judged_by_the_snapshot_at_the_turns_end(carried, total, fails):
+    assert cp.block_bounds(turn_with_redo(carried)) == (5, 5 + carried)
+    events = turn_with_redo(carried)
+    events.insert(-1, {"q": 0.5, "f": 0, "t": 1, "k": "hp", "a": {}})
+    least, most = cp.block_bounds(events)
+    assert (least <= total <= most) is not fails
+
+
+def test_block_hits_took_and_a_turn_with_no_end_snapshot_widen_the_bounds():
+    events = turn_with_redo()
+    events.insert(-2, {"f": 0, "t": 1, "k": "hit", "a": {"t": "P", "blk": 2, "damageId": 1}})
+    assert cp.block_bounds(events) == (5, 7)
+    assert cp.block_bounds(seat_log(turn0(), blk(8), turn0(), blk(5))) == (0, 13)
+
+
+def test_a_record_or_total_left_out_of_a_run_with_an_undone_turn_is_listed():
+    with pytest.raises(cp.NotJudged, match=cp.NO_RECORD):
+        block_records()
+    assert block_records(blockInTurn={"n": 9, "fight": 1, "turn": 1})[2] == [cp.NO_RECORD]
+
+
+def test_a_card_moved_unlogged_lowers_only_the_lower_bound():
+    def move(to, frm):
+        return 0, "pile", {"targetSlot": 0, "instance": 5, "from": frm, "to": to}
+
+    play = (0, "play1", {"sourceSlot": 0, "auto": False, "playIndex": 0, "instance": 5})
+    events = seat_log(turn0(), play, turn0(2), move("Hand", "Draw"), move("Discard", "Hand"),
+                      move("Play", "Hand"), play, play, turn0(3), turn0(), play)
+    facts = cp.log_facts(events, 0, solo=True)
+    assert facts["undone"] and facts["cards"] == 0
 
 
 @pytest.mark.parametrize("total, gaps", [(6, []), (5, [((0, 0, 1), -1)])])
@@ -647,8 +826,8 @@ def test_block_between_fights_counts_in_the_next_fights_first_turn(stamp):
 
 def test_a_turn_taken_back_is_left_out():
     ev = seat_log(turn0(), blk(40, playerTurn=1), turn0(2), blk(30, playerTurn=2), turn0(), blk(20, playerTurn=1),
-                  turn0(2), turn0(3), blk(6, playerTurn=3))
-    assert peak(cp.log_facts(ev, 0, solo=True), "block") == (6, {(0, 3)})
+                  (0, "fight1", {}), (1, "fight0", {"enc": "ENCOUNTER.TWO"}), turn0(f=1), blk(6, f=1))
+    assert peak(cp.log_facts(ev, 0, solo=True), "block") == (6, {(1, 1)})
 
 
 def test_a_card_paid_twice_without_a_play_counts_twice():
@@ -1077,3 +1256,450 @@ def test_a_copy_without_action0_has_no_energy_to_publish(tmp_path):
     write(data / "raw" / ACCOUNT / "0.jsonl.gz", {**run_file(), "telemetry": {"log": short}})
     found = cp.check(data, GAME, {"energy_in_turn"})[2]
     assert found and not cp.failures(found)
+
+
+# -- Relic rows ---------------------------------------------------------------
+
+RELIC_GAME = cp.Game({}, frozenset(), relic_rarity={"RELIC.C": "Common", "RELIC.U": "Uncommon", "RELIC.R": "Rare",
+                                                   "RELIC.S": "Shop"})
+
+
+def floor(room, gold, got=(), **stats):
+    return {"map_point_type": room, "rooms": [{"room_type": room}], "player_stats": [{
+        "current_gold": gold, "relic_choices": [{"choice": c, "was_picked": True} for c in got], **stats}]}
+
+
+def rows(*entries):
+    """relicsOffered from (floor, relic, what)."""
+    kinds = {"picked": {"picked": True}, "skipped": {"picked": False}, "granted": {"picked": True, "granted": True},
+             "gold": {"picked": False, "void": "gold"}, "vote": {"picked": False, "void": "vote"}}
+    out = {}
+    for n, relic, what in entries:
+        out.setdefault(relic, []).append({"floor": n, **kinds[what]})
+    return out
+
+
+def judged(rule, floors, offered, players=1, parser=34, help_entries=(), **doc):
+    """(checked, failures, unjudged) of one relic rule on a made-up run."""
+    doc = {"build_id": "v0.114.0", "players": [{}] * players, "map_point_history": [floors],
+           "slay_my_stats_mod": {"help": list(help_entries)}, **doc}
+    run = cp.Run({"relicsOffered": offered}, doc, 0, None, RELIC_GAME, parser=parser)
+    n, bad, *unjudged = rule(run)
+    return n, bad, unjudged[0] if unjudged else []
+
+
+@pytest.mark.parametrize("offered, fails", [
+    (rows((0, "RELIC.C", "picked"), (0, "RELIC.U", "granted"), (0, "RELIC.R", "skipped")), False),
+    (rows((0, "RELIC.C", "picked")), True),  # an obtained relic with no row
+    (rows((0, "RELIC.C", "picked"), (0, "RELIC.U", "granted"), (0, "RELIC.R", "picked")), True),  # never obtained
+    (rows((0, "RELIC.C", "picked"), (0, "RELIC.C", "granted"), (0, "RELIC.U", "granted")), True),  # two rows
+    (rows((0, "RELIC.C", "picked"), (1, "RELIC.U", "granted")), True),  # wrong floor
+    ({"RELIC.C": [{"floor": 0, "picked": True}], "RELIC.U": [{"floor": 0, "picked": False, "granted": True}]}, True),
+    ({**rows((0, "RELIC.C", "picked"), (0, "RELIC.U", "granted")),
+      "RELIC.R": [{"floor": 0, "picked": True, "void": "gold"}]}, True),
+])
+def test_every_obtained_relic_is_one_picked_row(offered, fails):
+    floors = [floor("elite", 0, ["RELIC.C", "RELIC.U"]), floor("monster", 0)]
+    assert bool(judged(cp.rule_relics_obtained, floors, offered)[1]) is fails
+
+
+def shop(gold, got=(), after=None, spent=0, before=(), **stats):
+    """A floor holding `before` with `gold` left on it, then the shop."""
+    paid = gold - spent if after is None else after
+    return [floor("monster", gold, before), floor("shop", paid, got, gold_spent=spent, **stats)]
+
+
+def leave(floors, *relics):
+    """The same floors with `relics` left unpicked on the last one's shelf."""
+    *rest, last = floors
+    s = last["player_stats"][0]
+    choices = s["relic_choices"] + [{"choice": r, "was_picked": False} for r in relics]
+    return [*rest, {**last, "player_stats": [{**s, "relic_choices": choices}]}]
+
+
+# Uncommon: list 225, lowest 191, highest 259
+@pytest.mark.parametrize("floors, what, failure", [
+    (shop(300, ["RELIC.U"], spent=220, bought_relics=["RELIC.U"]), "picked", None),
+    (shop(300, ["RELIC.U"], spent=220, bought_relics=["RELIC.C"]), "picked", "not in bought_relics"),
+    (shop(300, ["RELIC.U"], spent=220, bought_relics=["RELIC.U"]), "granted", "in bought_relics"),
+    (shop(300, ["RELIC.U"]), "picked", "no gold paid"),
+    (shop(300, ["RELIC.U"], after=80), "picked", None),  # co-op: booked as lost, not spent
+    (shop(300, ["RELIC.U"], spent=190), "picked", "below the lowest price"),
+    (shop(300, ["RELIC.U"], spent=191), "picked", None),
+    (shop(300, ["RELIC.U"], spent=75, after=80), "picked", None),  # card removal in spent, the relic in lost
+    (shop(190), "skipped", "under the lowest price"),
+    (shop(191), "skipped", None),
+    (shop(160, gold_gained=40), "skipped", None),  # gold gained on the floor counts
+    (shop(259), "gold", "highest price covered"),
+    (shop(258), "gold", None),
+    (shop(190), "gold", None),
+    (shop(190), "vote", "no vote"),
+    (shop(100, before=["RELIC.MEMBERSHIP_CARD"]), "skipped", None),  # lowest 95
+    (shop(94, before=["RELIC.MEMBERSHIP_CARD"]), "skipped", "under the lowest price"),
+    (shop(130, before=["RELIC.MEMBERSHIP_CARD"]), "gold", "highest price covered"),  # highest 129
+    (shop(160, before=["RELIC.THE_COURIER"]), "skipped", None),  # lowest 152
+    (shop(900, before=["RELIC.LORDS_PARASOL"]), "gold", None),
+    (shop(900, before=["RELIC.LORDS_PARASOL"]), "skipped", "Parasol shop"),
+    (shop(900, ["RELIC.U"], before=["RELIC.LORDS_PARASOL"]), "picked", "Parasol shop"),
+    (shop(900, ["RELIC.U"], before=["RELIC.LORDS_PARASOL"], bought_relics=["RELIC.U"]), "granted", None),
+])
+def test_shop_rows_follow_the_gold(floors, what, failure):
+    if what not in ("picked", "granted"):
+        floors = leave(floors, "RELIC.U")
+    n, bad, unjudged = judged(cp.rule_relics_afford, floors, rows((1, "RELIC.U", what)))
+    assert n == 1 and not unjudged
+    assert not bad if failure is None else len(bad) >= 1 and failure in str(bad[0])
+
+
+@pytest.mark.parametrize("bought", [[], None])
+def test_a_shop_with_nothing_listed_as_bought_keeps_the_pick(bought):
+    floors = shop(300, ["RELIC.U"], spent=220, **({} if bought is None else {"bought_relics": bought}))
+    assert not judged(cp.rule_relics_afford, floors, rows((1, "RELIC.U", "picked")))[1]
+
+
+@pytest.mark.parametrize("build, spent, excepted", [
+    ("v0.99.1", 150, True),   # lowest 212 then
+    ("v0.100.0", 150, False),
+])
+def test_a_cheap_purchase_is_a_known_exception_only_before_v0_100(build, spent, excepted):
+    rule = cp.BY_NAME["relics_afford"]
+    floors = shop(300, ["RELIC.U"], spent=spent, bought_relics=["RELIC.U"])
+    doc = {"build_id": build, "players": [{}], "map_point_history": [floors]}
+    run = cp.Run({"relicsOffered": rows((1, "RELIC.U", "picked"))}, doc, 0, None, RELIC_GAME, parser=34)
+    (bad,) = rule.fn(run)[1]
+    assert any(test(run, *bad) for _, test in rule.exceptions) is excepted
+
+
+def test_other_shop_failures_before_v0_100_are_not_excepted():
+    run = cp.Run({}, {"build_id": "v0.99.1"}, 0, None, RELIC_GAME, parser=34)
+    assert not cp.cheaper_before_v0_100(run, "floor 1 shop RELIC.U offered under the lowest price", 1, 2)
+
+
+@pytest.mark.parametrize("picked, want", [(True, [1, 1, 0, 0, 0, 0, 1, 1]), (False, [0] * 8)])
+def test_a_lone_ancient_relic_counts_as_granted(picked, want):
+    total = cp.Counter()
+    offered = {"RELIC.C": [{"floor": 0, "type": "ancient", "enc": "EVENT.PAEL", "picked": picked}]}
+    cp.add_to_totals(total, {"floor": 9, "won": True, "char": "TESTER", "asc": 0, "relicsOffered": offered})
+    assert [total[f"solo.picks.TESTER.relics.RELIC.C.{slot}"] for slot in cp.SLOTS] == want
+
+
+def test_a_relic_removed_no_longer_discounts():
+    floors = [floor("monster", 100, ["RELIC.MEMBERSHIP_CARD"]),
+              floor("monster", 100, relics_removed=["RELIC.MEMBERSHIP_CARD"]), floor("shop", 100)]
+    assert judged(cp.rule_relics_afford, leave(floors, "RELIC.U"), rows((2, "RELIC.U", "skipped")))[1]
+
+
+def test_a_blitz_shop_offers_nothing():
+    floors = leave(shop(900), "RELIC.U")
+    assert judged(cp.rule_relics_afford, floors, rows((1, "RELIC.U", "skipped")), game_mode="blitz")[1]
+
+
+def test_a_shelf_relic_with_no_known_price_is_not_judged():
+    floors = leave(shop(0), "RELIC.MODDED")
+    n, bad, unjudged = judged(cp.rule_relics_afford, floors, rows((1, "RELIC.MODDED", "skipped")))
+    assert not bad and unjudged == ["shelf relic with no known price"]
+
+
+def test_a_game_relic_on_a_shelf_with_no_price_fails():
+    floors = leave(shop(0), "RELIC.E")
+    doc = {"build_id": "v0.114.0", "players": [{}], "map_point_history": [floors]}
+    game = cp.Game({}, frozenset(), relic_rarity={"RELIC.E": "Event"})
+    run = cp.Run({"relicsOffered": rows((1, "RELIC.E", "gold"))}, doc, 0, None, game, parser=34)
+    (bad,) = cp.rule_relics_afford(run)[1]
+    assert "game relic with no price" in bad[0]
+
+
+@pytest.mark.parametrize("relic, fails", [("RELIC.E", True), ("RELIC.MODDED", False)])
+def test_a_bought_relic_with_no_price_fails_only_for_a_game_relic(relic, fails):
+    floors = shop(300, [relic], spent=200, bought_relics=[relic])
+    game = cp.Game({}, frozenset(), relic_rarity={"RELIC.E": "Event"})
+    run = cp.Run({"relicsOffered": rows((1, relic, "picked"))}, {"build_id": "v0.105.0",
+                 "map_point_history": [floors]}, 0, None, game, parser=34)
+    _, bad, unjudged = cp.rule_relics_afford(run)
+    if fails:
+        assert "game relic with no price" in bad[0][0] and not unjudged
+    else:
+        assert not bad and unjudged == ["bought relic with no known price"]
+
+
+@pytest.mark.parametrize("left, offered, fails", [
+    (["RELIC.U"], rows((1, "RELIC.U", "gold")), False),
+    (["RELIC.U"], {}, True),  # a shelf relic left off the page
+    ([], rows((1, "RELIC.U", "gold")), True),  # a row the shelf never had
+    (["RELIC.U"], rows((1, "RELIC.U", "gold"), (1, "RELIC.U", "gold")), True),  # two rows
+    (["RELIC.U"], rows((1, "RELIC.U", "gold"), (1, "RELIC.C", "skipped")), True),
+])
+def test_the_shop_shelf_is_the_unpicked_rows(left, offered, fails):
+    n, bad, _ = judged(cp.rule_relics_afford, leave(shop(0), *left), offered)
+    assert n == 1 and bool([b for b in bad if "unpicked rows" in b[0]]) is fails
+
+
+def vote(taken, options=("C", "U", "R"), at=1):
+    return {"kind": "treasure", "floor": at, "options": list(options), "taken": taken}
+
+
+CHEST = [floor("treasure", 0, ["RELIC.C"])]
+WON = rows((0, "RELIC.C", "picked"), (0, "RELIC.U", "skipped"), (0, "RELIC.R", "skipped"))
+LOST = rows((0, "RELIC.C", "granted"), (0, "RELIC.U", "vote"), (0, "RELIC.R", "skipped"))
+ALONE = rows((0, "RELIC.C", "granted"))
+
+
+@pytest.mark.parametrize("entries, offered, fails", [
+    ([vote("C")], WON, False),
+    ([vote("C")], ALONE, True),  # the vote ignored
+    ([vote("C")], LOST, True),
+    ([vote("U")], LOST, False),
+    ([vote("U")], WON, True),  # another option obtained read as a pick
+    ([vote("U")], rows((0, "RELIC.C", "granted"), (0, "RELIC.U", "skipped"), (0, "RELIC.R", "skipped")), True),
+    ([vote("C")], rows((0, "RELIC.C", "picked"), (0, "RELIC.U", "skipped")), True),  # an option dropped
+    ([], ALONE, False),
+    ([], WON, True),  # an offer with no logged vote
+    ([vote("C", at=2)], WON, True),  # the log's floor read as the node index
+    ([vote("C", options=["C"])], ALONE, False),
+    ([vote("C", options=["U", "R"])], ALONE, False),  # not this chest's options
+    ([vote("U"), vote("C")], WON, False),  # the last entry of a floor
+])
+def test_a_multiplayer_chest_follows_the_vote(entries, offered, fails):
+    assert bool(judged(cp.rule_relics_vote, CHEST, offered, players=2, help_entries=entries)[1]) is fails
+
+
+@pytest.mark.parametrize("offered, fails", [
+    (rows((0, "RELIC.C", "skipped"), (0, "RELIC.U", "skipped"), (0, "RELIC.R", "skipped")), False),
+    ({}, True),
+])
+def test_a_skip_vote_skips_every_option(offered, fails):
+    found = judged(cp.rule_relics_vote, [floor("treasure", 0)], offered, players=2, help_entries=[vote("SKIP")])
+    assert found[0] == 1 and bool(found[1]) is fails
+
+
+def test_the_vote_rule_leaves_solo_runs_and_offers_nothing_in_blitz():
+    assert judged(cp.rule_relics_vote, CHEST, WON, players=1) == (0, [], [])
+    assert judged(cp.rule_relics_vote, CHEST, WON, players=2, help_entries=[vote("C")], game_mode="blitz")[1]
+
+
+@pytest.mark.parametrize("rule", ["relics_obtained", "relics_afford", "relics_vote"])
+@pytest.mark.parametrize("summary", [{"parser": 30}, {}])
+def test_an_older_or_unknown_parser_is_not_judged_and_never_passes(tmp_path, rule, summary):
+    raw = run_file()
+    raw["players"].append({"id": "2"})
+    data = folder(tmp_path, raw=raw)
+    write(data / "users" / f"{SLUG}.json.gz", summary)
+    checked, passed, found = cp.check(data, GAME, {rule})
+    assert not checked and not passed and len(found) == 1 and found[0]["unjudged"]
+
+
+def test_the_totals_count_all_eight_slots():
+    total = cp.Counter()
+    offered = {"RELIC.C": [{"floor": 1, "type": "shop", "picked": True}],
+               "RELIC.U": [{"floor": 2, "type": "shop", "picked": True, "granted": True}],
+               "RELIC.R": [{"floor": 3, "type": "shop", "picked": False, "void": "gold"},
+                           {"floor": 4, "type": "shop", "picked": False}]}
+    cp.add_to_totals(total, {"floor": 9, "won": True, "char": "TESTER", "asc": 0, "relicsOffered": offered})
+    got = {r: [total[f"solo.picks.TESTER.relics.RELIC.{r}.{slot}"] for slot in cp.SLOTS] for r in "CUR"}
+    assert got == {"C": [1, 1, 1, 1, 1, 0, 0, 0], "U": [1, 1, 0, 0, 0, 0, 1, 1], "R": [0, 0, 0, 0, 1, 1, 0, 0]}
+
+
+@pytest.mark.parametrize("slot, value", list(enumerate([2, 0, 1, 1, 0, 1, 1, 1])))
+def test_a_wrong_pick_slot_fails_the_site_total(tmp_path, slot, value):
+    stats = totals()
+    stats["solo"]["picks"]["TESTER"]["relics"]["RELIC.HEFTY_TABLET"][slot] = value
+    assert failed(folder(tmp_path, stats=stats)) == {"site_totals"}
+
+
+@pytest.mark.parametrize("q, broken", [
+    ([2, 1, 1, 1, 3, 1, 1, 1], False),
+    ([1, 1, 0, 0, 1, 0, 2, 0], True),  # more granted than obtained
+    ([2, 0, 0, 0, 1, 0, 0, 0], True),  # more picks than offers
+    ([1, 2, 0, 0, 1, 0, 0, 0], True),  # more wins than obtained
+    ([2, 0, 1, 2, 2, 0, 0, 0], True),
+    ([1, 0, 0, 0, 2, 2, 0, 0], True),  # more wins when skipped than skips
+    ([2, 2, 0, 0, 1, 0, 1, 0], True),  # more wins of picks than picks
+])
+def test_the_slot_identities(q, broken):
+    stats = {"givenVersion": 1, "solo": {"picks": {"X": {"relics": {"RELIC.C": q}}}}}
+    assert [bool(got) for _, got, _ in cp.slot_identities(stats)] == [broken]
+
+
+def test_granted_wins_are_not_judged_without_the_given_version(tmp_path):
+    stats = totals()
+    del stats["givenVersion"]
+    found = cp.check(folder(tmp_path, stats=stats), GAME, {"site_totals"})[2]
+    assert not cp.failures(found) and [f["field"] for f in found] == ["slot 7"]
+
+
+def test_relics_cost_25_more_before_v0_100():
+    offered = rows((1, "RELIC.U", "skipped"))  # list 250, lowest 212
+    low, high = leave(shop(211), "RELIC.U"), leave(shop(212), "RELIC.U")
+    assert judged(cp.rule_relics_afford, low, offered, build_id="v0.99.1")[1]
+    assert not judged(cp.rule_relics_afford, high, offered, build_id="v0.99.1")[1]
+    assert not judged(cp.rule_relics_afford, low, offered, build_id="v0.100.0")[1]
+
+
+@pytest.mark.parametrize("gained, void, fails", [
+    (200, "price_unknown", False),  # the gold left came from what was gained in the shop
+    (200, "gold", False),
+    (0, "price_unknown", True),
+])
+def test_gold_gained_in_the_shop_does_not_prove_a_shelf_relic_affordable(gained, void, fails):
+    floors = [floor("monster", 300 - gained), floor("shop", 300, gold_gained=gained)]
+    offered = {"RELIC.U": [{"floor": 1, "picked": False, "void": void}]}
+    bad = judged(cp.rule_relics_afford, leave(floors, "RELIC.U"), offered)[1]
+    assert bool(bad) is fails
+
+
+def test_a_courier_sale_is_judged_on_the_gold_left():
+    floors = shop(300, ["RELIC.C"], after=300, spent=100, before=["RELIC.THE_COURIER"], gold_gained=100,
+                  bought_relics=["RELIC.C"])
+    found = judged(cp.rule_relics_afford, leave(floors, "RELIC.U"),
+                   rows((1, "RELIC.C", "picked"), (1, "RELIC.U", "gold")))[1]
+    assert any("highest price covered" in str(b) for b in found)
+
+
+def test_an_older_build_prices_a_relic_by_its_older_rarity(monkeypatch):
+    monkeypatch.setattr(cp, "_rarity_before", ((0, 101, 0), {"RELIC.U": "Common"}))
+    run = cp.Run({}, {"build_id": "v0.99.1"}, 0, None, RELIC_GAME, parser=34)
+    assert cp._price(run, "RELIC.U", 1.0, []) == 200  # Common, with the surcharge
+    run = cp.Run({}, {"build_id": "v0.100.0"}, 0, None, RELIC_GAME, parser=34)
+    assert cp._price(run, "RELIC.U", 1.0, []) == 175  # still Common, surcharge gone
+    run = cp.Run({}, {"build_id": "v0.101.0"}, 0, None, RELIC_GAME, parser=34)
+    assert cp._price(run, "RELIC.U", 1.0, []) == 225
+
+
+# -- The price replay ----------------------------------------------------------
+
+def replay(build="v0.114.0", seed=None, players=1, held=(), bought=("RELIC.C",), spent=None, left=(), **stats):
+    """The tallies of one made-up shop whose bought relics cost what its stream asks."""
+    seed = seed or rolled_seed()
+    stats = {"bought_relics": list(bought), **stats}
+    shelf = ["RELIC.C", "RELIC.U", "RELIC.S", *left]
+    choices = [{"choice": c, "was_picked": c in bought} for c in sorted(shelf, key=lambda c: c not in bought)]
+    version = cp.shop_prices_seed.version_of(build)
+    if spent is None:
+        era = cp.shop_prices_seed.era_of(version)
+        stream = cp.shop_prices_seed.shop_stream(era, seed, 0, 0)
+        rolls = [next(stream) for _ in range(era[3])]
+        bases = cp.shop_prices_seed.OLD_BASES if version < (0, 100, 0) else cp.shop_prices_seed.BASES
+        spent = cp.shop_prices_seed.price(bases["Common"], rolls[era[4]])
+    floors = [floor("monster", 999, held), {**floor("shop", 0, gold_spent=spent, **stats)}]
+    floors[1]["player_stats"][0]["relic_choices"] = choices
+    doc = {"build_id": build, "seed": seed, "players": [{}] * players, "map_point_history": [floors]}
+    run = cp.Run({}, doc, 0, None, RELIC_GAME, parser=34)
+    cp.rule_shop_replay(run)
+    return {(key[2], key[3]): n for key, n in run.tally.items() if len(key) == 4}
+
+
+def test_a_replayed_shop_is_counted():
+    assert replay()[("paid", True)] == 1
+    assert replay(spent=1)[("paid", False)] == 1
+
+
+@pytest.mark.parametrize("case", [
+    {"seed": "oldABC"},
+    {"players": 2, "build": "v0.107.0"},
+    {"bought": ("RELIC.C", cp.shop_prices_seed.MEMBERSHIP)},
+    {"held": [cp.shop_prices_seed.COURIER, cp.shop_prices_seed.BING_BONG], "cards_gained": [{"id": "CARD.X"}]},
+])
+def test_what_the_match_rates_leave_out(case):
+    assert replay(**case) == {}
+
+
+def test_a_seed_starting_with_a_capital_old_is_counted():
+    assert replay(seed="OLDABC")
+
+
+def test_a_courier_visit_with_two_relics_bought_is_counted():
+    counts = replay(held=[cp.shop_prices_seed.COURIER], bought=("RELIC.C", "RELIC.U"), spent=1,
+                    left=("RELIC.R", "RELIC.R"))
+    assert counts[("paid", False)] == 1
+
+
+@pytest.mark.parametrize("matched, seen, fails", [(17, 20, True), (18, 20, False), (0, 19, False)])
+def test_a_build_below_the_share_fails_once_there_are_samples(matched, seen, fails):
+    tally = cp.Counter({(cp.REPLAY, "v0.114.0", "paid", True): matched,
+                        (cp.REPLAY, "v0.114.0", "paid", False): seen - matched})
+    assert bool(cp.replay_findings(tally)) is fails
+    assert ("too few" in cp._replay_lines(tally)[0]) is (seen < 20)
+
+
+def rolls_of(seed, build="v0.114.0"):
+    version = cp.shop_prices_seed.version_of(build)
+    era = cp.shop_prices_seed.era_of(version)
+    stream = cp.shop_prices_seed.shop_stream(era, seed, 0, 0)
+    return era, [next(stream) for _ in range(400)]
+
+
+def rolled_seed():
+    """A seed whose first two slots roll Common then Uncommon."""
+    for i in range(200):
+        _, u = rolls_of(f"S{i}")
+        if [cp.shop_prices_seed.rarity_roll(x) for x in u[:2]] == ["Common", "Uncommon"]:
+            return f"S{i}"
+    raise AssertionError("no seed")
+
+
+def shelf_prices(seed):
+    era, u = rolls_of(seed)
+    bases = cp.shop_prices_seed.BASES
+    return [cp.shop_prices_seed.price(bases[r], u[era[4] + i])
+            for i, r in enumerate(("Common", "Uncommon", "Shop"))]
+
+
+def verdict(gold, states, seed=None):
+    """Failures of shop_verdict on an untouched shelf published as `states`."""
+    seed = seed or rolled_seed()
+    shelf = ["RELIC.C", "RELIC.U", "RELIC.S"]
+    floors = [floor("monster", gold), floor("shop", gold, gold_spent=0)]
+    floors[1]["player_stats"][0]["relic_choices"] = [{"choice": c, "was_picked": False} for c in shelf]
+    offered = rows(*[(1, relic, what) for relic, what in zip(shelf, states)])
+    return judged(cp.rule_shop_verdict, floors, offered, seed=seed)
+
+
+def right(gold, seed):
+    return ["skipped" if gold >= p else "gold" for p in shelf_prices(seed)]
+
+
+def test_a_shelf_relic_is_judged_at_its_replayed_price():
+    seed = rolled_seed()
+    for row, cost in enumerate(shelf_prices(seed)):
+        for gold in (cost - 1, cost):
+            states = right(gold, seed)
+            assert verdict(gold, states)[:2] == (1, [])
+            states[row] = "skipped" if states[row] == "gold" else "gold"  # one gold short, published as skipped
+            assert len(verdict(gold, states)[1]) == 1
+
+
+def test_a_verdict_read_from_the_wrong_row_fails():
+    seed = rolled_seed()
+    costs = shelf_prices(seed)
+    gold = sorted(costs)[1]
+    states = right(gold, seed)
+    swapped = states[1:] + states[:1]
+    assert swapped != states and verdict(gold, swapped)[1]
+
+
+def test_a_purchase_only_uses_a_slot_of_its_rolled_rarity():
+    seed = rolled_seed()
+    era, u = rolls_of(seed)
+    wrong = cp.shop_prices_seed.price(cp.shop_prices_seed.BASES["Common"], u[era[4] + 1])  # the Uncommon slot
+    assert wrong != shelf_prices(seed)[0]
+    assert replay(seed=seed, spent=wrong)[("paid", False)] == 1
+
+
+def test_one_restock_position_explains_one_purchase():
+    places = {("slot", 0): {"Common": 10}, ("start", 50): {"Common": 30}}
+    assert cp._adds_up(places, ["Common", "Common"], 40)
+    assert not cp._adds_up(places, ["Common", "Common"], 60)
+
+
+def test_ten_courier_purchases_are_searched_quickly():
+    places = {("start", i): {"Common": 100 + i % 7, "Uncommon": 150 + i % 11} for i in range(300)}
+    wanted = ["Common"] * 5 + ["Uncommon"] * 5
+    began = time.perf_counter()
+    assert cp._adds_up(places, wanted, 1265) and not cp._adds_up(places, wanted, 3000)
+    counts = replay(held=[cp.shop_prices_seed.COURIER], bought=["RELIC.C"] * 10, spent=1,
+                    left=("RELIC.C",) * 9 + ("RELIC.R",))
+    assert counts[("paid", False)] == 1 and time.perf_counter() - began < 5
+
+
+def test_a_missing_player_id_before_v0_107_1_is_not_replayed():
+    assert replay(build="v0.105.0", spent=1) == {}

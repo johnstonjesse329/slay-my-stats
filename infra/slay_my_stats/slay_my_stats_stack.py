@@ -53,9 +53,12 @@ RUN_PY = Path(__file__).resolve().parents[2] / "run.py"
 # it prices plays with, cut from the local game data (tools/build_measured_cards.py).
 RELIC_ROLLS_PY = RUN_PY.with_name("relic_rolls.py")  # run.py imports it
 CARD_VERSIONS = Path(__file__).resolve().parents[2] / "card_versions.json"  # the build each card was last changed in
+RELIC_PRICES = Path(__file__).resolve().parents[2] / "relic_prices.json"  # shop list prices run.py judges shelves by
+SHOP_PRICES_SEED = RUN_PY.with_name("shop_prices_seed.py")  # run.py imports it
 BUILDS_POLICY = Path(__file__).resolve().parents[2] / "tools" / "game_builds_policy.json"
 DERIVE_PY = Path(__file__).resolve().parents[2] / "tools" / "power_curve" / "derive_telemetry.py"
 FIGHT_HP_PY = DERIVE_PY.with_name("fight_hp.py")  # which HP loss counts; derive_telemetry imports it
+KEPT_PY = DERIVE_PY.with_name("kept.py")  # a fight without its undone turns; measured imports it
 FIGHT_DEMAND_PY = DERIVE_PY.with_name("fight_demand.py")
 POWER_DATA = Path(__file__).resolve().parents[2] / "power_data.json"
 CARDS_PY = Path(__file__).resolve().parents[2] / "tools" / "build_measured_cards.py"
@@ -110,7 +113,7 @@ def _write_pick_cards(out_path: Path, synergy_json: Path, with_builds: bool = Fa
 # Every plain file _CopyIngestSources copies into the bundle. _ingest_asset_hash() hashes these same
 # tuples, so a file added to the bundle can't be left out of the hash (a change to it alone would not
 # redeploy the Lambda). Required files must exist; optional ones are skipped when absent.
-INGEST_COPIED_REQUIRED = (RUN_PY, RELIC_ROLLS_PY, DERIVE_PY, FIGHT_HP_PY, BUILDS_POLICY)
+INGEST_COPIED_REQUIRED = (RUN_PY, RELIC_ROLLS_PY, SHOP_PRICES_SEED, RELIC_PRICES, DERIVE_PY, FIGHT_HP_PY, KEPT_PY, BUILDS_POLICY)
 INGEST_COPIED_OPTIONAL = (CARD_VERSIONS, MOD_ADVICE, POWER_DATA)
 INGEST_COPIED_TOOLS = (FIGHT_DEMAND_PY,)  # copied into tools/power_curve/
 
@@ -120,7 +123,7 @@ class _CopyIngestSources:
     def try_bundle(self, output_dir: str, *, image=None, **_kwargs) -> bool:
         for src in sorted(INGEST_DIR.glob("*.py")):  # every module here ships
             shutil.copy(src, output_dir)
-        for src in INGEST_COPIED_REQUIRED:  # run.py, the builds policy (information only: no run is left out by it)
+        for src in INGEST_COPIED_REQUIRED:  # run.py, its shop replay and relic prices, the builds policy (information only: no run is left out by it)
             shutil.copy(src, output_dir)
         for src in INGEST_COPIED_OPTIONAL:  # card_versions (the stats' "since last change" tallies),
             if src.exists():  # the mod's advice file, power data: without one the Lambda reads none

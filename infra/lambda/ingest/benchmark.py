@@ -65,7 +65,7 @@ import handler as handler_module
 import run as run_module
 from run import local_player_index
 from handler import (ACTS_KEY, RAW_KEY_RE, STATS_KEY, IngestError, StoreConflict, _get_store, _norm_steam_id,
-                     _measured_rows, _pack, _run_records, _unpack, blob_key, clean_telemetry, id_key, iter_upload_lines,
+                     _final_log, _measured_rows, _pack, _run_records, _unpack, blob_key, clean_telemetry, id_key, iter_upload_lines,
                      telemetry_key)
 import measured
 import mod_pack
@@ -98,20 +98,20 @@ _PARSE_LOCK = threading.Lock()
 # The handler functions that decide a cached entry: which lines of an upload are read, whose seat is the
 # uploader's, how the event log is cleaned and how its records are read. The rest of handler.py does not.
 ENTRY_FUNCTIONS = ("iter_upload_lines", "_norm_steam_id", "clean_telemetry", "clean_telemetry_summary",
-                   "clean_event_log", "_sanitize", "_whole", "_run_records", "_slot_records", "_measured_rows")
+                   "clean_event_log", "_sanitize", "_whole", "_run_records", "_slot_records", "_measured_rows", "_final_log")
 
 
 def _code_version():
     """A hash of the files whose logic decides a cached upload: this module, the fight parser, the
     showcase facts (and the synergy table they read), the Hall of Fame's entry, run.py, and how an
-    event log is read (handler's ENTRY_FUNCTIONS and telemetry limits, derive_telemetry, fight_hp, measured, records: a tile's and the Hall of Fame's
+    event log is read (handler's ENTRY_FUNCTIONS and telemetry limits, derive_telemetry, fight_hp, kept, measured, records: a tile's and the Hall of Fame's
     turn records come from the log). Each is found through its module's
     `__file__`, so it is the file in the Lambda bundle; one that can't be read counts as empty
     rather than breaking the import. power_data.json is not here: only `table` reads it, and
     `run_fights` doesn't."""
     h = hashlib.sha256(b"upload-cache-1")
     for path in (__file__, fight_demand.__file__, showcase.__file__, run_module.__file__, showcase._SYNERGY_FILE,
-                 pick_screens.__file__, PICK_CARDS_FILE, measured.dt.__file__, measured.dt.fight_hp.__file__, measured.__file__, run_records.__file__,
+                 pick_screens.__file__, PICK_CARDS_FILE, measured.dt.__file__, measured.dt.fight_hp.__file__, measured.kept_log.__file__, measured.__file__, run_records.__file__,
                  hall.__file__):
         try:
             h.update(Path(path).read_bytes())
@@ -275,16 +275,34 @@ def _restore(entry, shared):
     return entry
 
 
+def peak_inputs(raw):
+    """What showcase.turn_peaks needs from a solo run file to read its log as the run page does: each
+    combat floor's encounter and turn count, and the mod's logHealth."""
+    try:
+        nodes = run_module.extract_timeline(raw, 0)
+        return {"timeline": [{k: n[k] for k in ("floor", "enc", "fight", "turns") if k in n}
+                             for n in nodes if n.get("turns")],
+                "logHealth": run_module._log_health(raw)}
+    except Exception as e:  # noqa: BLE001 -- extra; ties then stay unsettled
+        print(json.dumps({"showcase_timeline_failed": f"{type(e).__name__}: {e}"}))
+        return {}
+
+
 def read_log(raw, steam_id):
-    """(cleaned event log, the uploader's turn records) of one run, each None when there is none.
+    """(cleaned event log, the uploader's turn records, the log's final version) of one run, each None
+    when there is none. The last is read once here for both the records and a Fur Coat fight's rows.
     Records that can't be read still leave the cleaned log: a Fur Coat fight's evidence comes from it."""
-    cleaned = found = None
+    cleaned = found = final = None
     try:
         cleaned = clean_telemetry(raw.get("telemetry"))
-        found = _run_records(cleaned, raw, steam_id) if cleaned else None
+        if cleaned:
+            slot = local_player_index(raw, steam_id)
+            final = _final_log(cleaned, {"timeline": run_module.extract_timeline(raw, slot),
+                                         "logHealth": run_module._log_health(raw)})
+            found = _run_records(cleaned, raw, steam_id, final=final)
     except Exception as e:  # noqa: BLE001 -- the records are extra; never cost the refresh
         print(json.dumps({"op_runs_records_failed": f"{type(e).__name__}: {e}"}))
-    return cleaned, found
+    return cleaned, found, final
 
 
 def tile_facts(raw, steam_id, slot, player, fights=None, rated=(), log=None):
@@ -308,7 +326,7 @@ def tile_facts(raw, steam_id, slot, player, fights=None, rated=(), log=None):
             "deck": deck, "relics": [r["id"] for r in player.get("relics") or [] if isinstance(r, dict) and r.get("id")]}
     if raw.get("build_id"):
         tile["build"] = raw["build_id"]
-    cleaned, found = read_log(raw, steam_id) if log is None else log
+    cleaned, found, final = read_log(raw, steam_id) if log is None else log
     if fights:
         tile["fights"] = fights
     # The page looks only at the uploader's own relics: a partner's Fur Coat marks no fight of theirs.
@@ -316,7 +334,7 @@ def tile_facts(raw, steam_id, slot, player, fights=None, rated=(), log=None):
     if has_coat and any(f.get("possible_fur_coat") for f in rated):
         try:
             parsed = run_module.parse_run_data({k: v for k, v in raw.items() if k != "telemetry"}, steam_id=steam_id)
-            rows = _measured_rows(cleaned, parsed) if cleaned else []
+            rows = _measured_rows(cleaned, parsed, final=final) if cleaned else []
             tile["coat"] = {str(row["floor"]): row["removed"] for row in rows
                             if isinstance(row.get("removed"), (int, float))}
         except Exception as e:  # noqa: BLE001 -- extra; the fights then count as unmarked
@@ -445,6 +463,8 @@ def _parse_upload(key, body, showcase_since, shared):
                         "mode": raw.get("game_mode", "standard"),
                         "standard": raw.get("game_mode", "standard") == "standard"}
                     facts["boss_no_damage"] = no_damage()
+                    if slot is None:
+                        facts.update(peak_inputs(raw))
                     try:
                         facts["syn"] = showcase.deck_synergies(
                             player.get("character"), player.get("deck"), player.get("relics"))
@@ -816,7 +836,7 @@ def publish_showcase(store, by_run, facts, benchmark, now):
                  "op": f["standard"] and showcase.is_op(fights, benchmark["encounters"], benchmark["cuts"], slot),
                  "boss_no_damage": f["boss_no_damage"]}
             if got:
-                c.update(showcase.turn_peaks(_unpack(got[0]), slot))
+                c.update(showcase.turn_peaks(_unpack(got[0]), slot, f.get("timeline"), f.get("logHealth")))
             candidates.append(c)
         previous = store.get(SHOWCASE_KEY)
         store.put(SHOWCASE_KEY, _pack(showcase.build(candidates, now)), {}, previous[2] if previous else None)

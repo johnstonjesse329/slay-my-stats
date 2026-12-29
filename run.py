@@ -44,6 +44,7 @@ from itertools import groupby
 from pathlib import Path             # a modern, cross-platform way to work with file paths
 
 import relic_rolls  # multiplayer chest awards the mod logged (beside this file, also in the Lambda bundle)
+import shop_prices_seed            # what each shop asked for its relics, replayed from the seed
 
 
 # ---------------------------------------------------------------------------
@@ -417,7 +418,7 @@ def screen_picks(node: dict, ps: dict, *, blitz_start: bool = False, hoarder: bo
     choices = ps.get("card_choices") or []
     if not any(not c.get("was_picked") for c in choices):
         return []
-    relics = [r.get("choice") for r in ps.get("relic_choices") or [] if r.get("was_picked")]
+    relics = [r["choice"] for r in shop_prices_seed.relic_rows(ps) if r.get("was_picked")]
     relics += [rid for rid in (_ancient_relic_id(a) for a in ps.get("ancient_choice") or []
                                if a.get("was_chosen")) if rid not in relics]
     screens = sum(1 for rid in relics if rid in SCREEN_RELICS)
@@ -671,10 +672,8 @@ def extract_timeline(data: dict, local_idx: int = 0, *, strict_seat: bool = Fals
             relics_bought   = []
             relics_rewarded = []
             relics_for_sale = []
-            for rc in ps.get("relic_choices", []):
-                rid = rc.get("choice", "") or None
-                if not rid:
-                    continue
+            for rc in shop_prices_seed.relic_rows(ps):
+                rid = rc["choice"]
                 if rc.get("was_picked"):
                     (relics_bought if ntype == "shop" else relics_rewarded).append(rid)
                 else:
@@ -780,8 +779,8 @@ def extract_deck_history(data: dict, player: dict, local_idx: int = 0) -> dict:
         for node in act:
             floor += 1
             ps = player_stats_at(node, local_idx)
-            for rc in ps.get("relic_choices", []):
-                if rc.get("was_picked") and rc.get("choice"):
+            for rc in shop_prices_seed.relic_rows(ps):
+                if rc.get("was_picked"):
                     picked_at[rc["choice"]] = floor
             lost = list(ps.get("cards_removed", []))
             lost += [t.get("original_card") or {} for t in ps.get("cards_transformed", [])]
@@ -922,7 +921,15 @@ def parse_run(path: Path) -> dict:
 # v32: turn records name the player's own turn and count only usable energy, and the energy gained per fight
 # leaves out gains outside a turn (infra/lambda/ingest/records.py, measured.py).
 # v32 affects: any run with a mod log.
-PARSER_VERSION = 32
+# v33: turns a player took back are left out of a solo run's per-fight figures and records (tools/power_curve/kept.py).
+# v33 affects: a run whose mod log holds an undo.
+# v34: relicsOffered says which relics were chosen. A shelf relic the player could not afford is "void": "gold", one
+# they may or may not have been able to afford is "void": "price_unknown" (shop_prices_seed.py replays the price), a
+# multiplayer chest vote for a relic the player did not get is "void": "vote" (from the mod's help log, which keeps the
+# first click only, so a lost roll and a changed vote cannot be told apart), a relic obtained with no recorded
+# choice is "granted", and more events' fixed relics are offered (EVENT_RELIC_OPTIONS). See _node_relics.
+# v34 affects: any run, from any upload type (shop, event and chest rows).
+PARSER_VERSION = 34
 
 # What the ancient's pick upgrades the starter relic into (Touch of Orobas).
 TOUCH_UPGRADES = {
@@ -932,11 +939,12 @@ TOUCH_UPGRADES = {
 }
 
 # Events whose options hand out a fixed relic, read from each event's code
-# (GenerateInitialOptions). event_choices records only the option taken, so the
-# option a visit passed over has to come from here. { event: { option: relic } };
-# every visit offers every listed relic. Left out on purpose: options that depend on
-# gold or class (Tea Master's Bone and Ember Tea), random relics (Trash Heap, Doll
-# Room, Ranwid, Relic Trader...) and two-step events (War Historian Repy).
+# (Models/Events). event_choices records only the options taken, so the ones a
+# visit passed over have to come from here. { event: { option: relic } }; two
+# options may hand out one relic. Gold gates are in EVENT_OPTION_GOLD, the options
+# only some visits reach in _event_relics. Left out: random relics (Trash Heap,
+# Ranwid, Relic Trader, Wongo's Bargain Bin and Featured Item...), which are
+# granted, because what was turned down is not on record.
 EVENT_RELIC_OPTIONS = {
     "EVENT.SUNKEN_STATUE": {"GRAB_SWORD": "RELIC.SWORD_OF_STONE"},
     "EVENT.DROWNING_BEACON": {"CLIMB": "RELIC.FRESNEL_LENS"},
@@ -945,10 +953,127 @@ EVENT_RELIC_OPTIONS = {
     "EVENT.ROOM_FULL_OF_CHEESE": {"SEARCH": "RELIC.CHOSEN_CHEESE"},
     "EVENT.HUNGRY_FOR_MUSHROOMS": {"BIG_MUSHROOM": "RELIC.BIG_MUSHROOM",
                                    "FRAGRANT_MUSHROOM": "RELIC.FRAGRANT_MUSHROOM"},
-    "EVENT.TEA_MASTER": {"TEA_OF_DISCOURTESY": "RELIC.TEA_OF_DISCOURTESY"},
+    "EVENT.TEA_MASTER": {"BONE_TEA": "RELIC.BONE_TEA", "EMBER_TEA": "RELIC.EMBER_TEA",
+                         "TEA_OF_DISCOURTESY": "RELIC.TEA_OF_DISCOURTESY"},
+    "EVENT.ROUND_TEA_PARTY": {"ENJOY_TEA": "RELIC.ROYAL_POISON"},
+    "EVENT.COLOSSAL_FLOWER": {"POLLINOUS_CORE": "RELIC.POLLINOUS_CORE"},
+    "EVENT.WELCOME_TO_WONGOS": {"MYSTERY_BOX": "RELIC.WONGOS_MYSTERY_TICKET"},
+    "EVENT.WUPPY_IN_TROUBLE": {"HELP_IMMEDIATELY": "RELIC.WUPPY", "BE_CAUTIOUS": "RELIC.WUPPY"},
+    "EVENT.SHRINE_OF_THE_WARLORD": {"TAKE_WINGS": "RELIC.MIGHTY_WINGS"},
+    "EVENT.THERMAE_NONUPEIPE": {"THERMAL_BATHS": "RELIC.BATH_TOWEL", "PRIVATE_OASIS": "RELIC.BATH_ROBES"},
+    "EVENT.WAR_HISTORIAN_REPY": {"UNLOCK_CAGE": "RELIC.HISTORY_COURSE"},
+    # Examine lays out all three dolls (their options are named by the doll, see _event_relics).
+    "EVENT.DOLL_ROOM": {d: f"RELIC.{d}" for d in ("DAUGHTER_OF_THE_WIND", "MR_STRUGGLES", "BING_BONG")},
     # Not the Byrdonis Nest: TAKE hands over the Byrdonis Egg card and EAT +7 max HP.
     # Byrdpip only exists after the egg hatches at a rest site, so it is not an offer here.
 }
+# The gold an option needs; with less the game shows it locked, so nothing was offered.
+EVENT_OPTION_GOLD = {("EVENT.TEA_MASTER", "BONE_TEA"): 50, ("EVENT.TEA_MASTER", "EMBER_TEA"): 150,
+                     ("EVENT.WELCOME_TO_WONGOS", "MYSTERY_BOX"): 300}
+
+# The relic list prices (tools/derive_relic_prices.py), shipped beside run.py in the ingest Lambda.
+_RELIC_PRICES_FILE = Path(__file__).parent / "relic_prices.json"
+_relic_prices_cache: dict = {}
+
+
+def _relic_prices() -> dict:
+    """relic_prices.json, read once. A missing or broken file raises: a guessed price would
+    quietly turn affordable relics into unaffordable ones."""
+    if not _relic_prices_cache:
+        _relic_prices_cache.update(json.loads(_RELIC_PRICES_FILE.read_text(encoding="utf-8")))
+    return _relic_prices_cache
+
+
+def _older_than(build, boundary: str) -> bool:
+    version = shop_prices_seed.version_of(build)
+    return version is not None and version < shop_prices_seed.version_of(boundary)
+
+
+def _rarity_before(rid: str, build) -> str | None:
+    """The other rarity a relic had on this build, or None."""
+    table = _relic_prices()
+    # Patch notes v0.101.0 moved these relics' rarities; the surcharge ended a version earlier.
+    return table["rarityBefore"].get(rid) if _older_than(build, table["rarityBeforeBuild"]) else None
+
+
+def relic_list_price(rid: str, build) -> int | None:
+    """What a shop listed this relic for on this game build, before discounts and the +-15% roll;
+    None for a relic the game data does not price (another mod's)."""
+    table = _relic_prices()
+    price = table["prices"].get(rid)
+    if price is None:
+        return None
+    before = _rarity_before(rid, build)
+    if before:
+        price = shop_prices_seed.BASES[before]
+    return price + table["surcharge"] if _older_than(build, table["surchargeBefore"]) else price
+
+
+_RARITY_BY_PRICE = {price: rarity for rarity, price in shop_prices_seed.BASES.items()}
+
+
+def relic_shop_rarity(rid: str, build=None) -> str | None:
+    """The shop rarity of a relic on a game build (today's when not given), read back from its list price; None
+    for one a shop never prices that way."""
+    return _rarity_before(rid, build) or _RARITY_BY_PRICE.get(_relic_prices()["prices"].get(rid))
+
+
+def _chest_votes(data: dict) -> dict:
+    """{node index: (option ids, taken)} from the mod's "treasure" help entries of a multiplayer
+    chest. The log counts floors from 1; its relic ids lack the "RELIC." prefix."""
+    mod = data.get("slay_my_stats_mod")
+    entries = mod.get("help") if isinstance(mod, dict) else None
+    votes = {}
+    for e in entries if isinstance(entries, list) else []:
+        if not (isinstance(e, dict) and e.get("kind") == "treasure"):
+            continue
+        floor, taken = e.get("floor"), e.get("taken")
+        raw = e.get("options")
+        if not (isinstance(floor, int) and isinstance(taken, str) and taken and isinstance(raw, list)):
+            continue
+
+        def full(i):
+            return i if i == "SKIP" or "." in i else f"RELIC.{i}"
+        ids = [o.get("id") if isinstance(o, dict) else o for o in raw]
+        options = list(dict.fromkeys(full(i) for i in ids if isinstance(i, str) and i))
+        if len(options) >= 2 and (taken == "SKIP" or full(taken) in options):
+            votes[floor - 1] = (options, full(taken))
+    return votes
+
+
+def _event_relics(event_id: str, ps: dict, gold, obtained: Counter) -> list:
+    """[(relic, picked)] for the fixed relics one event visit offered. A relic taken but never
+    obtained gives no row, and so does an option the player had too little gold for."""
+    keys = [(c.get("title") or {}).get("key") for c in ps.get("event_choices") or []]
+    keys = [key for key in keys if isinstance(key, str) and key]
+    name = event_id[len("EVENT."):]
+    if not keys or f"{name}.pages.INITIAL.options." not in keys[0]:
+        return []
+    chosen = {k.split(".options.")[1].split(".")[0] for k in keys if ".options." in k}
+    if event_id == "EVENT.DOLL_ROOM":
+        dolls = EVENT_RELIC_OPTIONS[event_id].values()
+        # Only Examine shows all three; its dolls are recorded by their own title keys.
+        if "EXAMINE" not in chosen or not any(obtained[r] for r in dolls):
+            return []
+        return [(rid, bool(obtained[rid])) for rid in dolls]
+    by_relic: dict[str, list] = {}
+    for opt, rid in EVENT_RELIC_OPTIONS[event_id].items():
+        by_relic.setdefault(rid, []).append(opt)
+    rows = []
+    for rid, opts in by_relic.items():
+        taken = [o for o in opts if o in chosen]
+        if taken:
+            if obtained[rid]:
+                rows.append((rid, True))
+            continue
+        # The Core is on the Flower's last page only.
+        if event_id == "EVENT.COLOSSAL_FLOWER" and "REACH_DEEPER_2" not in chosen:
+            continue
+        needs = [EVENT_OPTION_GOLD.get((event_id, o), 0) for o in opts]
+        if min(needs) and (gold is None or gold < min(needs)):
+            continue
+        rows.append((rid, False))
+    return rows
 
 
 _EVENT_OPTION_KEY = re.compile(r"^([A-Z0-9_]+)\.pages\.([A-Z0-9_]+)\.options\.([A-Z0-9_]+)\.title$")
@@ -1033,7 +1158,7 @@ def event_visit(ps: dict, event_id: str = ""):
     event = event_id.removeprefix("EVENT.") if event_id else first[1]
     history = _event_choice_history(keys, event)
     tokens = {f"card-{c['id']}" for c in ps.get("cards_gained", []) if c.get("id")}
-    tokens |= {f"relic-{r['choice']}" for r in ps.get("relic_choices", []) if r.get("was_picked") and r.get("choice")}
+    tokens |= {f"relic-{r['choice']}" for r in shop_prices_seed.relic_rows(ps) if r.get("was_picked")}
     tokens |= {f"relic-{r}" for r in ps.get("bought_relics", []) if r}
     tokens |= {f"potion-{r['choice']}" for r in ps.get("potion_choices", []) if r.get("was_picked") and r.get("choice")}
     maxhp = (ps.get("max_hp_gained") or 0) - (ps.get("max_hp_lost") or 0)
@@ -1089,6 +1214,149 @@ def ancient_handed_over(relics_offered: dict, char: str | None) -> dict:
     else:
         del out[upgrade]
     return out
+
+
+def _node_relics(*, ps: dict, ntype: str, rtype: str, enc: str, held: set, gold_before, build, blitz: bool,
+                 multiplayer: bool, chest: bool, vote, quotes, entry_gold: int, later_gold: int) -> list:
+    """[(relic, row flags)] for one map node: the relicsOffered rows without their place.
+
+    A row is picked or not, plus at most one of "granted" (obtained with no recorded choice, so
+    picked) or "void" (no choice to be had, or no telling, so not picked): "gold" for a shelf relic the
+    player could not afford, "price_unknown" for one they may or may not have been able to afford,
+    "vote" for the chest relic they clicked first and did not get (a lost roll or a changed vote, the log
+    cannot say which). Every relic obtained
+    (relic_choices was_picked) gives one picked row. held is what the player had on entering,
+    gold_before the previous node's gold (None on the first), chest whether any of the node's rooms is a
+    treasure room, vote the chest vote of this floor. quotes is shop_prices_seed's possible prices per
+    relic row of this shop (None without a replay), entry_gold the gold relics pay on walking in and
+    later_gold what they pay for things done inside the room."""
+    relic_rows = shop_prices_seed.relic_rows(ps)      # the replay's quotes are indexed by these
+    obtained = Counter(rc["choice"] for rc in relic_rows if rc.get("was_picked"))
+    unpicked = [rc["choice"] for rc in relic_rows if not rc.get("was_picked")]
+    rows: list = []
+    done: Counter = Counter()    # obtained relics that already have their picked row
+
+    def picked(rid, granted=False):
+        done[rid] += 1
+        rows.append((rid, {"picked": True, **({"granted": True} if granted else {})}))
+
+    def passed(rid, void=None):
+        rows.append((rid, {"picked": False, **({"void": void} if void else {})}))
+
+    def gold_range():
+        """(least, most) gold the player could have had for the shelf; None when the save lacks it. Gold
+        gained in the room may have come before or after the choice, unless a relic says which."""
+        start = gold_before
+        if start is None:
+            if ps.get("current_gold") is None:
+                return None
+            start = (ps["current_gold"] + _plain_number(ps.get("gold_spent")) + _plain_number(ps.get("gold_lost"))
+                     - _plain_number(ps.get("gold_gained")))
+        gain = _plain_number(ps.get("gold_gained"))
+        entry = min(entry_gold, gain)
+        return start + entry, start + gain - min(later_gold, gain - entry)
+
+    def judged(gold, low, high):
+        """The void flag of a relic left on a shelf where it cost between low and high."""
+        if gold is not None and gold[0] >= high:
+            return None
+        return "gold" if gold is not None and gold[1] < low else "price_unknown"
+
+    def granted_rest():
+        left = obtained - done
+        for rid in left.elements():
+            picked(rid, granted=True)
+        return rows
+
+    ancient = ps.get("ancient_choice")
+    if ancient:
+        offered = set()
+        for ac in ancient:
+            rid = _ancient_relic_id(ac)
+            if rid and rid not in offered:
+                offered.add(rid)
+                if ac.get("was_chosen"):
+                    picked(rid)
+                else:
+                    passed(rid)
+        # What the chosen relic handed over, which can be an option passed over on this same screen (Neow's
+        # Bones draws from Neow's own): that keeps its unpicked row and gets a granted one beside it.
+        for rid in unpicked:
+            if rid not in offered:
+                passed(rid)
+        return granted_rest()
+
+    if rtype == "shop" or ntype == "shop":
+        if blitz or "RELIC.LORDS_PARASOL" in held:
+            for rid in obtained.elements():
+                picked(rid, granted=True)
+            for rid in unpicked:
+                passed(rid, "gold")
+            return rows
+        courier = "RELIC.THE_COURIER" in held
+        # The Courier restocks a bought relic, so what is left is judged on the gold taken out of the shop.
+        if courier and obtained:
+            left_with = ps.get("current_gold")
+            gold = None if left_with is None else (left_with, left_with)
+        else:
+            gold = gold_range()
+        discount = (0.5 if "RELIC.MEMBERSHIP_CARD" in held else 1) * (0.8 if courier else 1)
+        # bought_relics names what was paid for; a relic obtained beyond it (Orrery bought here hands some
+        # over) is granted. A save that lists nothing keeps every obtained relic as bought.
+        listed = ps.get("bought_relics")
+        bought = Counter(r for r in listed if isinstance(r, str)) if isinstance(listed, list) else Counter()
+        for rid in obtained.elements():
+            picked(rid, granted=bool(bought) and done[rid] >= bought[rid])
+        for i, rc in enumerate(relic_rows):
+            if rc.get("was_picked"):
+                continue
+            listed_at = relic_list_price(rc["choice"], build)
+            if listed_at is None:      # another mod's relic: no price to judge it by
+                passed(rc["choice"], "gold")
+                continue
+            prices = (quotes and quotes[i]) or shop_prices_seed.bounds(listed_at, discount)
+            passed(rc["choice"], judged(gold, min(prices), max(prices)))
+        return rows
+
+    if enc == "EVENT.FAKE_MERCHANT":
+        shelf = [rc for rc in relic_rows if rc["choice"] != "RELIC.FAKE_MERCHANTS_RUG"]
+        # The unsold shelf is saved from v0.108 on; a fought merchant drops the rug and everything left.
+        if len(shelf) != 6 or len(shelf) != len(relic_rows):
+            return granted_rest()
+        for rid in obtained.elements():
+            picked(rid)
+        gold = gold_range()
+        fake = shop_prices_seed.bounds(shop_prices_seed.FAKE_BASE)     # no discount applies here
+        for rid in unpicked:
+            passed(rid, judged(gold, *fake))
+        return rows
+
+    # A vote is one chest relic: with more obtained at the node there is no telling which it was.
+    if multiplayer and not blitz and vote and chest and sum(obtained.values()) <= 1:
+        options, taken = vote
+        won = taken if obtained[taken] else next((rid for rid in options if obtained[rid]), None)
+        if won:
+            if taken == won:
+                picked(won)
+            elif taken != "SKIP":
+                picked(won, granted=True)
+                passed(taken, "vote")
+            if done[won]:
+                for rid in options:
+                    if rid not in (won, taken):
+                        passed(rid)
+        elif taken == "SKIP" and not obtained:
+            for rid in options:
+                passed(rid)
+        return granted_rest()
+
+    if rtype == "event" and enc in EVENT_RELIC_OPTIONS:
+        for rid, got in _event_relics(enc, ps, gold_before, obtained):
+            if got:
+                picked(rid)
+            else:
+                passed(rid)
+    return granted_rest()
 
 
 def _card_props(card: dict) -> dict:
@@ -2275,6 +2543,14 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
     hoarder = "MODIFIER.HOARDER" in _run_modifiers(data)
     events: list = []        # [event id, first option, grant tokens, choice history] per visit
     ancient_screens: list = []   # what each ancient's screen showed: {floor, act, enc, offers: [[relic, chosen]]}
+    held_relics: set = set()     # obtained at an earlier node and not removed since
+    gold_before = None           # what the previous node ended on
+    multiplayer = len(players) > 1
+    blitz = data.get("game_mode") == "blitz"
+    chest_votes = _chest_votes(data) if multiplayer else {}
+    shop_quotes = shop_prices_seed.replay_shops(
+        data, local_idx, lambda rid: relic_shop_rarity(rid, data.get("build_id")))
+    maw_spent = False            # Maw Bank stops paying on the first purchase made while it is held
     for act_idx, act in enumerate(map_history):
         if not isinstance(act, list):
             continue
@@ -2315,50 +2591,30 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
             for cid, count in bought.items():       # buys with no shelf entry
                 for _ in range(count):
                     cards_offered.setdefault(cid, []).append({**loc, "picked": True})
-            relic_rows = [rc for rc in ps.get("relic_choices", []) if rc.get("choice")]
             rtype = rooms[0].get("room_type", "") if rooms else ""
-            # How each node records a relic choice (see the tables above):
-            #  * ancient_choice lists the whole offer with was_chosen on the pick,
-            #    so every entry is an offer; relic_choices adds what the pick set
-            #    in motion (Touch of Orobas' starter upgrade, Neow's extras).
-            #  * an event's event_choices holds only the option taken, never the
-            #    ones passed over, so EVENT_RELIC_OPTIONS (read from the game's
-            #    event code) says which options hand out a relic: every visit
-            #    offers it, taking the option picks it.
-            #  * a shop shelf, or any node that lists a turned-down relic, is a
-            #    real choice: each row is offered, picked by was_picked.
-            #  * everything else (elite, chest, boss, random event relics) lists
-            #    only what was taken: "granted", a pick with no recorded offer.
-            has_choice = rtype == "shop" or ntype == "shop" or any(not rc.get("was_picked") for rc in relic_rows)
-            handled = set()          # relic ids whose offer this node tallies itself
-
-            def tally(rid, picked, granted=False):
-                entry = {**loc, "picked": picked}
-                if granted:
-                    entry["granted"] = True
-                relics_offered.setdefault(rid, []).append(entry)
-
             if ps.get("ancient_choice"):
                 # The screen as the game saved it, for the run database: relicsOffered also holds what
                 # the pick handed over (Large Capsule's relics, Touch of Orobas' starter upgrade).
                 # An entry with no readable relic is kept with id "" so the database can name the run.
                 ancient_screens.append({"floor": floor_idx, "act": act_num, "enc": enc, "offers": [
                     [_ancient_relic_id(ac), bool(ac.get("was_chosen"))] for ac in ps["ancient_choice"]]})
-            for ac in ps.get("ancient_choice", []):
-                rid = _ancient_relic_id(ac)
-                if rid and rid not in handled:
-                    handled.add(rid)
-                    tally(rid, bool(ac.get("was_chosen")))
+            # Which of this node's relics were chosen, handed over or out of reach (_node_relics).
+            for rid, flags in _node_relics(
+                    ps=ps, ntype=ntype, rtype=rtype, enc=enc, held=held_relics, gold_before=gold_before,
+                    build=data.get("build_id"), blitz=blitz, multiplayer=multiplayer,
+                    chest=ntype == "treasure" or any(
+                        isinstance(r, dict) and r.get("room_type") == "treasure" for r in rooms),
+                    vote=chest_votes.get(floor_idx), quotes=shop_quotes.get(floor_idx),
+                    entry_gold=12 if "RELIC.MAW_BANK" in held_relics and not maw_spent else 0,   # MawBank.cs
+                    later_gold=15 * len(ps.get("cards_gained") or []) if "RELIC.LUCKY_FYSH" in held_relics else 0):
+                relics_offered.setdefault(rid, []).append({**loc, **flags})
+            held_relics.update(rc["choice"] for rc in shop_prices_seed.relic_rows(ps) if rc.get("was_picked"))
+            held_relics.difference_update(r for r in ps.get("relics_removed", []) if r)
+            if "RELIC.MAW_BANK" in held_relics and _plain_number(ps.get("gold_spent")) > 0 and (
+                    "shop" in (ntype, rtype) or enc == "EVENT.FAKE_MERCHANT"):
+                maw_spent = True
+            gold_before = ps.get("current_gold")
             event_id = enc if rtype == "event" else ""
-            opts = EVENT_RELIC_OPTIONS.get(event_id)
-            if opts:
-                chosen = [ec.get("title", {}).get("key", "") for ec in ps.get("event_choices", [])]
-                first = chosen[0] if chosen else ""
-                if f"{event_id[len('EVENT.'):]}.pages.INITIAL.options." in first:
-                    taken = first.split(".options.")[1].split(".")[0]
-                    for opt, rid in opts.items():
-                        handled.add(rid)
-                        tally(rid, opt == taken)
             if event_id and ntype != "ancient":
                 visit = event_visit(ps, event_id)
                 if visit:
@@ -2369,12 +2625,6 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
                 gained.subtract(cid for cid, picked in entries if picked)
                 for cid in gained.elements():
                     event_cards_gained.setdefault(cid, []).append({**loc, "picked": True})
-            for rc in relic_rows:
-                rid = rc["choice"]
-                if rid in handled:
-                    continue
-                picked = bool(rc.get("was_picked"))
-                tally(rid, picked, granted=picked and (not has_choice or bool(ps.get("ancient_choice"))))
             if ntype == "rest_site":
                 act_choices = rest_choices.setdefault(act_num, {})
                 for choice in ps.get("rest_site_choices", []):
@@ -3257,8 +3507,13 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
 <div class="chart-box">
   <h2>Relic offer &amp; pick rates</h2>
   <p class="chart-caption" id="relics-caption">Every relic offered under the current filters.</p>
+  <p class="chart-caption" id="relics-explainer">Obtained is every time you got a relic during a run. Picked and skipped only count real choices: shop relics you could afford, event and Ancient offers, and multiplayer chest votes our mod recorded.</p>
   <div class="empty-action" id="relics-empty-action" hidden></div>
   <input type="text" class="seeds-input" id="relics-name-filter" placeholder="Filter by relic name…" aria-label="Filter relics by name" style="max-width:260px;margin-bottom:0.75rem">
+  <div class="filter-group relics-table-who" id="relics-table-who" hidden>
+    <button class="toggle-btn active" id="relics-table-who-you">You</button>
+    <button class="toggle-btn" id="relics-table-who-all">All players</button>
+  </div>
   <div class="edge-fade">
     <div class="pivot-wrap relics-list">
       <table class="pivot" id="relics-table">

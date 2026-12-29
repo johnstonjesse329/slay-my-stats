@@ -24,18 +24,58 @@ BENCH = {"encounters": {"ENCOUNTER.A": {"pool": [90, 110], "many": False, "count
     {"turns": 3.1, "taken": 6.2, "rate": 2, "n": 40, "fast": 2,
      "coop": {"turns": 4, "taken": 5, "n": 6, "rate": 1}}, {}]}},
     "cuts": {"acts": [], "run": {"guard": [0, 1], "pace": [0, 1]}}, "ratings": {"x": 1}}
-STATS = {"solo": {"chars": {"FOOL": [20, 15]}, "cards": {"CARD.A": [20, 15]}, "relics": {},
+STATS = {"givenVersion": 1, "solo": {"chars": {"FOOL": [20, 15]}, "cards": {"CARD.A": [20, 15]}, "relics": {},
                   "killers": {"X": 1},
                   "records": {"fastestWin": {"slug": "me", "steamId": "76561198000000001"}},
-                  "picks": {"FOOL": {"cards": {"CARD.A": [9, 2, 3, 4, 5, 6, 7],
+                  "picks": {"FOOL": {"cards": {"CARD.A": [9, 2, 3, 4, 5, 6, 7, 0],
                                                "CARD.B": [1, 2, 3, 4]},
                                      "events": {"E": {"v": 5, "o": {"A": [3, 2, {"hurt": 1}],
                                                                     "B.C": [1, 1, {}]}},
                                                 "F": {"v": 2, "o": {"A": [2, 0, {}]}}}},
                             "SILENT": {"events": {"E": {"v": 4, "o": {"A": [1, 1, {}]}}}}}}}
-ACTS = {"v": 1, "actPickVersion": 1, "solo": {"actPicks": {"2": {
-    "picks": {"FOOL": {"cards": {"CARD.A": [4, 1, 0, 0, 6, 2, 1]}}},
-    "asc": {"5": {"FOOL": {"cards": {"CARD.A": [4, 1, 0, 0, 6, 2, 1]}}}}}}}, "multi": {"actPicks": {}}}
+ACTS = {"v": 1, "actPickVersion": 1, "givenVersion": 1, "solo": {"actPicks": {"2": {
+    "picks": {"FOOL": {"cards": {"CARD.A": [4, 1, 0, 0, 6, 2, 1, 0]}}},
+    "asc": {"5": {"FOOL": {"cards": {"CARD.A": [4, 1, 0, 0, 6, 2, 1, 0]}}}}}}}, "multi": {"actPicks": {}}}
+
+
+class Granted(unittest.TestCase):
+    """Relics obtained without a choice count in neither picks nor wins picked."""
+
+    @staticmethod
+    def pack(relics, given):
+        mark = {"givenVersion": handler.GIVEN_VERSION} if given else {}
+        stats = {**mark, "solo": {"picks": {"FOOL": {"relics": relics}}}}
+        acts = {**mark, "solo": {"actPicks": {"1": {"picks": {"FOOL": {"relics": relics}}}}}}
+        lane = mod_pack.build(BENCH, stats, {}, 0, acts)[0]["lanes"]["solo"]
+        return lane["picks"]["FOOL"]["relics"], lane["actPicks"]["1"]["FOOL"]["relics"]
+
+    def test_granted_wins_are_left_out(self):
+        runs = [{"char": "FOOL", "won": won, "mins": 9, "relicsOffered": {"RELIC.A": [
+            {"floor": 1, "type": "elite", "picked": True, "granted": True}] if handed else [
+            {"floor": 1, "type": "shop", "picked": True}]}}
+            for won, handed in ((True, True), (True, True), (True, False), (False, False))]
+        relics = handler.tally(runs, "a")["solo"]["picks"]["FOOL"]["relics"]
+        for got in self.pack(relics, True):
+            self.assertEqual(got, {"RELIC.A": [2, 1, 2, 0]})
+
+    def test_wins_never_exceed_picks(self):
+        relics = {"RELIC.MOSTLY_GIVEN": [10, 9, 0, 0, 1, 0, 9, 8], "RELIC.ONLY_GIVEN": [5, 5, 0, 0, 0, 0, 5, 5]}
+        for got in self.pack(relics, True):
+            self.assertEqual(got, {"RELIC.MOSTLY_GIVEN": [1, 1, 1, 0], "RELIC.ONLY_GIVEN": [0, 0, 0, 0]})
+            self.assertTrue(all(wins <= picks for picks, wins, _, _ in got.values()))
+
+    def test_old_totals_keep_every_id_and_its_granted_wins(self):
+        seven = {"RELIC.GIVEN": [10, 9, 0, 0, 1, 0, 9], "RELIC.CHOSEN": [2, 1, 0, 0, 3, 1, 0],
+                 "RELIC.SIX": [2, 1, 0, 0, 3, 1]}
+        partial = {"RELIC.GIVEN": [10, 9, 0, 0, 1, 0, 9, 1]}  # slot 7 counted only since the release
+        for given in (False, True):  # a 7-slot entry has no granted wins to take out either way
+            for got in self.pack(seven, given):
+                self.assertEqual(got, {"RELIC.GIVEN": [1, 9, 1, 0], "RELIC.CHOSEN": [2, 1, 3, 1],
+                                       "RELIC.SIX": [2, 1, 3, 1]})
+        for given, wins in ((False, 9), (True, 8)):
+            for got in self.pack(partial, given):
+                self.assertEqual(got, {"RELIC.GIVEN": [1, wins, 1, 0]})
+        self.assertEqual(mod_pack.GIVEN_VERSION, handler.GIVEN_VERSION)
 
 
 class Build(unittest.TestCase):

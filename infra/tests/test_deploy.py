@@ -845,6 +845,11 @@ class UiSelection(unittest.TestCase):
         self.assertIn("op-runs", pages)
         self.assertIn("daily_only", self.names("js/op-board.js"))     # visits only the Overview
 
+    def test_what_prices_shop_relics_is_in_the_gate_and_on_every_page(self):
+        for name in ("shop_prices_seed.py", "relic_prices.json"):
+            self.assertIn(name, deploy.TEST_FILES)
+            self.assertIn(name, self.uc.SHARED)
+
     def test_no_check_script_is_in_shared(self):
         bad = [p for p in self.uc.SHARED if p.startswith("tools/check_")]
         self.assertEqual(bad, [], "a check script in SHARED runs every check on every edit; rely on import tracking "
@@ -1539,7 +1544,8 @@ class ArtDeploy(unittest.TestCase):
                 with self.assertRaisesRegex(deploy.DeployError, "v0.115.0"):
                     self.real_check_game_builds()
 
-    def ingest_root(self, tmp, cards=True, policy=True, copies=("CARD_VERSIONS", "BUILDS_POLICY")):
+    def ingest_root(self, tmp, cards=True, policy=True, prices=True,
+                    copies=("CARD_VERSIONS", "BUILDS_POLICY", "RELIC_PRICES", "SHOP_PRICES_SEED"), replay=True):
         root = Path(tmp)
         (root / "tools").mkdir()
         (root / "infra" / "slay_my_stats").mkdir(parents=True)
@@ -1547,6 +1553,10 @@ class ArtDeploy(unittest.TestCase):
             (root / "card_versions.json").write_text("{}")
         if policy:
             (root / "tools" / "game_builds_policy.json").write_text('{"beta": []}')
+        if prices:
+            (root / "relic_prices.json").write_text('{"prices": {}}')
+        if replay:
+            (root / "shop_prices_seed.py").write_text("NEWEST = (0, 115)\n")
         body = "".join(f"        shutil.copy({c}, output_dir)\n" for c in copies)
         (root / "infra" / "slay_my_stats" / "slay_my_stats_stack.py").write_text(
             "class _CopyIngestSources:\n    def try_bundle(self, output_dir):\n" + body + "        return True\n")
@@ -1560,7 +1570,7 @@ class ArtDeploy(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = self.ingest_root(tmp, copies=())
             (root / "infra" / "slay_my_stats" / "slay_my_stats_stack.py").write_text(
-                "INGEST_COPIED_REQUIRED = (RUN_PY, BUILDS_POLICY)\nINGEST_COPIED_OPTIONAL = (CARD_VERSIONS, X)\n\n"
+                "INGEST_COPIED_REQUIRED = (RUN_PY, BUILDS_POLICY, RELIC_PRICES, SHOP_PRICES_SEED)\nINGEST_COPIED_OPTIONAL = (CARD_VERSIONS, X)\n\n"
                 "class _CopyIngestSources:\n    def try_bundle(self, output_dir):\n"
                 "        for src in INGEST_COPIED_REQUIRED:\n            shutil.copy(src, output_dir)\n")
             with mock.patch.object(deploy, "SRC", root):
@@ -1569,8 +1579,16 @@ class ArtDeploy(unittest.TestCase):
     def test_ingest_bundle_missing_unparsable_or_uncopied_files_stop_the_deploy(self):
         for kwargs, text in (({"cards": False}, "card_versions.json is not in the commit"),
                              ({"policy": False}, "game_builds_policy.json is not in the commit"),
-                             ({"copies": ("CARD_VERSIONS",)}, "does not copy BUILDS_POLICY"),
-                             ({"copies": ("BUILDS_POLICY",)}, "does not copy CARD_VERSIONS")):
+                             ({"prices": False}, "relic_prices.json is not in the commit"),
+                             ({"replay": False}, "shop_prices_seed.py is not in the commit"),
+                             ({"copies": ("CARD_VERSIONS", "RELIC_PRICES", "SHOP_PRICES_SEED")},
+                              "does not copy BUILDS_POLICY"),
+                             ({"copies": ("BUILDS_POLICY", "RELIC_PRICES", "SHOP_PRICES_SEED")},
+                              "does not copy CARD_VERSIONS"),
+                             ({"copies": ("CARD_VERSIONS", "BUILDS_POLICY", "SHOP_PRICES_SEED")},
+                              "does not copy RELIC_PRICES"),
+                             ({"copies": ("CARD_VERSIONS", "BUILDS_POLICY", "RELIC_PRICES")},
+                              "does not copy SHOP_PRICES_SEED")):
             with self.subTest(text), tempfile.TemporaryDirectory() as tmp:
                 with mock.patch.object(deploy, "SRC", self.ingest_root(tmp, **kwargs)):
                     with self.assertRaisesRegex(deploy.DeployError, text):
@@ -1785,9 +1803,11 @@ class IngestTestGate(unittest.TestCase):
             self.gate(["run.py"], out="Ran 0 tests in 0.0s\n\nOK\n")
 
     def test_the_change_list_watches_run_py_lambda_and_tests(self):
-        self.assertEqual(set(deploy.TEST_FILES), {"run.py", "relic_rolls.py", "infra/lambda", "infra/tests",
+        self.assertEqual(set(deploy.TEST_FILES), {"run.py", "relic_rolls.py", "shop_prices_seed.py", "relic_prices.json",
+                                                  "infra/lambda", "infra/tests",
                                                   "tools/power_curve/derive_telemetry.py",
-                                                  "tools/power_curve/fight_hp.py", "tools/deploy.py"})
+                                                  "tools/power_curve/fight_hp.py", "tools/power_curve/kept.py",
+                                                  "tools/deploy.py"})
 
     def test_the_measured_suite_with_the_derivation_guard_is_in_the_gate(self):
         self.assertIn("infra.tests.test_measured", deploy.TEST_MODULES)

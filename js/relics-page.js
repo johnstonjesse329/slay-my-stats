@@ -57,30 +57,26 @@ function relicFavoritesHtml(you, all) {
   </table></div>`;
 }
 
-// { id: {offered, picked, wonWhenPicked, skipped, wonWhenSkipped} } over the
-// player's filtered runs, as aggregateCards() does for cards.
-// With an act picked (the Act filter), only offers made in that act (offerAct,
+// { id: {obtained, wonObtained, offered, picked, wonWhenPicked, skipped, wonWhenSkipped} } over the
+// player's filtered runs, counted as handler.py counts the site totals (countedRelicRows, data.js).
+// picked is a choice taken; obtained also counts what was never one.
+// With an act picked (the Act filter), only rows made in that act (offerAct,
 // render-helpers.js).
 function aggregateRelics() {
   const act = activeAct();
   const byRelic = {};
   filterRuns().forEach(run => {
-    const inAct = loc => !act || offerAct(run, loc.floor) === act;
-    // An Ancient always offers three or more; a node listing only the relic taken comes from a profile
-    // built before the parser kept every option. Counted, it would read as picked every time, never skipped.
-    const seen = {};
-    Object.values(run.relicsOffered || {}).forEach(locs => locs.filter(inAct).forEach(loc => {
-      if (loc.type === "ancient" && !loc.granted) { const k = loc.floor + "|" + loc.enc; seen[k] = (seen[k] || 0) + 1; }
-    }));
-    Object.entries(run.relicsOffered || {}).forEach(([id, allLocs]) => {
-      const locs = allLocs.filter(inAct).filter(loc => !(loc.type === "ancient" && !loc.granted && seen[loc.floor + "|" + loc.enc] === 1));
+    Object.entries(countedRelicRows(run.relicsOffered)).forEach(([id, allLocs]) => {
+      const locs = allLocs.filter(loc => !act || offerAct(run, loc.floor) === act);
       if (!locs.length) return;
-      const b = byRelic[id] || (byRelic[id] = { offered: 0, picked: 0, wonWhenPicked: 0, skipped: 0, wonWhenSkipped: 0, granted: 0 });
+      const b = byRelic[id] || (byRelic[id] = { obtained: 0, wonObtained: 0, offered: 0, picked: 0, wonWhenPicked: 0, skipped: 0, wonWhenSkipped: 0 });
+      const won = run.won ? 1 : 0;
       locs.forEach(loc => {
-        if (loc.picked) { b.picked++; if (run.won) b.wonWhenPicked++; }
-        if (loc.granted) { b.granted++; return; }   // handed over: no offer, no skip
+        if (loc.picked) { b.obtained++; b.wonObtained += won; }
+        if (loc.granted) return;   // no recorded choice: no offer, pick or skip
         b.offered++;
-        if (!loc.picked) { b.skipped++; if (run.won) b.wonWhenSkipped++; }
+        if (loc.picked) { b.picked++; b.wonWhenPicked += won; }
+        else { b.skipped++; b.wonWhenSkipped += won; }
       });
     });
   });
@@ -88,7 +84,7 @@ function aggregateRelics() {
 }
 
 // Everybody's tally of each relic under the same filters (see
-// globalCardTallies()): { id: [picks, wins, buys, buyWins, offers, skipWins, handedOver] },
+// globalCardTallies()): { id: [obtained, wins, buys, buyWins, offers, skipWins, granted, grantedWins] },
 // or null when the site totals have none for them. With an act picked, the
 // offers made in that act.
 function globalRelicTallies() {
@@ -99,11 +95,26 @@ function globalRelicTallies() {
   const byId = {};
   const chars = sharedActiveChar === "ALL" ? Object.keys(all.picks) : [sharedActiveChar];
   chars.forEach(char => Object.entries(all.picks[char]?.relics || {}).forEach(([id, q]) => {
-    const b = byId[id] || (byId[id] = [0, 0, 0, 0, 0, 0, 0]);
+    const b = byId[id] || (byId[id] = [0, 0, 0, 0, 0, 0, 0, 0]);
     q.forEach((n, i) => { b[i] += n; });
   }));
   return byId;
 }
+
+// Phones and tablets show one block of figure columns (yours or all players'); the CSS does the rest.
+const RELICS_ONE_BLOCK_MQ = window.matchMedia("(max-width: 900px)");
+// Phones also leave out the Rarity column, as the Cards table does (dashboard.css).
+const RELICS_NO_RARITY_MQ = window.matchMedia("(max-width: 700px)");
+[RELICS_ONE_BLOCK_MQ, RELICS_NO_RARITY_MQ].forEach(mq => mq.addEventListener("change", () => {
+  if (currentPage === "relics") renderRelicsTable();
+}));
+["you", "all"].forEach(w => {
+  document.getElementById(`relics-table-who-${w}`).addEventListener("click", () => {
+    document.getElementById("relics-table").classList.toggle("show-all", w === "all");
+    ["you", "all"].forEach(x =>
+      document.getElementById(`relics-table-who-${x}`).classList.toggle("active", x === w));
+  });
+});
 
 const RELIC_RARITY_COLOR = { Common: "#ccc", Uncommon: "#aad4ff", Rare: "#ffd700", Shop: "#9fe0a8", Ancient: "#e0a8ff" };
 
@@ -126,26 +137,32 @@ function renderRelicsTable() {
   const global = globalRelicTallies();
   const wait = global && actPending() ? "…" : "—";
   const relicData = DATA.relicData || {};
+  // Totals without givenVersion can't tell granted wins apart.
+  const given = siteTotalsGiven(activeAct());
   const rows = Object.entries(raw).map(([id, b]) => {
     const g = global && global[id];
     const rarity = relicData[id]?.rarity || "—";
-    // A run record lists an ancient's whole offer (ancient_choice), so every
-    // relic has an offer count, ancient ones included.
-    const hasOffers = true;
+    // Never a choice (offered 0): the choice columns read a dash.
+    const gPicked = g ? g[0] - g[6] : 0;
+    const gChoice = !!(g && g[4]);
     return {
       id,
       title:      fmtRelicLabel(id),
       rarity,
-      offered:    hasOffers ? b.offered : null,
-      picked:     b.picked,
-      pickRate:   b.offered ? winPctNum(b.picked - b.granted, b.offered) : null,
-      winPicked:  winPctNum(b.wonWhenPicked, b.picked),
-      winSkipped: b.offered ? winPctNum(b.wonWhenSkipped, b.skipped) : null,
-      gOffered:    g && hasOffers ? g[4] : null,
-      gPicked:     g ? g[0] : null,
-      gPickRate:   g && g[4] ? winPctNum(g[0] - g[6], g[4]) : null,
-      gWinPicked:  g ? winPctNum(g[1], g[0]) : null,
-      gWinSkipped: g && g[4] ? winPctNum(g[5], g[4] - (g[0] - g[6])) : null,
+      obtained:    b.obtained,
+      winObtained: winPctNum(b.wonObtained, b.obtained),
+      offered:     b.offered || null,
+      picked:      b.offered ? b.picked : null,
+      pickRate:    b.offered ? winPctNum(b.picked, b.offered) : null,
+      winPicked:   winPctNum(b.wonWhenPicked, b.picked),
+      winSkipped:  b.offered ? winPctNum(b.wonWhenSkipped, b.skipped) : null,
+      gObtained:    g ? g[0] : null,
+      gWinObtained: g ? winPctNum(g[1], g[0]) : null,
+      gOffered:     gChoice ? g[4] : null,
+      gPicked:      gChoice ? gPicked : null,
+      gPickRate:    gChoice ? winPctNum(gPicked, g[4]) : null,
+      gWinPicked:   gChoice && given ? winPctNum(g[1] - g[7], gPicked) : null,
+      gWinSkipped:  gChoice ? winPctNum(g[5], g[4] - gPicked) : null,
     };
   }).filter(r => !relicsNameFilter || r.title.toLowerCase().includes(relicsNameFilter));
 
@@ -163,26 +180,33 @@ function renderRelicsTable() {
     `${fmtInt(rows.length)} relic${rows.length !== 1 ? "s" : ""} recorded under the current filters (${scope}).`;
   setEmptyClearSlot("relics-empty-action", "relics", !rows.length);
 
+  const figures = [
+    ["obtained",    "Obtained"],
+    ["winObtained", "Win % obtained"],
+    ["offered",     "Offered"],
+    ["picked",      "Picked"],
+    ["pickRate",    "Pick rate"],
+    ["winPicked",   "Win % picked"],
+    ["winSkipped",  "Win % skipped"],
+  ];
   const cols = [
-    { key: "title",      label: "Relic",         align: "left" },
-    { key: "rarity",     label: "Rarity",        align: "left" },
-    { key: "offered",    label: "Offered",       align: "right" },
-    { key: "picked",     label: "Picked",        align: "right" },
-    { key: "pickRate",   label: "Pick rate",     align: "right" },
-    { key: "winPicked",  label: "Win % picked",  align: "right" },
-    { key: "winSkipped", label: "Win % skipped", align: "right" },
-    ...(global ? [
-      { key: "gOffered",    label: "Offered",       align: "right", all: true, groupStart: true },
-      { key: "gPicked",     label: "Picked",        align: "right", all: true },
-      { key: "gPickRate",   label: "Pick rate",     align: "right", all: true },
-      { key: "gWinPicked",  label: "Win % picked",  align: "right", all: true },
-      { key: "gWinSkipped", label: "Win % skipped", align: "right", all: true },
-    ] : []),
+    { key: "title",  label: "Relic",  align: "left" },
+    { key: "rarity", label: "Rarity", align: "left" },
+    ...figures.map(([key, label]) => ({ key, label, align: "right", you: true })),
+    ...(global ? figures.map(([key, label], i) => ({
+      key: "g" + key[0].toUpperCase() + key.slice(1), label, align: "right", all: true, groupStart: !i })) : []),
   ];
   const groupRow = global ? `<tr class="cards-groups">
-    <th class="cards-group-you" colspan="7">Your runs</th>
-    <th class="cards-group-all" colspan="5">All players</th>
+    <th class="cards-group-you" colspan="${figures.length + 2}">Your runs</th>
+    <th class="cards-group-all" colspan="${figures.length}">All players</th>
   </tr>` : "";
+  // The You / All players switch only exists when there is something to switch to.
+  document.getElementById("relics-table-who").hidden = !global;
+  if (!global) {
+    document.getElementById("relics-table").classList.remove("show-all");
+    document.getElementById("relics-table-who-you").classList.add("active");
+    document.getElementById("relics-table-who-all").classList.remove("active");
+  }
   // A fixed-layout table takes its column widths from its first row, the colspan group heading,
   // so they are pinned in a colgroup: the name and rarity lead, the figure columns share the rest.
   const table = document.getElementById("relics-table");
@@ -191,11 +215,17 @@ function renderRelicsTable() {
     colgroup = document.createElement("colgroup");
     table.insertBefore(colgroup, table.firstChild);
   }
-  const figureWidth = (100 - 28) / (cols.length - 2);
-  colgroup.innerHTML = cols.map((c, k) => `<col style="width:${k === 0 ? 20 : k === 1 ? 8 : figureWidth.toFixed(2)}%">`).join("");
+  // With one block on show (phones), its columns line up with the first nine cols either way.
+  const shown = RELICS_ONE_BLOCK_MQ.matches ? cols.slice(0, figures.length + 2) : cols;
+  const [nameWidth, rarityWidth] = shown.length > figures.length + 2 ? [15, 8] : [20, 8];
+  const figureWidth = (100 - nameWidth - rarityWidth) / (shown.length - 2);
+  // The classes carry the widths dashboard.css sets on phones and tablets.
+  colgroup.innerHTML = shown.map((c, k) =>
+    `<col class="${k === 0 ? "relics-col-name" : k === 1 ? "relics-col-rarity" : "relics-col-figure"}" style="width:${k === 0 ? nameWidth : k === 1 ? rarityWidth : figureWidth.toFixed(2)}%">`)
+    .filter((col, k) => !(k === 1 && RELICS_NO_RARITY_MQ.matches)).join("");
   const thead = document.getElementById("relics-thead");
   thead.innerHTML = groupRow + `<tr>${cols.map(c => {
-    const cls = [c.align === "right" && "cards-num", c.all && "cards-all-col", c.groupStart && "cards-all-start",
+    const cls = [c.align === "right" && "cards-num", c.you && "cards-you", c.all && "cards-all-col", c.key === "rarity" && "relics-rarity", c.groupStart && "cards-all-start",
       relicsSortKey === c.key && "cards-sorted"].filter(Boolean).join(" ");
     return `<th${cls ? ` class="${cls}"` : ""} data-sort="${c.key}" tabindex="0">${c.label}${relicsSortKey === c.key ? (relicsSortDir < 0 ? " ▾" : " ▴") : ""}</th>`;
   }).join("")}</tr>`;
@@ -210,20 +240,26 @@ function renderRelicsTable() {
   });
 
   const pct = (v, none = "—") => v == null ? `<span class="cards-none">${none}</span>` : `<span>${v}%</span>`;
+  // "…" while an act's totals load; a dash for what was never a choice or isn't counted.
+  const count = (v, none = "—") => v == null ? none : fmtInt(v);
   // A few hundred relics, built a chunk at a time (fillTableProgressively).
   const relicRowHtml = r => {
     const src = relicImgSrc(r.id);
     const pic = src ? `<img loading="lazy" src="${thumbSrc(src)}" alt="" class="fav-pic">` : "";
     return `<tr>
       <td><span class="fav-item relics-name" data-relic-id="${r.id}" tabindex="0">${pic}${r.title}</span></td>
-      <td style="color:${RELIC_RARITY_COLOR[r.rarity] || "var(--text-dim)"}">${r.rarity}</td>
-      <td class="relics-num cards-count">${r.offered ?? "—"}</td>
-      <td class="relics-num cards-count">${fmtInt(r.picked)}</td>
-      <td class="relics-num cards-key">${pct(r.pickRate)}</td>
-      <td class="relics-num cards-key">${pct(r.winPicked)}</td>
-      <td class="relics-num cards-count">${pct(r.winSkipped, r.offered ? "never" : "—")}</td>${global ? `
-      <td class="relics-num cards-count cards-all cards-all-start">${r.gOffered == null ? wait : fmtInt(r.gOffered)}</td>
-      <td class="relics-num cards-count cards-all">${r.gPicked == null ? wait : fmtInt(r.gPicked)}</td>
+      <td class="relics-rarity" style="color:${RELIC_RARITY_COLOR[r.rarity] || "var(--text-dim)"}">${r.rarity}</td>
+      <td class="relics-num cards-count cards-you">${fmtInt(r.obtained)}</td>
+      <td class="relics-num cards-key cards-you">${pct(r.winObtained)}</td>
+      <td class="relics-num cards-count cards-you">${count(r.offered)}</td>
+      <td class="relics-num cards-count cards-you">${count(r.picked)}</td>
+      <td class="relics-num cards-key cards-you">${pct(r.pickRate)}</td>
+      <td class="relics-num cards-key cards-you">${pct(r.winPicked)}</td>
+      <td class="relics-num cards-count cards-you">${pct(r.winSkipped, r.offered ? "never" : "—")}</td>${global ? `
+      <td class="relics-num cards-count cards-all cards-all-start">${count(r.gObtained, wait)}</td>
+      <td class="relics-num cards-key cards-all">${pct(r.gWinObtained, wait)}</td>
+      <td class="relics-num cards-count cards-all">${count(r.gOffered, wait)}</td>
+      <td class="relics-num cards-count cards-all">${count(r.gPicked, wait)}</td>
       <td class="relics-num cards-key cards-all">${pct(r.gPickRate, wait)}</td>
       <td class="relics-num cards-key cards-all">${pct(r.gWinPicked, wait)}</td>
       <td class="relics-num cards-count cards-all">${pct(r.gWinSkipped, r.gOffered ? "never" : wait)}</td>` : ""}

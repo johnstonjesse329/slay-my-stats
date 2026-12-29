@@ -29,7 +29,8 @@ keeps the rest; if the file is missing the tel_* tables of the previous build st
 Telemetry logs: the mod's raw event logs (prod's telemetry/ prefix) are synced with
 `aws s3 sync s3://slay-my-stats-data/telemetry/ local_data/telemetry/` (AWS_PROFILE=sms-claude; only changed
 files copy) and read from local_data/telemetry/<steam id>/<start ts>.json.gz (--telemetry-logs). Each log goes
-through tools/power_curve/derive_telemetry.py into tel_runs, tel_fights, tel_turns, tel_plays, tel_draws and
+through tools/power_curve/derive_telemetry.py (solo fights as they ended: measured.final_log leaves out turns taken
+back; a fight it cannot settle, or one the run's logHealth lists as incomplete, stays as logged) into tel_runs, tel_fights, tel_turns, tel_plays, tel_draws and
 tel_deck_at_fight; new or changed logs only (`tel_files` keeps size and mtime). fight_idx is the fight's position
 in the log. Card flow rules (hand model, draw fates, play source, damage/block attribution) are in run_db_tel.py.
 Match to runs: by the player's Steam id (ids/) at the log's start time ('steam_id'), else exactly one solo run
@@ -123,7 +124,12 @@ Tables (all keyed by run_id; idx is list order, 0-based):
                    offers). The record has no upgrade level for offers.
   relics           finalRelics + relicsAdded + relicsLost: relic, obtained_floor (+1
                    convention), lost_floor, kept
-  relic_choices    relicsOffered: floor, source, encounter, relic, picked, granted. At an ancient (Neow, Orobas...)
+  relic_choices    relicsOffered: floor, source, encounter, relic, picked, granted, void. void (parser v34) marks a
+                   row that was never a choice: 'gold' (on a shelf, could not afford it) or 'vote' (clicked it first at a
+                   multiplayer chest and did not get it: a lost roll or a changed vote) or 'price_unknown' (a shop price not known closely enough to say
+                   whether it was affordable). A void row has picked = false and was NOT skipped: never count it as
+                   skipped or offered. Skipped is: NOT picked AND void IS NULL. granted rows (picked) are relics
+                   obtained with no recorded choice: leave them out of pick rates. At an ancient (Neow, Orobas...)
                    it also lists what the pick handed over (Large / Small Capsule's relics, Touch of Orobas'
                    upgraded starter relic) as picked rows (granted = 1 for them from parser v19 on): never count
                    ancient picks from it, use ancient_choices.
@@ -398,7 +404,7 @@ SCHEMA = {
         picked BOOLEAN, reward_skipped BOOLEAN""",
     "relics": """run_id VARCHAR, relic VARCHAR, obtained_floor INTEGER, lost_floor INTEGER, kept BOOLEAN""",
     "relic_choices": """run_id VARCHAR, floor INTEGER, source VARCHAR, encounter VARCHAR, relic VARCHAR,
-        picked BOOLEAN, granted BOOLEAN""",
+        picked BOOLEAN, granted BOOLEAN, void VARCHAR""",
     "ancient_choices": """run_id VARCHAR, floor INTEGER, act INTEGER, encounter VARCHAR, relic VARCHAR,
         chosen BOOLEAN, source_field VARCHAR""",
     "floor_items": "run_id VARCHAR, floor INTEGER, kind VARCHAR, item VARCHAR",
@@ -787,7 +793,7 @@ def parse_run(profile, r):
     for card, lst in (r.get("relicsOffered") or {}).items():
         for o in lst:
             out["relic_choices"].append((run_id, o.get("floor"), o.get("type"), o.get("enc"), card,
-                                         bool(o.get("picked")), o.get("granted")))
+                                         bool(o.get("picked")), o.get("granted"), o.get("void")))
     out["ancient_choices"].extend(ancient_screens(run_id, r, tl))
     # relics: the final set plus those lost, with the floor they were added
     added = list(r.get("relicsAdded") or [])
@@ -1678,7 +1684,8 @@ def load_telemetry(con, tel, data, have):
 # the site's ingest reads logs with. Raw-log rows carry what derive() gives; columns it cannot give are NULL (see
 # the module docstring), never guessed. A log whose run_key is already in tel_runs without a tel_files
 # row belongs to the earlier telemetry file (the snapshot) and is left alone, so the two sources never mix on one run.
-TEL_LOG_VERSION = 5  # bump when tel_log_rows maps differently: every raw-log run is then rebuilt (5: Dread tier)
+# bump when tel_log_rows maps differently: every raw-log run is then rebuilt (6: solo fights as they ended, undone turns out)
+TEL_LOG_VERSION = 6
 TEL_FILES_DDL = """CREATE TABLE tel_files (path VARCHAR PRIMARY KEY, size BIGINT, mtime_ns BIGINT, run_key VARCHAR,
     derivation VARCHAR, built_at TIMESTAMP)"""
 
@@ -1770,10 +1777,17 @@ class CountingMoves:
 def tel_log_rows(arg):
     """(run_key, rows by table) for one raw log, or (run_key, None) when it is not an event log (the older mod's
     summary format) or cannot be derived. `arg` is the path, or (path, intent tier) with the tier from
-    intent_tier(); rows["lookups"] carries the move-table tally. Top level so the worker pool can use it."""
-    path, tier = arg if isinstance(arg, tuple) else (arg, None)
+    intent_tier(); rows["lookups"] carries the move-table tally. Top level so the worker pool can use it.
+
+    A third and fourth item are the matched run's timeline and logHealth. Solo fights are read as they ended
+    (measured.final_log: turns a player took back are left out, so studies count what stood). A fight it cannot
+    settle, or one logHealth lists as incomplete (a missing event can look like an undo), is not left out: it
+    stays in tel_* as logged, undone turns included."""
+    path, tier, timeline, log_health = (*arg, None, None)[:4] if isinstance(arg, tuple) else (arg, None, None, None)
     sys.path.insert(0, str(Path(__file__).resolve().parent / "power_curve"))
     import derive_telemetry as dt
+    sys.path.append(str(Path(__file__).resolve().parent.parent / "infra" / "lambda" / "ingest"))
+    import measured
     path = Path(path)
     key = f"{pseudonym(path.parent.name)}-{path.name.split('.')[0]}"
     try:
@@ -1781,7 +1795,9 @@ def tel_log_rows(arg):
         if "log" not in log:
             return key, None
         moves = CountingMoves(intent_tables()[tier]) if tier else {}  # no tier: {} on purpose, intent stays 0, counted by the caller
-        x = dt.derive(log, moves)
+        events = sorted((e for e in log["log"] if isinstance(e, dict)), key=lambda e: e.get("q", 0))
+        x = dt.derive({**log, "log": measured.final_log(
+            events, timeline, measured.incomplete_fights(events, log_health))[0]}, moves)
         problems = len(dt.check(x))
     except Exception as exc:
         return key, {"error": f"{type(exc).__name__}: {exc}"}
@@ -1836,12 +1852,13 @@ def load_telemetry_logs(con, folder, data, scratch, rematch_all=False):
     want, todo, stale, snapshot = {}, [], [], 0
     logs = [f for f in sorted(folder.glob("*/*.json.gz")) if f.parent.name.isdigit() and f.name.split(".")[0].isdigit()]
     faced = log_ascensions(con, data, logs)  # every log's tier is part of what its stored rows were made with
-    tiers = {f: intent_tier(*faced[f]) for f in logs}
+    tiers = {f: intent_tier(*faced[f][:2]) for f in logs}
     shared = tel_derivation() if logs else None  # it needs the move tables
     for f in logs:
         rel = f.relative_to(folder).as_posix()
         st = f.stat()
-        want[rel] = (st.st_size, st.st_mtime_ns, f"{shared}-{tiers[f]}")
+        unsure = (faced[f][3] or {}).get("incompleteFights")  # a record that gains or loses one is read again
+        want[rel] = (st.st_size, st.st_mtime_ns, f"{shared}-{tiers[f]}" + (f"-{unsure}" if unsure else ""))
         key = f"{pseudonym(f.parent.name)}-{f.name.split('.')[0]}"
         if rel in mine and mine[rel] == want[rel]:
             continue
@@ -1864,7 +1881,7 @@ def load_telemetry_logs(con, folder, data, scratch, rematch_all=False):
     try:
         if todo:
             with worker_pool() as pool:
-                for f, (key, rows) in zip(todo, pool.imap(tel_log_rows, [(str(f), tiers[f]) for f in todo], chunksize=4)):
+                for f, (key, rows) in zip(todo, pool.imap(tel_log_rows, [(str(f), tiers[f], *faced[f][2:]) for f in todo], chunksize=4)):
                     if rows is None:
                         summaries += 1
                         continue
@@ -1905,15 +1922,40 @@ def load_telemetry_logs(con, folder, data, scratch, rematch_all=False):
 
 
 def log_ascensions(con, data, files):
-    """{log path: (mode, ascension) of the matched run, both None when the log matches no run}, by the rule
-    log_matches uses."""
+    """{log path: (mode, ascension, timeline, logHealth) of the matched run, all None when the log matches no
+    run}, by the rule log_matches uses. logHealth comes from the run record (the stored log holds none), and only
+    one that lists incomplete fights is read."""
     slug_of, by_ts = _log_slugs(data), _runs_by_ts(con)
     faced = {rid: (mode, asc) for rid, mode, asc in con.execute("SELECT run_id, mode, ascension FROM runs").fetchall()}
-    out = {}
-    for f in files:
-        _, rid, _ = _match_log(pseudonym(f.parent.name), int(f.name.split(".")[0]), by_ts, slug_of)
-        out[f] = faced.get(rid, (None, None))
-    return out
+    matched = {f: _match_log(pseudonym(f.parent.name), int(f.name.split(".")[0]), by_ts, slug_of)[1] for f in files}
+    timelines = collections.defaultdict(list)
+    for rid, act, floor, kind, enc, turns in con.execute(
+            "SELECT run_id, act, floor, type, encounter, turns FROM timeline "
+            "WHERE run_id IN (SELECT unnest(?)) ORDER BY run_id, idx",
+            [sorted({r for r in matched.values() if r is not None})]).fetchall():
+        timelines[rid].append({"act": act, "floor": floor, "type": kind, "enc": enc, "turns": turns})
+    health = _incomplete_health(data, set(matched.values()) - {None})
+    return {f: (*faced[rid], timelines[rid], health.get(rid)) if rid in faced else (None,) * 4
+            for f, rid in matched.items()}
+
+
+def _incomplete_health(data, run_ids):
+    """{run_id: logHealth} for those of `run_ids` whose record lists incomplete fights."""
+    health = {}
+    for profile in {rid.rsplit("-", 1)[0] for rid in run_ids}:
+        for path in Path(data).glob(f"users/{profile}/20[0-9][0-9]-[0-9][0-9].json.gz"):
+            try:
+                raw = gzip.decompress(path.read_bytes())
+                if b'"incompleteFights"' not in raw:  # most months: not worth parsing
+                    continue
+                runs = json.loads(raw)["runs"]
+            except (OSError, EOFError, ValueError, KeyError):
+                continue  # an unreadable month has no runs in this build either
+            for r in runs:
+                rid = f"{profile}-{r.get('ts')}"
+                if rid in run_ids and (r.get("logHealth") or {}).get("incompleteFights"):
+                    health[rid] = r["logHealth"]
+    return health
 
 
 MIN_KNOWN_COVERAGE = 0.5  # of the moves enemies showed, the share the move table must know (known + known zero-damage)

@@ -26,25 +26,68 @@ what was gained before the turn ended. energy_balance checks, for every seat, th
 gains and the payments leave the level the log shows (in co-op the seats' levels also add up to the
 total at the turn's end). The losses the log does not write are named: Void drawn, the Bread relic on
 turn 1, Amnesia, a co-op death and a play with no payment event. Any other gap fails, naming the run,
-fight, turn and gap. A turn taken back with an undo mod is left out of the records: a turn number
-going down, an HP take-back, or (only in a run that shows one of those) energy rising with nothing
+fight, turn and gap. A sign that a turn was taken back with an undo mod is a turn number going down,
+an HP take-back, or (only in a run that shows one of those) energy rising with nothing
 logged. A co-op log with no seat numbers is reported as "no seats" and neither passes nor fails.
+
+Such a turn is not counted here. The site publishes the final version of a solo fight with an undone
+turn, which this check does not rebuild. A solo fight shows a sign of an undo when the log itself does:
+an HP take-back, a turn number going down, the energy level rising with nothing logged, or a card leaving
+a pile it was not put in. Only the log decides this: a published figure that differs from the log never
+moves its fight to the weaker rule. A fight with no sign is compared exactly; one with a sign is judged on
+facts that hold for any correct final version:
+- the fight row's turns equal the run file's turns_taken (checked on every solo fight row);
+- energy closes: gained less spent equals the energy left at the end of each final turn, summed, where
+  a turn's end is the last player side1 of its number (the level before fight1 for a turn with none).
+  Energy lost with nothing logged (Void, a level drop) may account for exactly its own amount, and
+  each fight where it does is listed;
+- gained, spent and cards played are no larger than the raw log holds;
+- in a run with such a fight, a turn record is no larger than the raw log holds for its turn and no
+  smaller than the best turn of the fights with no sign;
+- in such a run, blockTotal is exact for the fights with no sign. For each final turn of a fight with
+  one, the game's snapshot at the turn's end bounds the block gained: at least the player's block less
+  what was carried into the turn (the turn's opening snapshot less the block logged since the clear), at
+  most that block plus the block hits took during the turn (and never more than the log holds for the
+  turn's number). Unproven, so anything from nothing to all the log holds passes: a turn with no
+  snapshot at its end (the one a fight ends in, or a log without snapshots), and block gained after the
+  turn's end snapshot. Turn numbers past the fight's last were taken back and count nothing.
+A figure or record left out of such a fight or run is listed each time, neither passed nor failed.
+A record published in such a run must also reach the highest as-logged value of every fight whose measured row
+leaves `gained` out: the site cannot say what stood there, so it may publish no record that fight could beat.
+
+The relic rules (relics_obtained, relics_afford, relics_vote) judge only profiles whose summary
+(users/<slug>.json.gz) says parser 34 or later: an older record has no "void" rows, so it is "not
+judged", never passed.
 
 Known gaps:
 - The HP take-back is read with derive_telemetry's fight_hp, which the site uses too.
 - Logs from before gained energy was recorded have no energy ledger.
 - Block given between two fights counts in the next fight's first turn by the same rule here as on the site, so
   a mistake in that rule is invisible here.
-- A figure in a fight with a taken-back turn still counts the undone plays in the per-fight chart rows.
+- In a fight with a sign of an undo the figures are only bounded: a wrong final version that still
+  closes its energy passes, and listPrice and draw are not judged.
+- blockTotal is judged only in solo runs with an undone turn, and a turn record there only by its bounds.
+- An undone turn with no sign here fails the exact comparison of its gained energy if the site rewrote it.
+- A card out of place is followed by card instance alone, so a log whose pile events carry none shows none.
+- An energy gain that was itself undone looks like a level drop, so it widens what the closing allows.
 - energy_gained pairs a fight row with the log by encounter; where the run file and the log disagree
   on how often an encounter was fought, any of the log's fights with it may match.
+
+- Relic rules: whether a row is "granted" is judged only in shops and multiplayer chests. A choice
+  invented or lost at an elite, solo chest, event, Ancient or the Fake Merchant passes them, and so
+  do the skipped and void rows there.
+- A shop's shelf is not in the run file beyond relic_choices: it is all that is compared. Between the lowest and
+  highest price a relic can be asked at, "skipped", void "gold" and void "price_unknown" cannot be disproven.
+- shop_replay measures the price replay (shop_prices_seed.py, whose generators and formula it shares) against
+  the raw runs, per build. shop_verdict compares published rows with it only where the price is one number and
+  the gold is certain.
 - Retried fights are removed from a log with derive_telemetry.public_events, the one piece shared
   with the site, so a mistake there is invisible here.
 - A copy the site refuses for unsafe text is recognised only in the seed and in the props of the
   uploader's final deck. Refused for any other parsed value, its run is reported as missing.
-- Site totals not compared: relic, potion and other non-card picks, events, the pick slots other
-  than "picked" and "offers" (wins, shop, skip wins, handed over), cardsSince, the per-act picks
-  (users/_stats_acts.json.gz) and the player list figures (users/_index.json.gz).
+- Site totals not compared: potion and other picks than cards and relics, events, cardsSince (its
+  wins-under-counts identities only), the per-act picks (users/_stats_acts.json.gz) and the player
+  list figures (users/_index.json.gz).
 - A figure the check reads wrong in the same way the site does is not caught.
 
 --diff compares two published folders (each a users/ folder or a folder holding one) and lists
@@ -54,6 +97,7 @@ import argparse
 import datetime
 import functools
 import gzip
+import itertools
 import json
 import math
 import os
@@ -67,6 +111,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(ROOT / "tools" / "power_curve"), str(ROOT)]
 from cpu_affinity import avoid_cpu0  # noqa: E402
+import shop_prices_seed  # noqa: E402
 from derive_telemetry import fight_hp, public_events  # noqa: E402
 from game_builds import build_key  # noqa: E402
 from game_data_resolver import Resolver  # noqa: E402
@@ -116,9 +161,28 @@ UNSAFE_SEED = "refused: seed has characters the upload check refuses"
 UNSAFE_CARD = "refused: a card holds text the upload check refuses"
 MAX_ABS_INT = 2 ** 53
 NO_KEY_PROFILE = "answer key profile not published"
+VOID_PARSER = 34  # the first parser that writes "granted" and "void" relic rows as the relic rules read them
+# Shop list prices by rarity (game source: Models/RelicModel.cs MerchantCost); each was 25 more before
+# v0.100.0 (patch notes). The shop rolls 0.85 to 1.15 of it (Entities/Merchant/MerchantRelicEntry.cs),
+# then the discount relics apply (Models/Relics/MembershipCard.cs, TheCourier.cs).
+RELIC_PRICES = {"Common": 175, "Uncommon": 225, "Rare": 275, "Shop": 200}
+DISCOUNTS = {"RELIC.MEMBERSHIP_CARD": 0.5, "RELIC.THE_COURIER": 0.8}
+PARASOL = "RELIC.LORDS_PARASOL"  # takes the whole shop for nothing
+# The pick slots of a total: [picked rows (granted included), their wins, bought, their wins, offers,
+# wins when skipped, granted, their wins].
+SLOTS = ("picked", "pickedWins", "bought", "boughtWins", "offers", "skipWins", "granted", "grantedWins")
 FIGHT_ROOMS = ("monster", "elite", "boss")  # an event's fight is a room of one of these too
 LACKS_FIGHT = "lacks a fight"  # key of the informational count, by mod version
+REPLAY = "shop replay"  # key of the price replay's counts: (REPLAY, build, what, matched)
+REPLAY_KINDS = (("paid", "gold paid for relics"), ("shelf", "shelf rarities"),
+                ("within", "bought relics within the gold"))
+REPLAY_SHARE, REPLAY_SAMPLES = 0.90, 20
+VERDICT = "shop verdict"  # key of the counts of relics left on a shelf
 LEDGER = "ledger"  # key of the informational counts of the energy ledger
+FINAL = "final"  # key of the informational counts of the facts a final version must hold
+UNLOGGED_LOSS = "energy lost with nothing logged, allowed in closing the fight"
+LEFT_OUT = "figure left out of a fight with an undone turn"
+NO_RECORD = "record left out of a run with an undone turn"
 ROLLS_DROPPED = "relic chest dropped"  # keys of the informational counts of the logged multiplayer chests
 ROLLS_REPLAY = "relic rolls replayed from the seed"
 ROLLS_LOGGED = "runs with a chest log"
@@ -189,6 +253,7 @@ class Game:
     known: frozenset
     builds: frozenset = frozenset()  # versions with a snapshot or an approved mapping to one
     card_info: dict = field(default_factory=dict)  # card: (rarity, pool)
+    relic_rarity: dict = field(default_factory=dict)  # relic: rarity, from relic_data.json
 
     @classmethod
     def load(cls, root=ROOT):
@@ -208,8 +273,10 @@ class Game:
             known |= set(read(events)) | set(EVENTS_OUTSIDE_CATALOG)
         builds = set(snapshots.builds)
         builds |= {b for b, target in snapshots.policy["mappings"].items() if target in snapshots.builds}
+        prices = root / "relic_data.json"  # without it every shop price is "not judged", never a pass
+        rarity = {k: v.get("rarity") for k, v in read(prices).items()} if prices.is_file() else {}
         return cls({k: v.get("type") for k, v in cards.items()}, frozenset(known), frozenset(builds),
-                   {k: (v.get("rarity"), v.get("pool")) for k, v in cards.items()})
+                   {k: (v.get("rarity"), v.get("pool")) for k, v in cards.items()}, rarity)
 
     def unknown_in(self, doc):
         """Content IDs of a run that the game data does not have."""
@@ -393,6 +460,151 @@ class Ledger:
             self.gaps[turns[0].key].append(gap)
 
 
+def final_turns(events):
+    """What a solo fight's final version must agree with, read straight off the log. A turn's number
+    is the latest one stamped, so a turn gone back into ends at its own last side1. "end" is the
+    energy left after each turn, "losses" what left the level with nothing logged, "spent" and
+    "played" the raw totals."""
+    end, losses, level, cur, last, spent, played = {}, {}, 0, None, 0, 0, 0
+    ended = False  # no energy has moved since the last side1
+    for e in events:
+        a, k = e.get("a") or {}, e.get("k")
+        stamp, shown = a.get("playerTurn"), a.get("energy")
+        if k == "turn0" and type(a.get("turn")) is int and a["turn"] > 0:
+            cur = last = a["turn"]
+            level, losses[cur], ended = whole(shown), [], False
+            end.pop(cur, None)
+            continue
+        if k == "eps":
+            spent += whole(a.get("n"))
+        elif k == "play1":
+            played += 1
+        if cur is None:
+            continue
+        jumped = False
+        if k in ("energy+", "play1", "draw1") and type(stamp) is int and 0 < stamp <= last:
+            jumped, cur = stamp < cur, stamp  # gone back: the level carried here is another turn's
+        lost = losses.setdefault(cur, [])
+        if k in ("energy+", "eps"):
+            expected = level + whole(a.get("n")) * (1 if k == "energy+" else -1)
+            if type(shown) is int and shown < expected and not jumped:
+                lost.append(expected - shown)
+            level, ended = shown if type(shown) is int else expected, False
+        elif k == "draw1" and a.get("card") == "CARD.VOID" and level > 0:
+            lost.append(1)
+            level -= 1
+        elif k == "side1" and a.get("side") == "Player" and type(shown) is int:
+            if shown < level:
+                lost.append(level - shown)
+            end[cur], level, ended = shown, shown, True
+        elif k == "fight1" and not ended:
+            end[cur], last = level, cur  # a turn gone back into can be the fight's last
+    return {"end": sum(v for n, v in end.items() if n <= last),
+            "losses": [x for n, found in losses.items() if n <= last for x in found],
+            "spent": spent, "played": played}
+
+
+def card_out_of_place(events, seat):
+    """Whether one of the seat's cards leaves a pile it was not put in. Older logs name no pile a card
+    goes to, so theirs cannot be followed and show nothing."""
+    mine = [(e.get("k"), e.get("a") or {}) for e in events]
+    mine = [(k, a) for k, a in mine if k in ("pile", "draw1") and (a.get("targetSlot") or 0) == seat
+            and a.get("instance") is not None]
+    if not any(k == "pile" and a.get("to") == "Hand" for k, a in mine):
+        return False
+    where = {}
+    for k, a in mine:
+        card = a["instance"]
+        if k == "draw1":
+            if a.get("hand"):
+                where[card] = "Hand"
+            continue
+        source = a.get("from")
+        if source != "None" and where.get(card, source) != source:
+            return True
+        where[card] = a.get("to") or "gone"
+    return False
+
+
+def block_bounds(events):
+    """(least, most) block a solo fight's final version can have gained, by the game's snapshots; the
+    module docstring says how and what stays unproven."""
+    # per turn number: block logged while the turn was open, after its end, and taken by hits while open
+    raw, tail, lost = Counter(), Counter(), Counter()
+    opening, closing, carried = {}, {}, {}
+    number, is_open, pre, ended, fixed, hits = None, False, 0, False, 0, set()
+    for e in events:
+        a, k = e.get("a") or {}, e.get("k")
+        if k == "fight1":
+            ended = True
+        elif k in ("blk", "energy+", "eps", "play1", "draw1"):
+            if k == "blk" and a.get("c") != "P":
+                continue
+            stamp = a.get("playerTurn")
+            if not ended and number is not None:
+                back = type(stamp) is int and 0 < stamp < number  # gone back into an earlier turn
+                # a card played or paid by hand after the turn ended: the end was taken back
+                again = not is_open and number in closing and (k == "eps" or k == "play1" and a.get("auto") is False)
+                if back or again:
+                    number, is_open, pre = stamp if back else number, True, None
+                    closing.pop(number, None)
+            if k != "blk":
+                continue
+            if ended:
+                fixed += whole(a.get("n"))  # the fight is over: nothing can take it back
+            elif is_open:
+                raw[number] += whole(a.get("n"))
+            elif number is None or pre is not None:
+                pre += whole(a.get("n"))  # opening block, for the turn about to start
+            else:
+                tail[number] += whole(a.get("n"))
+        elif k == "blkc" and a.get("c") == "P":
+            # block logged before the first turn (given as the fight starts) outlives that turn's clear
+            is_open, pre = False, pre or 0
+        elif k == "turn0" and type(a.get("turn")) is int and not ended:
+            number, is_open = a["turn"], True
+            opening[number] = pre or 0
+            raw[number] += pre or 0
+            pre = None
+            closing.pop(number, None)  # entered again: an earlier end of this turn did not stand
+            carried.pop(number, None)
+        elif k in ("hit", "recv") and is_open and a.get("t") == "P" and whole(a.get("blk")) > 0:
+            # one blow can be logged as both
+            if a.get("damageId") is None and k == "hit" or a.get("damageId") not in hits:
+                hits.add(a.get("damageId"))
+                lost[number] += a["blk"]
+        elif k == "snap" and a.get("why") in ("turn0", "side1") and number is not None and not ended:
+            you = next((c for c in a.get("creatures") or [] if c.get("you")), None)
+            if you is None or type(you.get("blk")) is not int:
+                continue
+            if a["why"] == "turn0":
+                carried[number] = max(you["blk"] - opening.get(number, 0), 0)
+            elif is_open:
+                closing[number] = you["blk"]
+                is_open, pre = False, None
+    least = most = fixed
+    if pre:
+        most += pre  # opening block of a turn the log never opened
+    for n in {*raw, *tail}:
+        if number is not None and n > number:
+            continue  # taken back and never played again
+        high = raw[n]
+        if n in closing:
+            high = min(high, closing[n] + lost[n])
+            if n in carried:
+                least += min(max(closing[n] - carried[n], 0), high)
+        most += high + tail[n]
+    return least, most
+
+
+def sums(amounts):
+    """Every total some of the amounts add up to."""
+    out = {0}
+    for amount in amounts:
+        out |= {x + amount for x in out}
+    return out
+
+
 def log_facts(log, seat, solo, flagged=(), party=1, bread=()):
     """What a log says for one seat: the most cards played by hand, energy and block in one turn, each
     with the (fight, turn)s that tie for it (None where the log cannot say, with the reason in "why").
@@ -412,7 +624,9 @@ def log_facts(log, seat, solo, flagged=(), party=1, bread=()):
     book = Ledger()
     plays, blocked, energy = Counter(), Counter(), {}  # per (fight, turn) of `seat`
     paid, played = defaultdict(Counter), defaultdict(set)  # payments and plays by instance, per (fight, turn) of `seat`
-    fights, gained = Counter(), []
+    fights, gained, finals = Counter(), [], []
+    marked, rose = set(), set()  # fights with an HP take-back or a card out of place; with an unlogged rise
+    blocks = {}  # fight: (least, most) block its final version can have gained
     indexed = seats = hand = False
 
     for n, first in enumerate(starts):
@@ -423,6 +637,12 @@ def log_facts(log, seat, solo, flagged=(), party=1, bread=()):
         fights[enc] += 1
         undone = fight_hp.read(fight_events).touched
         number, top, last_reset, dead = {}, {}, {}, 0
+        if party == 1:
+            if undone or card_out_of_place(fight_events, seat):
+                marked.add(f)
+            blocks[f] = *block_bounds(fight_events), sum(
+                whole(e["a"].get("n")) for e in fight_events
+                if e.get("k") == "blk" and e["a"].get("c") == "P")
         reset_q = {}
         amnesia, got = set(), {}
         over = False
@@ -616,11 +836,12 @@ def log_facts(log, seat, solo, flagged=(), party=1, bread=()):
         else:
             figure = figure and all(type(a.get("n")) is int for a in grants)
         gained.append((enc, {s: total for s, (total, _) in got.items()}, figure, f))
+        finals.append(final_turns(fight_events) if party == 1 else None)
 
     unjudged = None if solo or seats else "no seats"
     # A rise with nothing logged is a take-back when the same fight shows one another way. A run that
     # shows one only elsewhere leaves the turn out too, and lists it.
-    signed = {f for (_, f, _), why in book.taken.items() if why}
+    signed = {f for (_, f, _), why in book.taken.items() if why} | marked
     gaps, unsigned = [], []
     for key, found in sorted(book.gaps.items(), key=str):
         if key in book.taken:
@@ -643,6 +864,12 @@ def log_facts(log, seat, solo, flagged=(), party=1, bread=()):
                 ledger.update(f"turns taken back, {sign}" for sign in why)
 
     gone = {key[1:] for key in book.taken if key[0] == seat}
+    if party == 1:
+        # An older log records no gained energy, so its level rises prove nothing.
+        rose = {f for (_, f, _), found in book.gaps.items() if attributed and any(g > 0 for g in found)}
+        hit = {f for f, _ in gone} | marked
+    else:
+        rose, hit = set(), {key[1] for key, why in book.taken.items() if why}
     cards = Counter(plays)
     for key, payments in paid.items():  # each payment of a card with no play in the turn is a play
         cards[key] += sum(n for instance, n in payments.items() if instance not in played[key])
@@ -653,14 +880,43 @@ def log_facts(log, seat, solo, flagged=(), party=1, bread=()):
         why["energy"] = "the log records no turn's opening energy"
     elif not attributed:
         why["energy"] = "the log is from before gained energy was recorded"
+    # The most one opening of each turn held, with every gain the log has for that turn number.
+    openings, gains, turn_at = Counter(), Counter(), {}
+    running, reached = {}, Counter()  # as logged: an opening and the gains after it (earlier ones are in it)
+    for e in events:
+        a, k = e.get("a") or {}, e.get("k")
+        if (a.get("targetSlot") or 0) != seat:
+            continue
+        if k == "turn0":
+            turn_at[e.get("f")] = a.get("turn")
+            key = e.get("f"), a.get("turn")
+            openings[key] = max(openings[key], whole(a.get("energy")))
+            running[key] = whole(a.get("energy"))
+            reached[key] = max(reached[key], running[key])
+        elif k == "energy+":
+            number = a.get("playerTurn") or turn_at.get(e.get("f"))
+            key = e.get("f"), number
+            gains[key] += max(whole(a.get("n")), 0)
+            if key in running:
+                running[key] += max(whole(a.get("n")), 0)
+                reached[key] = max(reached[key], running[key])
+    most_held = {key: max(openings[key] + gains[key], energy.get(key, 0)) for key in {*openings, *energy}}
     out = {"why": why, "unjudged": unjudged, "fights": fights, "events": len(events), "turns": {},
            "gaps": gaps if ledger_on else [], "balance": bool(ledger_on and book.turns), "ledger": ledger,
-           "gained": [(enc, got, figure, any(key[1] == f for key, why in book.taken.items() if why))
-                      for enc, got, figure, f in gained],
+           "gained": [(enc, got, figure, f in hit | rose) for enc, got, figure, f in gained],
+           "finals": finals, "undone": bool(hit) and party == 1, "numbers": [f for *_, f in gained],
+           "raw": {"cards": cards, "energy": most_held, "block": blocked},
+           "reached": {"cards": cards, "energy": reached, "block": blocked},  # what a turn shows as logged
+           "block_total": sum(blocked.values()),
+           # exact for a fight with no sign of an undo, bounded by its snapshots for one with a sign
+           "block_bounds": tuple(map(sum, zip((0, 0), *(
+               (least, most) if f in hit else (most_raw, most_raw)
+               for f, (least, most, most_raw) in blocks.items())))),
            "unsigned": unsigned if ledger_on and not unjudged else [], "party": party,
            "cut": cut_fight(log, events, flagged)}
     for name, table in (("cards", cards), ("energy", energy), ("block", blocked)):
-        counted = {key: v for key, v in table.items() if key not in gone}
+        # solo: a lower bound only, since the site may leave every turn of such a fight out
+        counted = {key: v for key, v in table.items() if (key[0] not in hit if party == 1 else key not in gone)}
         most = max(counted.values(), default=0)
         out[name] = None if name in why else most
         out["turns"][name] = {key for key, v in counted.items() if v == most}
@@ -712,8 +968,11 @@ class PlayerCheckFailed(RuntimeError):
 class Run:
     """One published run beside its source copy."""
 
-    def __init__(self, pub, doc, seat, log, game, other_logs=(), name=None):
+    def __init__(self, pub, doc, seat, log, game, other_logs=(), name=None, parser=None):
         self.pub, self.doc, self.log, self.game, self.name = pub, doc, log, game, name
+        self.parser = parser  # of the profile the run is published in
+        self.tally = Counter()  # counts over the whole data folder a rule adds to
+        self.counts, self.notes = Counter(), []  # what a rule counts and lists beside its failures
         self.seat, self.other_logs = seat, other_logs
         players = doc.get("players") or [{}]
         self.player = players[seat] if seat < len(players) else {}
@@ -1026,6 +1285,27 @@ def rule_boss_deaths(run):
                + differs("boss deaths", [a for a, f in zip(acts, fights) if not f.get("won")], died))
 
 
+def _left_out(run):
+    """The log's fight numbers whose measured row leaves `gained` out though the log has the figure."""
+    rows = {r.get("floor"): r for r in run.pub.get("measured") or []}
+    by_floor = {e["floor"] + 1: e.get("fight") or e.get("enc") for e in run.timeline
+                if type(e.get("floor")) is int and e.get("turns")}
+    out = set()
+    for floor, row in rows.items():
+        enc = by_floor.get(floor)
+        if "gained" in row or enc is None:
+            continue
+        floors = sorted(n for n, e in by_floor.items() if e == enc)
+        logged = [(f, figure) for (name, _, figure, _), f in zip(run.log["gained"], run.log["numbers"])
+                  if name == enc]
+        if len(logged) == len(floors):
+            logged = [logged[floors.index(floor)]]
+        elif any("gained" in rows.get(n, {}) for n in floors):
+            continue  # which of the log's fights this row is cannot be told
+        out.update(f for f, figure in logged if figure)
+    return out
+
+
 def _turn_record(run, key, fact):
     if run.log is None:
         return 0, []  # no log to compare with
@@ -1036,12 +1316,24 @@ def _turn_record(run, key, fact):
         raise NotJudged(run.log["why"][fact])
     record = (run.pub.get("records") or {}).get(key) or {}
     shown = record.get("n")
+    undone = run.log["undone"]
+    if undone and shown is None and (want or run.log["raw"][fact]):
+        raise NotJudged(NO_RECORD)
     if shown is None and not want:
         return 0, []  # nothing to show
     if shown is None and run.log.get("unpublishable"):
         raise NotJudged("the only log is on a copy the site holds or refuses")
-    bad = differs(f"records.{key}.n", shown, want)
     at = (record.get("fight"), record.get("turn"))
+    if undone:
+        run.counts["records judged"] += 1
+        most = run.log["raw"][fact].get(at, 0)
+        left = _left_out(run)
+        least = max([want, *(v for (f, _), v in run.log["reached"][fact].items() if f in left)])
+        bad = [] if type(shown) is int and least <= shown <= most else [
+            (f"records.{key}.n", shown, f"from {least} to {most}")]
+        run.counts["records failed"] += bool(bad)
+        return 1, bad
+    bad = differs(f"records.{key}.n", shown, want)
     if not bad and want and at not in run.log["turns"][fact]:  # any turn that ties for the most
         bad = [(f"records.{key}.turn", list(at), [list(t) for t in sorted(run.log["turns"][fact], key=str)])]
     return 1, bad
@@ -1056,7 +1348,20 @@ def rule_energy_turn(run):
 
 
 def rule_block_turn(run):
-    return _turn_record(run, "blockInTurn", "block")
+    n, bad = _turn_record(run, "blockInTurn", "block")
+    if run.log is None or not run.log["undone"]:
+        return n, bad
+    shown = (run.pub.get("records") or {}).get("blockTotal")
+    if shown is None:
+        if not run.log["block_total"]:
+            return n, bad
+        return n, bad, [NO_RECORD]
+    run.counts["blockTotal judged"] += 1
+    least, most = run.log["block_bounds"]
+    if not least <= shown <= most:
+        run.counts["blockTotal failed"] += 1
+        bad = bad + [("records.blockTotal", shown, f"from {least} to {most}")]
+    return 1, bad
 
 
 def rule_energy_balance(run):
@@ -1070,9 +1375,46 @@ def rule_energy_balance(run):
     return 1, [(f"fight {f} turn {t} seat {s} energy gap", gap, 0) for (s, f, t), gap in run.log["gaps"]]
 
 
+def _turns_taken(run, floor):
+    """turns_taken of the fight the run file holds on this floor, None unless it names exactly one."""
+    node = run.nodes[floor - 1] if type(floor) is int and 0 < floor <= len(run.nodes) else {}
+    found = [r["turns_taken"] for r in node.get("rooms") or [] if type(r.get("turns_taken")) is int
+             and r["turns_taken"] > 0]
+    return found[0] if len(found) == 1 else None
+
+
+def _fact(run, bad, fact, ok, field, published, expected):
+    run.counts[f"{fact} judged"] += 1
+    if not ok:
+        run.counts[f"{fact} failed"] += 1
+        bad.append((field, published, expected))
+
+
+def _final_version(run, row, raw_gained, final):
+    """The facts a fight row must hold whichever way its undone turns were settled."""
+    bad, floor = [], row.get("floor")
+    field = f"measured floor {floor}"
+    turns, gained, spent = row.get("resourceTurns"), row.get("gained"), row.get("spent")
+    if None not in (turns, gained, spent):
+        paid = round(spent * turns)
+        left = gained - paid - final["end"]
+        _fact(run, bad, "closing", left in sums(final["losses"]), f"{field} energy left", gained - paid,
+              final["end"])
+        if left and left in sums(final["losses"]):
+            run.notes.append((f"{field} energy left", left, final["losses"], UNLOGGED_LOSS))
+    if gained is not None:
+        _fact(run, bad, "bound", gained <= raw_gained, f"{field} gained", gained, f"at most {raw_gained}")
+    for key in ("spent", "played"):
+        if turns is not None and row.get(key) is not None:
+            total = round(row[key] * turns)
+            _fact(run, bad, "bound", total <= final[key], f"{field} {key}", total, f"at most {final[key]}")
+    return bad
+
+
 def rule_energy_gained(run):
     """A fight row's energy gained is the openings plus what was gained before each turn ended. A row
-    without the figure fails when the log gives one."""
+    without the figure fails when the log gives one. A solo row's turns are the run file's, and a
+    fight with a sign of an undo is judged on what any final version of it must hold."""
     rows = run.pub.get("measured") or []
     if not rows or run.log is None:
         return 0, []
@@ -1086,25 +1428,40 @@ def rule_energy_gained(run):
     bad, unjudged, checked = [], [], 0
     for row in rows:
         has = "gained" in row or "resourcesBySlot" in row
+        taken_turns = _turns_taken(run, row.get("floor"))
+        if party == 1 and row.get("resourceTurns") is not None and taken_turns is not None:
+            checked += 1
+            _fact(run, bad, "turns", row["resourceTurns"] == taken_turns,
+                  f"measured floor {row['floor']} resourceTurns", row["resourceTurns"], taken_turns)
         enc = by_floor.get(row.get("floor"))
         floors = sorted(floor for floor, e in by_floor.items() if e == enc)
-        logged = [fight for fight in run.log["gained"] if fight[0] == enc]
+        logged = [(*fight, final) for fight, final in zip(run.log["gained"], run.log["finals"]) if fight[0] == enc]
         if enc is None or not logged:
             if has:
                 unjudged.append("the row's fight cannot be found in the log")
             continue
         if len(logged) == len(floors):
             logged = [logged[floors.index(row["floor"])]]
-        if not has and not all(figure for _, _, figure, _ in logged):
+        undone = any(taken for _, _, _, taken, _ in logged)
+        if not has and not all(figure for _, _, figure, _, _ in logged):
             continue  # the site has no figure for this fight either
-        if any(taken for _, _, _, taken in logged):
-            unjudged.append("a turn in the fight was taken back")
-            continue
         if party > 1:
+            if undone:
+                unjudged.append("a turn in the fight was taken back")
+                continue
             shown = [x.get("gained") if x else None for x in row.get("resourcesBySlot") or []]
-            want = [[got.get(s) for s in range(party)] for _, got, _, _ in logged]
+            want = [[got.get(s) for s in range(party)] for _, got, _, _, _ in logged]
         else:
-            shown, want = row.get("gained"), [got.get(0, 0) for _, got, _, _ in logged]
+            shown, want = row.get("gained"), [got.get(0, 0) for _, got, _, _, _ in logged]
+        if party == 1 and undone:
+            if not has:
+                unjudged.append(LEFT_OUT)
+            elif len(logged) > 1:
+                unjudged.append("the row's fight cannot be told apart in the log")
+            else:
+                checked += 1
+                bad += _final_version(run, row, want[0], logged[0][4])
+            continue
         checked += 1
         if shown not in want:
             bad.append((f"measured floor {row['floor']} gained", shown, want[0] if len(want) == 1 else want))
@@ -1150,6 +1507,561 @@ def rule_log_coverage(run):
     if run.log is None:
         raise NotJudged("no event log to compare with")
     return 1, _coverage(run, run.log)
+
+
+def _relic_rows(run):
+    """{floor: [(relic, row)]} of the page's relicsOffered."""
+    if type(run.parser) is not int:
+        raise NotJudged("no profile summary says which parser read the run")
+    if run.parser < VOID_PARSER:
+        raise NotJudged(f"parsed before v{VOID_PARSER}: the record has no void rows")
+    out = defaultdict(list)
+    for relic, rows in (run.pub.get("relicsOffered") or {}).items():
+        for row in rows:
+            out[row.get("floor")].append((relic, row))
+    return out
+
+
+def _row_state(row):
+    """picked, granted, skipped or "void <why>"; a combination the page may not hold is spelled out."""
+    picked, granted, void = row.get("picked"), row.get("granted"), row.get("void")
+    if void:
+        known = ("gold", "price_unknown", "vote")
+        return f"void {void}" if not picked and not granted and void in known else f"bad: {row}"
+    if granted:
+        return "granted" if picked else "bad: granted and not picked"
+    return "picked" if picked else "skipped"
+
+
+def _obtained(run, n):
+    return Counter(ids(_picked(run.stats[n], "relic_choices"), "choice"))
+
+
+def rule_relics_obtained(run):
+    """Each relic the run file says was obtained on a floor is one picked row (bought, chosen or
+    granted), and there is no picked row for any other."""
+    rows = _relic_rows(run)
+    got, bad = Counter(), []
+    for floor, found in rows.items():
+        for relic, row in found:
+            state = _row_state(row)
+            if state.startswith("bad") or type(floor) is not int or not 0 <= floor < len(run.nodes):
+                bad.append((f"floor {floor} {relic} row", state, "a floor of the run and one known kind of row"))
+            elif row.get("picked"):
+                got[floor, relic] += 1
+    want = Counter({(n, relic): count for n in range(len(run.nodes)) for relic, count in _obtained(run, n).items()})
+    for floor, relic in sorted(set(got) | set(want)):
+        bad += differs(f"floor {floor} {relic} picked rows", got[floor, relic], want[floor, relic])
+    return int(bool(rows or want or bad)), bad
+
+
+def _is_room(node, kind):
+    return any(r.get("room_type") == kind for r in node.get("rooms") or [] if isinstance(r, dict))
+
+
+_rarity_before = None  # (rarityBeforeBuild, rarityBefore) of relic_prices.json, read once
+
+
+def rarity_before():
+    """(version, {relic: rarity}): the relics whose rarity was another one on builds older than the version
+    (patch notes v0.101.0)."""
+    global _rarity_before
+    if _rarity_before is None:
+        path = ROOT / "relic_prices.json"
+        data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        _rarity_before = (version_tuple(data.get("rarityBeforeBuild")), data.get("rarityBefore", {}))
+    return _rarity_before
+
+
+def _rarity(run, relic):
+    """The relic's rarity on the run's build."""
+    version = version_tuple(run.doc.get("build_id"))
+    boundary, moved = rarity_before()
+    old = moved.get(relic) if version and boundary and version < boundary else None
+    return old or run.game.relic_rarity.get(relic)
+
+
+def _price(run, relic, roll, held):
+    """The shop's price at one end of its roll, or None for a relic with no known list price."""
+    base = RELIC_PRICES.get(_rarity(run, relic))
+    version = version_tuple(run.doc.get("build_id"))
+    if base is None or not version:
+        return None
+    cost = round((base + (25 if version < (0, 100, 0) else 0)) * roll)
+    for discount, factor in DISCOUNTS.items():
+        if discount in held:
+            cost *= factor
+    return int(cost + 1e-9)
+
+
+def rule_relics_afford(run):
+    """Shops, on raw facts only: each relic left unpicked on the shelf is one unpicked row and there are
+    no others, what counts as bought was paid for, a relic the player could not have paid for is not
+    offered or void "price_unknown", one they certainly could is not void, and every game relic on a shelf
+    has a price."""
+    rows = _relic_rows(run)
+    checked, bad, unjudged = 0, [], []
+    held, before = Counter(), None  # relics held and gold on entering the floor
+    for n, (node, s) in enumerate(zip(run.nodes, run.stats)):
+        entering, gold_before = +held, before
+        held.update(_obtained(run, n))
+        held.subtract(s.get("relics_removed") or [])
+        before = number(s.get("current_gold"))
+        if not _is_room(node, "shop"):
+            continue
+        left = Counter(c["choice"] for c in s.get("relic_choices") or [] if c.get("choice") and not c.get("was_picked"))
+        if not (left or rows.get(n)):
+            continue
+        checked += 1
+        unpicked = Counter(relic for relic, row in rows.get(n, []) if not row.get("picked"))
+        for relic in sorted(set(left) | set(unpicked)):
+            bad += differs(f"floor {n} shop {relic} unpicked rows", unpicked[relic], left[relic])
+        gained, spent, after = number(s.get("gold_gained")) or 0, number(s.get("gold_spent")) or 0, \
+            number(s.get("current_gold"))
+        free = run.doc.get("game_mode") == "blitz" or PARASOL in entering
+        if n:
+            gold = None if gold_before is None else gold_before + gained
+        else:
+            gold = None if after is None else after + spent + (number(s.get("gold_lost")) or 0)
+        bought = s.get("bought_relics")  # not written by every build
+        paid, said = spent, "gold_spent"
+        if gold is not None and after is not None and gold - after > spent:
+            # some co-op saves book a purchase as gold_lost, not gold_spent: the gold still fell
+            paid, said = gold - after, "gold fell by"
+        discounted = entering | Counter(x for x in _obtained(run, n) if x in DISCOUNTS)
+        def unpriced(at, state, relic, what):
+            # only another mod's relic may lack a price: a game relic on a shelf must have one
+            game = run.game.relic_rarity
+            if version_tuple(run.doc.get("build_id")) and game and (relic in game or relic in run.game.known):
+                bad.append((f"{at} game relic with no price", state, "a price for every game relic on a shelf"))
+            else:
+                unjudged.append(f"{what} with no known price")
+
+        for relic, row in rows[n]:
+            state, at = _row_state(row), f"floor {n} shop {relic}"
+            low, high = _price(run, relic, 0.85, discounted), _price(run, relic, 1.15, entering)
+            if state == "void vote":
+                bad.append((at, state, "no vote in a shop"))
+            elif free:
+                if state in ("picked", "skipped", "void price_unknown"):
+                    bad.append((f"{at} (Blitz or Lord's Parasol shop)", state, "granted or void gold"))
+            elif state == "granted":
+                if bought is not None and relic in bought:
+                    bad.append((f"{at} (in bought_relics)", state, "picked"))
+            elif state == "picked":
+                if bought and relic not in bought:
+                    bad.append((f"{at} (not in bought_relics)", state, "a relic the node says was bought"))
+                if not paid > 0:
+                    bad.append((f"{at} bought with no gold paid", spent, "gold_spent over 0, or gold that fell"))
+                elif low is not None and paid < low:
+                    bad.append((f"{at} bought below the lowest price", f"{said} {paid}", f"at least {low}"))
+                elif low is None:
+                    unpriced(at, state, relic, "bought relic")
+            elif low is None:
+                unpriced(at, state, relic, "shelf relic")
+            elif state == "skipped":
+                if gold is None:
+                    unjudged.append("no record of the gold on entering the shop")
+                elif gold < low:
+                    bad.append((f"{at} offered under the lowest price", f"offered with {gold} gold",
+                                f"void gold, lowest price {low}"))
+            elif state in ("void gold", "void price_unknown"):
+                if state == "void price_unknown" and gold is not None and gold < low:
+                    bad.append((f"{at} price unknown under the lowest price", f"{state} with {gold} gold",
+                                f"void gold, lowest price {low}"))
+                elif after is None:
+                    unjudged.append("no record of the gold on leaving the shop")
+                else:
+                    # Gold gained in the shop (a thrown Foul Potion, say) may have come after the choice, so
+                    # only what was there without it proves the relic affordable. A Courier sale is judged on
+                    # the gold taken out of the shop, less what Lucky Fysh paid for the cards bought.
+                    if "RELIC.THE_COURIER" in entering and _obtained(run, n):
+                        later = 15 * len(s.get("cards_gained") or []) if "RELIC.LUCKY_FYSH" in entering else 0
+                        there = after - later
+                    else:
+                        there = after - gained
+                    if there >= high:
+                        bad.append((f"{at} void with the highest price covered",
+                                    f"{state} with {after} gold left, {gained} gained",
+                                    f"offered, highest price {high}"))
+    return checked, bad, unjudged
+
+
+def _shop_walk(run):
+    """Every shop of a run the price replay is attempted on, from raw records: the stream is walked here and
+    a dict is yielded per shop. Stops where the number of draws taken is unknown. Nothing is yielded for
+    Blitz, a gameplay mod, a build outside shop_prices_seed, a seed starting "old" (a save converted
+    mid-run), or multiplayer or a missing player id before v0.107.1."""
+    doc, seed = run.doc, run.doc.get("seed")
+    version = shop_prices_seed.version_of(doc.get("build_id"))
+    era = shop_prices_seed.era_of(version)
+    players = doc.get("players") or []
+    if (not era or doc.get("game_mode") == "blitz" or gameplay_mod(doc) or not any(_is_room(n, "shop") for n in run.nodes)
+            or not isinstance(seed, str) or not seed or seed.startswith("old") or run.seat >= len(players)):
+        return
+    try:
+        net_id = int(players[run.seat].get("id"))
+    except (TypeError, ValueError, OverflowError):
+        net_id = None
+    if version < (0, 107, 1):
+        if len(players) > 1 or net_id is None:
+            return
+    stream = shop_prices_seed.shop_stream(era, seed, run.seat, net_id or 0)
+    held, before, maw_spent = Counter(), None, False
+    for n, (node, s) in enumerate(zip(run.nodes, run.stats)):
+        entering, gold_before, maw = +held, before, maw_spent
+        got = _obtained(run, n)
+        held.update(got)
+        held.subtract(s.get("relics_removed") or [])
+        before = number(s.get("current_gold"))
+        spent = number(s.get("gold_spent")) or 0
+        if any(r.get("model_id") == "EVENT.FAKE_MERCHANT" for r in node.get("rooms") or []):
+            for _ in range(shop_prices_seed.FAKE_DRAWS):
+                next(stream)
+        if not _is_room(node, "shop"):
+            continue
+        maw_spent = maw_spent or (held["RELIC.MAW_BANK"] > 0 and spent > 0)
+        rolls = [next(stream) for _ in range(era[3])]
+        courier = shop_prices_seed.COURIER in entering
+        count, per_relic, other_draws = shop_prices_seed.restock_draws(s, version) if courier else (0, 0, [])
+        if courier:
+            if shop_prices_seed.courier_draws_unknown(doc, s, set(entering), set(got)):
+                run.tally[REPLAY, "courier_unknown"] += 1
+                return
+            extra = count * per_relic + sum(other_draws)
+            if extra > shop_prices_seed.MAX_RESTOCK_DRAWS:
+                return
+            rolls += [next(stream) for _ in range(extra)]
+        yield {"n": n, "s": s, "entering": entering, "got": got, "gold_before": gold_before, "spent": spent,
+               "maw": entering["RELIC.MAW_BANK"] > 0 and not maw, "courier": courier, "count": count,
+               "per_relic": per_relic, "other_draws": other_draws, "rolls": rolls, "era": era, "version": version}
+        if courier and shop_prices_seed.cards_uncounted(s, entering, got):
+            return  # how far the stream moved is unknown from here on
+
+
+def _bases(version):
+    return shop_prices_seed.OLD_BASES if version < shop_prices_seed.CHEAPER_FROM else shop_prices_seed.BASES
+
+
+def _listed(s):
+    return [x for x in s.get("bought_relics") or [] if isinstance(x, str)]
+
+
+def _shelf(run, shop):
+    """(rows, rarities) of the shelf: the relics left and, with The Courier held, the ones bought; None when
+    that is not three slots with a known price."""
+    listed = _listed(shop["s"])
+    rows = [c for c in shop["s"].get("relic_choices") or [] if c.get("choice")]
+    if shop["courier"]:
+        rows = [c for c in rows if not c.get("was_picked") or c["choice"] in listed]
+        fits = sum(not c.get("was_picked") for c in rows) == 3
+    else:
+        fits = len(rows) == 3
+    rarity = [_rarity(run, c["choice"]) for c in rows]
+    return (rows, rarity) if fits and all(r in _bases(shop["version"]) for r in rarity) else None
+
+
+def _rolled(shop):
+    """The rolled rarities of slots 1 and 2, or None before they were rolled."""
+    if shop["version"] < shop_prices_seed.ROLLED_RARITIES_FROM:
+        return None
+    return [shop_prices_seed.rarity_roll(u) for u in shop["rolls"][:2]]
+
+
+def _arranged(shop, rows, rarity):
+    """The price of each row under every way the three rows can sit in the three slots: unbought rows keep
+    shelf order, the third slot is the Shop relic, and a rolled slot holds its rarity, or one the game falls
+    back to from an empty pool when nothing fits strictly."""
+    rolled, order = _rolled(shop), ("Shop", "Common", "Uncommon", "Rare")
+
+    def holds(slot, r, fallen):
+        if slot == 2 or r == "Shop":
+            return slot == 2 and r == "Shop"
+        return not rolled or r == rolled[slot] or (fallen and order.index(r) > order.index(rolled[slot]))
+
+    discount = 0.5 if shop_prices_seed.MEMBERSHIP in shop["entering"] else 1.0
+    for fallen in (False, True):
+        found = []
+        for slots in itertools.permutations(range(3)):
+            unbought = [x for x, c in zip(slots, rows) if not c.get("was_picked")]
+            if unbought == sorted(unbought) and all(holds(x, r, fallen) for x, r in zip(slots, rarity)):
+                found.append([shop_prices_seed.price(_bases(shop["version"])[r],
+                                                     shop["rolls"][shop["era"][4] + x], discount)
+                              for x, r in zip(slots, rarity)])
+        if found:
+            return found
+    return []
+
+
+def _places(shop, wanted, restocks):
+    """{place: {rarity: price}} where a relic of a Courier visit can have come from: a first-shelf slot, or,
+    with restocks, a position in the stream where a restock can start (never a Shop relic)."""
+    rolls, era, rolled, bases = shop["rolls"], shop["era"], _rolled(shop), _bases(shop["version"])
+    discount = (0.5 if shop_prices_seed.MEMBERSHIP in shop["entering"] else 1.0) * 0.8
+    out = defaultdict(dict)
+    for r in wanted:
+        for slot in range(3):
+            if (r == "Shop") == (slot == 2) and (not rolled or slot == 2 or rolled[slot] == r):
+                out["slot", slot][r] = shop_prices_seed.price(bases[r], rolls[era[4] + slot], discount)
+    if restocks:
+        mixed = {0}
+        for size in shop["other_draws"]:
+            mixed |= {m + size for m in mixed}
+        for start in {era[3] + i * shop["per_relic"] + m for i in range(shop["count"]) for m in mixed}:
+            for r in set(wanted) - {"Shop"}:
+                if not rolled:
+                    out["start", start][r] = shop_prices_seed.price(bases[r], rolls[start], discount)
+                elif shop_prices_seed.rarity_roll(rolls[start]) == r:
+                    out["start", start][r] = shop_prices_seed.price(bases[r], rolls[start + 1], discount)
+    return out
+
+
+def _adds_up(places, wanted, spent):
+    """Whether the wanted relics (rarities), each from its own place, can have cost exactly spent. The totals
+    reachable with each set of relics still wanted are the bits of an int, so no product is built."""
+    kinds = sorted(set(wanted))
+    reach = {tuple(wanted.count(k) for k in kinds): 1}
+    limit = (1 << (int(spent) + 1)) - 1
+    for prices in places.values():
+        more = dict(reach)
+        for left, totals in reach.items():
+            for i, kind in enumerate(kinds):
+                if left[i] and kind in prices:
+                    after = left[:i] + (left[i] - 1,) + left[i + 1:]
+                    more[after] = more.get(after, 0) | (totals << prices[kind]) & limit
+        reach = more
+    return spent == int(spent) and bool(reach.get((0,) * len(kinds), 0) >> int(spent) & 1)
+
+
+def _relics_only(shop, rows):
+    """Whether the gold spent in a visit went on the bought relics and nothing else."""
+    s, listed = shop["s"], _listed(shop["s"])
+    return bool(listed and shop["spent"] > 0 and shop_prices_seed.MEMBERSHIP not in listed
+                and not any(s.get(k) for k in ("bought_potions", "bought_colorless", "cards_gained", "cards_removed"))
+                and Counter(listed) == Counter(c["choice"] for c in rows if c.get("was_picked")))
+
+
+def rule_shop_replay(run):
+    """Whether shop_prices_seed's prices fit the run file, counted for every shop a replay is attempted on,
+    whatever run.py later keeps: the gold paid on visits that bought relics only, the rolled rarities of the
+    shelf, and that no bought relic cost more than the player had. A purchase only uses a slot or restock
+    position its rarity fits, and each explains one purchase. With The Courier held the rarities are compared
+    when no relic was bought. Left out: what _shop_walk leaves out, visits that bought Membership Card, and
+    visits of unknown Courier draws. The counts are judged per build in replay_findings; a run alone never
+    fails."""
+    run.tally[REPLAY, "price_unknown"] += sum(
+        row.get("void") == "price_unknown" for rows in (run.pub.get("relicsOffered") or {}).values() for row in rows)
+    build = run.doc.get("build_id")
+    version = shop_prices_seed.version_of(build)
+    shops = [n for n, node in enumerate(run.nodes) if _is_room(node, "shop")]
+    if not version or not shops or run.doc.get("game_mode") == "blitz" or gameplay_mod(run.doc):
+        return 0, []
+    if version[:2] > shop_prices_seed.NEWEST:
+        run.tally[REPLAY, build, "newer", False] += len(shops)
+        return 1, []
+    attempted = 0
+    for shop in _shop_walk(run):
+        s, listed = shop["s"], _listed(shop["s"])
+        shelf = _shelf(run, shop)
+        if shop_prices_seed.MEMBERSHIP in listed or not shelf:
+            continue
+        rows, rarity = shelf
+        attempted += 1
+        rolled = _rolled(shop)
+        if rolled and not (shop["courier"] and listed):
+            run.tally[REPLAY, build, "shelf", Counter(rolled + ["Shop"]) == Counter(rarity)] += 1
+        if PARASOL in shop["entering"]:
+            continue
+        bought = [i for i, c in enumerate(rows) if c.get("was_picked") and c["choice"] in listed]
+        if not bought:
+            continue
+        if shop["courier"]:
+            wanted = [rarity[i] for i in bought]
+            places = _places(shop, wanted, len(listed) > 1)
+            cheapest = [min((p[r] for p in places.values() if r in p), default=None) for r in wanted]
+        else:
+            found = _arranged(shop, rows, rarity)
+            cheapest = [min((f[i] for f in found), default=None) for i in bought]
+        gold = None if shop["gold_before"] is None else shop["gold_before"] + (number(s.get("gold_gained")) or 0)
+        for cost in cheapest:
+            if gold is not None and cost is not None:
+                run.tally[REPLAY, build, "within", cost <= gold] += 1
+        if _relics_only(shop, rows) and len(listed) == len(bought):
+            fits = (_adds_up(places, wanted, shop["spent"]) if shop["courier"]
+                    else any(sum(f[i] for i in bought) == shop["spent"] for f in found))
+            run.tally[REPLAY, build, "paid", fits] += 1
+    return int(attempted > 0), []
+
+
+def _arrival_gold(shop):
+    """(least, most) gold that was certainly, and at most, there to buy with; None without the record. A
+    Courier visit that obtained a relic is judged on the gold left too, as the restock came later."""
+    s, start = shop["s"], shop["gold_before"]
+    if start is None:
+        return None
+    gain = number(s.get("gold_gained")) or 0
+    later = 15 * len(s.get("cards_gained") or []) if "RELIC.LUCKY_FYSH" in shop["entering"] else 0
+    entry = min(12, gain) if shop["maw"] else 0  # Models/Relics/MawBank.cs pays on entering the room
+    low, high = start + entry, start + gain - min(later, gain - entry)
+    if shop["courier"] and shop["got"]:
+        left = number(s.get("current_gold"))
+        if left is None:
+            return None
+        low = min(low, left - later)
+    return low, high
+
+
+def rule_shop_verdict(run):
+    """A relic left on a shelf whose replayed price is one number, with the gold to judge it against certain,
+    is "skipped" when the gold covered it and void "gold" when it did not. Slots and gold are worked out here.
+    A relic-only payment that fits no arrangement ends the judging from that shop on."""
+    checked, bad, rows_of = 0, [], None
+    for shop in _shop_walk(run):
+        shelf = _shelf(run, shop)
+        if not shelf:
+            continue
+        rows, rarity = shelf
+        found = None
+        if not shop["courier"]:
+            found = _arranged(shop, rows, rarity)
+            if found and _relics_only(shop, rows) and PARASOL not in shop["entering"]:
+                found = [f for f in found
+                         if sum(x for x, c in zip(f, rows) if c.get("was_picked")) == shop["spent"]]
+                if not found:
+                    break
+        if PARASOL in shop["entering"]:
+            continue
+        left = [i for i, c in enumerate(rows) if not c.get("was_picked")]
+        if not left:
+            continue
+        if rows_of is None:
+            rows_of = _relic_rows(run)
+        gold = _arrival_gold(shop)
+        for slot, i in enumerate(left):
+            if found is not None:
+                prices = {f[i] for f in found}
+            else:  # the relic its own slot started with, or a restock
+                r = rarity[i]
+                prices = {p[r] for place, p in _places(shop, [r], True).items()
+                          if r in p and (place[0] == "start" or place[1] == slot)}
+            relic = rows[i]["choice"]
+            cost = next(iter(prices)) if len(prices) == 1 else None
+            if cost is None or gold is None or gold[0] < cost <= gold[1]:
+                run.tally[VERDICT, "unsure"] += 1
+                continue
+            checked += 1
+            run.tally[VERDICT, "rows"] += 1
+            want = "skipped" if gold[0] >= cost else "void gold"
+            states = [_row_state(row) for name, row in rows_of.get(shop["n"], [])
+                      if name == relic and not row.get("picked")]
+            if states != [want]:
+                run.tally[VERDICT, "failed"] += 1
+                bad.append((f"floor {shop['n']} shop {relic} verdict", states, [want, f"price {cost}", f"gold {gold}"]))
+    return int(checked > 0), bad
+
+
+def _replay_counts(checked):
+    """{build: {what: [matched, seen]}} of the replay's tallies."""
+    out = defaultdict(lambda: defaultdict(lambda: [0, 0]))
+    for key, n in checked.items():
+        if isinstance(key, tuple) and key[0] == REPLAY and len(key) == 4:
+            _, build, what, matched = key
+            out[build][what][0] += n if matched else 0
+            out[build][what][1] += n
+    return out
+
+
+def replay_findings(checked):
+    """A failure for each build whose replay stopped matching, or that is newer than the price table knows."""
+    found = []
+
+    def fail(build, field, published, expected):
+        found.append({"rule": "shop_replay", "run": "_builds", "ts": None, "version": build, "field": field,
+                      "published": published, "expected": expected, "exception": None, "unjudged": None})
+
+    for build, kinds in _replay_counts(checked).items():
+        newer = kinds.get("newer", [0, 0])[1]
+        if newer >= REPLAY_SAMPLES:
+            fail(build, f"{build}: update shop_prices_seed.py", f"{newer} shop visits on a newer game version",
+                 "a version shop_prices_seed.py covers")
+        for what, label in REPLAY_KINDS:
+            matched, seen = kinds.get(what, [0, 0])
+            if seen >= REPLAY_SAMPLES and matched < REPLAY_SHARE * seen:
+                fail(build, f"{build}: {label} (shop_prices_seed.py)", f"{matched} of {seen}",
+                     f"at least {REPLAY_SHARE:.0%}")
+    return found
+
+
+def _replay_lines(checked):
+    lines = []
+    for build, kinds in sorted(_replay_counts(checked).items(), key=lambda kv: version_tuple(kv[0]) or ()):
+        said = [f"{label} {m} of {n}" + (f" ({m / n:.1%})" if n >= REPLAY_SAMPLES else " (too few)")
+                for what, label in REPLAY_KINDS for m, n in [kinds.get(what, [0, 0])] if n]
+        if "newer" in kinds:
+            said.append(f"{kinds['newer'][1]} shop visits newer than shop_prices_seed.py covers")
+        lines.append(f"shop replay, {build}: " + ", ".join(said))
+    return lines + [f"shop replay, published rows void price_unknown: {checked[REPLAY, 'price_unknown']}",
+                    f"shop replay, Courier visits left out (draws unknown): {checked[REPLAY, 'courier_unknown']}",
+                    f"shop verdict, relics left on a shelf: {checked[VERDICT, 'rows']} checked, "
+                    f"{checked[VERDICT, 'failed']} failed, {checked[VERDICT, 'unsure']} not certain"]
+
+
+def _votes(run):
+    """{floor: (options, taken)} of the mod's "treasure" help entries, the last one of a floor."""
+    mod = run.doc.get("slay_my_stats_mod")
+    entries = mod.get("help") if isinstance(mod, dict) else None
+    full = lambda x: f"RELIC.{x}"
+    out = {}
+    for e in entries if isinstance(entries, list) else []:
+        if not (isinstance(e, dict) and e.get("kind") == "treasure" and type(e.get("floor")) is int):
+            continue
+        taken, options = e.get("taken"), e.get("options")
+        if isinstance(taken, str) and isinstance(options, list):
+            out[e["floor"] - 1] = ([full(x) for x in options], None if taken == "SKIP" else full(taken))
+    return out
+
+
+def rule_relics_vote(run):
+    """Multiplayer chests: a logged vote with two or more options is the only source of an offer. The
+    voted relic is picked if obtained and void "vote" if a different option was obtained (a lost roll or a
+    changed vote, the record cannot say which)."""
+    if len(run.doc.get("players") or []) <= 1:
+        return 0, []
+    rows = _relic_rows(run)
+    blitz, votes = run.doc.get("game_mode") == "blitz", _votes(run)
+    checked, bad = 0, []
+    for n, node in enumerate(run.nodes):
+        if not (_is_room(node, "treasure") or n in votes):
+            continue
+        obtained = _obtained(run, n)
+        options, taken = votes.get(n, ([], None))
+        want = Counter({(relic, "granted"): count for relic, count in obtained.items()})
+        usable = not blitz and len(options) > 1 and (taken is None or taken in options)
+        mine = [x for x in obtained if x in options]
+        if usable and taken is None and not obtained:
+            want = Counter((x, "skipped") for x in options)
+        elif usable and taken is not None and len(mine) == 1 and sum(obtained.values()) == 1:
+            won = mine[0]
+            want = Counter((x, "skipped") for x in options if x not in (won, taken))
+            want[won, "picked" if won == taken else "granted"] += 1
+            if won != taken:
+                want[taken, "void vote"] += 1
+        got = Counter((relic, _row_state(row)) for relic, row in rows.get(n, []))
+        if not (got or want):
+            continue
+        checked += 1
+        if got != want:
+            name = "voted chest" if n in votes else "chest with no logged vote"
+            bad.append((f"floor {n} {name} rows", sorted(map(list, got.elements())),
+                        sorted(map(list, want.elements()))))
+    return checked, bad
+
+
+def cheaper_before_v0_100(run, field, published, expected):
+    """A purchase under the lowest price on a build before v0.100.0: the price is worked out from the
+    relic's rarity today, and the relics seen there were presumably cheaper then."""
+    version = version_tuple(run.doc.get("build_id"))
+    return field.endswith(" bought below the lowest price") and bool(version) and version < (0, 100, 0)
 
 
 def from_shorter_copy(run, field, published, expected):
@@ -1251,6 +2163,14 @@ RULES = [
     Rule("energy_balance", "the energy the records count", "log energy levels", rule_energy_balance, UNLOGGED),
     Rule("energy_gained", "measured[].gained", "log turn0 and energy+ events", rule_energy_gained),
     Rule("log_coverage", "measured", "fights in the log vs fights in the run file", rule_log_coverage, SHORTER_COPY),
+    Rule("relics_obtained", "relicsOffered picked rows", "relic_choices was_picked", rule_relics_obtained),
+    Rule("relics_afford", "relicsOffered shop rows", "bought_relics, gold and relic prices", rule_relics_afford,
+         (("bought under today's lowest price on a build before v0.100.0", cheaper_before_v0_100),)),
+    Rule("relics_vote", "relicsOffered multiplayer chest rows", "the mod's treasure votes", rule_relics_vote),
+    Rule("shop_replay", "shop_prices_seed.py prices", "gold paid, shelf rarities and gold held, per build",
+         rule_shop_replay),
+    Rule("shop_verdict", "relicsOffered skipped and void gold shop rows", "the replayed price and the gold held",
+         rule_shop_verdict),
     Rule("relic_rolls", "relicRolls", "slay_my_stats_mod.chests and player_stats.relic_choices", rule_relic_rolls),
     Rule("site_totals", "users/_stats.json.gz", "a count of the published runs"),
     Rule("answer_key", "the published run", "tools/answer_key.json, read by hand"),
@@ -1284,10 +2204,32 @@ def add_to_totals(t, pub, slug=None):
     for key, win in pairs:
         t[f"{mode}.{key}.runs"] += 1
         t[f"{mode}.{key}.wins"] += win
-    for card, offers in (pub.get("cardsOffered") or {}).items():
-        for at in (f"{mode}.picks.{char}.{card}", f"{mode}.ascPicks.{cohort}.picks.{char}.{card}"):
-            t[f"{at}.offers"] += len(offers)
-            t[f"{at}.picked"] += sum(bool(o.get("picked")) for o in offers)
+    for kind in ("cards", "relics"):
+        offered = pub.get(f"{kind[:-1]}sOffered") or {}
+        # An Ancient offers at least three relics: a node listing one that was not handed over is an old
+        # record that kept only the relic taken. The site counts that relic as granted (obtained, no offer)
+        # and leaves out a row that was not picked.
+        alone = Counter((o.get("floor"), o.get("enc")) for rows in offered.values() for o in rows
+                        if kind == "relics" and o.get("type") == "ancient" and not o.get("granted"))
+        for item, rows in offered.items():
+            q = dict.fromkeys(SLOTS, 0)
+            for o in rows:
+                partial = o.get("type") == "ancient" and alone[o.get("floor"), o.get("enc")] == 1
+                granted, picked = bool(o.get("granted")) or partial, bool(o.get("picked"))
+                if o.get("void") or (partial and not picked):
+                    continue
+                q["offers"] += not granted
+                q["skipWins"] += won and not picked
+                q["picked"] += picked
+                q["pickedWins"] += picked and won
+                q["granted"] += granted
+                q["grantedWins"] += granted and won
+                bought = picked and not granted and o.get("type") == "shop"
+                q["bought"] += bought
+                q["boughtWins"] += bought and won
+            for at in (f"{mode}.picks.{char}.{kind}.{item}", f"{mode}.ascPicks.{cohort}.picks.{char}.{kind}.{item}"):
+                for slot, n in q.items():
+                    t[f"{at}.{slot}"] += n
     fights = pub.get("fights") or []
     if not won and fights and fights[-1].get("won") is False and fights[-1].get("enc"):
         t[f"{mode}.killers.{fights[-1]['enc']}"] += 1
@@ -1303,9 +2245,10 @@ def published_totals(stats):
 
     def picks(prefix, by_char):
         for char, kinds in (by_char or {}).items():
-            for card, q in (kinds.get("cards") or {}).items():
-                t[f"{prefix}.{char}.{card}.picked"] = q[0]
-                t[f"{prefix}.{char}.{card}.offers"] = q[4] if len(q) > 4 else 0
+            for kind in ("cards", "relics"):
+                for item, q in (kinds.get(kind) or {}).items():
+                    for slot, n in zip(SLOTS, q):
+                        t[f"{prefix}.{char}.{kind}.{item}.{slot}"] = n
 
     for mode in ("solo", "multi"):
         m = stats.get(mode) or {}
@@ -1320,6 +2263,32 @@ def published_totals(stats):
             pairs(f"{mode}.ascPicks.{cohort}.chars", grouped.get("chars"))
             picks(f"{mode}.ascPicks.{cohort}.picks", grouped.get("picks"))
     return t
+
+
+def slot_identities(stats):
+    """(field, published, expected) of every pick table entry: obtained = picks + granted, offers =
+    picks + skips, and wins never above their counts."""
+    for mode in ("solo", "multi"):
+        m = stats.get(mode) or {}
+        tables = [(f"{mode}.picks", m.get("picks"))]
+        tables += [(f"{mode}.ascPicks.{c}.picks", g.get("picks")) for c, g in (m.get("ascPicks") or {}).items()]
+        for prefix, by_char in tables:
+            for char, kinds in (by_char or {}).items():
+                for kind in ("cards", "cardsSince", "relics"):
+                    for item, q in (kinds.get(kind) or {}).items():
+                        v = dict(zip(SLOTS, list(q) + [0] * len(SLOTS)))
+                        picks = v["picked"] - v["granted"]
+                        skips = v["offers"] - picks
+                        limits = [("granted", "picked"), ("pickedWins", "picked"), ("boughtWins", "bought"),
+                                  ("grantedWins", "granted"), ("grantedWins", "pickedWins")]
+                        broken = [f"{a} {v[a]} over {b} {v[b]}" for a, b in limits if v[a] > v[b]]
+                        broken += [f"bought {v['bought']} over picks {picks}"] if v["bought"] > picks else []
+                        broken += [f"picks {picks} over offers {v['offers']}"] if skips < 0 else []
+                        broken += [f"skipWins {v['skipWins']} over skips {skips}"] if v["skipWins"] > skips else []
+                        if stats.get("givenVersion"):  # slot 7 is complete only then
+                            wins = v["pickedWins"] - v["grantedWins"]
+                            broken += [f"wins of picks {wins} over picks {picks}"] if wins > picks else []
+                        yield f"{prefix}.{char}.{kind}.{item} identities", broken, []
 
 
 def fastest_wins(stats, candidates):
@@ -1451,6 +2420,8 @@ def check_player(data, account, slug, rule_names, since):
     if not per_run and "completeness" not in rule_names:
         return checked, passed, found, totals
     by_ts = dict(pubs)
+    summary = data / "users" / f"{slug}.json.gz"
+    parser = read_gz(summary).get("parser") if slug and summary.is_file() else None
     name = slug or "no-profile"
     wants_log = bool({"cards_in_turn", "energy_in_turn", "block_in_turn", "energy_balance", "energy_gained",
                       "log_coverage"} & rule_names)
@@ -1521,8 +2492,8 @@ def check_player(data, account, slug, rule_names, since):
                     for f, t, s in facts["unsigned"]:
                         note("energy_balance", ts, pub.get("build"), "energy_balance", None,
                              {"fight": f, "turn": t, "seat": s}, unjudged=UNSIGNED_RISE)
-            run = Run(pub, doc, seat, facts, the_game() if {"choice_pick", "choice_gain"} & set(per_run) else None,
-                      others, name)
+            run = Run(pub, doc, seat, facts, the_game() if {"choice_pick", "choice_gain", "relics_afford", "shop_replay", "shop_verdict"} & set(per_run)
+                      else None, others, name, parser)
         for rule in (BY_NAME[r] for r in per_run):
             if run is None:
                 checked[rule.name] += 1
@@ -1534,6 +2505,10 @@ def check_player(data, account, slug, rule_names, since):
                 note(rule.name, ts, pub.get("build"), rule.field, None, None, unjudged=str(why))
                 continue
             unjudged = unjudged[0] if unjudged else []
+            checked.update({(FINAL, fact): run.counts.pop(fact) for fact in list(run.counts)})
+            for field, published, expected, why in run.notes:
+                note(rule.name, ts, pub.get("build"), field, published, expected, why)
+            run.notes.clear()
             if rule.name == "log_coverage" and n and _lacks_fight(run, run.log):
                 mod = run.doc.get("slay_my_stats_mod")
                 checked[LACKS_FIGHT, str((mod.get("version") if isinstance(mod, dict) else None) or "unknown")] += 1
@@ -1549,6 +2524,8 @@ def check_player(data, account, slug, rule_names, since):
             for field, published, expected in bad:
                 reason = next((why for why, test in rule.exceptions if test(run, field, published, expected)), None)
                 note(rule.name, ts, pub.get("build"), field, published, expected, reason)
+        if run is not None:
+            checked.update(run.tally)
     return checked, passed, found, totals
 
 
@@ -1599,6 +2576,8 @@ def check(data, game=None, rule_names=None, since=None, workers=0):
         passed += p
         found += f
         totals.update(t)
+    if "shop_replay" in names:
+        found += replay_findings(checked)
     if "answer_key" in names:
         c, p, f = check_key(data, since)
         checked += c
@@ -1611,7 +2590,12 @@ def check(data, game=None, rule_names=None, since=None, workers=0):
             del totals[key]
         site = published_totals(stats)
         compared = [(k, site[k], totals[k]) for k in sorted(set(site) | set(totals))]
-        for key, got, want in compared + list(fastest_wins(stats, candidates)):
+        if not stats.get("givenVersion"):
+            compared = [c for c in compared if not c[0].endswith(".grantedWins")]
+            found.append({"rule": "site_totals", "run": "_stats", "ts": None, "version": "all", "field": "slot 7",
+                          "published": None, "expected": None, "exception": None,
+                          "unjudged": "no givenVersion: the granted wins are not complete"})
+        for key, got, want in compared + list(slot_identities(stats)) + list(fastest_wins(stats, candidates)):
             checked["site_totals"] += 1
             if got == want or (key.endswith("minutes") and abs(got - want) <= 0.5):
                 passed["site_totals"] += 1
@@ -1660,6 +2644,8 @@ def report(rule_names, checked, passed, found):
         lines += [f"runs with records whose log lacks a fight, mod {key[1]}: {n}"
                   for key, n in sorted((k, v) for k, v in checked.items()
                                        if isinstance(k, tuple) and k[0] == LACKS_FIGHT)]
+    if "shop_replay" in rule_names:
+        lines += _replay_lines(checked)
     lines += [f"energy ledger, {key[1]}: {n}"
               for key, n in sorted((k, v) for k, v in checked.items() if isinstance(k, tuple) and k[0] == LEDGER)]
     lines += [f"{key[0]}, {key[1]}: {n}"
@@ -1667,6 +2653,10 @@ def report(rule_names, checked, passed, found):
                                    if isinstance(k, tuple) and k[0] in (ROLLS_DROPPED, ROLLS_REPLAY))]
     lines += [f"{UNSIGNED_RISE}: {f['run']} {f['ts']} fight {at['fight']} turn {at['turn']} seat {at['seat']}"
               for f in found if f["unjudged"] == UNSIGNED_RISE for at in [f["expected"]]]
+    lines += [f"final versions, {key[1]}: {n}"
+              for key, n in sorted((k, v) for k, v in checked.items() if isinstance(k, tuple) and k[0] == FINAL)]
+    lines += [f"{f['exception']}: {f['run']} {f['ts']} {f['field']}: {f['published']}"
+              for f in found if f["exception"] == UNLOGGED_LOSS]
     empty = unchecked(rule_names, checked)
     if "relic_rolls" in rule_names and not checked["relic_rolls"] and "relic_rolls" not in empty:
         why = ("every run with a chest log was quit before the chest was saved" if checked[ROLLS_LOGGED, "runs"]

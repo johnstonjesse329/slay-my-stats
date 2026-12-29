@@ -81,7 +81,7 @@ class Entries(unittest.TestCase):
         with mock.patch.object(benchmark, "clean_telemetry", return_value={"v": 3}), \
                 mock.patch.object(benchmark, "_run_records", side_effect=ValueError("bad")), \
                 contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(benchmark.read_log(won(), UPLOADER), ({"v": 3}, None))
+            self.assertEqual(benchmark.read_log(won(), UPLOADER)[:2], ({"v": 3}, None))
 
     def test_the_final_boss_is_checked_once_per_run(self):
         with mock.patch.object(benchmark, "run_fights", return_value=[[]]), \

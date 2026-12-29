@@ -1799,24 +1799,24 @@ class ProcessTests(Uploads, unittest.TestCase):
         ]
         total = handler.merge_stats(handler.tally(runs[:1], "a"), handler.tally(runs[1:], "b"))
         picks = total["solo"]["picks"]["IRONCLAD"]
-        # [picks, wins when picked, buys, wins when bought, offers, wins when skipped, handed over]
-        self.assertEqual(picks["cards"], {bash: [3, 2, 2, 1, 3, 0, 0], "CARD.ANGER": [0, 0, 0, 0, 1, 1, 0]})
-        self.assertEqual(picks["relics"], {"RELIC.ANCHOR": [1, 1, 1, 1, 1, 0, 0]})
+        # [obtained, wins, buys, wins when bought, offers, wins when skipped, granted, wins of granted]
+        self.assertEqual(picks["cards"], {bash: [3, 2, 2, 1, 3, 0, 0, 0], "CARD.ANGER": [0, 0, 0, 0, 1, 1, 0, 0]})
+        self.assertEqual(picks["relics"], {"RELIC.ANCHOR": [1, 1, 1, 1, 1, 0, 0, 0]})
 
     def test_stats_merge_onto_totals_recounted_before_offers_were_kept(self):
         old = {"solo": {"picks": {"IRONCLAD": {"cards": {"CARD.BASH": [2, 1, 0, 0]}}}}}
         delta = handler.tally([{"char": "IRONCLAD", "won": True, "mins": 9,
                                 "cardsOffered": {"CARD.BASH": [{"type": "monster", "picked": True}]}}], "a")
         total = handler.merge_stats(old, delta)
-        self.assertEqual(total["solo"]["picks"]["IRONCLAD"]["cards"]["CARD.BASH"], [3, 2, 0, 0, 1, 0, 0])
+        self.assertEqual(total["solo"]["picks"]["IRONCLAD"]["cards"]["CARD.BASH"], [3, 2, 0, 0, 1, 0, 0, 0])
 
     def test_handed_over_relics_are_picks_but_not_offers(self):
         run = {"char": "IRONCLAD", "won": True, "mins": 9, "relicsOffered": {
             "RELIC.BLACK_BLOOD": [{"type": "ancient", "picked": True, "granted": True}],
             "RELIC.PEARL": [{"type": "ancient", "picked": False}, {"type": "ancient", "picked": True}]}}
         relics = handler.tally([run], "a")["solo"]["picks"]["IRONCLAD"]["relics"]
-        self.assertEqual(relics["RELIC.BLACK_BLOOD"], [1, 1, 0, 0, 0, 0, 1])
-        self.assertEqual(relics["RELIC.PEARL"], [1, 1, 0, 0, 2, 1, 0])
+        self.assertEqual(relics["RELIC.BLACK_BLOOD"], [1, 1, 0, 0, 0, 0, 1, 1])
+        self.assertEqual(relics["RELIC.PEARL"], [1, 1, 0, 0, 2, 1, 0, 0])
 
     def test_seed_entry_is_compact_and_skips_seedless_runs(self):
         run = {"seed": "S1", "char": "IRONCLAD", "won": True, "ts": 5, "asc": 3, "build": "v1",
@@ -4189,9 +4189,279 @@ class RelicChoiceParsingTests(unittest.TestCase):
 
     def test_shop_shelf_is_a_real_choice(self):
         shop = {"map_point_type": "shop", "rooms": [{"room_type": "shop"}], "player_stats": [{"relic_choices": [
-            {"choice": "RELIC.ANCHOR", "was_picked": True}, {"choice": "RELIC.LANTERN", "was_picked": False}]}]}
+            {"choice": "RELIC.ANCHOR", "was_picked": True}, {"choice": "RELIC.LANTERN", "was_picked": False}],
+            "current_gold": 300}]}
         got = self.parse([shop])
         self.assertEqual((self.flags(got, "ANCHOR"), self.flags(got, "LANTERN")), ([(True, False)], [(False, False)]))
+
+
+class RelicRowTests(unittest.TestCase):
+    """Parser v34: which relicsOffered rows were choices (picked / skipped), handed over ("granted") or
+    never a choice ("void": "gold" not affordable, "price_unknown" maybe not, "vote" a chest vote not got). See run._node_relics."""
+
+    # ---- node builders; a relic name without "RELIC." is one
+
+    @staticmethod
+    def node(kind, room="", room_type=None, **ps):
+        return {"map_point_type": kind, "rooms": [{"model_id": room, "room_type": room_type or kind}],
+                "player_stats": [ps]}
+
+    @staticmethod
+    def choices(got=(), left=()):
+        return [{"choice": f"RELIC.{r}", "was_picked": True} for r in got] + \
+               [{"choice": f"RELIC.{r}", "was_picked": False} for r in left]
+
+    def have(self, *relics, gold=0, **ps):
+        """An earlier node that hands the player relics and ends on `gold`."""
+        return self.node("elite", relic_choices=self.choices(relics), current_gold=gold, **ps)
+
+    def shop(self, got=(), left=(), **ps):
+        return self.node("shop", relic_choices=self.choices(got, left), current_gold=ps.pop("after", 0), **ps)
+
+    def event(self, event, *options, got=(), page="INITIAL"):
+        name = event
+        keys = [f"{name}.pages.{'INITIAL' if i == 0 else page}.options.{o}.title" for i, o in enumerate(options)]
+        return self.node("unknown", f"EVENT.{name}", "event", relic_choices=self.choices(got),
+                         event_choices=[{"title": {"key": k}} for k in keys])
+
+    def rows(self, *nodes, players=1, **extra):
+        """{relic: ["picked" | "granted" | "skipped" | "gold" | "price_unknown" | "vote", ...]}"""
+        raw = minimal_run(1700000000, map_point_history=[list(nodes)], **{
+            "players": [{"character": "CHARACTER.IRONCLAD", "deck": [], "relics": []}] * players,
+            "build_id": "v0.111.0", **extra})
+        out = {}
+        for rid, locs in run.parse_run_data(raw)["relicsOffered"].items():
+            for l in locs:
+                self.assertFalse(l.get("granted") and l.get("void"))
+                self.assertEqual(l["picked"] and not l.get("void"), l["picked"])
+                what = l.get("void") or ("granted" if l.get("granted") else "picked" if l["picked"] else "skipped")
+                out.setdefault(rid.removeprefix("RELIC."), []).append(what)
+        return out
+
+    def shelf(self, gold, *held, build="v0.111.0", got=(), **ps):
+        """What the unbought Anchor (175) is on a shop reached with `gold`."""
+        return self.rows(self.have(*held, gold=gold), self.shop(got, ["ANCHOR"], **ps), build_id=build)["ANCHOR"]
+
+    # ---- ancient
+
+    def test_a_passed_over_ancient_option_the_pick_handed_over_keeps_its_offer_and_is_granted(self):
+        offers = ("NEOWS_BONES", "GOLDEN_PEARL", "LARGE_CAPSULE")
+        node = self.node("ancient", "EVENT.NEOW", "event", relic_choices=self.choices(
+            ["NEOWS_BONES", "GOLDEN_PEARL", "PEAR"]), ancient_choice=[
+            {"TextKey": k, "title": {"key": f"{k}.title"}, "was_chosen": k == "NEOWS_BONES"} for k in offers])
+        self.assertEqual(self.rows(node), {"NEOWS_BONES": ["picked"], "GOLDEN_PEARL": ["skipped", "granted"],
+                                           "LARGE_CAPSULE": ["skipped"], "PEAR": ["granted"]})
+        relics = run.parse_run_data(minimal_run(1700000000, map_point_history=[[node]]))["relicsOffered"]
+        self.assertEqual(run.ancient_handed_over(relics, "IRONCLAD"), relics)
+
+    # ---- shop
+    # These shelves are one relic long, so no price is replayed: a shop asks the list price within 15%
+    # (175: 149 to 201), and only gold below or above that whole range decides.
+
+    def judged(self, lo, hi, *held, **kw):
+        """The verdicts at the four edges of the price range lo..hi."""
+        for gold, want in ((hi, "skipped"), (hi - 1, "price_unknown"), (lo, "price_unknown"), (lo - 1, "gold")):
+            with self.subTest(gold=gold, held=held, **kw):
+                self.assertEqual(self.shelf(gold, *held, **kw), [want])
+
+    def test_shelf_relic_is_skipped_only_when_affordable(self):
+        self.judged(149, 201)
+        self.assertEqual(self.rows(self.have(gold=300), self.shop(["LANTERN"], ["ANCHOR"]))["LANTERN"], ["picked"])
+
+    def test_builds_before_the_price_cut_asked_25_more(self):
+        self.judged(170, 230, build="v0.99.1")
+        self.judged(149, 201, build="v0.100.0")
+
+    def test_discount_relics_held_on_entering(self):
+        for held, lo, hi in ((("MEMBERSHIP_CARD",), 74, 100), (("THE_COURIER",), 119, 160),
+                             (("MEMBERSHIP_CARD", "THE_COURIER"), 59, 80)):
+            self.judged(lo, hi, *held)
+
+    def test_a_removed_or_just_bought_discount_relic_is_not_held(self):
+        got = self.rows(self.have("MEMBERSHIP_CARD"), self.have(gold=100, relics_removed=["RELIC.MEMBERSHIP_CARD"]),
+                        self.shop([], ["ANCHOR"]))
+        self.assertEqual(got["ANCHOR"], ["gold"])
+        self.assertEqual(self.shelf(100, got=["MEMBERSHIP_CARD"]), ["gold"])
+
+    def test_courier_restock_judges_leftovers_on_the_gold_left_only_after_a_purchase(self):
+        for after, want in ((118, "gold"), (119, "price_unknown"), (159, "price_unknown"), (160, "skipped")):
+            with self.subTest(after=after):
+                self.assertEqual(self.shelf(500, "THE_COURIER", got=["LANTERN"], after=after), [want])
+        self.assertEqual(self.shelf(500, "THE_COURIER", after=0), ["skipped"])          # nothing bought
+        self.assertEqual(self.shelf(500, got=["LANTERN"], after=0), ["skipped"])        # no Courier
+
+    def test_a_relic_obtained_beyond_bought_relics_was_handed_over(self):
+        got = self.rows(self.have(gold=500), self.shop(["ORRERY", "LANTERN"], bought_relics=["RELIC.ORRERY"]))
+        self.assertEqual((got["ORRERY"], got["LANTERN"]), (["picked"], ["granted"]))
+
+    def test_an_empty_or_missing_bought_relics_keeps_the_obtained_relic_bought(self):
+        for ps in ({}, {"bought_relics": []}):
+            with self.subTest(ps):
+                self.assertEqual(self.rows(self.have(gold=500), self.shop(["LANTERN"], **ps))["LANTERN"], ["picked"])
+
+    def test_gold_gained_in_the_shop_may_have_come_after_the_choice(self):
+        # Arrival gold alone proves it affordable; arrival plus everything gained proves it was not.
+        for gold, gained, want in ((201, 75, "skipped"), (100, 101, "price_unknown"), (100, 49, "price_unknown"),
+                                   (100, 48, "gold")):
+            with self.subTest(gold=gold, gained=gained):
+                self.assertEqual(self.shelf(gold, gold_gained=gained), [want])
+
+    def test_the_first_node_reads_the_arrival_gold_from_its_own_record(self):
+        # Arrival is current 50 + spent + 35 lost - 10 gained; the 10 gained may have come before the choice.
+        for spent, want in ((126, "skipped"), (125, "price_unknown"), (64, "price_unknown"), (63, "gold")):
+            node = self.shop([], ["ANCHOR"], after=50, gold_spent=spent, gold_lost=35, gold_gained=10)
+            with self.subTest(spent=spent):
+                self.assertEqual(self.rows(node)["ANCHOR"], [want])
+
+    def test_a_relic_with_no_known_price_is_a_choice_only_when_bought(self):
+        got = self.rows(self.have(gold=999), self.shop(["MODDED_A"], ["MODDED_B"]))
+        self.assertEqual((got["MODDED_A"], got["MODDED_B"]), (["picked"], ["gold"]))
+
+    def test_a_missing_price_file_raises(self):
+        with patch.object(run, "_RELIC_PRICES_FILE", REPO / "no_such_prices.json"), \
+                patch.dict(run._relic_prices_cache, clear=True):
+            with self.assertRaises(FileNotFoundError):
+                self.shelf(999)
+
+    def test_lords_parasol_and_blitz_shops_are_no_choice(self):
+        for name, got in (
+                ("parasol", self.rows(self.have("LORDS_PARASOL", gold=999), self.shop(["LANTERN"], ["ANCHOR"]))),
+                ("blitz", self.rows(self.have(gold=999), self.shop(["LANTERN"], ["ANCHOR"]), game_mode="blitz"))):
+            with self.subTest(name):
+                self.assertEqual((got["LANTERN"], got["ANCHOR"]), (["granted"], ["gold"]))
+
+    def test_an_unpicked_relic_anywhere_else_gives_no_row(self):
+        got = self.rows(self.node("elite", relic_choices=self.choices(["VAJRA"], ["PEAR"])))
+        self.assertEqual(got, {"VAJRA": ["granted"]})
+
+    # ---- Fake Merchant
+
+    FAKES = ["FAKE_ANCHOR", "FAKE_MANGO", "FAKE_BLOOD_VIAL", "FAKE_HAPPY_FLOWER", "FAKE_LEES_WAFFLE",
+             "FAKE_ORICHALCUM"]
+
+    def fake(self, got=(), left=(), gold=100):
+        room = self.node("unknown", "EVENT.FAKE_MERCHANT", "event", relic_choices=self.choices(got, left))
+        return self.rows(self.have(gold=gold), room)
+
+    def test_fake_merchant_full_shelf_is_a_choice(self):
+        got = self.fake(self.FAKES[:1], self.FAKES[1:])
+        self.assertEqual(got["FAKE_ANCHOR"], ["picked"])
+        self.assertEqual(got["FAKE_MANGO"], ["skipped"])
+
+    def test_fake_merchant_short_of_gold_voids_the_unbought(self):
+        # Its six prices (50 within 15%: 42 to 58) are dealt in shuffled order, so only the range is known.
+        for gold, want in ((58, "skipped"), (57, "price_unknown"), (42, "price_unknown"), (41, "gold")):
+            with self.subTest(gold=gold):
+                self.assertEqual(self.fake(left=self.FAKES, gold=gold)["FAKE_MANGO"], [want])
+
+    def test_fake_merchant_without_a_full_shelf_or_fought_offers_nothing(self):
+        self.assertEqual(self.fake(self.FAKES[:2]), {r: ["granted"] for r in self.FAKES[:2]})   # before v0.108
+        fought = [*self.FAKES[:5], "FAKE_MERCHANTS_RUG"]
+        self.assertEqual(self.fake(fought), {r: ["granted"] for r in fought})
+        self.assertEqual(self.fake([*self.FAKES, "FAKE_MERCHANTS_RUG"]),
+                         {r: ["granted"] for r in [*self.FAKES, "FAKE_MERCHANTS_RUG"]})
+
+    # ---- multiplayer chest
+
+    def chest(self, got=(), taken=None, players=2, kind="treasure", floor=2, options=("ANCHOR", "PEAR", "MANGO"),
+              **extra):
+        room = self.node(kind, "", "treasure", relic_choices=self.choices(got))
+        log = [] if taken is None else [{"kind": "treasure", "floor": floor, "options": list(options), "taken": taken}]
+        return self.rows(self.node("monster"), room, players=players, slay_my_stats_mod={"help": log}, **extra)
+
+    def test_chest_vote_got(self):
+        for kind in ("treasure", "unknown"):     # a "?" node can be a chest
+            with self.subTest(kind):
+                self.assertEqual(self.chest(["ANCHOR"], "ANCHOR", kind=kind),
+                                 {"ANCHOR": ["picked"], "PEAR": ["skipped"], "MANGO": ["skipped"]})
+
+    def test_chest_vote_lost(self):
+        self.assertEqual(self.chest(["PEAR"], "ANCHOR"),
+                         {"PEAR": ["granted"], "ANCHOR": ["vote"], "MANGO": ["skipped"]})
+
+    def test_chest_skipped(self):
+        self.assertEqual(self.chest([], "SKIP"),
+                         {"ANCHOR": ["skipped"], "PEAR": ["skipped"], "MANGO": ["skipped"]})
+
+    def test_chest_without_a_usable_vote_only_grants(self):
+        for name, args in (("not logged", {}), ("another floor", {"taken": "ANCHOR", "floor": 1}),
+                           ("solo", {"taken": "ANCHOR", "players": 1}),
+                           ("one option", {"taken": "ANCHOR", "options": ("ANCHOR",)}),
+                           ("not an option", {"taken": "ANCHOR", "options": ("PEAR", "MANGO")}),
+                           ("blitz", {"taken": "ANCHOR", "game_mode": "blitz"})):
+            with self.subTest(name):
+                self.assertEqual(self.chest(["ANCHOR"], **args), {"ANCHOR": ["granted"]})
+
+    def test_chest_room_after_the_first_room_of_the_node(self):
+        room = self.node("unknown", "EVENT.X", "event", relic_choices=self.choices(["ANCHOR"]))
+        room["rooms"].append({"room_type": "treasure"})
+        log = [{"kind": "treasure", "floor": 2, "options": ["ANCHOR", "PEAR"], "taken": "ANCHOR"}]
+        self.assertEqual(self.rows(self.node("monster"), room, players=2, slay_my_stats_mod={"help": log}),
+                         {"ANCHOR": ["picked"], "PEAR": ["skipped"]})
+
+    def test_chest_vote_is_left_alone_when_two_relics_were_obtained(self):
+        self.assertEqual(self.chest(["ANCHOR", "VAJRA"], "ANCHOR"),
+                         {"ANCHOR": ["granted"], "VAJRA": ["granted"]})
+
+    # ---- events
+
+    def test_a_null_choice_key_is_ignored(self):
+        room = self.event("TEA_MASTER", "BONE_TEA", got=["BONE_TEA"])
+        for bad in (None, 5, ""):
+            room["player_stats"][0]["event_choices"].insert(0, {"title": {"key": bad}})
+        self.assertEqual(self.rows(self.have(gold=60), room)["BONE_TEA"], ["picked"])
+
+    def visit(self, gold, event, *options, got=(), **kw):
+        return self.rows(self.have(gold=gold), self.event(event, *options, got=got, **kw))
+
+    def test_each_new_event_taken_and_passed_over(self):
+        cases = (("TEA_MASTER", "BONE_TEA", "BONE_TEA"), ("TEA_MASTER", "EMBER_TEA", "EMBER_TEA"),
+                 ("ROUND_TEA_PARTY", "ENJOY_TEA", "ROYAL_POISON"),
+                 ("WELCOME_TO_WONGOS", "MYSTERY_BOX", "WONGOS_MYSTERY_TICKET"),
+                 ("WUPPY_IN_TROUBLE", "HELP_IMMEDIATELY", "WUPPY"), ("WUPPY_IN_TROUBLE", "BE_CAUTIOUS", "WUPPY"),
+                 ("SHRINE_OF_THE_WARLORD", "TAKE_WINGS", "MIGHTY_WINGS"),
+                 ("THERMAE_NONUPEIPE", "THERMAL_BATHS", "BATH_TOWEL"),
+                 ("THERMAE_NONUPEIPE", "PRIVATE_OASIS", "BATH_ROBES"),
+                 ("WAR_HISTORIAN_REPY", "UNLOCK_CAGE", "HISTORY_COURSE"))
+        for event, option, relic in cases:
+            with self.subTest(event, option=option):
+                self.assertEqual(self.visit(999, event, option, got=[relic])[relic], ["picked"])
+                self.assertEqual(self.visit(999, event, "LEAVE")[relic], ["skipped"])
+                self.assertNotIn(relic, self.visit(999, event, option))     # taken, never obtained
+
+    def test_gold_gated_options(self):
+        for event, relic, need in (("TEA_MASTER", "BONE_TEA", 50), ("TEA_MASTER", "EMBER_TEA", 150),
+                                   ("WELCOME_TO_WONGOS", "WONGOS_MYSTERY_TICKET", 300)):
+            with self.subTest(relic):
+                self.assertEqual(self.visit(need, event, "LEAVE")[relic], ["skipped"])
+                self.assertNotIn(relic, self.visit(need - 1, event, "LEAVE"))
+
+    def test_the_flower_core_is_offered_only_on_the_last_page(self):
+        deep = ("REACH_DEEPER_1", "REACH_DEEPER_2")
+        flower = lambda *o, got=(): self.visit(0, "COLOSSAL_FLOWER", *o, got=got, page="REACH_DEEPER_1")
+        self.assertEqual(flower(*deep, "POLLINOUS_CORE", got=["POLLINOUS_CORE"]), {"POLLINOUS_CORE": ["picked"]})
+        self.assertEqual(flower(*deep, "EXTRACT_INSTEAD"), {"POLLINOUS_CORE": ["skipped"]})
+        self.assertEqual(flower("REACH_DEEPER_1", "EXTRACT_CURRENT_PRIZE_2"), {})
+
+    def test_war_historian_cage_at_the_second_step(self):
+        got = self.visit(0, "WAR_HISTORIAN_REPY", "UNLOCK_CHEST", "UNLOCK_CAGE", got=["PEAR", "HISTORY_COURSE"])
+        self.assertEqual(got, {"HISTORY_COURSE": ["picked"], "PEAR": ["granted"]})
+
+    def test_doll_room(self):
+        dolls = ("DAUGHTER_OF_THE_WIND", "MR_STRUGGLES", "BING_BONG")
+        room = self.event("DOLL_ROOM", "EXAMINE", got=["BING_BONG"])
+        room["player_stats"][0]["event_choices"].append({"title": {"key": "BING_BONG.title"}})
+        self.assertEqual(self.rows(room), {d: ["picked" if d == "BING_BONG" else "skipped"] for d in dolls})
+        for option in ("RANDOM", "TAKE_SOME_TIME"):
+            self.assertEqual(self.rows(self.event("DOLL_ROOM", option, got=["BING_BONG"])),
+                             {"BING_BONG": ["granted"]})
+
+    def test_random_event_relics_are_granted(self):
+        for event, option in (("RELIC_TRADER", "TOP"), ("MUSEUM_OF_TORTURE", "CONTINUE"),
+                              ("WELCOME_TO_WONGOS", "FEATURED_ITEM")):
+            with self.subTest(event):
+                got = self.visit(999, event, option, got=["PEAR"])
+                self.assertEqual(got["PEAR"], ["granted"])
 
 
 class EventChoiceTests(unittest.TestCase):
@@ -4326,8 +4596,8 @@ class EventChoiceTests(unittest.TestCase):
         whole = {"char": "IRONCLAD", "won": True, "relicsOffered": {
             "RELIC.PAELS_GROWTH": loc(False), "RELIC.PAELS_EYE": loc(True), "RELIC.PAELS_HORN": loc(False)}}
         relics = handler.tally([old, whole], "a")["solo"]["picks"]["IRONCLAD"]["relics"]
-        self.assertEqual(relics["RELIC.PAELS_GROWTH"], [0, 0, 0, 0, 1, 1, 0])  # only the whole offer counts
-        self.assertEqual(relics["RELIC.PAELS_EYE"], [1, 1, 0, 0, 1, 0, 0])
+        self.assertEqual(relics["RELIC.PAELS_GROWTH"], [1, 1, 0, 0, 1, 1, 1, 1])  # only the whole offer is one; the old pick is obtained
+        self.assertEqual(relics["RELIC.PAELS_EYE"], [1, 1, 0, 0, 1, 0, 0, 0])
 
     def test_catalog_is_checked_in_and_names_byrdonis_nest_options(self):
         cat = json.loads(run._EVENT_CATALOG_FILE.read_text(encoding="utf-8"))
@@ -4356,9 +4626,9 @@ class ActPickTests(unittest.TestCase):
         acts = self.acts([self.run_doc()])
         self.assertEqual(sorted(acts), ["1", "2", "3"])
         cards = lambda act: acts[act]["picks"]["IRONCLAD"]["cards"]
-        self.assertEqual(cards("1"), {"CARD.A": [1, 1, 0, 0, 1, 0, 0]})
-        self.assertEqual(cards("2"), {"CARD.A": [0, 0, 0, 0, 1, 1, 0], "CARD.B": [1, 1, 0, 0, 1, 0, 0]})
-        self.assertEqual(acts["3"]["picks"]["IRONCLAD"]["relics"], {"RELIC.X": [0, 0, 0, 0, 1, 1, 0]})
+        self.assertEqual(cards("1"), {"CARD.A": [1, 1, 0, 0, 1, 0, 0, 0]})
+        self.assertEqual(cards("2"), {"CARD.A": [0, 0, 0, 0, 1, 1, 0, 0], "CARD.B": [1, 1, 0, 0, 1, 0, 0, 0]})
+        self.assertEqual(acts["3"]["picks"]["IRONCLAD"]["relics"], {"RELIC.X": [0, 0, 0, 0, 1, 1, 0, 0]})
         everything = [c for a in acts.values() for c in a["picks"]["IRONCLAD"]["cards"]]
         self.assertNotIn("CARD.C", everything)  # reward after the last boss
         self.assertNotIn("CARD.D", everything)  # floor not in the timeline
@@ -4367,8 +4637,8 @@ class ActPickTests(unittest.TestCase):
 
     def test_a_run_counts_once_per_act_and_by_cohort(self):
         acts = self.acts([self.run_doc(won=False), self.run_doc()])
-        self.assertEqual(acts["2"]["picks"]["IRONCLAD"]["cards"]["CARD.A"], [0, 0, 0, 0, 2, 1, 0])
-        self.assertEqual(acts["1"]["asc"]["5"]["IRONCLAD"]["cards"]["CARD.A"], [2, 1, 0, 0, 2, 0, 0])
+        self.assertEqual(acts["2"]["picks"]["IRONCLAD"]["cards"]["CARD.A"], [0, 0, 0, 0, 2, 1, 0, 0])
+        self.assertEqual(acts["1"]["asc"]["5"]["IRONCLAD"]["cards"]["CARD.A"], [2, 1, 0, 0, 2, 0, 0, 0])
         self.assertEqual(list(acts["1"]["asc"]), ["5"])
 
     def test_merge_adds_acts_and_needs_the_version(self):

@@ -2294,8 +2294,8 @@ def require_feedback_table(commit: str | None) -> None:
 
 # What the ingest test gate watches: run.py (the parser and its help text), the Lambda code and the tests.
 # A push that changes none of these (a site-only nit) skips the gate.
-TEST_FILES = ("run.py", "relic_rolls.py", "infra/lambda", "infra/tests", "tools/power_curve/derive_telemetry.py",
-              "tools/power_curve/fight_hp.py", "tools/deploy.py")   # this file holds the gate's module list and allowed skips
+TEST_FILES = ("run.py", "relic_rolls.py", "shop_prices_seed.py", "relic_prices.json", "infra/lambda", "infra/tests", "tools/power_curve/derive_telemetry.py",
+              "tools/power_curve/fight_hp.py", "tools/power_curve/kept.py", "tools/deploy.py")   # this file holds the gate's module list and allowed skips
 # Each module runs in its own process: test_measured patches measured.measured at import, which must not
 # reach test_ingest. test_measured holds DerivationVersionGuard (pins what the stored-log reading publishes);
 # test_log_health holds the cut-off-log rule and the logHealth sanitizer.
@@ -2435,11 +2435,12 @@ def check_tests(commit: str | None, st: Step | None = None) -> None:
         _tests_ok_file().write_text(commit, encoding="utf-8")
 
 
-INGEST_BUNDLE_FILES = (("card_versions.json", "CARD_VERSIONS"), ("tools/game_builds_policy.json", "BUILDS_POLICY"))
+INGEST_BUNDLE_FILES = (("card_versions.json", "CARD_VERSIONS"), ("tools/game_builds_policy.json", "BUILDS_POLICY"),
+                       ("relic_prices.json", "RELIC_PRICES"), ("shop_prices_seed.py", "SHOP_PRICES_SEED"))
 
 
 def check_ingest_bundle() -> None:
-    """Stop unless the ingest Lambda's bundle will hold the files handler.since_rules() reads from next to
+    """Stop unless the ingest Lambda's bundle will hold the files handler.since_rules() and run.py read from next to
     handler.py: each source file exists at its exact (case-sensitive) tracked path and parses, and the
     bundler (`_CopyIngestSources`) copies it. A missing file in Lambda raises on every upload (2026-12-12)."""
     problems = []
@@ -2453,15 +2454,17 @@ def check_ingest_bundle() -> None:
             problems.append(f"{rel} is not in the commit with exactly that name")
             continue
         try:
-            json.loads(path.read_text(encoding="utf-8"))
-        except ValueError as e:
+            text = path.read_text(encoding="utf-8")
+            compile(text, rel, "exec") if rel.endswith(".py") else json.loads(text)
+        except (ValueError, SyntaxError) as e:
             problems.append(f"{rel} does not parse: {e}")
         listed = re.search(rf"^INGEST_COPIED_\w+ = \([^)]*\b{const}\b", stack, re.M) and "for src in INGEST_COPIED_" in bundler
         if not (re.search(rf"shutil\.copy\(\s*{const}\b", bundler) or listed):
             problems.append(f"the ingest bundler does not copy {const} ({rel}) next to handler.py")
     if problems:
         raise DeployError("the ingest Lambda bundle is incomplete:" + chr(10) + "  " + (chr(10) + "  ").join(problems))
-    print("Site: the ingest bundle holds card_versions.json and game_builds_policy.json.", flush=True)
+    print("Site: the ingest bundle holds card_versions.json, game_builds_policy.json, relic_prices.json and "
+          "shop_prices_seed.py.", flush=True)
 
 
 def check_data_inputs() -> None:

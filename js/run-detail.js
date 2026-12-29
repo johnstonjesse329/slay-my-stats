@@ -4663,13 +4663,18 @@ function actReadings(run, nodes, measured, partyCosts = null) {
     a.winTaken += how.taken;
     const m = !run.mp && measured && measured[i];
     if (!m) return;
-    a.log = a.log || { turns: 0, removed: 0, drawn: 0, played: 0, energy: 0, spent: 0 };
+    a.log = a.log || { turns: 0, removed: 0 };
     a.log.turns += n.turns;
     a.log.removed += m.removed;
-    a.log.drawn += m.draw * n.turns;
-    a.log.played += m.played * n.turns;
-    a.log.energy += m.listPrice * n.turns;
-    a.log.spent += m.spent * n.turns;
+    // A fight can lack any of these (undone turns that can't be settled, a build with no card
+    // data), so each is averaged over the fights that have it.
+    for (const key of ["draw", "played", "listPrice", "spent"]) {
+      if (!Number.isFinite(m[key])) continue;
+      const total = a.log[key] ||= { value: 0, turns: 0, removed: 0 };
+      total.value += m[key] * n.turns;
+      total.turns += n.turns;
+      total.removed += m.removed;
+    }
     for (const key of Object.keys(KEEP_RESOURCE_LINES)) {
       if (resourceRate(m, key) === null) continue;
       const total = a.log[key] ||= { value: 0, turns: 0 };
@@ -4980,16 +4985,16 @@ function renderKeepActs(run, nodes, measured) {
   const noModAct = cutFloor === null && !(run.mods || []).length && !acts.some(a => a.log) ? acts[0]?.act : null;
   box.innerHTML = wholeCard + acts.map(a => {
     const log = a.log;
-    const perTurn = v => (v / log.turns).toFixed(1);
+    const perTurn = total => (total.value / total.turns).toFixed(1);
     const pill = `<span class="run-reading ${a.verdict}">${keepBarsHtml(a.verdict, 3, KEEP_WORDS[a.verdict], ` aria-hidden="true"`)}${KEEP_WORDS[a.verdict]}</span>`;
-    const perTurnRow = (icon, label, value, note) => row(icon, label, `${perTurn(value)}<small>/turn</small>`, { note });
+    const perTurnRow = (icon, label, total, note) => total ? row(icon, label, `${perTurn(total)}<small>/turn</small>`, { note }) : "";
     // Against the average win on the left, what the deck did per turn on the right; a card
     // too narrow for two columns stacks them.
     return `<div class="keep-act"><h3><span class="ka-title">Act ${a.act}<span class="keep-kinds">${kinds(a)}</span></span>${pill}</h3>` +
       `<div class="ka-body"><div class="ka-half ka-main">${totals(a).join("")}</div>` +
-      (run.mp ? partyActFlowHtml(a, nodes, run, detailOwnerRun || run, row) : log ? `<div class="ka-half ka-flow">` + perTurnRow(keepIcon("damage", KEEP_LINES.damage.color), "Damage", log.removed, `${(log.removed / log.played).toFixed(1)}/card`) +
-        perTurnRow(keepIcon("energy", KEEP_LINES.energy.color), "Card cost", log.energy, `paid ${perTurn(log.spent)}`) +
-        perTurnRow(keepIcon("draw", KEEP_LINES.drawn.color), "Draw", log.drawn, "") +
+      (run.mp ? partyActFlowHtml(a, nodes, run, detailOwnerRun || run, row) : log ? `<div class="ka-half ka-flow">` + perTurnRow(keepIcon("damage", KEEP_LINES.damage.color), "Damage", { value: log.removed, turns: log.turns }, log.played?.value ? `${(log.played.removed / log.played.value).toFixed(1)}/card` : "") +
+        perTurnRow(keepIcon("energy", KEEP_LINES.energy.color), "Card cost", log.listPrice, log.spent ? `paid ${perTurn(log.spent)}` : "") +
+        perTurnRow(keepIcon("draw", KEEP_LINES.drawn.color), "Draw", log.draw, "") +
         perTurnRow(keepIcon("played", KEEP_LINES.played.color), "Cards played", log.played, "") +
         Object.entries(KEEP_RESOURCE_LINES).filter(([key]) => log[key]).map(([key, metric]) =>
           row(keepIcon(metric.icon, metric.color), metric.label, `${(log[key].value / log[key].turns).toFixed(1)}<small>/turn</small>`, {})).join("") + `</div>`
