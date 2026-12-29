@@ -670,6 +670,58 @@ SHOP_CARDS = {"CARD.A": {"title": "A", "type": "Attack", "rarity": "Common", "po
               "CARD.COLOR": {"title": "C", "type": "Skill", "rarity": "Uncommon", "pool": "colorless"}}
 
 
+class ShopCardChoices(unittest.TestCase):
+    def test_void_and_reward_rows(self):
+        def row(floor, picked=False, **flags):
+            return {"floor": floor, "type": "shop", "enc": "", "picked": picked, **flags}
+        rec = run_shop()
+        rec["cardsOffered"] = {
+            "CARD.TAKEN": [row(2, True, reward=True)], "CARD.PASSED": [row(2, reward=True)],
+            "CARD.SHELF": [row(2)], "CARD.POOR": [row(2, void="gold")], "CARD.UNSURE": [row(2, void="price_unknown")],
+            "CARD.BUY": [row(4, True)], "CARD.LEFT": [row(4)], "CARD.OLD": [row(4, void="gold")]}
+        got = {r[4]: r[5:] for r in run_db.parse_run("alice", rec)["card_choices"]}
+        # (picked, reward_skipped, void, reward)
+        self.assertEqual(got["CARD.TAKEN"], (True, False, None, True))
+        self.assertEqual(got["CARD.PASSED"], (False, False, None, True))
+        # a reward pick is not a buy: nothing was bought from that shelf
+        self.assertEqual(got["CARD.SHELF"], (False, True, None, False))
+        self.assertEqual(got["CARD.POOR"], (False, False, "gold", False))
+        self.assertEqual(got["CARD.UNSURE"], (False, False, "price_unknown", False))
+        self.assertEqual(got["CARD.LEFT"], (False, False, None, False))
+        self.assertEqual(got["CARD.OLD"], (False, False, "gold", False))
+        self.assertEqual(run_db.SCHEMA["card_choices"].split(",")[-2:], [" void VARCHAR", " reward BOOLEAN"])
+
+
+class ShopItemsMerchandise(unittest.TestCase):
+    def test_a_declined_reward_card_is_not_an_item(self):
+        shelf = [f"CARD.S{i}" for i in range(7)]
+        declined = ["CARD.R1", "CARD.R2"]
+
+        def row(**flags):
+            return {"floor": 1, "type": "shop", "enc": "", "picked": False, **flags}
+        rec = dict(run_shop(), relicsAdded=[], finalRelics=[],
+                   timeline=[node(0, "ancient", "EVENT.NEOW", gold=10),
+                             node(1, "shop", "", gold=10, cardsSkipped=shelf + declined)],
+                   cardsOffered={**{c: [row()] for c in shelf}, **{c: [row(reward=True)] for c in declined}})
+        # a card on the shelf that a reward screen also showed stays
+        rec["cardsOffered"]["CARD.S0"].append(row(reward=True))
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "users" / "alice").mkdir(parents=True)
+            with gzip.open(tmp / "users" / "alice" / "2026-01.json.gz", "wt", encoding="utf-8") as fh:
+                json.dump({"runs": [rec]}, fh)
+            db = tmp / "out" / "runs.duckdb"
+            none = str(tmp / "none-such")
+            (tmp / "cards.json").write_text(json.dumps(SHOP_CARDS))
+            run_db.build(type("A", (), {"data": str(tmp), "cards": str(tmp / "cards.json"), "telemetry": "none", "notes": "none",
+                                        "db": str(db), "relics": none, "potions": none, "shop": none}))
+            import duckdb
+            con = duckdb.connect(str(db), read_only=True)
+            got = [r[0] for r in con.execute("select item from shop_items order by 1").fetchall()]
+            con.close()
+        self.assertEqual(got, shelf)
+
+
 class Shop(unittest.TestCase):
     def build_shop(self, tmp):
         tmp = Path(tmp)

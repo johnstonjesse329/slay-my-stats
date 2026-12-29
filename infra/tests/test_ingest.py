@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections import Counter
 import urllib.parse
 from unittest.mock import MagicMock, patch
 from datetime import datetime, timezone
@@ -4214,6 +4215,103 @@ class RelicChoiceParsingTests(unittest.TestCase):
             "current_gold": 300}]}
         got = self.parse([shop])
         self.assertEqual((self.flags(got, "ANCHOR"), self.flags(got, "LANTERN")), ([(True, False)], [(False, False)]))
+
+
+class CardRowTests(unittest.TestCase):
+    """Parser v35: a shop's cardsOffered rows are the choices there were. See shop_prices_seed.card_shelf."""
+
+    SHELF = ["CARD.ANGER", "CARD.POMMEL_STRIKE", "CARD.HAVOC", "CARD.SHRUG_IT_OFF", "CARD.INFLAME",
+             "CARD.OMNISLICE", "CARD.HAND_OF_GREED"]     # slot order: see card_shop.json
+
+    @staticmethod
+    def shop(left, got=(), picked=(), **ps):
+        rows = [{"card": {"id": c}, "was_picked": True} for c in picked] + \
+               [{"card": {"id": c}, "was_picked": False} for c in left]
+        return {"map_point_type": "shop", "rooms": [{"room_type": "shop"}], "player_stats": [
+            {"card_choices": rows, "cards_gained": [{"id": c} for c in got], **ps}]}
+
+    def parse(self, *nodes, **extra):
+        raw = minimal_run(1700000000, map_point_history=[list(nodes)], build_id="v0.116.0", **extra)  # no replay
+        return run.parse_run_data(raw)
+
+    @staticmethod
+    def rows(doc, floor):
+        """{card: the rows of one node, each "picked", "skipped", a void word, with "reward " before a reward row}"""
+        out = {}
+        for card, locs in doc["cardsOffered"].items():
+            for l in locs:
+                if l["floor"] == floor:
+                    what = l.get("void") or ("picked" if l["picked"] else "skipped")
+                    out.setdefault(card, []).append(("reward " if l.get("reward") else "") + what)
+        return out
+
+    def agree(self, doc):
+        """Both parser paths say the same of every shop node."""
+        for node in doc["timeline"]:
+            if node["type"] != "shop":
+                continue
+            bought, rewarded = Counter(), Counter()
+            for card, locs in doc["cardsOffered"].items():
+                for l in locs:
+                    if l["floor"] == node["floor"] and l["picked"]:
+                        (rewarded if l.get("reward") else bought)[card] += 1
+            granted = Counter({card: sum(l["floor"] == node["floor"] for l in locs)
+                               for card, locs in doc.get("eventCardsGained", {}).items()})
+            self.assertEqual(Counter(node["cardsBought"]), bought)
+            self.assertEqual(Counter(node["cardsRewarded"]), rewarded + +granted)
+
+    def test_a_shelf_card_is_skipped_only_when_affordable(self):
+        for gold, want in ((300, "skipped"), (10, "gold"), (50, "price_unknown")):
+            doc = self.parse(self.shop(self.SHELF, current_gold=gold))
+            with self.subTest(gold):
+                self.assertEqual(self.rows(doc, 0)["CARD.ANGER"], [want])
+                self.assertEqual(doc["timeline"][0]["cardsSkipped"], self.SHELF)
+                self.agree(doc)
+
+    def test_copies_and_reward_screens_are_not_buys(self):
+        bing_bong = {"map_point_type": "elite", "rooms": [{"room_type": "elite"}], "player_stats": [
+            {"relic_choices": [{"choice": "RELIC.BING_BONG", "was_picked": True}], "current_gold": 500}]}
+        node = self.shop(["CARD.BASH", *self.SHELF[1:]], got=["CARD.ANGER", "CARD.ANGER", "CARD.CLASH", "CARD.CLASH"],
+                         picked=["CARD.CLASH"], current_gold=500)
+        doc = self.parse(bing_bong, node)
+        got = self.rows(doc, 1)
+        self.assertEqual(got["CARD.ANGER"], ["picked"])
+        self.assertEqual(got["CARD.CLASH"], ["reward picked"])
+        self.assertEqual(got["CARD.BASH"], ["reward skipped"])
+        self.assertEqual(got["CARD.HAVOC"], ["skipped"])
+        self.assertEqual({c: len(l) for c, l in doc["eventCardsGained"].items()},
+                         {"CARD.ANGER": 1, "CARD.CLASH": 1})
+        self.assertEqual(doc["timeline"][1]["cardsBought"], ["CARD.ANGER"])
+        self.assertEqual(run._help_run_picks(doc["cardsOffered"])[1:],
+                         ({2: ["CARD.ANGER"]}, {2: ["CARD.CLASH"]}))
+        self.agree(doc)
+
+    def test_a_possible_courier_restock_needs_the_gold_left(self):
+        courier = {"map_point_type": "elite", "rooms": [{"room_type": "elite"}], "player_stats": [
+            {"relic_choices": [{"choice": "RELIC.THE_COURIER", "was_picked": True}], "current_gold": 500}]}
+        shelf = self.SHELF
+        # An Attack was bought, so an Attack left may be the restock: 19 to 41 with the discount.
+        for gold, left, want in ((500, 41, "skipped"), (500, 40, "price_unknown"), (18, 0, "gold")):
+            doc = self.parse(courier | {"player_stats": [{**courier["player_stats"][0], "current_gold": gold}]},
+                             self.shop(shelf, got=["CARD.ANGER"], current_gold=left))
+            with self.subTest(gold=gold, left=left):
+                self.assertEqual(self.rows(doc, 1)["CARD.POMMEL_STRIKE"], [want])
+
+    def test_a_blitz_shop_is_read_as_before(self):
+        doc = self.parse(self.shop(["CARD.BASH"], got=["CARD.ANGER"], current_gold=0), game_mode="blitz")
+        self.assertEqual(self.rows(doc, 0), {"CARD.BASH": ["skipped"], "CARD.ANGER": ["picked"]})
+        self.assertEqual(doc["timeline"][0]["cardsBought"], ["CARD.ANGER"])
+
+    def test_the_totals_count_no_reward_as_a_buy_and_no_void_row(self):
+        row = {"floor": 0, "type": "shop", "enc": ""}
+        offered = {"CARD.ANGER": [{**row, "picked": True, "reward": True}],
+                   "CARD.BASH": [{**row, "picked": False, "void": "gold"}],
+                   "CARD.CLASH": [{**row, "picked": True}]}
+        picks = {}
+        handler._tally_picks(picks, {"char": "IRONCLAD", "cardsOffered": offered}, True)
+        cards = picks["IRONCLAD"]["cards"]
+        self.assertEqual((cards["CARD.ANGER"][:5], cards["CARD.CLASH"][:5]), ([1, 1, 0, 0, 1], [1, 1, 1, 1, 1]))
+        self.assertNotIn("CARD.BASH", cards)
 
 
 class RelicRowTests(unittest.TestCase):

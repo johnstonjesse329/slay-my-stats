@@ -12,14 +12,18 @@
 // would let its shelf bypass the gold it cost.
 function whatIfChoicePoints(run) {
   const points = [];
+  const shopRows = shopCardRows(run.cardsOffered);
   let gold = null;
   for (const node of run.timeline || []) {
     const bought = node.cardsBought || [];
     const passed = node.cardsSkipped || [];
     const isShop = bought.length > 0 || (node.relicsForSale || []).length > 0;
     if (isShop && bought.length + passed.length > 0) {
-      points.push({ floor: node.floor, kind: "shop", options: [...new Set([...bought, ...passed])],
-                    bought, goldBefore: gold, goldAfter: node.gold ?? gold });
+      // A card declined on a reward screen opened here was not for sale.
+      const at = shopRows.get(node.floor);
+      const shelf = passed.filter(id => !declinedRewardOnly(at?.get(id)));
+      points.push({ floor: node.floor, kind: "shop", options: [...new Set([...bought, ...shelf])],
+                    bought, copies: whatIfFreeCopies(run, node, at), goldBefore: gold, goldAfter: node.gold ?? gold });
     } else if (!isShop) {
       const picked = node.cardsRewarded || [];
       const options = [...new Set([...picked, ...passed])];
@@ -30,6 +34,25 @@ function whatIfChoicePoints(run) {
     if (node.gold != null) gold = node.gold;
   }
   return points;
+}
+
+// The free copies that came with a shop's purchases (Bing Bong, Hoarder), as {id: count}: that card in the
+// floor's cardsRewarded, less its reward screen picks, up to the copies each purchase brings. A copy of
+// a card that was not bought (Dolly's Mirror) is not one of them.
+function whatIfFreeCopies(run, node, rows) {
+  const held = relicsHeldBefore(run.timeline || [], run.finalRelics || [], node.floor + 1);
+  (node.relicsBought || []).forEach(id => held.add(id));
+  const each = (held.has("RELIC.BING_BONG") ? 1 : 0) + ((run.modifiers || []).includes("MODIFIER.HOARDER") ? 2 : 0);
+  const copies = {};
+  if (!each) return copies;
+  const bought = node.cardsBought || [];
+  for (const id of new Set(bought)) {
+    const picks = (rows?.get(id) || []).filter(l => l.reward && l.picked).length;
+    const free = (node.cardsRewarded || []).filter(x => x === id).length - picks;
+    const count = Math.min(free, each * bought.filter(x => x === id).length);
+    if (count > 0) copies[id] = count;
+  }
+  return copies;
 }
 
 // The deck without the copies a set of purchases put there. Copies are
@@ -91,7 +114,8 @@ function whatIfDead(deck, sig, id, relicIds) {
 function whatIfPlan(run, char, name) {
   const points = whatIfChoicePoints(run);
   const sig = DATA.archetypes[char][name];
-  const shopBought = points.filter(p => p.kind === "shop").flatMap(p => p.bought);
+  const shopBought = points.filter(p => p.kind === "shop").flatMap(p =>
+    [...p.bought, ...Object.entries(p.copies).flatMap(([id, n]) => Array(n).fill(id))]);
   let deck = whatIfDrop(run.finalDeck || [], shopBought);
   let delta = 0;                                  // plan spend less real spend, so far
   const log = [];
@@ -126,6 +150,11 @@ function whatIfPlan(run, char, name) {
     let budget = (point.goldAfter ?? 0) + actual - delta;
     const startBudget = budget;
     const buys = [];
+    // A card the run also bought here comes with its free copies.
+    const gained = id => {
+      const free = Math.floor((point.copies[id] || 0) / (point.bought.filter(x => x === id).length || 1));
+      return Array.from({ length: 1 + free }, () => ({ id, upgrade: 0 }));
+    };
     for (;;) {
       const base = whatIfScore(deck, relics, char, name);
       let best = null, bestScore = base, bestPrice = 0;
@@ -133,12 +162,12 @@ function whatIfPlan(run, char, name) {
         if (buys.includes(id)) continue;
         const price = whatIfPrice(id, relics)?.price;
         if (price == null || price > budget) continue;
-        const score = whatIfScore([...deck, { id, upgrade: 0 }], relics, char, name);
+        const score = whatIfScore([...deck, ...gained(id)], relics, char, name);
         if (whatIfBetter(score, bestScore) > 0) { best = id; bestScore = score; bestPrice = price; }
       }
       if (!best) break;
       buys.push(best);
-      deck = [...deck, { id: best, upgrade: 0 }];
+      deck = [...deck, ...gained(best)];
       budget -= bestPrice;
     }
     const planned = buys.reduce((n, id) => n + (whatIfPrice(id, relics)?.price || 0), 0);

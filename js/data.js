@@ -90,6 +90,21 @@ function countedRelicRows(relicsOffered) {
   countedRelicCache.set(relicsOffered, out);
   return out;
 }
+const countedCardCache = new WeakMap();  // a run's cardsOffered -> its counted rows, worked out once
+// The card twin: "void" rows (a shop shelf card there was no telling or no way to buy) are gone, and a
+// card with only void rows with them. handler.py's _tally_picks leaves the same rows out.
+function countedCardRows(cardsOffered) {
+  if (!cardsOffered) return {};
+  let out = countedCardCache.get(cardsOffered);
+  if (out) return out;
+  out = {};
+  Object.entries(cardsOffered).forEach(([id, locs]) => {
+    const rows = locs.filter(l => !l.void);
+    if (rows.length) out[id] = rows;
+  });
+  countedCardCache.set(cardsOffered, out);
+  return out;
+}
 DATA.runsData.forEach(run => { if (run.relicsOffered) run.relicsOffered = ancientHandedOver(run.relicsOffered, run.char); });
 
 // The one character roster. Every chart, table and lane iterates DATA.characters, and a

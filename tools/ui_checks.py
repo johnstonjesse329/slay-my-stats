@@ -187,7 +187,7 @@ FILE_PAGES = {
 }
 SHARED = (
     "dashboard.css", "site/*.css", "site/boot.js", "build_site.py", "run.py", "relic_rolls.py", "shop_prices_seed.py",
-    "relic_prices.json", "vendor/*",
+    "relic_prices.json", "card_shop.json", "vendor/*",
     "js/data.js", "js/game-builds.js", "js/page-nav.js", "js/sticky-offsets.js", "js/jump-bar.js", "js/jump-setup.js", "js/render-helpers.js", "js/update.js",
     "js/aggregation.js", "js/popup-place.js", "js/tooltip.js", "js/item-tips.js",
     "tools/serve_site.py", "tools/preview_server.py", "index.html",

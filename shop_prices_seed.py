@@ -1,5 +1,5 @@
-"""What each shop asked for its relics, replayed from the run's seed. Stdlib only; run.py and the ingest
-Lambda import it.
+"""What each shop asked for its relics and cards, replayed from the run's seed, and what of a shop visit was
+for sale, bought or handed over (card_shelf). Stdlib only; run.py and the ingest Lambda import it.
 
 A shop prices a relic at float32(list price) * float32(roll between 0.85 and 1.15), rounded half to even
 (Entities/Merchant/MerchantRelicEntry.cs), then the discount relics apply and the result is truncated
@@ -10,6 +10,11 @@ Fake Merchant event takes 6, so walking a run's shops in order finds every price
 each purchase is restocked from the same stream (Models/Relics/TheCourier.cs; it is never sold in a shop), so
 a visit takes that many more draws, and a relic left on the shelf may be a restock.
 
+A card is priced at its rarity's base (colourless 1.15 times that) times a roll between 0.95 and 1.05, one of
+the five class cards at half price (Entities/Merchant/MerchantCardEntry.cs). Its draws are at fixed places in
+the shop's own draws, so the same walk finds them. The run file does not say which shop slot a card was in:
+card_shelf tries every arrangement that fits the slots' types and rarities.
+
 The generator, the seeding and the draw positions changed between game versions (ERAS). The source shows
 the newest one; the older ones were fitted to the gold players paid. tools/check_published.py measures that
 match on every build and names this file when a build stops matching or is newer than NEWEST.
@@ -17,7 +22,7 @@ match on every build and names this file when a build stops matching or is newer
 import itertools
 import re
 import struct
-from collections import Counter
+from collections import Counter, namedtuple
 
 MASK64 = (1 << 64) - 1
 MASK32 = 0xFFFFFFFF
@@ -50,6 +55,20 @@ CARD_GIVERS = ("RELIC.DOLLYS_MIRROR", "RELIC.ORRERY")
 # card the same without the rarity; a potion a rarity, a potion and a price. Card removal is not restocked.
 RESTOCK_RELIC, RESTOCK_CARD, RESTOCK_COLOURLESS, RESTOCK_POTION = (1, 2), (2, 4), (2, 3), (3, 3)
 MAX_RESTOCK_DRAWS = 2000   # far past any real visit; a longer purchase list is not replayed
+DOLLY = "RELIC.DOLLYS_MIRROR"      # copies one deck card when obtained
+# Cards (MerchantInventory.cs): the shelf is seven slots, two Attacks, two Skills, a Power, then an Uncommon and
+# a Rare colourless card. MerchantCardEntry.GetCost is the base price.
+CARD_BASES = {"Common": 50, "Uncommon": 75, "Rare": 150}
+COLOURLESS = "Colourless"          # a colourless card's kind, in place of its type
+COLOURLESS_FACTOR = 1.15
+SHELF = 7
+CLASS_SLOTS = {"Attack": (0, 1), "Skill": (2, 3), "Power": (4,)}
+COLOURLESS_SLOTS = {"Uncommon": (5,), "Rare": (6,)}
+CARD_DRAWS = (17, 21, 25, 29, 33, 36, 39)   # each slot's price draw from the newest era
+SALE_DRAW, SALE_PRICE_DRAW = 40, 41         # which class slot is on sale, and that card's price rolled again
+# A card left unbought. prices is the set the replay allows, bounds (lowest, highest) without a replay; restock
+# means it may have replaced a bought card (The Courier). void is set when no price can judge it.
+Left = namedtuple("Left", "card prices bounds restock void", defaults=(None, None, False, None))
 
 
 def _f32(x: float) -> float:
@@ -59,6 +78,9 @@ def _f32(x: float) -> float:
 _LOW = _f32(0.85)
 _HIGH = _f32(1.15)
 _SPAN = _f32(_HIGH - _LOW)
+_CARD_LOW = _f32(0.95)
+_CARD_HIGH = _f32(1.05)
+_CARD_SPAN = _f32(_CARD_HIGH - _CARD_LOW)
 
 
 # ---- hashes (Helpers/StringHelper.cs)
@@ -210,6 +232,38 @@ def bounds(base: int, discount: float = 1.0) -> tuple:
     return tuple(int(round(_f32(base * edge)) * discount + 1e-9) for edge in (_LOW, _HIGH))
 
 
+def card_base(rarity: str, kind: str) -> int:
+    base = CARD_BASES[rarity]
+    return int(round(_f32(base * _f32(COLOURLESS_FACTOR)))) if kind == COLOURLESS else base
+
+
+def card_price(base: int, rolls, slot: int, version, discount: float = 1.0) -> int:
+    """What a shop asked for the card in a slot, from the shop's own rolls."""
+    if version >= ROLLED_RARITIES_FROM:
+        sale = slot == int(rolls[SALE_DRAW] * 5)
+        u = rolls[SALE_PRICE_DRAW] if sale else rolls[CARD_DRAWS[slot]]
+    else:    # fitted to gold paid: the sale slot is the first draw and shifts the later slots by one
+        on_sale = int(rolls[0] * 5)
+        sale, u = slot == on_sale, rolls[2 + 2 * slot + (slot >= on_sale)]
+    asked = int(round(_f32(base * _f32(u * _CARD_SPAN + _CARD_LOW))))
+    return int((asked // 2 if sale else asked) * discount + 1e-9)
+
+
+def card_bounds(base: int, discount: float = 1.0, on_sale: bool = False) -> tuple:
+    """(lowest, highest) price of a card; on_sale: it could have been the one at half price."""
+    low, high = (int(round(_f32(base * edge))) for edge in (_CARD_LOW, _CARD_HIGH))
+    return int((low // 2 if on_sale else low) * discount + 1e-9), int(high * discount + 1e-9)
+
+
+def card_slots(info) -> tuple:
+    """The shop slots a card of (rarity, kind) can be in; none for a card a shop does not sell or cannot
+    be told about."""
+    if not info:
+        return ()
+    rarity, kind = info
+    return COLOURLESS_SLOTS.get(rarity, ()) if kind == COLOURLESS else CLASS_SLOTS.get(kind, ())
+
+
 def rarity_roll(u: float) -> str:
     u = _f32(u)
     return "Common" if u < 0.5 else "Uncommon" if u < _f32(0.83) else "Rare"
@@ -317,9 +371,15 @@ def _net_id(player):
 
 
 def replay_shops(data: dict, seat: int, rarity_of) -> dict:
-    """{node index: [set of possible prices per relic row]} for the player at seat, the rows being the
-    node's relic_choices that name a relic. A shop that cannot be replayed has no entry. rarity_of(relic)
-    is "Common", "Uncommon", "Rare", "Shop" or None.
+    """The relic quotes of walk_shops."""
+    return walk_shops(data, seat, rarity_of)[0]
+
+
+def walk_shops(data: dict, seat: int, rarity_of) -> tuple:
+    """(quotes, rolls) for the player at seat. quotes is {node index: [set of possible prices per relic row]},
+    the rows being the node's relic_choices that name a relic. rolls is {node index: the shop's own draws} for
+    pricing its cards; a visit with The Courier held keeps them, its first shelf being drawn before any restock.
+    A shop that cannot be replayed has no entry. rarity_of(relic) is "Common", "Uncommon", "Rare", "Shop" or None.
 
     Nothing is replayed for a Blitz run, a run with a gameplay mod, one without a seed, a build outside
     ERAS, a multiplayer run before v0.107.1 (its seeding does not match), or a seed starting with "old":
@@ -328,23 +388,23 @@ def replay_shops(data: dict, seat: int, rarity_of) -> dict:
     cannot be told."""
     nodes = _nodes(data)
     if not any("shop" in _room_values(n, "room_type") for n in nodes):
-        return {}
+        return {}, {}
     version = version_of(data.get("build_id"))
     era = era_of(version)
     seed = data.get("seed")
     players = data.get("players")
     if (not era or not isinstance(seed, str) or not seed or seed.startswith("old") or data.get("game_mode") == "blitz"
             or _gameplay_mod(data) or not isinstance(players, list) or not 0 <= seat < len(players)):
-        return {}
+        return {}, {}
     net_id = 0
     if era[2] == "netid":
         net_id = _net_id(players[seat])
         if len(players) > 1 or net_id is None:
-            return {}
+            return {}, {}
     stream = shop_stream(era, seed, seat, net_id)
     draws, first = era[3], era[4]
     bases = OLD_BASES if version < CHEAPER_FROM else BASES
-    out, held = {}, set()
+    out, own, held = {}, {}, set()
     for index, node in enumerate(nodes):
         stats = node.get("player_stats") if isinstance(node, dict) else None
         ps = stats[seat] if isinstance(stats, list) and seat < len(stats) and isinstance(stats[seat], dict) else {}
@@ -356,6 +416,7 @@ def replay_shops(data: dict, seat: int, rarity_of) -> dict:
         if "shop" in _room_values(node, "room_type"):
             rolls = [next(stream) for _ in range(draws)]
             if COURIER in held:
+                own[index] = rolls[:draws]
                 if courier_draws_unknown(data, ps, held, got):
                     break   # no quotes here, and how far the stream moved is unknown
                 bought, per_relic, others = restock_draws(ps, version)
@@ -376,10 +437,188 @@ def replay_shops(data: dict, seat: int, rarity_of) -> dict:
                         break
                     if quotes:
                         out[index] = quotes
+            own.setdefault(index, rolls[:draws])
         held |= got
         removed = ps.get("relics_removed")
         if isinstance(removed, list):
             held.difference_update(r for r in removed if isinstance(r, str))
+    return out, own
+
+
+# ---- what of a shop visit's cards was for sale
+
+def _card_ids(value):
+    return [v["id"] for v in _dicts(value) if isinstance(v.get("id"), str) and v["id"]]
+
+
+def _arrangements(left, bought, card_info):
+    """Every way the cards left (which keep their shelf order) and bought can fill the seven slots, as
+    (slot per left card, slot per bought card)."""
+    wanted = [card_slots(card_info(c)) for c in left]
+    options = [card_slots(card_info(c)) for c in bought]
+    out = []
+    for slots in itertools.combinations(range(SHELF), len(left)):
+        if not all(s in w for s, w in zip(slots, wanted)):
+            continue
+        for rest in itertools.product(*options):
+            if len(set(rest)) == len(rest) and not set(rest) & set(slots):
+                out.append((slots, rest))
+    return out
+
+
+def card_shelf(ps, held, got, hoarder, version, card_info, rolls=None, relic_paid=None, screen=()) -> dict:
+    """One shop visit's cards, split into
+    rewards: [(card, picked)] from reward screens (Orrery and the like), whose picks cost nothing,
+    left:    [Left] the cards still on the shelf,
+    bought:  [card] one per purchase,
+    granted: [card] copies and cards handed over for nothing.
+    ps is the player's stats at the node, held the relics held on entering, got those obtained there,
+    card_info(card) -> (rarity, kind), () for a game card no shop sells or None for one the game data
+    lacks (another mod's), rolls the shop's own draws or None, relic_paid what Dolly's
+    Mirror cost here when the replay is sure of it, screen the picks of a choose-a-card screen. A split
+    that does not come out one way, or a visit holding a card the data lacks, leaves every unpicked row
+    "price_unknown", except those before a pick, which are certainly a reward screen's. When Dolly's Mirror
+    was obtained and the split does not come out one way, only the cards bought under every reading (of
+    those that fit, or of all of them when none does) are bought; the other originals are granted: gained,
+    with nothing claimed about a purchase. The card Dolly's Mirror copied is the one id the gained entries of the
+    lowest floor_added_to_deck share (a clone keeps its original's floor), when they share one."""
+    rows = [(c["card"]["id"], bool(c.get("was_picked"))) for c in _dicts(ps.get("card_choices"))
+            if isinstance(c.get("card"), dict) and isinstance(c["card"].get("id"), str) and c["card"]["id"]]
+    gained = _card_ids(ps.get("cards_gained"))
+    if PARASOL in held:    # the whole shop was taken for free
+        return {"rewards": [], "left": [Left(c, void="gold") for c, p in rows if not p], "bought": [],
+                "granted": gained}
+    picks = [c for c, p in rows if p] + list(screen)
+    tail = next((i for i, (_, p) in enumerate(reversed(rows)) if p), len(rows))
+    unpicked = any(not p for _, p in rows)
+    courier = COURIER in held
+    each = 1 + (BING_BONG in held) + (2 if hoarder else 0)     # cards added per card taken
+
+    def originals(per):
+        """The positions in gained of the cards bought, `per` cards having been added for each one taken."""
+        total, seen, keep = Counter(gained), Counter(), []
+        for i, c in enumerate(gained):
+            seen[c] += 1
+            if seen[c] <= (total[c] + per - 1) // per:
+                keep.append(i)
+        for c in picks:
+            at = next((i for i in keep if gained[i] == c), None)
+            if at is not None:
+                keep.remove(at)
+        return keep
+
+    readings = []      # (positions in gained of the cards bought, the card Dolly's Mirror copied)
+    for per in [each] + ([each + 1] if BING_BONG in got and BING_BONG not in held else []):
+        keep = originals(per)
+        if DOLLY in got and keep:
+            options = [([j for j in keep if j != i], gained[i]) for i in {gained[i]: i for i in keep}.values()]
+        else:
+            options = [(keep, None)]
+        readings += options
+
+    if DOLLY in got:    # a clone keeps its original's floor, which is older than what this visit added
+        marks = [(c["floor_added_to_deck"], c["id"]) for c in _dicts(ps.get("cards_gained"))
+                 if type(c.get("floor_added_to_deck")) is int and isinstance(c.get("id"), str) and c["id"]]
+        lowest = {card for floor, card in marks if floor == min(marks)[0]}
+        if len(lowest) == 1:
+            readings = [r for r in readings if r[1] in lowest] or readings
+
+    candidates = {}    # one reading for each set of cards bought
+    for kept, copy in readings:
+        candidates.setdefault(tuple(sorted(gained[i] for i in kept)), (kept, copy))
+
+    lacking = any(card_info(c) is None for c in [c for c, _ in rows] + gained)
+
+    def fit(kept):
+        bought = [gained[i] for i in kept]
+        if not unpicked:              # no shelf on record: nothing to fit
+            return [((), None)]
+        if lacking:
+            return []
+        if courier:                   # restocked after every purchase, so seven cards in slot order
+            if tail >= SHELF and all(slot in card_slots(card_info(c))
+                                     for slot, (c, _) in enumerate(rows[-SHELF:])):
+                return [(tuple(range(SHELF)), None)]
+            return []
+        length = SHELF - len(bought)
+        if not 0 <= length <= tail:
+            return []
+        return _arrangements([c for c, _ in rows[len(rows) - length:]], bought, card_info)
+
+    discount = (0.5 if MEMBERSHIP in held else 1.0) * (0.8 if courier else 1.0)
+
+    def paid_fits(kept, arranged, paid):
+        """The arrangements in which the cards bought cost `paid` together."""
+        infos = [card_info(gained[i]) for i in kept]
+        return [a for a in arranged if a[1] is not None
+                and sum(card_price(card_base(*f), rolls, s, version, discount) for f, s in zip(infos, a[1])) == paid]
+
+    bought_relics = ps.get("bought_relics")
+    relics_taken = set(got) | ({r for r in bought_relics if isinstance(r, str)}
+                               if isinstance(bought_relics, list) else set())
+    lost = ps.get("gold_lost")
+    other = bool(_count(ps, "bought_potions") or _count(ps, "cards_removed")
+                 or any(p.get("was_picked") for p in _dicts(ps.get("potion_choices")))
+                 or (type(lost) in (int, float) and lost > 0))
+
+    fits = [(kept, copy, arranged) for kept, copy in candidates.values() if (arranged := fit(kept))]
+    if len(fits) > 1 and rolls and not other and relics_taken == {DOLLY} and relic_paid is not None:
+        paid = [(kept, copy, a) for kept, copy, arranged in fits
+                if (a := paid_fits(kept, arranged, _spent(ps) - relic_paid))]
+        fits = paid or fits
+    if len(fits) > 1:      # a card no shop sells cannot have been bought, so it is the likelier copy
+        unsold = [f for f in fits if f[1] is not None and not card_info(f[1])]
+        fits = unsold if len(unsold) == 1 else fits
+
+    if len(fits) != 1:
+        kept = originals(each)
+        if DOLLY in got:    # one original is a copy: a purchase is only what every reading says was bought
+            possible = [Counter(gained[i] for i in f[0]) for f in fits or candidates.values()]
+            sure = possible[0]
+            for reading in possible[1:]:
+                sure &= reading
+            everyone, kept = kept, []
+            for i in everyone:
+                if sure[gained[i]] > 0:
+                    sure[gained[i]] -= 1
+                    kept.append(i)
+        certain = len(rows) - tail    # the shelf is after the last pick
+        return {"rewards": rows[:certain] + [(c, True) for c in screen],
+                "left": [Left(c, void="price_unknown") for c, _ in rows[certain:]],
+                "bought": [gained[i] for i in kept],
+                "granted": [c for i, c in enumerate(gained) if i not in _taken(gained, kept, picks)]}
+    kept, _, arranged = fits[0]
+    bought = [gained[i] for i in sorted(kept)]
+    length = len(arranged[0][0])
+    shelf = [c for c, _ in rows[len(rows) - length:]]
+    if rolls and not courier and kept and not other and not relics_taken:
+        arranged = paid_fits(kept, arranged, _spent(ps)) or arranged    # the gold paid settles the slots
+    left = []
+    for j, card in enumerate(shelf):
+        info = card_info(card)
+        base = card_base(*info)
+        on_sale = info[1] != COLOURLESS
+        slot = arranged[0][0][j]
+        # The Courier: a slot whose kind was bought from may hold the restock. A restock is never on sale,
+        # but the card left can also be the original of the other slot of its type, which can be.
+        if courier and any(slot in card_slots(card_info(c)) for c in bought):
+            left.append(Left(card, bounds=card_bounds(base, discount, on_sale), restock=True))
+        elif rolls:
+            left.append(Left(card, prices={card_price(base, rolls, a[0][j], version, discount) for a in arranged}))
+        else:
+            left.append(Left(card, bounds=card_bounds(base, discount, on_sale)))
+    taken = _taken(gained, kept, picks)
+    return {"rewards": rows[:len(rows) - length] + [(c, True) for c in screen], "left": left, "bought": bought,
+            "granted": [c for i, c in enumerate(gained) if i not in taken]}
+
+
+def _taken(gained, kept, picks) -> set:
+    """The positions in gained that a purchase or a pick accounts for."""
+    out = set(kept)
+    for c in picks:
+        at = next((i for i, g in enumerate(gained) if g == c and i not in out), None)
+        if at is not None:
+            out.add(at)
     return out
 
 

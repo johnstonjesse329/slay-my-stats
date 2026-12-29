@@ -99,6 +99,8 @@ slay-my-stats/
 │   │                          multiplier) and the shop-discount relics; checks the file against the source
 │   ├── derive_relic_prices.py relic_prices.json: each relic's shop list price (run.py uses it to tell whether a
 │   │                          shelf relic was affordable); checks the file against the source
+│   ├── derive_card_shop.py  card_shop.json: the cards a shop sells, with rarity and type now and in earlier
+│   │                          versions (run.py splits a shop visit by it); --write regenerates it
 │   ├── build_mod_pack.py    builds the mod's snapshot locally, or publishes gamma's
 │   ├── rebuild_stats.py     recount users/_stats.json.gz and each player's _seeds.json.gz
 │   ├── relic_rolls_replay.py  the multiplayer relic rolls replayed from a run's seed, counted by check_published.py

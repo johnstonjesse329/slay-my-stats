@@ -114,6 +114,8 @@ PARSER_SCOPES = {
     33: {"all": "undone turns are found by reading each run's mod log, so which profiles change is not known from the uploads"},
     # 34: shop, event and chest rows of relicsOffered are read differently (void and granted rows, more events).
     34: {"all": "shop, event and chest relic rows can change in any run, from any upload type"},
+    # 35: shop card rows are read differently (void and reward rows, copies and free cards left out of cardsOffered).
+    35: {"all": "shop card rows can change in any run with a shop, from any upload type"},
 }
 
 SIDECAR_KEY = "analytics/deploy/profile-rebuild-known-ids.json.gz"

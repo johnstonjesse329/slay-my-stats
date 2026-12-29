@@ -43,6 +43,7 @@ one run fails), 1 otherwise, so it can gate a deploy.
 import gzip
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parent.parent
@@ -129,10 +130,14 @@ def validate_run(data: dict, steam_id: str) -> list[str]:
             problems.append(f"[{tag}] floor {t['floor']} ({t['type']}): HP/gold are not the uploader's")
             break
         if node.get("map_point_type") == "shop":
-            expected = [c["id"] for c in (ps.get("cards_gained") or []) if c.get("id")]
-            if t["cardsBought"] != expected:
-                problems.append(f"[{tag}] floor {t['floor']} (shop): bought {t['cardsBought']}, "
-                                f"cards_gained says {expected}")
+            # Every card gained was bought or (a copy, a free shelf, a reward screen) is listed as a reward;
+            # a Blitz shop lists them all as bought.
+            expected = Counter(c["id"] for c in (ps.get("cards_gained") or []) if c.get("id"))
+            bought = Counter(t["cardsBought"])
+            given = Counter() if data.get("game_mode") == "blitz" else Counter(t["cardsRewarded"])
+            if bought - expected or expected - (bought + given):
+                problems.append(f"[{tag}] floor {t['floor']} (shop): bought {t['cardsBought']} and rewarded "
+                                f"{t['cardsRewarded']}, cards_gained says {list(expected.elements())}")
                 break
 
     # (previous node, fight node): HP on entering a fight is what the previous node ended on.

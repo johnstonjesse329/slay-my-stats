@@ -32,6 +32,22 @@ class FakeStore:
         return (self.objects[key], {}, "etag") if key in self.objects else None
 
 
+class PeakInputs(unittest.TestCase):
+    def test_no_shop_is_split_and_the_output_is_the_full_timelines(self):
+        shop = {"map_point_type": "shop", "rooms": [{"room_type": "shop"}],
+                "player_stats": [{"cards_gained": [{"id": "CARD.ANGER"}]}]}
+        fight = {"map_point_type": "monster", "player_stats": [{}],
+                 "rooms": [{"model_id": "ENCOUNTER.A", "monster_ids": ["MONSTER.Z"], "turns_taken": 3}]}
+        raw = {**RUN, "build_id": "v0.115.0", "map_point_history": [[shop, fight]]}
+        full = benchmark.run_module.extract_timeline(raw, 0)
+        with mock.patch.object(benchmark.run_module, "_shop_splits") as split:
+            got = benchmark.peak_inputs(raw)
+        split.assert_not_called()
+        self.assertEqual(got["timeline"],
+                         [{k: n[k] for k in ("floor", "enc", "fight", "turns") if k in n} for n in full if n["turns"]])
+        self.assertEqual([n["enc"] for n in got["timeline"]], ["ENCOUNTER.A"])
+
+
 class UploadFights(unittest.TestCase):
     def test_showcase_reads_the_uploading_players_deck_and_boss_damage(self):
         uploader = "76561198000000001"

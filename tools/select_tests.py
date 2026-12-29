@@ -98,6 +98,7 @@ NOT_TREE_SCAN = {
     "tools/test_run_db.py": "globs its help-log fixtures",
     "infra/tests/test_s3_cache.py": "globs its temp folder",
     "tools/test_game_builds.py": "lists temp folders",
+    "tools/test_derive_card_shop.py": "globs the untracked game_builds snapshots",
     "tools/test_release_run.py": "globs the git folder's pass files and temp throwaway repos",
 }
 
