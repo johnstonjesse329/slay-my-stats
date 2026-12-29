@@ -915,7 +915,11 @@ def parse_run(path: Path) -> dict:
 # v30: HP entering a floor is what the previous floor ended on, cards taken on choose-a-card screens count as picked, and a
 # fight's potions_before and relics_before drop discarded potions and count relics removed later.
 # v30 affects: any run, from any upload type.
-PARSER_VERSION = 30
+# v31 belongs to the relic split; declared in tools/rebuild_scope.py so either merge order rebuilds everyone once.
+# v32: turn records name the player's own turn and count only usable energy, and the energy gained per fight
+# leaves out gains outside a turn (infra/lambda/ingest/records.py, measured.py).
+# v32 affects: any run with a mod log.
+PARSER_VERSION = 32
 
 # What the ancient's pick upgrades the starter relic into (Touch of Orobas).
 TOUCH_UPGRADES = {

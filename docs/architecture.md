@@ -494,6 +494,10 @@ with `--bucket slay-my-stats-data` (needs AWS credentials). Each has `--dry-run`
   nothing explains still counts. A multiplayer log with no player seats on its events gets no turn records.
   A turn a mod let the player take back counts once and gives no turn records, and only creatures with the Minion
   power (or Fabricator bots) count as leaving with their leader.
+- Turn records (`records.py`) go by each player's own turn number, not the log's one `t`: an extra turn advances only
+  that player, a block gained between two fights belongs to turn 1 of the next, and energy counts only when gained
+  inside an open turn (also for the energy gained per fight in `measured`). A turn number going back, or energy coming
+  back with no gain logged, marks a taken-back turn. A card paid for with no logged play counts as one played by hand.
 - `tools/rebuild_profiles.py --measured` writes `measured` (per-floor energy and cards, for the Keeping Up chart)
   onto runs uploaded before the Lambda worked it out, from their stored event logs, without re-parsing the runs. It
   is the one way to re-derive them after the reading changes (it also re-reads each run's `records`, and removes

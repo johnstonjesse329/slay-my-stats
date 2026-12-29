@@ -29,6 +29,7 @@ class Overkill(unittest.TestCase):
 
     def test_overkill_decides_which_turn_is_the_peak(self):
         lg = log({"total": 20, "unb": 20, "ovk": 0})
+        lg["log"].append({"k": "side0", "f": 0, "t": 2, "q": 8, "a": {"side": "Player", "turn": 2}})
         lg["log"].append({"k": "hit", "f": 0, "t": 2, "q": 9,
                           "a": {"by": "P", "t": "Toad", "enemy": True, "sourceSlot": 0, "card": "CARD.STRIKE",
                                 "total": 15, "unb": 15, "ovk": 30}})

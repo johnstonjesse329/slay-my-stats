@@ -1,0 +1,23 @@
+{
+  "branch": "claude/energy-turn-record",
+  "summary": "A run's most energy and most Block in a turn, and the energy gained line, count only what belongs to that turn",
+  "acceptance": [
+    "Energy that arrived in the enemy's turn is not counted (js, run 1796116379: 8, was 9)",
+    "The other turn records of that run stay as they are"
+  ],
+  "player": "js",
+  "rederive": true,
+  "checks": [
+    {
+      "name": "Highest energy in a turn leaves out energy gained after the turn ended",
+      "path": "/u/{player}#detail/1796116379",
+      "viewport": [1920, 1080],
+      "ready_when": ".run-records-table",
+      "expect": [
+        {"selector": ".run-records-table tr:has-text(\"Highest energy in a single turn\")", "text": "5 opened the turn + 3 gained from cards", "new": true},
+        {"selector": ".run-records-table tr:has-text(\"Highest energy in a single turn\") b", "text": "8", "new": true},
+        {"selector": ".run-records-table tr:has-text(\"Most cards played in a turn\") b", "min": 1}
+      ]
+    }
+  ]
+}

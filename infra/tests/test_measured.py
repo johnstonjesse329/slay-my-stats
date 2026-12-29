@@ -145,6 +145,16 @@ class ResourceGains(unittest.TestCase):
         ])
 
 
+    def test_a_gain_before_the_turn_opens_is_not_counted_twice(self):
+        early = [("energy+", {"targetSlot": 0, "n": 2}), ("turn0", {"targetSlot": 0, "turn": 1, "energy": 5}),
+                 ("energy+", {"targetSlot": 0, "n": 1}), ("side1", {"side": "Player"}),
+                 ("energy+", {"targetSlot": 0, "n": 4}), ("fight1", {})]
+        self.assertEqual(self.sample(early, {"char": "IRONCLAD"})["gained"], 6)
+        both = [("turn0", {"targetSlot": 1, "turn": 1, "energy": 3}), *early]
+        row = self.sample(both, {"mp": True, "party": ["IRONCLAD", "REGENT"]})
+        self.assertEqual([r["gained"] for r in row["resourcesBySlot"]], [6, 3])
+
+
 class PartyDamage(unittest.TestCase):
     def test_resume_uses_completed_retry_and_keeps_repeated_floors(self):
         enc = "ENCOUNTER.TEST_SUBJECT"
@@ -383,6 +393,126 @@ class TurnRecordsCountEachPlayOnce(unittest.TestCase):
         got = self.records_of(("action0", {}), ("energy+", {"n": 2}), ("turn0", {"energy": 5}),
                               ("energy+", {"n": 1}))["energyInTurn"]
         self.assertEqual((got["n"], got["start"], got["fromCards"], got["mostFromCards"]["n"]), (6, 5, 1, 1))
+
+
+class TurnRecordsNameTheSeatsOwnTurn(unittest.TestCase):
+    """Synthetic logs for the ways the log's one turn number `t` differs from a player's own turn."""
+
+    @staticmethod
+    def records_of(*items, seat=0):
+        """items: (fight, logged t, kind, a). Returns records for one seat."""
+        import records
+        log = [{"q": q, "f": f, "t": t, "k": k, "a": a} for q, (f, t, k, a) in enumerate(items)]
+        return records.records({"v": 3, "log": log}, seat)
+
+    @staticmethod
+    def opening(f, t, energy=3, turn=None, seat=0):
+        turn = t if turn is None else turn
+        return [(f, t, "erese", {"targetSlot": seat, "turn": turn, "energy": energy}),
+                (f, t, "turn0", {"targetSlot": seat, "turn": turn, "energy": energy})]
+
+    @staticmethod
+    def start(f=0, enc="ENCOUNTER.TOAD"):
+        return [(f, 0, "fight0", {"enc": enc}), (f, 0, "action0", {})]
+
+    @staticmethod
+    def ending(f, t):
+        return [(f, t, "side1", {"side": "Player", "energy": 0}), (f, t, "side0", {"side": "Enemy"}),
+                (f, t, "side1", {"side": "Enemy", "energy": 0})]
+
+    def assertPeak(self, row, n, fight, turn):
+        self.assertEqual((row["n"], row["fight"], row["turn"]), (n, fight, turn))
+
+    def test_next_turn_energy_logged_before_the_reset_with_no_side0(self):
+        got = self.records_of(*self.start(), *self.opening(0, 1),
+                              (0, 1, "side1", {"side": "Player", "energy": 0}),
+                              (0, 1, "energy+", {"targetSlot": 0, "n": 2}), *self.opening(0, 2, energy=5))
+        self.assertPeak(got["energyInTurn"], 5, 0, 2)
+        self.assertEqual(got["energyInTurn"]["fromCards"], 0)
+
+    def test_energy_gained_in_the_enemys_turn_is_not_usable(self):
+        got = self.records_of(*self.start(), *self.opening(0, 1), (0, 1, "side1", {"side": "Player"}),
+                              (0, 1, "side0", {"side": "Enemy"}), (0, 1, "energy+", {"targetSlot": 0, "n": 5}),
+                              (0, 1, "side1", {"side": "Enemy"}), *self.opening(0, 2),
+                              (0, 2, "energy+", {"targetSlot": 0, "n": 1}))
+        self.assertPeak(got["energyInTurn"], 4, 0, 2)
+
+    def test_the_next_reset_closes_a_turn_that_has_no_end_event(self):
+        got = self.records_of(*self.start(), *self.opening(0, 1),
+                              (0, 1, "erese", {"targetSlot": 0, "turn": 2, "energy": 3}),
+                              (0, 1, "energy+", {"targetSlot": 0, "n": 4}),
+                              (0, 2, "turn0", {"targetSlot": 0, "turn": 2, "energy": 7}))
+        self.assertPeak(got["energyInTurn"], 7, 0, 2)
+
+    def test_each_seat_of_a_party_has_its_own_turn_numbers(self):
+        def gain(t, seat, n):
+            return (0, t, "energy+", {"targetSlot": seat, "n": n})
+        items = [*self.start(), *self.opening(0, 1, seat=0), *self.opening(0, 1, seat=1), *self.ending(0, 1),
+                 # seat 0 alone takes an extra turn: the log's t moves on, seat 1's number does not
+                 *self.opening(0, 2, seat=0), gain(2, 0, 2), *self.ending(0, 2),
+                 *self.opening(0, 3, seat=0), *self.opening(0, 3, turn=2, seat=1), gain(3, 1, 5), gain(3, 0, 1)]
+        self.assertPeak(self.records_of(*items, seat=0)["energyInTurn"], 5, 0, 2)
+        self.assertPeak(self.records_of(*items, seat=1)["energyInTurn"], 8, 0, 2)
+
+    def test_the_stamp_on_block_given_to_an_ally_does_not_move_the_givers_turn(self):
+        got = self.records_of(*self.start(), *self.opening(0, 1, seat=0), *self.opening(0, 1, seat=1),
+                              (0, 1, "blk", {"c": "P", "n": 7, "sourceSlot": 0, "targetSlot": 1, "playerTurn": 3}))
+        self.assertPeak(got["blockInTurn"], 7, 0, 1)
+
+    def test_block_gained_between_fights_belongs_to_turn_one_of_the_next(self):
+        for stamp in ({"playerTurn": 1}, {}):
+            with self.subTest(stamp=stamp):
+                got = self.records_of(
+                    *self.start(), *self.opening(0, 1), *self.ending(0, 1), *self.opening(0, 2),
+                    (0, 2, "blk", {"c": "P", "n": 9}), (0, 2, "fight1", {}),
+                    (0, 2, "blk", {"c": "P", "n": 10, **stamp}), *self.start(1, "ENCOUNTER.NEXT"),
+                    *self.opening(1, 1), (1, 1, "blk", {"c": "P", "n": 5}))
+                self.assertPeak(got["blockInTurn"], 15, 1, 1)
+                self.assertEqual((got["blockInTurn"]["enc"], got["blockTotal"]), ("NEXT", 24))
+
+    def test_a_turn_number_going_back_takes_those_turns_out(self):
+        def block(t, n):
+            return (0, t, "blk", {"c": "P", "n": n, "playerTurn": t})
+        got = self.records_of(*self.start(), *self.opening(0, 1), block(1, 40), *self.ending(0, 1),
+                              *self.opening(0, 2), block(2, 30), *self.opening(0, 1), block(1, 20),
+                              *self.ending(0, 1), *self.opening(0, 2), *self.ending(0, 2),
+                              *self.opening(0, 3), block(3, 6))
+        self.assertPeak(got["blockInTurn"], 6, 0, 3)
+        self.assertEqual(got["blockTotal"], 96)
+
+    def test_energy_coming_back_with_no_gain_logged_is_a_take_back(self):
+        def pay(t, n, left, instance=1):
+            return (0, t, "eps", {"sourceSlot": 0, "n": n, "energy": left, "card": "CARD.A", "instance": instance})
+        got = self.records_of(*self.start(), *self.opening(0, 1), pay(1, 2, 1), pay(1, 1, 1),
+                              (0, 1, "blk", {"c": "P", "n": 40}), *self.ending(0, 1), *self.opening(0, 2),
+                              (0, 2, "blk", {"c": "P", "n": 6}))
+        self.assertPeak(got["blockInTurn"], 6, 0, 2)
+
+    def test_a_gain_logged_before_the_payment_that_triggers_it_is_no_take_back(self):
+        got = self.records_of(*self.start(), *self.opening(0, 1),
+                              (0, 1, "eps", {"sourceSlot": 0, "n": 2, "energy": 1}),
+                              (0, 1, "energy+", {"targetSlot": 0, "n": 1, "energy": 1}),
+                              (0, 1, "eps", {"sourceSlot": 0, "n": 1, "energy": 1}),
+                              (0, 1, "blk", {"c": "P", "n": 4}))
+        self.assertPeak(got["energyInTurn"], 4, 0, 1)
+        self.assertPeak(got["blockInTurn"], 4, 0, 1)
+
+    def test_an_old_log_with_only_side0_still_has_turns(self):
+        got = self.records_of((0, 0, "fight0", {}), (0, 1, "side0", {"side": "Player"}),
+                              (0, 1, "play1", {"auto": False}), (0, 1, "side1", {"side": "Player"}),
+                              (0, 2, "side0", {"side": "Player"}), (0, 2, "blk", {"c": "P", "n": 7}))
+        self.assertPeak(got["cardsInTurn"], 1, 0, 1)
+        self.assertPeak(got["blockInTurn"], 7, 0, 2)
+
+    def test_a_paid_card_whose_play_never_reached_the_log_counts_and_an_auto_play_does_not(self):
+        def pay(instance):
+            return (0, 1, "eps", {"sourceSlot": 0, "n": 1, "card": "CARD.A", "instance": instance})
+
+        def play(instance, auto=False):
+            return (0, 1, "play1", {"sourceSlot": 0, "auto": auto, "playIndex": 0, "instance": instance})
+        got = self.records_of(*self.start(), *self.opening(0, 1), pay(1), play(1), pay(2), pay(2),
+                              pay(3), play(3, auto=True))
+        self.assertPeak(got["cardsInTurn"], 3, 0, 1)
 
 
 class Overkill(unittest.TestCase):
@@ -918,7 +1048,9 @@ class DerivationVersionGuard(unittest.TestCase):
 
     FILES = ("tools/power_curve/derive_telemetry.py", "tools/power_curve/fight_hp.py", "infra/lambda/ingest/measured.py",
              "infra/lambda/ingest/records.py")
-    PINNED_AT = (5, "a864dfb73ba53a0b87747ffc6f4b69151707d230e1883be3776dea06b1d78546")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
+    # A run.PARSER_VERSION bump also rebuilds records and measured rows, from the raw uploads; 32 does that here,
+    # so the version stays 5 (moving it would re-read every stored log).
+    PINNED_AT = (5, "fb06d45628e3a1c58d200ad8377067ff095e8c4c3a3fe16a76ce28ef9112ab2f")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
 
     def digest(self):
         import hashlib
@@ -932,7 +1064,8 @@ class DerivationVersionGuard(unittest.TestCase):
             (handler.DERIVATION_VERSION, self.digest()), self.PINNED_AT,
             "The text of derive_telemetry.py, fight_hp.py, measured.py or records.py changed. If what a run publishes "
             "can differ, bump DERIVATION_VERSION in handler.py (the deploy then re-derives every run's "
-            "numbers and records from its stored log); either way put the new pair in PINNED_AT.")
+            "numbers and records from its stored log), unless the same change bumps run.PARSER_VERSION with an "
+            "\"all\" scope, which rebuilds them from the raw uploads; either way put the new pair in PINNED_AT.")
 
 
 class PerBuildTable(unittest.TestCase):

@@ -40,20 +40,23 @@ def run_file():
 
 def log():
     ev = [("fight0", {"enc": "ENCOUNTER.MADE_UP_BOSS"}), ("action0", {}), ("turn0", {"energy": 3}), ("energy+", {"n": 1}),
-          ("play1", {"auto": False, "playIndex": 0, "energySpent": 2}), ("side1", {"side": "Player", "energy": 2})]
+          ("play1", {"auto": False, "playIndex": 0, "energySpent": 2}), ("blk", {"c": "P", "n": 6}), ("side1", {"side": "Player", "energy": 2})]
     return [{"q": q, "f": 0, "t": 1, "k": k, "a": a} for q, (k, a) in enumerate(ev)]
 
 
 def page():
     floors = [{"type": "ancient", "hpBefore": 80, "cardsRewarded": ["CARD.ZAP"], "cardsSkipped": ["CARD.BONK"]},
-              {"type": "monster", "hpBefore": 70}, {"type": "boss", "act": 1, "hpBefore": 60}]
+              {"type": "monster", "hpBefore": 70},
+              {"type": "boss", "act": 1, "hpBefore": 60, "floor": 2, "turns": 1, "enc": "ENCOUNTER.MADE_UP_BOSS"}]
     return {
         "ts": TS, "won": True, "asc": 3, "char": "TESTER", "seed": "SEED", "build": "v1", "mode": "standard",
         "mp": False, "floor": 3, "mins": 10.0, "goldGained": 30, "timeline": floors,
         "finalDeck": [{"id": "CARD.BONK", "upgrade": 0}, {"id": "CARD.ZAP", "upgrade": 1}],
         "finalRelics": [{"id": "RELIC.ROCK"}, {"id": "RELIC.HEFTY_TABLET"}],
         "fights": [{"type": "boss", "enc": "ENCOUNTER.MADE_UP_BOSS", "won": True, "hp": 60, "potions": 1, "relics": 2}],
-        "records": {"cardsInTurn": {"n": 1}, "energyInTurn": {"n": 4}},
+        "records": {"cardsInTurn": {"n": 1, "fight": 0, "turn": 1}, "energyInTurn": {"n": 4, "fight": 0, "turn": 1},
+                    "blockInTurn": {"n": 6, "fight": 0, "turn": 1}},
+        "measured": [{"floor": 3, "gained": 4}],
     }
 
 
@@ -106,7 +109,9 @@ def failed(data):
 def test_a_right_page_passes_every_rule(tmp_path):
     checked, passed, found = cp.check(folder(tmp_path), GAME)
     assert found == []
-    assert set(checked) == set(cp.BY_NAME) - {"choice_gain"} and passed == checked
+    rules = set(cp.BY_NAME) - {"choice_gain"}
+    ledger = {(cp.LEDGER, "turns balanced"), (cp.LEDGER, "spend missing")}
+    assert set(checked) == rules | ledger and passed == {rule: checked[rule] for rule in rules}
 
 
 def corrupt(path, value):
@@ -134,8 +139,7 @@ CORRUPTIONS = {
     "energy_in_turn": corrupt(["records", "energyInTurn", "n"], 3),
     "answer_key": corrupt(["fights", 0, "hp"], 59),
     # a fight floor with no measured row, though the log has every fight
-    "log_coverage": corrupt(["timeline", 2], {"type": "boss", "act": 1, "hpBefore": 60, "floor": 2,
-                                              "turns": 3, "enc": "ENCOUNTER.MADE_UP_BOSS"}),
+    "log_coverage": corrupt(["measured"], []),
 }
 
 
@@ -381,14 +385,120 @@ def test_a_fight_with_a_blank_record_has_no_judged_result(tmp_path, max_hp, judg
     assert bool([f for f in found if f["unjudged"]]) is not judged
 
 
-def test_a_log_whose_energy_does_not_add_up_is_unproven(tmp_path):
+def test_an_energy_gap_fails_and_names_the_run_fight_turn_and_gap(tmp_path):
     events = log()
     events[-1]["a"]["energy"] = 0
+    found = cp.failures(cp.check(folder(tmp_path, events=events), GAME, {"energy_balance"})[2])
+    assert [(f["field"], f["published"], f["expected"]) for f in found] == [("fight 0 turn 1 seat 0 energy gap", -2, 0)]
+    assert SLUG in json.dumps(found) and str(TS) in json.dumps(found)
+
+
+@pytest.mark.parametrize("path, value, rule", [
+    (["records", "blockInTurn", "n"], 7, "block_in_turn"),
+    (["records", "blockInTurn", "turn"], 2, "block_in_turn"),
+    (["records", "energyInTurn", "turn"], 2, "energy_in_turn"),
+    (["records", "cardsInTurn", "fight"], 1, "cards_in_turn"),
+    (["measured", 0, "gained"], 5, "energy_gained"),
+])
+def test_a_wrong_turn_figure_fails_its_rule(tmp_path, path, value, rule):
     pub = page()
-    pub["records"]["cardsInTurn"]["n"] = 9
-    checked, passed, found = cp.check(folder(tmp_path, pub, events=events), GAME, {"cards_in_turn"})
-    assert [f["unjudged"] for f in found] == ["unproven"]
-    assert not checked and not passed and not cp.failures(found)
+    corrupt(path, value)(pub)
+    assert failed(folder(tmp_path, pub)) == {rule}
+
+
+def seat_log(*items):
+    """items: (fight, kind, a), after the opening of fight 0."""
+    ev = [(0, "fight0", {"enc": "ENCOUNTER.ONE"}), (0, "action0", {}), *items]
+    return [{"q": q, "f": f, "t": 1, "k": k, "a": a} for q, (f, k, a) in enumerate(ev)]
+
+
+def turn0(turn=1, energy=3, seat=0, f=0):
+    return f, "turn0", {"targetSlot": seat, "turn": turn, "energy": energy}
+
+
+def eps(n, level, instance=1, f=0):
+    return f, "eps", {"sourceSlot": 0, "n": n, "energy": level, "card": "CARD.ZAP", "instance": instance}
+
+
+def gain(n, level=None, seat=0):
+    return 0, "energy+", {"targetSlot": seat, "n": n, **({} if level is None else {"energy": level})}
+
+
+def blk(n, f=0, **a):
+    return f, "blk", {"c": "P", "n": n, **a}
+
+
+def peak(facts, name):
+    return facts[name], facts["turns"][name]
+
+
+def test_energy_rising_with_nothing_logged_and_no_other_sign_is_a_gap():
+    facts = cp.log_facts(seat_log(turn0(), eps(2, 1), eps(1, 2)), 0, solo=True)
+    assert facts["gaps"] == [((0, 0, 1), 2)] and facts["energy"] == 3
+
+
+@pytest.mark.parametrize("total, gaps", [(6, []), (5, [((0, 0, 1), -1)])])
+def test_the_party_total_has_to_add_up(total, gaps):
+    ev = seat_log(turn0(), turn0(seat=1), (0, "side1", {"side": "Player", "energy": total}))
+    assert cp.log_facts(ev, 0, solo=False, party=2)["gaps"] == gaps
+
+
+@pytest.mark.parametrize("items, bread, energy, counted", [
+    ([turn0(), (0, "draw1", {"targetSlot": 0, "card": "CARD.VOID"}), eps(1, 1)], (), 3, "Void"),
+    ([turn0(energy=4), eps(1, 1)], {0}, 4, "Bread"),
+    # Orbit: the gain is written just before the payment that triggers it, its level already lower
+    ([turn0(), gain(1, 2), eps(2, 2)], (), 4, None),
+    ([turn0(), (0, "side1", {"side": "Player", "energy": 3}), gain(5)], (), 3, None),
+], ids=["void", "bread", "orbit", "after the turn ended"])
+def test_the_ledger_closes_and_gives_the_energy(items, bread, energy, counted):
+    facts = cp.log_facts(seat_log(*items), 0, solo=True, bread=bread)
+    assert facts["gaps"] == [] and peak(facts, "energy") == (energy, {(0, 1)})
+    assert counted is None or facts["ledger"][counted] == 1
+
+
+def test_an_extra_turn_leaves_each_seat_its_own_numbers():
+    ended = [(0, "side1", {"side": "Player"}), (0, "side0", {"side": "Enemy"}), (0, "side1", {"side": "Enemy"})]
+    ev = seat_log(turn0(), turn0(seat=1), *ended, turn0(2), gain(2), *ended,
+                  turn0(3), turn0(2, seat=1), gain(5, seat=1), gain(1))
+    for seat, energy in ((0, 5), (1, 8)):
+        facts = cp.log_facts(ev, seat, solo=False, party=2)
+        assert facts["gaps"] == [] and peak(facts, "energy") == (energy, {(0, 2)})
+
+
+def test_unstamped_block_before_the_next_turns_reset_counts_for_that_turn():
+    def erese(seat):
+        return 0, "erese", {"targetSlot": seat, "turn": 2}
+
+    ev = seat_log(turn0(), turn0(seat=1), blk(2, targetSlot=1), (0, "side1", {"side": "Player"}),
+                  (0, "side0", {"side": "Enemy"}), (0, "side1", {"side": "Enemy"}), blk(9, targetSlot=1),
+                  erese(0), erese(1), turn0(2), turn0(2, seat=1), blk(3, targetSlot=1))
+    assert peak(cp.log_facts(ev, 1, solo=False, party=2), "block") == (12, {(0, 2)})
+
+
+@pytest.mark.parametrize("stamp", [{"playerTurn": 1}, {}])
+def test_block_between_fights_counts_in_the_next_fights_first_turn(stamp):
+    ev = seat_log(turn0(), blk(9), (0, "fight1", {}), blk(10, **stamp), (1, "fight0", {"enc": "ENCOUNTER.TWO"}),
+                  turn0(f=1), blk(5, f=1))
+    assert peak(cp.log_facts(ev, 0, solo=True), "block") == (15, {(1, 1)})
+
+
+def test_a_turn_taken_back_is_left_out():
+    ev = seat_log(turn0(), blk(40, playerTurn=1), turn0(2), blk(30, playerTurn=2), turn0(), blk(20, playerTurn=1),
+                  turn0(2), turn0(3), blk(6, playerTurn=3))
+    assert peak(cp.log_facts(ev, 0, solo=True), "block") == (6, {(0, 3)})
+
+
+def test_a_card_paid_twice_without_a_play_counts_twice():
+    play = (0, "play1", {"sourceSlot": 0, "auto": False, "playIndex": 0, "instance": 2, "energySpent": 1})
+    ev = seat_log(turn0(), eps(1, 2), eps(1, 1), eps(1, 0, instance=2), play)
+    facts = cp.log_facts(ev, 0, solo=True)
+    assert facts["gaps"] == [] and peak(facts, "cards") == (3, {(0, 1)})
+
+
+def test_block_given_to_a_teammate_counts_for_the_giver():
+    ev = seat_log(turn0(), turn0(seat=1), blk(7, sourceSlot=1, targetSlot=0, playerTurn=3))
+    assert peak(cp.log_facts(ev, 1, solo=False, party=2), "block") == (7, {(0, 1)})
+    assert cp.log_facts(ev, 0, solo=False, party=2)["block"] == 0
 
 
 def test_a_coop_log_without_seats_is_not_judged():
@@ -734,7 +844,9 @@ def test_a_coverage_note_from_a_shorter_copy_is_excepted(tmp_path):
     data = folder(tmp_path, pub, raw=raw)
     assert coverage_failures(coverage(data)[2]) == [("partial", "whole")]
     # a shorter copy without the boss fight explains the page's partial
-    write(data / "raw" / ACCOUNT / "0.jsonl.gz", {**raw, "telemetry": {"log": log()[1:]}})
+    other = log()[:-1]
+    other[0]["a"]["enc"] = "ENCOUNTER.OTHER"
+    write(data / "raw" / ACCOUNT / "0.jsonl.gz", {**raw, "telemetry": {"log": other}})
     found = coverage(data)[2]
     assert [f["exception"] for f in found] == ["published from a shorter copy of the log"]
 
@@ -745,7 +857,7 @@ def test_a_coverage_note_from_a_shorter_copy_is_excepted(tmp_path):
     (9, 4, False),  # the event count matches, the figure does not
 ])
 def test_the_shorter_copy_is_the_one_the_records_were_read_from(tmp_path, shown, events, excepted):
-    short = [e for e in log() if e["k"] not in ("turn0", "play1")]
+    short = [e for e in log() if e["k"] not in ("turn0", "play1", "blk")]
     pub = page()
     pub["records"] = {"events": events, **({} if shown is None else {"cardsInTurn": {"n": shown}})}
     data = folder(tmp_path, pub)
@@ -797,7 +909,7 @@ def test_a_copy_with_something_to_publish_does_not_explain_a_missing_figure(tmp_
 def test_a_copy_without_action0_has_no_energy_to_publish(tmp_path):
     short = [e for e in log() if e["k"] != "action0"]
     pub = page()
-    pub["records"] = {"events": len(short), "cardsInTurn": {"n": 1}}
+    pub["records"] = {"events": len(short), "cardsInTurn": {"n": 1}, "blockInTurn": {"n": 6}}
     data = folder(tmp_path, pub)
     write(data / "raw" / ACCOUNT / "0.jsonl.gz", {**run_file(), "telemetry": {"log": short}})
     found = cp.check(data, GAME, {"energy_in_turn"})[2]
