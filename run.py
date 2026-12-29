@@ -2615,12 +2615,13 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
                 maw_spent = True
             gold_before = ps.get("current_gold")
             event_id = enc if rtype == "event" else ""
-            if event_id and ntype != "ancient":
-                visit = event_visit(ps, event_id)
+            if event_id:
+                visit = event_visit(ps, event_id) if ntype != "ancient" else None
                 if visit:
                     events.append([event_id, *visit])
-                # Dialogue rewards can enter the deck without a card_choices
-                # row. Where both logs show a pickup, keep its reward row once.
+                # Dialogue rewards and Ancient relics (Sea Glass, Arcane Scroll) can put
+                # cards in the deck without a card_choices row. Where both logs show a
+                # pickup, keep its reward row once.
                 gained = Counter(c["id"] for c in ps.get("cards_gained", []) if c.get("id"))
                 gained.subtract(cid for cid, picked in entries if picked)
                 for cid in gained.elements():

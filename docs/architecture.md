@@ -136,7 +136,7 @@ then waits 2 s, reads the summary again and loads what it now lists, at most twi
 |-----|--------|----------|
 | `users/<slug>.json.gz` | yes | profile summary: `{"v":2, "name", "parser", "months": {"YYYY-MM": [start times]}, "noRaw"}` |
 | `users/<slug>/<YYYY-MM>.json.gz` | yes | that month's parsed runs: `{"v":2, "runs"}` |
-| `users/<slug>/_seeds.json.gz` | yes | each run's seed, result and the cards and relics it offered, compact, for the Seeds page's All players toggle |
+| `users/<slug>/_seeds.json.gz` | yes | each run's seed, result and the cards and relics it offered (plus cards an event or Ancient put straight in the deck), compact, for the Seeds page's All players toggle |
 | `users/_index.json.gz` | yes | every player's slug, name, run count and last upload, plus the totals the Players page shows (wins, A10 wins, Dread wins, newest run, best ascension and Dread win per character), for the home page's recent uploads and the Players page |
 | `users/_stats.json.gz` | yes | site-wide running totals for the home page (see below) |
 | `users/_stats_acts.json.gz` | yes | the card and relic pick tallies split by act, kept apart so the home page does not fetch them |

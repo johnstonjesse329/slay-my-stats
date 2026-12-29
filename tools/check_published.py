@@ -2449,7 +2449,7 @@ def key_differences(pub, expected):
     timeline = pub.get("timeline") or []
     for pick in expected.get("choose_a_card_picks") or []:
         if pick["screen"] == "SEA_GLASS":
-            continue  # the file lists no turned-down cards, and no list on the page holds these picks
+            continue  # the file lists no turned-down cards; records parsed before Ancient gains were listed lack them
         n = pick["floor"] - 1  # the key counts floors from 1
         picked = Counter(map(card_name, pick["picked"]))
         if pick.get("turned_down"):

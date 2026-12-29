@@ -2004,8 +2004,8 @@ def _update_stats(store, delta: dict) -> None:
 # month files already hold: tools/rebuild_stats.py rewrites it from them.
 # A location is [floor, node type, encounter, picked 0/1], plus a 1 when the relic was obtained without
 # a recorded choice ("granted": elite or chest relics, Capsule contents, Touch of Orobas' upgrade;
-# run.ancient_handed_over). A "void" row (no choice to be had) is [floor, type, enc, 0, 0, 1]. Direct event card
-# pickups use the same shape under "g", separate from the "o" offer data.
+# run.ancient_handed_over). A "void" row (no choice to be had) is [floor, type, enc, 0, 0, 1]. Cards an event or Ancient
+# put straight in the deck use the same shape under "g", separate from the "o" offer data.
 
 def seeds_key(slug: str) -> str:
     return f"users/{slug}/_seeds.json.gz"

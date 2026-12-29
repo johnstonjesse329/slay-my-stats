@@ -3465,6 +3465,13 @@ class ParserFloorTests(unittest.TestCase):
                                      {"CARD.NO": [False], **{c: [True] for c in taken}})
                     self.assertNotIn("eventCardsGained", got)
 
+    def test_an_ancient_screen_pick_is_not_also_listed_as_gained(self):
+        _, room, ps = self.screen_node("RELIC.LEAD_PAPERWEIGHT", ["CARD.T0"], ["CARD.NO"], ["CARD.DEBT"])
+        node = {"map_point_type": "ancient", "rooms": [{"model_id": room, "room_type": "event"}], "player_stats": [ps]}
+        got = handler.run.parse_run_data(minimal_run(1700000001, map_point_history=[[node]]))
+        self.assertEqual(list(got["eventCardsGained"]), ["CARD.DEBT"])
+        self.assertEqual([o["picked"] for o in got["cardsOffered"]["CARD.T0"]], [True])
+
     def test_a_handed_over_card_beside_a_screen_is_not_a_pick(self):
         kind, room, ps = self.screen_node("RELIC.LEAD_PAPERWEIGHT", ["CARD.T0"], ["CARD.NO"])
         ps["relic_choices"].insert(0, {"choice": "RELIC.SCROLL_BOXES", "was_picked": True})
@@ -4161,6 +4168,20 @@ class RelicChoiceParsingTests(unittest.TestCase):
         got = self.parse([node])
         self.assertEqual(self.flags(got, "SEA_GLASS"), [(True, False)])
         self.assertNotIn("RELIC.IRONCLAD", got)
+
+    def test_cards_an_ancient_relic_hands_over_are_listed_as_gained(self):
+        node = self.ancient("EVENT.OROBAS", ("SEA_GLASS", "ELECTRIC_SHRYMP"), "SEA_GLASS")
+        stats = node["player_stats"][0]
+        stats["cards_gained"] = [{"id": c} for c in ("CARD.A", "CARD.B", "CARD.B")]
+        stats["event_choices"] = [{"title": {"key": "OROBAS.pages.INITIAL.options.SEA_GLASS.title"}}]
+        raw = minimal_run(1700000000, map_point_history=[[node]], seed="S")
+        got = run.parse_run_data(raw)
+        loc = {"floor": 0, "type": "ancient", "enc": "EVENT.OROBAS", "picked": True}
+        self.assertEqual(got["eventCardsGained"], {"CARD.A": [loc], "CARD.B": [loc, loc]})
+        self.assertEqual(got["cardsOffered"], {})
+        self.assertFalse(got.get("events"))
+        row = [0, "ancient", "EVENT.OROBAS", 1]
+        self.assertEqual(handler.seed_entry(got)["g"], {"CARD.A": [row], "CARD.B": [row, row]})
 
     def test_ancient_extras_are_handed_over(self):
         got = self.parse([self.ancient("EVENT.NEOW", ("NEOWS_BONES", "LARGE_CAPSULE", "SCROLL_BOXES"),
