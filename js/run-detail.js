@@ -2447,6 +2447,34 @@ const HP_LINE = YOUR_LINE;
 const HP_ICON_KEYS   = new Set(["monster", "elite", "unknown_elite", "rest_site", "event"]);  // + any boss, and a "?" fight
 const GOLD_ICON_KEYS = new Set(["shop", "unknown_shop", "event"]);
 const nodePointImages = new Map();  // "size src" -> Image
+// Redraws a chart once the art it draws has loaded, at most once per frame however many images
+// arrive. `target` is the chart, or a getter for one that is not built yet. `how` is "draw", or
+// "update" where a bare draw() leaves the line's fill running past the plot (the floor charts).
+const iconWaits = new WeakMap();  // Image -> Map of target -> how
+const iconRedraws = new Map();    // target -> how, for the next frame
+function redrawOnLoad(img, target, how = "draw") {
+  if (img.complete) return;
+  let waiting = iconWaits.get(img);
+  if (!waiting) {
+    iconWaits.set(img, waiting = new Map());
+    img.addEventListener("load", () => {
+      if (!iconRedraws.size) requestAnimationFrame(redrawIconCharts);
+      for (const [t, h] of waiting) iconRedraws.set(t, h);
+      iconWaits.delete(img);
+    }, { once: true });
+  }
+  waiting.set(target, how);
+}
+function redrawIconCharts() {
+  const charts = new Map();
+  for (const [t, how] of iconRedraws) {
+    const chart = typeof t === "function" ? t() : t;
+    if (charts.get(chart) !== "update") charts.set(chart, how);
+  }
+  iconRedraws.clear();
+  // A chart a newer render has destroyed has no canvas; redrawing it throws inside Chart.js.
+  for (const [chart, how] of charts) if (chart?.canvas) chart[how]("none");
+}
 // The clip for a chart's floor icons: none, or the plot's sides alone where one act is on show.
 const iconClip = () => isPhone() ? { left: 0, right: 0, top: false, bottom: false } : false;
 function nodePoints(nodes, getChart, highlight, size = nodePointSize(), keyOf = nodeIconKey) {
@@ -2467,8 +2495,7 @@ function nodePoints(nodes, getChart, highlight, size = nodePointSize(), keyOf = 
         img.src = src;
         nodePointImages.set(sized, img);
       }
-      // A chart a newer render has destroyed has no canvas; updating it throws inside Chart.js.
-      if (!img.complete) img.addEventListener("load", () => { const chart = getChart(); if (chart?.canvas) chart.update("none"); }, { once: true });
+      redrawOnLoad(img, getChart, "update");
       return img;
     }),
     // A floor without an icon still gets the charts' small dot, so every floor reads as a point.
@@ -3117,8 +3144,7 @@ function makeMarkPlugin(marks, totals, colors, sizeScale = 1) {
               img.naturalWidth * s, img.naturalHeight * s);
             ctx.restore();
           } else if (img) {
-            // Switching filters can destroy this chart before its art loads.
-            img.addEventListener("load", () => { if (chart.ctx) chart.draw(); }, { once: true });
+            redrawOnLoad(img, chart);
           }
           ctx.beginPath();
           ctx.arc(cx, cy, r - 1.25, 0, Math.PI * 2);
