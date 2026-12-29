@@ -4588,6 +4588,9 @@ html.profile-loading:not(.profile-elsewhere) #page-overview > * { display: none;
   animation: loading-note-in 1ms linear 150ms forwards; }
 .loading-note i { display: inline-block; font-style: normal; animation: upload-spin 1s linear infinite; }
 @keyframes loading-note-in { to { opacity: 1; } }
+/* Under the sections of a run drawn so far (js/run-detail.js startRunQueue). Shown at once: it is put back after
+   each section, which would restart a delay. */
+.loading-note.run-queue-note { position: static; animation: none; opacity: 1; padding: 1rem 0; }
 @media (prefers-reduced-motion: reduce) { .loading-note i { animation: none; } }
 /* Opening: the spinner stands where the content will. A tab's old content is not laid out; a run's stays laid
    out, unseen, so the page keeps its height (js/run-detail.js holdRunArea). */

@@ -851,7 +851,16 @@ def build_catalog() -> dict:
     if latest:
         snap = json.loads(snaps[latest].read_text(encoding="utf-8"))["catalog"]
         catalog.update({k: snap[k] for k in game_builds.FIELDS if k in snap})
+        catalog["gameBuild"] = latest   # the page draws this build's runs without asking for its file
     return catalog
+
+
+def check_default_catalog(default: dict, versioned: dict) -> None:
+    """The page's own catalog stands in for its gameBuild's file (js/game-builds.js): their game data must agree."""
+    from tools import game_builds
+    differ = [k for k in game_builds.FIELDS if default.get(k) != versioned.get(k)]
+    if differ:
+        raise SystemExit(f"catalog.json says it holds {default.get('gameBuild')}, but differs in: {', '.join(differ)}")
 
 
 # Files served under a name that carries a hash of their content, e.g.
@@ -1064,6 +1073,10 @@ def main():
     write_hashed("tips.json", tips_site_data())
     write_hashed("tips.js", (_HERE / "site" / "tips.js").read_text(encoding="utf-8"))
     write_build_catalogs(write_hashed)
+    default = json.loads((_DIST / HASHED["catalog.json"]).read_text(encoding="utf-8"))
+    if default.get("gameBuild"):
+        own = HASHED[f"catalog-{default['gameBuild']}.json"]
+        check_default_catalog(default, json.loads((_DIST / own).read_text(encoding="utf-8")))
 
     if _SITE_BOOT_JS.exists():
         boot = _SITE_BOOT_JS.read_text(encoding="utf-8")
