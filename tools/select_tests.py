@@ -99,6 +99,7 @@ NOT_TREE_SCAN = {
     "infra/tests/test_s3_cache.py": "globs its temp folder",
     "tools/test_game_builds.py": "lists temp folders",
     "tools/test_release_run.py": "globs the git folder's pass files and temp throwaway repos",
+    "tools/test_run_tests.py": "globs its temp folders",
 }
 
 # Full suite even though some could be traced: everything depends on them, or they decide what runs.
