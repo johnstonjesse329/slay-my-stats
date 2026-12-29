@@ -2217,15 +2217,17 @@ def mod_starting_deck(run, field, published, expected):
 
 
 def stolen_card_won_back(run, field, published, expected):
-    """The Thieving Hopper's card comes back listed on that floor but keeps the floor it first had."""
+    """A stolen card won back is listed more often than the deck holds it: in multiplayer, the Thieving
+    Hopper's floor lists the returned card again while the deck holds it from that floor."""
     at = _card_floor(run, field)
-    if not at or published or "ENCOUNTER.THIEVING_HOPPER_WEAK" not in at[1]:
+    if not at or published or "ENCOUNTER.THIEVING_HOPPER_WEAK" not in at[1] \
+            or len(run.doc.get("players") or []) < 2:
         return False
     removed = set(ids(at[2].get("cards_removed")))
     held = [*zip(ids(run.pub.get("finalDeck")), run.pub.get("deckAdded") or []),
             *((c, f) for c, f, _ in run.pub.get("cardsLost") or [])]  # it may have left the deck since
-    earlier = {c for c, f in held if f < at[0]}
-    return set(expected) <= removed & earlier
+    here = {c for c, f in held if f == at[0]}
+    return set(expected) <= removed & here
 
 
 def swapped_curse(run, field, published, expected):
@@ -2236,7 +2238,7 @@ FLOOR_CARD_EXCEPTIONS = (
     ("Doubt from the Crystal Sphere (v0.98) is in the deck but not in the floor's list", doubt_not_listed),
     ("a multiplayer v0.105.0 reward is in the deck but not in the floor's list", reward_not_listed),
     ("a mod's own starting deck on floor 1", mod_starting_deck),
-    ("a stolen card won back kept its first floor", stolen_card_won_back),
+    ("a stolen card won back is listed more often than the deck holds it", stolen_card_won_back),
     ("one run has Debt in the deck and Shame in the floor's list", swapped_curse),
 )
 

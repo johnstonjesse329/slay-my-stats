@@ -1770,25 +1770,20 @@ EXCEPTED = [
      [dict(stats={})]),
     (dict(listed={}, held=[("CARD.A", 1)], doc={"modifiers": [{"id": "MODIFIER.SHOOTING_STAR_MODIFIER"}]}),
      [dict(doc={"modifiers": [{"id": "MODIFIER.HOARDER"}]}), dict(held=[("CARD.A", 2)])]),
-    (dict(listed={3: gained("CARD.A", "CARD.A", cards_removed=[{"id": "CARD.A"}])}, held=[("CARD.A", 2)],
-          lost=[("CARD.A", 2, 3)], stats={3: "ENCOUNTER.THIEVING_HOPPER_WEAK"}),
-     [dict(stats={}), dict(listed={3: gained("CARD.A", "CARD.A")})]),
+    (dict(listed={2: gained("CARD.A"), 3: gained("CARD.A", "CARD.A", cards_removed=[{"id": "CARD.A"}])},
+          held=[("CARD.A", 3)], lost=[("CARD.A", 2, 3)], doc={"players": COOP["players"]},
+          stats={3: "ENCOUNTER.THIEVING_HOPPER_WEAK"}),
+     [dict(held=[]), dict(stats={}), dict(doc={}),
+      dict(listed={2: gained("CARD.A"), 3: gained("CARD.A", "CARD.A")})]),
 ]
 
 
 @pytest.mark.parametrize("case, near_misses", EXCEPTED)
 def test_floor_cards_known_differences_are_narrow(case, near_misses):
-    listed = dict(case["listed"])
-    if "lost" in case:  # the earlier floor's own list holds the two copies the deck keeps
-        listed[2] = gained("CARD.A", "CARD.A")
-        case = {**case, "listed": listed}
     reasons = floor_cards(**case)[1]
     assert reasons and all(reasons)
     for change in near_misses:
-        other = {**case, **change}
-        if "lost" in case and "listed" in change:
-            other["listed"] = {2: listed[2], **change["listed"]}
-        assert None in floor_cards(**other)[1], change
+        assert None in floor_cards(**{**case, **change})[1], change
 
 
 def test_floor_cards_swapped_curse_is_one_run_and_floor():

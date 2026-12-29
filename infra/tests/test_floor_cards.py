@@ -6,11 +6,14 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 NODE = shutil.which("node")
+sys.path.insert(0, str(REPO / "tools"))
+import check_published  # noqa: E402
 
 
 def cut(name, start, end):
@@ -81,6 +84,15 @@ class FloorCards(unittest.TestCase):
                 cards.append((card, int(count[1].split("<")[0]) if len(count) > 1 else 1))
             out.append((heading, cards))
         return out
+
+    def test_starting_decks_match_the_daily_check(self):
+        """Two hand-written tables; Ascender's Bane is in both."""
+        page = node(cut("run-detail.js", "const STARTING_DECKS", r";$")
+                    + "\nconsole.log(JSON.stringify(STARTING_DECKS));")
+        bane = "CARD.ASCENDERS_BANE"
+        self.assertEqual({char: {i: n for i, n in deck if i != bane} for char, deck in page.items()},
+                         {char: {i: n for i, n in deck.items() if i != bane}
+                          for char, deck in check_published.STARTING_CARDS.items()})
 
     def test_relic_cards_show(self):
         cards = ids("ANGER", "CLEAVE", "FEED")
