@@ -28,17 +28,19 @@ let gameDataShown = null;          // {build, file, approximate} while a run's c
 // The build filter's starting selection: every build, beta or not.
 const defaultBuilds = () => [...DATA.builds];
 
-// {build, file, approximate} for a run's build, or null when no per-build data is published.
-// The same rule as resolve() in tools/game_builds.py.
+// {build, file, approximate, isDefault} for a run's build, or null when no per-build data is published.
+// The rule is site/boot.js catalogChoice, which asks for a linked run's catalog before this bundle loads.
 function gameDataFor(build) {
   const idx = DATA.gameBuilds;
   if (!idx || !idx.latest) return null;
-  const exact = idx.builds[build];
-  // A data-only build (no saved art) has its own exact data and borrows art from artFrom: no tag.
-  if (exact) return { build, file: exact.catalog, approximate: false };
-  const mapped = idx.mappings?.[build];
-  if (mapped && idx.builds[mapped]) return { build: mapped, file: idx.builds[mapped].catalog, approximate: true };
-  return { build: idx.latest, file: idx.builds[idx.latest].catalog, approximate: true };
+  return window.catalogChoice(idx, build, DATA.gameBuild);
+}
+
+// The catalog site/boot.js asked for already (window.earlyGameData): never a second request.
+if (window.earlyGameData) {
+  const early = window.earlyGameData;
+  if (early.done) gameDataLoaded.set(early.file, early.catalog);
+  gameDataLoads.set(early.file, early.promise.then(catalog => { gameDataLoaded.set(early.file, catalog); return catalog; }));
 }
 
 // Whether a build has game data of its own: a snapshot, an approved mapping, or it is older than the first
@@ -79,11 +81,13 @@ function withRunGameData(run, draw) {
   gameDataWanted = run;
   // A catalog that would not load is not asked for again, or draw and this would call each other for ever.
   if (!want || gameDataLoaded.get(want.file) === null) { useDefaultGameData(); return true; }
+  // The latest build's data is what the page started with: nothing to load.
+  if (want.isDefault) { setGameData(null); gameDataShown = want; return true; }
   if (gameDataShown && gameDataShown.file === want.file) { gameDataShown = want; return true; }
   loadGameData(want.file).then(catalog => {
     if (gameDataWanted !== run) return;
     // Left the Runs tab meanwhile: the other tabs keep the default data, and coming back draws the run.
-    if (currentPage !== "detail") { pageDirty.detail = true; return; }
+    if (currentPage !== "detail") { pageDirty.detail = true; draw(); return; }
     if (catalog) { setGameData(catalog); gameDataShown = want; } else useDefaultGameData();
     draw();
   });
@@ -94,7 +98,8 @@ function withRunGameData(run, draw) {
 function reapplyRunGameData() {
   const want = gameDataWanted && gameDataFor(gameDataWanted.build);
   const catalog = want && gameDataLoaded.get(want.file);
-  if (catalog) { setGameData(catalog); gameDataShown = want; }
+  if (want?.isDefault) gameDataShown = want;
+  else if (catalog) { setGameData(catalog); gameDataShown = want; }
 }
 
 // Whether a run's game version is still unconfirmed, decided when the page reads it: confirmed when the build has

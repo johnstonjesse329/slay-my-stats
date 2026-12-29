@@ -489,6 +489,8 @@ function showPage(page) {
   if (!PAGES.includes(page)) page = "overview";
   const scrolled = drawsDeferred ? window.scrollY : 0;   // read before anything moves
   endWaitingDraw();
+  if (page !== "detail") cancelRunQueue();   // js/run-detail.js
+  const opening = currentPage !== page;
   currentPage = page;
   // Player pages only: the OP runs and home pages load this bundle hidden.
   if (DATA.profile) window.SmsSpeed?.begin(speedPage(page), page !== "detail" ? page : detailSelectedTs == null ? null : "run:" + detailSelectedTs);
@@ -545,6 +547,8 @@ function showPage(page) {
     draw();
     pageDirty[page] = false;
   } else {
+    // A Runs tab being opened is drawn as a new run (header first), not redrawn in place (js/run-detail.js).
+    if (page === "detail" && opening) detailDrawnTs = null;
     openDraw(page, () => {
       draw();
       // The draw picks the open run: the address and the view name it, as when it was drawn at once.

@@ -189,6 +189,7 @@
       cardImages: catalog.cardImages,
       cardImageOverrides: catalog.cardImageOverrides,
       cardData: catalog.cardData,
+      gameBuild: catalog.gameBuild,
       cardChar: catalog.cardChar,
       cardCoop: catalog.cardCoop || [],
       cardVariants: catalog.cardVariants,
@@ -1722,6 +1723,39 @@
     fetch(`/seen.txt?${key}`, { cache: "no-store", keepalive: true }).catch(() => {});
   };
 
+  // ---- A linked run's game data ----------------------------------------------
+
+  // Which catalog draws a run of a game build: its own build exactly, else the approved mapping, else the latest
+  // (both marked approximate). isDefault: the /catalog.json that loaded says it holds that data (its gameBuild,
+  // build_site.py); around a deploy it and the index can be from different releases. The same rule as
+  // resolve() in tools/game_builds.py; js/game-builds.js calls it too.
+  window.catalogChoice = function (idx, build, defaultBuild) {
+    const pick = (name, approximate) => ({ build: name, file: idx.builds[name].catalog, approximate,
+      isDefault: name === idx.latest && defaultBuild === name });
+    // A data-only build (no saved art) has its own exact data and borrows art from artFrom: no tag.
+    if (idx.builds[build]) return pick(build, false);
+    const mapped = idx.mappings?.[build];
+    if (mapped && idx.builds[mapped]) return pick(mapped, true);
+    return pick(idx.latest, true);
+  };
+  // end catalogChoice
+
+  // A link to a run asks for that run's catalog as soon as the month holding it is in, not after the last one.
+  function catalogAsker(index, defaultBuild) {
+    const linked = location.hash.match(/^#detail\/(\d+)(?:\/|$)/);
+    if (!linked || !index?.latest) return () => {};
+    // Only a head start: whatever goes wrong here, the months still load and the bundle asks again.
+    return runs => { try {
+      const run = !window.earlyGameData && runs?.find(r => r.ts === +linked[1]);
+      if (!run) return;
+      const want = window.catalogChoice(index, run.build, defaultBuild);
+      if (want.isDefault) return;
+      const early = window.earlyGameData = { file: want.file, done: false, catalog: null };
+      early.promise = fetch("/" + want.file).then(r => (r.ok ? r.json() : null)).catch(() => null)
+        .then(catalog => Object.assign(early, { done: true, catalog }).catalog);
+    } catch (e) { console.warn("early game data", e); } };
+  }
+
   // ---- Entry point ---------------------------------------------------------
 
   async function main() {
@@ -1812,7 +1846,7 @@
     let runs, links, index;
     try {
       const [history, partners, players, benchmark] = await Promise.all([
-        loadRuns(slug, userDoc).then(history => { window.SmsSpeed?.data(); return history; }), coopPromise, profileIndex, loadFightBenchmark(),
+        loadRuns(slug, userDoc, catalogAsker(gameBuilds, catalog.gameBuild)).then(history => { window.SmsSpeed?.data(); return history; }), coopPromise, profileIndex, loadFightBenchmark(),
       ]);
       [runs, links, index] = [history, partners, players];
       if (benchmark) catalog.fightDemand = benchmark;
@@ -1886,12 +1920,12 @@
   // seconds a listed month can be missing: wait, read the summary again and load
   // what it now lists, at most twice, then give up. A profile from before month
   // files has its runs in the summary itself.
-  async function loadRuns(slug, userDoc) {
+  async function loadRuns(slug, userDoc, seen = () => {}) {
     let doc = userDoc;
     for (let retries = 0; ; retries++) {
-      if (!doc.months) return doc.runs || [];
+      if (!doc.months) { seen(doc.runs); return doc.runs || []; }
       const names = Object.keys(doc.months).sort();
-      const months = await downloadMonths(names.map(m => `/users/${slug}/${m}.json.gz`));
+      const months = await downloadMonths(names.map(m => `/users/${slug}/${m}.json.gz`), seen);
       if (!months.includes(null)) return months.flat();
       if (retries === 2) throw new Error(`month files missing: ${names.filter((m, i) => months[i] === null).join(", ")}`);
       await new Promise(done => setTimeout(done, 2000));
@@ -1907,7 +1941,7 @@
   // A download can start and then stop sending. A silent one is left running,
   // since it may be about to finish, and a backup is raced against it; the first
   // complete file wins.
-  async function downloadMonths(urls) {
+  async function downloadMonths(urls, seen = () => {}) {
     const TICK_MS = 500;
     // Until a month byte arrives, a very slow line may still be busy with app.js on
     // the same connection, which the clock can't hear, so both limits are longer.
@@ -2024,7 +2058,7 @@
     });
 
     try {
-      return await Promise.race([Promise.all(urls.map(month)), silent]);
+      return await Promise.race([Promise.all(urls.map(url => month(url).then(runs => { seen(runs); return runs; }))), silent]);
     } finally {
       // After a failure other requests are still going: stop them too.
       over = true;
