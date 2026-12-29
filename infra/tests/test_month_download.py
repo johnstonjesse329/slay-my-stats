@@ -10,8 +10,10 @@ NODE = shutil.which("node")
 SRC = (Path(__file__).resolve().parents[2] / "site" / "boot.js").read_text(encoding="utf-8")
 
 # Fake timers and fetch on a virtual clock, so a 30 s wait takes no time and nothing
-# depends on the machine. plans[month] lists what each request for it does:
-#   head: ms until the headers (none: never), status,
+# depends on the machine. plans[month] lists what each try for it does (the first try is a
+# HEAD and then a GET, each backup a GET):
+#   headReq: the HEAD: {silent, status, noEtag}; by default it answers at once with an ETag,
+#   head: ms until the GET's headers (none: never), status,
 #   at: ms of each body piece, stall: the body never ends, error: it breaks off,
 #   noBody: a browser without resp.body.
 HARNESS = r"""
@@ -32,7 +34,9 @@ Math.random = seed === undefined ? () => 0.5 : () => {
 
 let unhandled = 0;
 process.on("unhandledRejection", () => unhandled++);
-const calls = [], signals = [];
+const calls = [], signals = [], heads = [], headSignals = [];
+// Both requests of one try share its abort signal, and so its plan.
+const planOf = new Map(), tried = {};
 // The fresh summary asked for when a month is missing: `listed` is the months it names (null: unreadable).
 const summaries = [];
 function fakeFetch(url, opts) {
@@ -43,17 +47,27 @@ function fakeFetch(url, opts) {
     return Promise.resolve({ ok: !!listed, status: listed ? 200 : 500, json: async () => ({ months }) });
   }
   const month = url.match(/(\d{4}-\d\d)\.json/)[1];
-  const nth = calls.filter(c => c.month === month).length;
   const { signal, ...options } = opts;
-  calls.push({ month, t: now, options });
-  signals.push(signal);
-  const plan = plans[month][nth] || {};
+  if (!planOf.has(signal)) {
+    tried[month] = (tried[month] || 0) + 1;
+    planOf.set(signal, plans[month][tried[month] - 1] || {});
+  }
+  const plan = planOf.get(signal);
   const after = (ms, fn) => new Promise((ok, fail) => {
     const gone = () => fail(new Error("aborted"));
     if (signal.aborted) return gone();
     signal.addEventListener("abort", gone);
     if (ms !== undefined) setTimeout_(() => { try { ok(fn()); } catch (e) { fail(e); } }, ms);
   });
+  if (options.method === "HEAD") {
+    const head = plan.headReq || {}, status = head.status || 200;
+    heads.push({ month, url, t: now, options });
+    headSignals.push(signal);
+    const headers = { get: name => name === "ETag" && !head.noEtag ? `W/"tag-${month}"` : null };
+    return after(head.silent ? undefined : 0, () => ({ status, ok: status < 300, body: null, headers }));
+  }
+  calls.push({ month, url, t: now, options });
+  signals.push(signal);
   const start = now, status = plan.status || 200;
   const bytes = new TextEncoder().encode(JSON.stringify({ runs: [{ id: month + " é☃" }] }));
   const at = plan.at || [0];
@@ -95,13 +109,16 @@ load("a", { months }).then(runs => { out = { runs: runs.map(r => r.id) }; }, e =
   await new Promise(done => setImmediate(() => setImmediate(done)));
   const intervals = [...timers.values()].filter(t => t.every).length;
   calls.forEach((c, i) => { c.aborted = signals[i].aborted; });
-  console.log(JSON.stringify({ ...out, calls, summaries, intervals, unhandled, end: now }));
+  heads.forEach((h, i) => { h.aborted = headSignals[i].aborted; });
+  console.log(JSON.stringify({ ...out, calls, heads, summaries, intervals, unhandled, end: now }));
 })();
 """
 
 STALL = {"at": [100], "stall": True}
 SILENT = {"silent": True}
 ASK = {"cache": "no-cache"}
+PLAIN = {}   # default caching: the address names the version
+HEAD = {"method": "HEAD", "cache": "no-store"}
 OMIT = {"cache": "reload", "credentials": "omit"}
 RELOAD = {"cache": "reload"}
 
@@ -142,7 +159,8 @@ class MonthDownload(unittest.TestCase):
         # The later month arrives first, in pieces that split the multi-byte characters.
         out = self.check({"2026-02": [{"at": [0]}], "2026-01": [{"at": list(range(100, 3100, 100))}]},
                          ["2026-01", "2026-02"], {"2026-01": 1, "2026-02": 1})
-        self.assertEqual([c["options"] for c in out["calls"]], [ASK, ASK])
+        self.assertEqual([c["options"] for c in out["calls"]], [PLAIN, PLAIN])
+        self.assertEqual([h["options"] for h in out["heads"]], [HEAD, HEAD])
         self.assertEqual(out["summaries"], [])
 
     def test_the_backup_of_a_stalled_month_wins(self):
@@ -175,7 +193,7 @@ class MonthDownload(unittest.TestCase):
     def test_a_refusal_without_credentials_gets_one_more_with_them(self):
         for status in (403, 404):
             out = self.check({"2026-01": [STALL, {"status": status}, {}]}, ["2026-01"], {"2026-01": 3})
-            self.assertEqual([c["options"] for c in out["calls"]], [ASK, OMIT, RELOAD])
+            self.assertEqual([c["options"] for c in out["calls"]], [PLAIN, OMIT, RELOAD])
 
     def test_a_backup_never_empties_a_month_the_first_request_still_owes(self):
         self.check({"2026-01": [{"at": [100, 13000]}, {"status": 404}, {"status": 404}]},
@@ -240,6 +258,31 @@ class MonthDownload(unittest.TestCase):
             out = self.finished({"2026-01": [{"status": status}, {}]},
                                 {"2026-01": 2 if status == 500 else 1})
             self.assertTrue(out["calls"][0].get("cancelled"), out)
+
+    def test_the_get_names_the_version_the_head_gave(self):
+        out = self.check({"2026-01": [{}]}, ["2026-01"], {"2026-01": 1})
+        self.assertEqual(out["heads"][0]["url"], "/users/a/2026-01.json.gz")
+        self.assertEqual(out["calls"][0]["url"], "/users/a/2026-01.json.gz?v=tag-2026-01")
+
+    def test_a_head_without_an_etag_is_followed_by_a_revalidating_get(self):
+        out = self.check({"2026-01": [{"headReq": {"noEtag": True}}]}, ["2026-01"], {"2026-01": 1})
+        self.assertEqual((out["calls"][0]["url"], out["calls"][0]["options"]), ("/users/a/2026-01.json.gz", ASK))
+
+    def test_a_silent_head_is_backed_up_and_aborted(self):
+        out = self.check({"2026-01": [{"headReq": {"silent": True}}, {}]}, ["2026-01"], {"2026-01": 1})
+        self.assertEqual(out["calls"][0]["options"], OMIT)
+        self.assertTrue(15000 < out["calls"][0]["t"] <= 16500, out)
+        self.assertTrue(out["heads"][0]["aborted"], out)
+
+    def test_a_refused_head_is_a_missing_month(self):
+        for status in (403, 404):
+            out = self.check({"2026-01": [{"headReq": {"status": status}}], "2026-02": [{}]},
+                             ["2026-02"], {"2026-01": 0, "2026-02": 2}, listed=["2026-02"])
+            self.assertEqual(out["summaries"], [ASK])
+
+    def test_a_failed_head_is_backed_up_at_once(self):
+        out = self.check({"2026-01": [{"headReq": {"status": 500}}, {}]}, ["2026-01"], {"2026-01": 1})
+        self.assertEqual((out["calls"][0]["options"], out["calls"][0]["t"]), (OMIT, 0))
 
     def test_a_browser_without_a_body_stream(self):
         self.check({"2026-01": [{"noBody": True}]}, ["2026-01"], {"2026-01": 1})

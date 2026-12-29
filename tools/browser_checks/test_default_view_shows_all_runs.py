@@ -68,6 +68,8 @@ def main():
         page.on("pageerror", lambda e: errors.append(str(e)))
 
         def add_runs(route):
+            if route.request.method == "HEAD":
+                return route.fallback()
             resp = route.fetch()
             body = resp.json()
             body["runs"] = body["runs"] + fixture_runs(body["runs"])

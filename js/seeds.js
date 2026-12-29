@@ -97,13 +97,14 @@ function loadSeedOthers() {
 }
 
 // The month file holding a run carries its final deck and relics, which the
-// seed file leaves out: fetched when someone opens another player's seed.
+// seed file leaves out: fetched when someone opens another player's seed, with
+// fetchMonth (site/boot.js) since the file can be rewritten.
 const seedMonthDocs = new Map();
 function loadOtherRunDeck(run) {
   const month = new Date(run.ts * 1000).toISOString().slice(0, 7);
   const url = `/users/${run.slug}/${month}.json.gz`;
   if (!seedMonthDocs.has(url)) {
-    seedMonthDocs.set(url, fetch(url, { cache: "no-cache" }).then(r => r.ok ? r.json() : null).catch(() => null));
+    seedMonthDocs.set(url, fetchMonth(url).then(r => r.ok ? r.json() : null).catch(() => null));
   }
   return seedMonthDocs.get(url).then(doc => {
     const full = ((doc && doc.runs) || []).find(r => r.ts === run.ts);

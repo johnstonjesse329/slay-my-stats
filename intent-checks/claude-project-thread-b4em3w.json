@@ -1,0 +1,20 @@
+{
+  "branch": "claude/project-thread-b4em3w",
+  "summary": "A phone keeps the run history it already has: each month file is asked for by its version, so a repeat visit downloads only what changed",
+  "acceptance": [
+    "Opening a profile requests its month files at an address that carries the file's version",
+    "The Overview still shows the profile's data"
+  ],
+  "player": "splitswigs",
+  "checks": [
+    {
+      "name": "Month files are asked for by version",
+      "path": "/u/{player}",
+      "ready_when": "#asc-tracker-cards .asc-card",
+      "expect": [
+        {"request": "^/users/{player}/\\d{4}-\\d{2}\\.json\\.gz\\?v=.+", "min": 1, "new": true},
+        {"selector": "#asc-tracker-cards .asc-card", "min": 1}
+      ]
+    }
+  ]
+}
