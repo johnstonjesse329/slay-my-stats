@@ -525,7 +525,7 @@
     none.setAttribute("role", "status");
     const noneClear = clearButton(() => { input.value = ""; page = 0; render(); });
     // The same pager as the OP runs board (.opb-pager, dashboard.css), and its words.
-    const pager = el("nav", { className: "opb-pager", hidden: true });
+    const pager = el("nav", { className: "opb-pager list-pager", hidden: true });
     pager.setAttribute("aria-label", "Pages");
     const pagerHtml = (pages, total) => {
       const keep = new Set([0, pages - 1, page - 1, page, page + 1]);
@@ -573,7 +573,9 @@
     window.rosterFilter = { count: () => grid.children.length };
     input.addEventListener("input", () => { page = 0; render(); });
     host.textContent = "";
-    host.append(el("div", { className: "roster-controls" }, [input, sortSel, sortSeg.group]), grid, none, noneClear, pager);
+    host.append(el("div", { className: "roster-controls" }, [input, sortSel, sortSeg.group]),
+      // The pager's parent is the list alone: its sticky bar on a phone stays off the search and sort.
+      el("div", {}, [grid, none, noneClear, pager]));
     render();
   }
 
@@ -828,25 +830,19 @@
 
     const flawless = doc?.flawless || [];
     const body = el("tbody", {});
-    const pager = el("div", { className: "showcase-pager" });
+    const pager = el("div", { className: "showcase-pager list-pager" });
+    const flawlessTable = table(["Player", "Character", "Ascension", "When"], body);
     let mode = "all";
-    const paint = page => {
+    const paint = from => {
       const rows = flawless.filter(r => mode === "all" || !!r.mp === (mode === "multiplayer"));
-      body.replaceChildren(...rows.slice(page * HOF_PAGE, (page + 1) * HOF_PAGE).map(r => el("tr", {}, [
+      body.replaceChildren(...rows.slice(from, from + HOF_PAGE).map(r => el("tr", {}, [
         cell("showcase-player", [who(r), el("span", { className: "hof-under showcase-char" }, charKids(r))]),
         cell("showcase-char", charKids(r)),
         cell("showcase-asc", [`A${r.asc}`]),
         cell("recent-meta", [whenLabel(r.ts, true)]),
       ])));
-      const step = (text, to) => {
-        const b = el("button", { type: "button", textContent: text, disabled: to < 0 || to * HOF_PAGE >= rows.length });
-        b.addEventListener("click", () => paint(to));
-        return b;
-      };
-      pager.hidden = !rows.length;
-      pager.replaceChildren(step("Prev", page - 1),
-        el("span", { textContent: `${fmtInt(page * HOF_PAGE + 1)}–${fmtInt(Math.min(rows.length, (page + 1) * HOF_PAGE))} of ${fmtInt(rows.length)}` }),
-        step("Next", page + 1));
+      pager.hidden = rows.length <= HOF_PAGE;
+      paintTablePager(pager, from, HOF_PAGE, rows.length, paint, flawlessTable);
     };
     const seg = segmented([["all", ["All runs"]], ["solo", ["Solo"]], ["multiplayer", ["Multiplayer"]]], mode,
       value => { mode = value; seg.mark(value); paint(0); });
@@ -861,8 +857,8 @@
     const own = {
       flawless: label => item("hof-flawless", label, [
         el("div", { className: "showcase-mode-filter" }, [seg.group]),
-        table(["Player", "Character", "Ascension", "When"], body),
-        pager,
+        // The pager's parent is the list alone: its sticky bar on a phone stays off what's above.
+        el("div", {}, [flawlessTable, pager]),
       ]),
     };
     // The Jump to bar (setupJumpBar, js/jump-setup.js): a button per section below, in page order.
@@ -908,7 +904,7 @@
 
   // ---- The root page: hero, stat tiles, recent uploads, showcase, stat charts ----------------
   async function showFinder() {
-    // The dashboard's markup, which the bundle wires up at load (the showcase's OP tiles load it).
+    // The dashboard's markup, which the bundle wires up at load (the home page's OP tiles load it).
     const dashboard = document.getElementById("main-content")?.innerHTML || "";
     showFallback("");
     const main = document.getElementById("main-content");
@@ -1007,19 +1003,48 @@
     ]));
   }
 
+  // ---- The table pager (home page wins, Hall of Fame) --------------------------
+  //
+  // Prev, the range shown and Next, counted in rows: from is the first row shown (0 based), so Next
+  // carries on from the last one shown even when the page size has changed since (a phone turned
+  // sideways). go(from) draws the rows from there and calls this again, which replaces the buttons,
+  // so focus goes to the new copy of the pressed one (the other one when that is now disabled).
+  // top is the list's first element, scrolled back to when it is above the screen or under a sticky
+  // bar; not for the keyboard (e.detail 0), where that could leave the focused button off screen.
+  // sizeNow is the page size at the time of the tap, which Prev steps back by.
+  function paintTablePager(pager, from, size, total, go, top, sizeNow = () => size) {
+    const step = (text, off, to, at) => {
+      const b = el("button", { type: "button", textContent: text, disabled: off });
+      b.addEventListener("click", e => {
+        go(to());
+        const buttons = pager.querySelectorAll("button");
+        (buttons[at].disabled ? buttons[1 - at] : buttons[at]).focus({ preventScroll: true });
+        const clear = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+        if (e.detail && top.getBoundingClientRect().top < clear) top.scrollIntoView({ block: "start" });
+      });
+      return b;
+    };
+    pager.replaceChildren(step("Prev", from <= 0, () => Math.max(0, from - sizeNow()), 0),
+      el("span", { textContent: `${fmtInt(from + 1)}–${fmtInt(Math.min(total, from + size))} of ${fmtInt(total)}` }),
+      step("Next", from + size >= total, () => from + size, 1));
+  }
+
   // ---- Showcase (the root page, under the hero) -------------------------------
   //
-  // /users/_showcase.json.gz holds 30 days of winning runs. Standard (with Dread) is at the top
-  // level and each other game mode under `other`; a control above the tabs picks one, shown when
-  // the file has `other`. Each game mode, solo and multiplayer has its own
-  // top 30 per figure tab and all matches for the other tabs, 10 to a page. A tab with no runs
-  // in any mode is left out. A row leads with its character's head and
+  // Two sections. "Newest OP runs" comes first: the newest OP runs as the OP runs page's tiles
+  // (users/_op-runs.json.gz), solo and multiplayer together, in the modes that page opens on,
+  // with no 30-day limit; it stays hidden until it has tiles. "Standout wins" is the record
+  // tables: /users/_showcase.json.gz holds 30 days of winning runs. Standard (with Dread) is at
+  // the top level and each other game mode under `other`; a control above the tabs picks one,
+  // shown when the file has `other`. Each game mode, solo and multiplayer has its own
+  // top 30 per figure tab and all matches for the other tabs, 10 to a page (5 on a phone). A tab
+  // with no runs in any mode is left out. A row leads with its character's head and
   // colour (from /catalog.json, as the stats below use) and ends with the deck's synergy names
-  // (r.syn; a row from an older file has none). Above the tabs, the newest OP runs as the OP
-  // runs page's tiles (users/_op-runs.json.gz), in the modes that page opens on; the file's "op"
-  // tab is that page's job now, so it isn't drawn.
+  // (r.syn; a row from an older file has none). The file's "op" tab is the OP runs page's job,
+  // so it isn't drawn.
   const SHOWCASE_PAGE = 10;  // rows per view; a tab with more gets Prev / Next
-  const SHOWCASE_OP_TILES = 3;  // featured OP runs
+  const SHOWCASE_PAGE_PHONE = 5;  // on a phone, so Prev / Next stays in reach
+  const SHOWCASE_OP_TILES = 6;  // featured OP runs
   // The game modes of the record tabs, named as the OP runs page's mode menu names them
   // (MODE_LABELS, in the dashboard bundle this page may not have loaded).
   const SHOWCASE_GAME_MODES = { standard: "Standard", daily: "Daily", blitz: "Blitz", custom: "Custom" };
@@ -1060,35 +1085,32 @@
       if (value === selectedMode) return;
       selectedMode = value;
       modeSeg.mark(value);
-      paintFeatured();
       select(current);
     });
     modeSeg.group.setAttribute("aria-label", "Mode");
     const modeFilter = el("div", { className: "showcase-mode-filter", hidden: !data.modes }, [modeSeg.group]);
 
-    // The featured OP runs: drawn once the bundle has loaded, and again on a mode change.
-    const featured = el("div", { className: "showcase-op", hidden: true });
-    let opRuns = null;
-    const paintFeatured = () => {
-      if (!opRuns) return;
-      const shown = opRuns.filter(r => OP_DEFAULT_MODES.includes(opModeOf(r))
-          && (selectedMode === "all" || r.mp === (selectedMode === "multiplayer")))
-        .sort((a, b) => b.ts - a.ts).slice(0, SHOWCASE_OP_TILES);
-      featured.hidden = !shown.length;
-      const players = { solo: "?players=solo", multiplayer: "?players=multi" }[selectedMode] || "";
-      featured.innerHTML = `<div class="opb-grid">${shown.map(opBoardTileHtml).join("")}</div>`;
-      featured.append(el("a", { className: "showcase-op-all", href: `/op-runs${players}`, target: "_blank", rel: "noopener",
-                                textContent: "See all OP runs →" }));
-    };
+    // The featured OP runs: their own section, shown once the bundle has drawn the tiles.
+    const featured = el("div", { className: "showcase-op" });
+    const newest = el("section", { className: "site-list showcase showcase-newest", hidden: true }, [
+      el("h2", { textContent: "Newest OP runs" }), featured,
+    ]);
     openOpTilesInNewTab(featured);
     fetchOpRuns().then(r => (r.ok ? r.json() : null)).catch(() => null)
       .then(async doc => {
         const rows = (doc && doc.runs) || [];
         if (!rows.length) return;
-        opRuns = await loadOpBoardRuns(catalog, rows, dashboard);
-        paintFeatured();
+        const runs = await loadOpBoardRuns(catalog, rows, dashboard);
+        if (!runs) return;
+        const shown = runs.filter(r => OP_DEFAULT_MODES.includes(opModeOf(r)))
+          .sort((a, b) => b.ts - a.ts).slice(0, SHOWCASE_OP_TILES);
+        if (!shown.length) return;
+        featured.innerHTML = `<div class="opb-grid">${shown.map(opBoardTileHtml).join("")}</div>`;
+        featured.append(el("a", { className: "showcase-op-all", href: "/op-runs", target: "_blank", rel: "noopener",
+                                  textContent: "See all OP runs →" }));
+        newest.hidden = false;
       });
-    // Game mode of the record tabs only; the featured OP runs above don't change with it.
+    // Both switches filter the record tables only.
     let gameMode = "standard";
     const gameSeg = segmented(Object.keys(gameSets).map(mode => [mode, [SHOWCASE_GAME_MODES[mode]]]), gameMode, value => {
       if (value === gameMode) return;
@@ -1130,14 +1152,16 @@
       tr.append(cell("recent-meta", [whenLabel(r.ts, true)]));
       return tr;
     };
-    const pager = el("div", { className: "showcase-pager", hidden: true });
+    const pager = el("div", { className: "showcase-pager list-pager", hidden: true });
     let current = null;
-    const select = (key, page = 0) => {
+    const pageSize = () => window.matchMedia("(max-width: 640px)").matches ? SHOWCASE_PAGE_PHONE : SHOWCASE_PAGE;
+    const select = (key, from = 0) => {
       current = key;
       const [, , label, note] = tabs.find(t => t[0] === key);
       const set = gameSets[gameMode];
       const rows = (selectedMode === "all" ? set[key] : set.modes?.[selectedMode]?.[key]) || [];
-      const pages = Math.ceil(rows.length / SHOWCASE_PAGE);
+      // One page size for all the maths below.
+      const size = pageSize();
       tablist.querySelectorAll("button").forEach(b => b.setAttribute("aria-selected", String(b.dataset.tab === key)));
       panel.hidden = !rows.length;
       categoryNote.hidden = !note || !rows.length;
@@ -1147,16 +1171,9 @@
       empty.textContent = rows.length ? "" : `No ${named.toLowerCase()} runs in this category.`;
       head.replaceChildren(...["Player", "Character", "Ascension", ...(label ? ["Figure"] : []), "Deck synergies", "When"]
         .map(t => el("th", { scope: "col", textContent: t, className: t === "Deck synergies" ? "showcase-syn" : "" })));
-      body.replaceChildren(...rows.slice(page * SHOWCASE_PAGE, (page + 1) * SHOWCASE_PAGE).map(r => runRow(r, label)));
-      pager.hidden = pages < 2;
-      const step = (text, to) => {
-        const b = el("button", { type: "button", textContent: text, disabled: to < 0 || to >= pages });
-        b.addEventListener("click", () => select(key, to));
-        return b;
-      };
-      pager.replaceChildren(step("Prev", page - 1),
-        el("span", { textContent: `${page * SHOWCASE_PAGE + 1}–${Math.min(rows.length, (page + 1) * SHOWCASE_PAGE)} of ${rows.length}` }),
-        step("Next", page + 1));
+      body.replaceChildren(...rows.slice(from, from + size).map(r => runRow(r, label)));
+      pager.hidden = !from && rows.length <= size;
+      paintTablePager(pager, from, size, rows.length, to => select(key, to), tablist, pageSize);
     };
     for (const [key, title] of tabs) {
       const button = el("button", { type: "button", role: "tab", textContent: title });
@@ -1164,10 +1181,12 @@
       button.addEventListener("click", () => select(key));
       tablist.append(button);
     }
-    main.append(el("section", { className: "site-list showcase" }, [
-      el("h2", { textContent: "Runs worth a look" }),
-      el("p", { className: "site-note", textContent: "Wins from the last 30 days." }),
-      modeFilter, featured, gameFilter, tablist, categoryNote, panel, empty, pager,
+    main.append(newest, el("section", { className: "site-list showcase showcase-wins" }, [
+      el("h2", { textContent: "Standout wins from the last 30 days" }),
+      el("div", { className: "showcase-filters" }, [modeFilter, gameFilter]),
+      tablist, categoryNote,
+      // The pager's parent is the list alone: its sticky bar on a phone stays off the heading and switches.
+      el("div", { className: "showcase-list" }, [panel, empty, pager]),
     ]));
     // Open on a tab that has Standard rows, the game mode shown first, when any does.
     select((tabs.find(([key]) => (data[key] || []).length) || tabs[0])[0]);

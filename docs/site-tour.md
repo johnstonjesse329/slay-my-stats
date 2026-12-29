@@ -5,10 +5,11 @@ A tour of the pages and features. Back to the [README](../README.md).
 Your profile lives at `/u/<name>`, named after your Steam name, and anyone can
 find it on the Players page.
 
-**Home page:** "Runs worth a look" lists wins from the last 30 days: the newest OP runs, then record tables with a
-switch for All runs, Solo or Multiplayer. The tables show Standard and Dread runs; when there are Daily, Blitz or
-Custom wins, a second switch above the tables shows each of those on its own. On the OP runs page, and on a Players
+**Home page:** "Newest OP runs" shows the latest OP wins as tiles (swipe sideways on a phone). "Standout wins from
+the last 30 days" has record tables with a switch for All runs, Solo or Multiplayer. The tables show Standard and
+Dread runs; when there are Daily, Blitz or Custom wins, a second switch beside it shows each of those on its own. On the OP runs page, and on a Players
 search that finds nobody, a **Clear filters** button puts the search and filters back to their defaults.
+On a phone, Prev and Next stay at the bottom of the screen while a paged list is on it.
 
 **Hall of Fame:** `/hall-of-fame` lists the top 10 runs per record. Decks: biggest and smallest winning deck. Wins: fastest win and every win with no damage taken from the final boss (All runs, Solo or Multiplayer). Fights (from fights the mod logged): most damage in a turn, biggest card hit, most Block, cards played and energy in a turn. Last, the players with an A10 win on every character. A Jump to bar links the four sections. It counts Standard and Dread wins, leaving out custom-run modifiers and auto-play mods, and is rebuilt nightly. A run with no logged figure (no mod, or an older mod) is left out of that record.
 
