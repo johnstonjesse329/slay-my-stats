@@ -359,6 +359,11 @@ class Owners(unittest.TestCase):
                     power("C", 3, "POISON", -1, 3))
         self.assertEqual(got, ([0, 4], []))
 
+    def test_a_loss_that_does_not_add_up_leaves_the_stack_unknown(self):
+        got = owned(poison(10, 1, 10), power("A", 1, "POISON", -1, 7), *blow(1, 7),
+                    power("A", 1, "POISON", -1, 6))
+        self.assertEqual(got, ([0, 0], [(7, "unknown applier")]))
+
     def test_a_doom_kill_is_shared(self):
         got = owned(power("A", 1, "DOOM", 10, 10, 0), power("A", 1, "DOOM", 30, 40, 1),
                     lose("A", 1, 30, 0), ("doom", {"c": ["A"]}))

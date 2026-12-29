@@ -172,6 +172,16 @@ class PartyKillingBlow(unittest.TestCase):
         got = self._fight(self.down(0), self.blow(0, 1), self.down(1), self.blow(1, 2), self.DIE, self.DIE)
         self.assertEqual(got, (10 + 11, 3))
 
+    def test_a_recv_with_no_seat_answers_every_pending_hit(self):
+        recv = ("recv", {"by": "E0", "t": "P", "unb": 9})
+        got = self._fight(self.down(0), self.blow(0, 1), self.blow(1), recv, self.DIE)
+        self.assertEqual(got, (9, 0))
+
+    def test_no_fallback_takes_the_hit_of_a_seat_with_hp_left(self):
+        for ovk in (2, 0):
+            with self.subTest(ovk=ovk):
+                self.assertEqual(self._fight(self.down(1, left=5), self.blow(1, ovk), self.DIE), (0, 0))
+
     def test_a_survivors_unanswered_hit_is_no_killing_blow(self):
         got = self._fight(self.down(1, left=5), self.blow(1), self.down(0), self.DIE)
         self.assertEqual(got, (0, 0))

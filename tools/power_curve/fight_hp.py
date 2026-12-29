@@ -587,7 +587,7 @@ def _restack(stack, d, n, gain):
     elif d > 0 and held + d == n:
         for seat, share in gain.items():
             stack[seat] = stack.get(seat, 0) + share
-    elif d < 0 and held >= n:
+    elif d < 0 and held + d == n:
         for seat in stack:
             stack[seat] = stack[seat] * Fraction(n) / held
     elif d or held != n:

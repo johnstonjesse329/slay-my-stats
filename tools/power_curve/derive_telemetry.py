@@ -166,9 +166,11 @@ def _dying_seat(unreceived, fight):
     down = [seat for seat, left in hp.items() if left == 0]
     if down:
         return next((seat for seat in unreceived if seat in down), _NOBODY)
-    over = next((seat for seat, blow in unreceived.items() if blow.get("ovk")), _NOBODY)
-    if over is _NOBODY and len(unreceived) == 1:
-        return next(iter(unreceived))
+    # A seat last seen with HP left is not the one dying.
+    can = [seat for seat in unreceived if not (type(hp.get(seat)) in (int, float) and hp[seat] > 0)]
+    over = next((seat for seat in can if unreceived[seat].get("ovk")), _NOBODY)
+    if over is _NOBODY and len(can) == 1:
+        return can[0]
     return over
 
 
@@ -716,7 +718,10 @@ def derive(log, moves, build=None, junk=None):
             turn["blocked"] += blow.get("blk") or 0
             fight["overkill"] += over
         elif kind == "recv" and a.get("t") == PLAYER:
-            unreceived.pop(_player_seat(a), None)
+            if _player_seat(a) is None:
+                unreceived.clear()  # no seat says whose it answers
+            else:
+                unreceived.pop(_player_seat(a), None)
             # Damage that comes at us attributed to ourselves is a curse or a status
             # doing its work, not the enemy: Knowledge Demon's curse deals 6 a turn.
             # Counting it as enemy demand made 133 points of hits look like 175, and
