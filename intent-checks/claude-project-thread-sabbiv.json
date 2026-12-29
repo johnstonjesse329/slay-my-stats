@@ -23,6 +23,15 @@
       ]
     },
     {
+      "name": "Tablet: relics sit under the tile header",
+      "path": "/",
+      "viewport": [768, 1024],
+      "ready_when": ".showcase-op .opb-tile",
+      "expect": [
+        {"selector": ".showcase-newest .opb-top", "style": ["flex-direction", "column"], "new": true}
+      ]
+    },
+    {
       "name": "Phone: swipe row of six tiles, five runs a page",
       "path": "/",
       "viewport": [390, 844],

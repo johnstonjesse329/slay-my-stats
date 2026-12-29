@@ -443,7 +443,7 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
    synergies, when). The Hall of Fame page shares .showcase and .showcase-runs. */
 .showcase { margin-top: 2rem; padding: 0; background: none; border: 0; border-radius: 0; }
 .showcase > h2 { margin-bottom: 0.75rem; }
-.showcase > .site-note { margin: -0.4rem 0 0.75rem; }
+.showcase > .site-note, .showcase-list > .site-note { margin: -0.4rem 0 0.75rem; }
 /* The mode switch is the Players / OP runs pages' segmented control (.roster-seg). */
 .showcase-mode-filter { display: flex; margin: 0 0 16px; }
 .showcase-mode-filter[hidden] { display: none; }
@@ -569,6 +569,13 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
 @media (max-width: 560px) {
   :is(#op-runs, .showcase-op) .opb-top { flex-direction: column; align-items: stretch; }
   :is(#op-runs, .showcase-op) .opb-relics { max-width: none; justify-content: flex-start; }
+}
+/* The home page's two narrow columns: relics under the header, and the meta line wraps. The
+   doubled class outweighs the :is(#op-runs, ...) rules above. */
+@media (min-width: 701px) and (max-width: 1100px) {
+  :is(#op-runs, .showcase-op).showcase-op .opb-top { flex-direction: column; align-items: stretch; }
+  :is(#op-runs, .showcase-op).showcase-op .opb-relics { max-width: none; justify-content: flex-start; }
+  .showcase-op .opb-meta { flex-wrap: wrap; }
 }
 /* The search, filters and sort follow the scroll on Players and OP runs, as the filter bar does on
    a profile. On a phone the row wraps to three lines, so there it scrolls away with the page. */

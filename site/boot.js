@@ -573,7 +573,9 @@
     window.rosterFilter = { count: () => grid.children.length };
     input.addEventListener("input", () => { page = 0; render(); });
     host.textContent = "";
-    host.append(el("div", { className: "roster-controls" }, [input, sortSel, sortSeg.group]), grid, none, noneClear, pager);
+    host.append(el("div", { className: "roster-controls" }, [input, sortSel, sortSeg.group]),
+      // The pager's parent is the list alone: its sticky bar on a phone stays off the search and sort.
+      el("div", {}, [grid, none, noneClear, pager]));
     render();
   }
 
@@ -831,16 +833,16 @@
     const pager = el("div", { className: "showcase-pager list-pager" });
     const flawlessTable = table(["Player", "Character", "Ascension", "When"], body);
     let mode = "all";
-    const paint = page => {
+    const paint = from => {
       const rows = flawless.filter(r => mode === "all" || !!r.mp === (mode === "multiplayer"));
-      body.replaceChildren(...rows.slice(page * HOF_PAGE, (page + 1) * HOF_PAGE).map(r => el("tr", {}, [
+      body.replaceChildren(...rows.slice(from, from + HOF_PAGE).map(r => el("tr", {}, [
         cell("showcase-player", [who(r), el("span", { className: "hof-under showcase-char" }, charKids(r))]),
         cell("showcase-char", charKids(r)),
         cell("showcase-asc", [`A${r.asc}`]),
         cell("recent-meta", [whenLabel(r.ts, true)]),
       ])));
-      pager.hidden = !rows.length;
-      paintTablePager(pager, page, HOF_PAGE, rows.length, paint, flawlessTable);
+      pager.hidden = rows.length <= HOF_PAGE;
+      paintTablePager(pager, from, HOF_PAGE, rows.length, paint, flawlessTable);
     };
     const seg = segmented([["all", ["All runs"]], ["solo", ["Solo"]], ["multiplayer", ["Multiplayer"]]], mode,
       value => { mode = value; seg.mark(value); paint(0); });
@@ -855,8 +857,8 @@
     const own = {
       flawless: label => item("hof-flawless", label, [
         el("div", { className: "showcase-mode-filter" }, [seg.group]),
-        flawlessTable,
-        pager,
+        // The pager's parent is the list alone: its sticky bar on a phone stays off what's above.
+        el("div", {}, [flawlessTable, pager]),
       ]),
     };
     // The Jump to bar (setupJumpBar, js/jump-setup.js): a button per section below, in page order.
@@ -1003,25 +1005,28 @@
 
   // ---- The table pager (home page wins, Hall of Fame) --------------------------
   //
-  // Prev, the range shown and Next. go(page) draws that page's rows and calls this again, which
-  // replaces the buttons, so focus goes to the new copy of the pressed one (the other one when
-  // that is now disabled). top is the list's first element, scrolled back to when it is above
-  // the screen or under a sticky bar.
-  function paintTablePager(pager, page, size, total, go, top) {
-    const step = (text, to, at) => {
-      const b = el("button", { type: "button", textContent: text, disabled: to < 0 || to * size >= total });
-      b.addEventListener("click", () => {
-        go(to);
+  // Prev, the range shown and Next, counted in rows: from is the first row shown (0 based), so Next
+  // carries on from the last one shown even when the page size has changed since (a phone turned
+  // sideways). go(from) draws the rows from there and calls this again, which replaces the buttons,
+  // so focus goes to the new copy of the pressed one (the other one when that is now disabled).
+  // top is the list's first element, scrolled back to when it is above the screen or under a sticky
+  // bar; not for the keyboard (e.detail 0), where that could leave the focused button off screen.
+  // sizeNow is the page size at the time of the tap, which Prev steps back by.
+  function paintTablePager(pager, from, size, total, go, top, sizeNow = () => size) {
+    const step = (text, off, to, at) => {
+      const b = el("button", { type: "button", textContent: text, disabled: off });
+      b.addEventListener("click", e => {
+        go(to());
         const buttons = pager.querySelectorAll("button");
         (buttons[at].disabled ? buttons[1 - at] : buttons[at]).focus({ preventScroll: true });
         const clear = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
-        if (top.getBoundingClientRect().top < clear) top.scrollIntoView({ block: "start" });
+        if (e.detail && top.getBoundingClientRect().top < clear) top.scrollIntoView({ block: "start" });
       });
       return b;
     };
-    pager.replaceChildren(step("Prev", page - 1, 0),
-      el("span", { textContent: `${fmtInt(page * size + 1)}–${fmtInt(Math.min(total, (page + 1) * size))} of ${fmtInt(total)}` }),
-      step("Next", page + 1, 1));
+    pager.replaceChildren(step("Prev", from <= 0, () => Math.max(0, from - sizeNow()), 0),
+      el("span", { textContent: `${fmtInt(from + 1)}–${fmtInt(Math.min(total, from + size))} of ${fmtInt(total)}` }),
+      step("Next", from + size >= total, () => from + size, 1));
   }
 
   // ---- Showcase (the root page, under the hero) -------------------------------
@@ -1149,14 +1154,14 @@
     };
     const pager = el("div", { className: "showcase-pager list-pager", hidden: true });
     let current = null;
-    const select = (key, page = 0) => {
+    const pageSize = () => window.matchMedia("(max-width: 640px)").matches ? SHOWCASE_PAGE_PHONE : SHOWCASE_PAGE;
+    const select = (key, from = 0) => {
       current = key;
       const [, , label, note] = tabs.find(t => t[0] === key);
       const set = gameSets[gameMode];
       const rows = (selectedMode === "all" ? set[key] : set.modes?.[selectedMode]?.[key]) || [];
       // One page size for all the maths below.
-      const size = window.matchMedia("(max-width: 640px)").matches ? SHOWCASE_PAGE_PHONE : SHOWCASE_PAGE;
-      const pages = Math.ceil(rows.length / size);
+      const size = pageSize();
       tablist.querySelectorAll("button").forEach(b => b.setAttribute("aria-selected", String(b.dataset.tab === key)));
       panel.hidden = !rows.length;
       categoryNote.hidden = !note || !rows.length;
@@ -1166,9 +1171,9 @@
       empty.textContent = rows.length ? "" : `No ${named.toLowerCase()} runs in this category.`;
       head.replaceChildren(...["Player", "Character", "Ascension", ...(label ? ["Figure"] : []), "Deck synergies", "When"]
         .map(t => el("th", { scope: "col", textContent: t, className: t === "Deck synergies" ? "showcase-syn" : "" })));
-      body.replaceChildren(...rows.slice(page * size, (page + 1) * size).map(r => runRow(r, label)));
-      pager.hidden = pages < 2;
-      paintTablePager(pager, page, size, rows.length, to => select(key, to), tablist);
+      body.replaceChildren(...rows.slice(from, from + size).map(r => runRow(r, label)));
+      pager.hidden = !from && rows.length <= size;
+      paintTablePager(pager, from, size, rows.length, to => select(key, to), tablist, pageSize);
     };
     for (const [key, title] of tabs) {
       const button = el("button", { type: "button", role: "tab", textContent: title });
@@ -1179,7 +1184,9 @@
     main.append(newest, el("section", { className: "site-list showcase showcase-wins" }, [
       el("h2", { textContent: "Standout wins from the last 30 days" }),
       el("div", { className: "showcase-filters" }, [modeFilter, gameFilter]),
-      tablist, categoryNote, panel, empty, pager,
+      tablist, categoryNote,
+      // The pager's parent is the list alone: its sticky bar on a phone stays off the heading and switches.
+      el("div", { className: "showcase-list" }, [panel, empty, pager]),
     ]));
     // Open on a tab that has Standard rows, the game mode shown first, when any does.
     select((tabs.find(([key]) => (data[key] || []).length) || tabs[0])[0]);

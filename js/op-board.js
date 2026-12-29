@@ -183,8 +183,8 @@ function opBoardHtml(state, { tabs = true, heading = true, sort = true, size = o
   return `${heading ? `<h3>${OP_BOARD_TEXT.heading}</h3>` : ""}
     ${tabs || sort ? `<div class="opb-bar">${tabs ? `<div class="opb-tabs" role="tablist">${tab("all", OP_BOARD_TEXT.all, state.runs.length, "")}${chars.map(char => tab(char, `<span class="char-label" style="--char-color:${charColor(char)};--char-text:${charTextColor(char)}">${charIconHtml(char)}<span class="opb-name">${fmtCharName(char)}</span></span>`, byChar.get(char).length, ` style="--char-color:${charColor(char)}"`)).join("")}</div>` : ""}
     ${sort ? opBoardSortHtml(state.sort) : ""}</div>` : ""}
-    <div class="opb-grid">${shown.slice(page * size, (page + 1) * size).map((run, i) => i < OP_BOARD_EAGER_TILES ? opBoardTileHtml(run).replaceAll('loading="lazy"', 'loading="eager"') : opBoardTileHtml(run)).join("")}</div>
-    ${pages > 1 ? `<div class="opb-pager list-pager">${step(OP_BOARD_TEXT.prev, page - 1)}<span class="opb-nums">${numbers}</span>${step(OP_BOARD_TEXT.next, page + 1)}<span class="opb-range">${OP_BOARD_TEXT.range(page * size + 1, Math.min(shown.length, (page + 1) * size), shown.length)}</span></div>` : ""}`;
+    <div class="opb-list"><div class="opb-grid">${shown.slice(page * size, (page + 1) * size).map((run, i) => i < OP_BOARD_EAGER_TILES ? opBoardTileHtml(run).replaceAll('loading="lazy"', 'loading="eager"') : opBoardTileHtml(run)).join("")}</div>
+    ${pages > 1 ? `<div class="opb-pager list-pager">${step(OP_BOARD_TEXT.prev, page - 1)}<span class="opb-nums">${numbers}</span>${step(OP_BOARD_TEXT.next, page + 1)}<span class="opb-range">${OP_BOARD_TEXT.range(page * size + 1, Math.min(shown.length, (page + 1) * size), shown.length)}</span></div>` : ""}</div>`;
 }
 
 document.getElementById("op-board")?.addEventListener("click", e => {
