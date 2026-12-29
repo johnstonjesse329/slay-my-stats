@@ -2462,18 +2462,25 @@ function redrawOnLoad(img, target, how = "draw") {
       for (const [t, h] of waiting) iconRedraws.set(t, h);
       iconWaits.delete(img);
     }, { once: true });
+    // A broken image never fires load: let go of the charts waiting on it.
+    img.addEventListener("error", () => iconWaits.delete(img), { once: true });
   }
   waiting.set(target, how);
 }
 function redrawIconCharts() {
-  const charts = new Map();
-  for (const [t, how] of iconRedraws) {
-    const chart = typeof t === "function" ? t() : t;
-    if (charts.get(chart) !== "update") charts.set(chart, how);
-  }
+  const due = [...iconRedraws];
   iconRedraws.clear();
+  const charts = new Map();
+  for (const [t, how] of due) {
+    try {
+      const chart = typeof t === "function" ? t() : t;
+      if (charts.get(chart) !== "update") charts.set(chart, how);
+    } catch (e) { console.error(e); }
+  }
   // A chart a newer render has destroyed has no canvas; redrawing it throws inside Chart.js.
-  for (const [chart, how] of charts) if (chart?.canvas) chart[how]("none");
+  for (const [chart, how] of charts) {
+    try { if (chart?.canvas) chart[how]("none"); } catch (e) { console.error(e); }
+  }
 }
 // The clip for a chart's floor icons: none, or the plot's sides alone where one act is on show.
 const iconClip = () => isPhone() ? { left: 0, right: 0, top: false, bottom: false } : false;
