@@ -1,0 +1,23 @@
+{
+  "branch": "claude/project-thread-b4em3w-icons",
+  "summary": "Run page charts redraw less while their floor icons load; nothing looks different",
+  "acceptance": [
+    "Opening a run on a phone redraws the HP chart far fewer times while its icons load",
+    "The HP chart still shows, and it looks the same as before"
+  ],
+  "player": "splitswigs",
+  "checks": [
+    {
+      "name": "The HP chart redraws a few times, not once per floor icon",
+      "path": "/u/{player}#detail/1797484931",
+      "viewport": [390, 844],
+      "touch": true,
+      "ready_when": "#detail-records .run-records",
+      "expect": [
+        {"chart_updates": "#detail-hp-chart", "max": 12, "new": true},
+        {"chart_updates": "#detail-hp-chart", "min": 2},
+        {"selector": "#detail-hp-chart", "visible": true}
+      ]
+    }
+  ]
+}
