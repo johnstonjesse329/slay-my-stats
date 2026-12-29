@@ -165,7 +165,7 @@
       "ready_when": "#relics-tbody tr",
       "steps": [
         {
-          "tap": "#relics-table-who-all, #relics-thead th[data-sort='offered']"
+          "tap": "#relics-table-who-all, #relics-thead"
         }
       ],
       "expect": [
