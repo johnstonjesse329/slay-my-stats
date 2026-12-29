@@ -1767,6 +1767,9 @@
     }
   }
 
+  // app.js's readers of month files use it too.
+  window.fetchMonth = fetchMonth;
+
   // Every run on a profile, oldest first. The summary lists its months; each
   // month's runs are in /users/<slug>/<YYYY-MM>.json.gz, fetched all at once.
   // An emptied month is deleted before the summary is rewritten, so for a few
@@ -1803,16 +1806,14 @@
     const FIRST_GIVE_UP_MS = 60000;   // silence before the error page, while nothing has arrived
     const GIVE_UP_MS = 30000;         // silence before the error page, once something has
     const TRIES = [
-      // A month can be rewritten behind the same address, and its file carries a
-      // year of max-age: the browser keeps its copy but asks the server on every
-      // visit, and an unchanged file is a 304.
-      { cache: "no-cache" },
+      // Downloads the file only when the browser holds no copy of this version.
+      (url, signal) => fetchMonth(url, { signal }),
       // "reload" skips a half-written cached copy. Without credentials the browser
       // opens a separate connection: every request shares one HTTP/2 connection,
       // and a backup on it could sit behind the same stall.
-      { cache: "reload", credentials: "omit" },
+      (url, signal) => fetch(url, { cache: "reload", credentials: "omit", signal }),
       // For a server that refuses the request without its sign-in cookie.
-      { cache: "reload" },
+      (url, signal) => fetch(url, { cache: "reload", signal }),
     ];
     const live = new Set();      // the AbortController of each request in progress
     const unbacked = new Set();  // asks a month still waiting on its first request to back it up
@@ -1849,8 +1850,8 @@
     };
 
     // The month's runs, or null for a 403/404.
-    const get = async (url, options, signal) => {
-      const resp = await fetch(url, { ...options, signal });
+    const get = async (url, send, signal) => {
+      const resp = await send(url, signal);
       hear();
       // An unread body would hold its stream open.
       if (!resp.ok) resp.body?.cancel().catch(() => {});
@@ -1920,6 +1921,28 @@
       clearInterval(clock);
       live.forEach(abort => abort.abort());
     }
+  }
+
+  // A month file, which can be rewritten behind the same address and carries a
+  // year of max-age. A HEAD asks which version the server has, and the GET names
+  // it in the address, so the address changes exactly when the content does and
+  // the browser may keep each one. Asking the browser to revalidate instead
+  // ("no-cache") made iPhone Safari download the whole file on every visit.
+  // A HEAD that isn't ok is returned as the answer. A file rewritten between the
+  // two would be kept under the old version's address, and an undone release can
+  // bring that version back, so a GET that answers with another ETag (from the
+  // server or the browser's copy) is dropped for a "reload" of the plain address.
+  async function fetchMonth(url, { signal } = {}) {
+    const head = await fetch(url, { method: "HEAD", cache: "no-store", signal });
+    if (!head.ok) return head;
+    const version = resp => (resp.headers.get("ETag") || "").replace(/^W\//, "").replace(/"/g, "");
+    const etag = version(head);
+    if (!etag) return fetch(url, { cache: "no-cache", signal });
+    const resp = await fetch(`${url}?v=${encodeURIComponent(etag)}`, { signal });
+    const got = version(resp);
+    if (!resp.ok || !got || got === etag) return resp;
+    resp.body?.cancel().catch(() => {});
+    return fetch(url, { cache: "reload", signal });
   }
 
   main();

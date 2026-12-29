@@ -22,19 +22,25 @@ Scenarios (the fault hits the profile's largest month):
   slow              400 kbit/s and 400 ms latency, nothing stalled
   revisit           stream-heals, then the page is reloaded in the same context
   changed-stall     three loads in one context: the month is kept, then it changes behind the same address and the
-                    request asking whether it changed gets no answer (the backup must show the new contents),
+                    HEAD asking for its version gets no answer (the backup must show the new contents),
                     then a third load
   same-stall        the same with the month unchanged
   warm              a first load and a reload at 400 ms latency, timed (--only; no verdict beyond loading)
   slow-2g           150 kbit/s and 400 ms latency, nothing stalled (--slow or --only; about 2 min)
 
-Fails (without --report): normal and slow must load with one request per month; stream-heals, connection-heals,
-reset, all-months and revisit must load every run once; stream-heals, connection-heals, all-months, self-heal and
-every load of revisit, changed-stall and same-stall must take at most 10 s; all-months must have frozen every month;
-revisit's reload must ask once per month and get a 304 for each; changed-stall and same-stall must show the right
-contents on all three loads and get 304s on the third; self-heal and slow-2g must never show
-the error; slow-2g must load every run once; never must show the error after the faulted month was asked for
-twice (the request and its backup), both stalled. Exit 1 on any failure, 2 when it cannot run, 0 when clean.
+A request here is a GET download. For each month the page first sends a HEAD for the ETag, then a GET of the
+address with ?v=<ETag>, which the browser answers from its kept copy when the file has not changed.
+
+Fails (without --report): normal and slow must load with one HEAD and one request per month; stream-heals,
+connection-heals, reset, all-months and revisit must load every run once; stream-heals, connection-heals, all-months,
+self-heal and every load of revisit, changed-stall and same-stall must take at most 10 s; all-months must have frozen
+every month; the last load of revisit, changed-stall and same-stall must send one HEAD per month, answered 200, and
+download exactly the months whose ?v= address the browser does not hold: none, except in changed-stall the changed
+month (the backup took its new contents from the plain address). revisit's second load must download exactly the
+faulted month (its backup came from the plain address); changed-stall and same-stall must show the right contents on
+all three loads and have stalled the HEAD on the second; self-heal and slow-2g must never show the error; slow-2g
+must load every run once; never must show the error after the faulted month was asked for twice (the request and its
+backup), both stalled. Exit 1 on any failure, 2 when it cannot run, 0 when clean.
 """
 import argparse
 import asyncio
@@ -78,9 +84,9 @@ SCENARIOS = {
     "never": {"fault": "stream", "affected": "all"},
     "reset": {"fault": "reset", "affected": 1},
     "slow": {"kbps": 400, "latencyMs": 400},
-    "revisit": {"fault": "stream", "affected": 1, "visits": 2},
-    "changed-stall": {"fault": "stream", "affected": 1, "faultAt": 2, "changeFrom": 2, "visits": 3},
-    "same-stall": {"fault": "stream", "affected": 1, "faultAt": 2, "visits": 3},
+    "revisit": {"fault": "stream", "affected": 1, "visits": 3},
+    "changed-stall": {"fault": "stream", "faultOn": "HEAD", "affected": 1, "faultAt": 2, "changeFrom": 2, "visits": 3},
+    "same-stall": {"fault": "stream", "faultOn": "HEAD", "affected": 1, "faultAt": 2, "visits": 3},
     "warm": {"latencyMs": 400, "visits": 2},
     "slow-2g": {"kbps": 150, "latencyMs": 400},
 }
@@ -214,10 +220,11 @@ async def run_scenario(browser, name, profile, common, work):
         page = await ctx.new_page()
         asked = []
         month_re = re.compile(rf"/users/{re.escape(profile['slug'])}/(\d{{4}}-\d{{2}})\.json\.gz")
-        page.on("request", lambda r: (m := month_re.search(r.url)) and asked.append(m.group(1)))
+        page.on("request", lambda r: r.method == "GET" and (m := month_re.search(r.url)) and asked.append(m.group(1)))
         cap = CAPS_S.get(name, CAP_S)
         answered = []   # time.monotonic() when each month's response began
-        page.on("response", lambda r: month_re.search(r.url) and answered.append(time.monotonic()))
+        page.on("response", lambda r: r.request.method == "GET" and month_re.search(r.url)
+                and answered.append(time.monotonic()))
         url = f"https://127.0.0.1:{port}/u/{profile['slug']}"
         start = time.monotonic()
         visits, logged = [], 0
@@ -232,9 +239,10 @@ async def run_scenario(browser, name, profile, common, work):
                      "requests": dict(sorted(collections.Counter(asked[before:]).items()))}
             await asyncio.sleep(0.5)   # answered and aborted requests reach the server's log
             lines = [json.loads(x) for x in log.read_text().splitlines()]
-            visit["answers"] = {}
+            visit["answers"], visit["heads"] = {}, {}   # per month: what each GET and each HEAD got
             for x in sorted(lines[logged:], key=lambda x: x["ms"]):
-                visit["answers"].setdefault(x["month"], []).append(x["outcome"])
+                kind = "heads" if x["method"] == "HEAD" else "answers"
+                visit[kind].setdefault(x["month"], []).append(x["outcome"])
             logged = len(lines)
             visits.append(visit)
         result.update(visits[-1])
@@ -250,11 +258,12 @@ async def run_scenario(browser, name, profile, common, work):
         finally:
             stop_stall(proc)
     lines = [json.loads(x) for x in log.read_text().splitlines()]
-    result["server"] = dict(sorted(collections.Counter(x["month"] for x in lines).items()))
+    result["server"] = dict(sorted(collections.Counter(x["month"] for x in lines if x["method"] == "GET").items()))
+    result["heads"] = dict(sorted(collections.Counter(x["month"] for x in lines if x["method"] == "HEAD").items()))
     result["frozen"] = sorted({x["month"] for x in lines if x["outcome"].startswith("connection frozen")})
     result["connections"] = len({x["conn"] for x in lines})
     result["cookie"] = any(x["cookie"] for x in lines)
-    result["fault_month_log"] = [f"#{x['attempt']} conn {x['conn']} @{x['ms']}ms {x['outcome']}"
+    result["fault_month_log"] = [f"{x['method']} #{x['attempt']} conn {x['conn']} @{x['ms']}ms {x['outcome']}"
                                  + (" (on frozen conn)" if x["onFrozen"] else "")
                                  for x in sorted(lines, key=lambda x: x["ms"]) if x["month"] == fault_month]
     return result
@@ -273,13 +282,22 @@ def judge_visits(result, profile):
         if v["changed"] != want:
             fails.append(f"load {n}: {v['changed']} runs from the changed month, expected {want}")
     if name in ("changed-stall", "same-stall"):
-        if "no-headers (conditional), client aborted" not in visits[1]["answers"].get(fault, []):
-            fails.append(f"load 2's conditional request did not stall: {visits[1]['answers'].get(fault)}")
+        if "no-headers (HEAD), client aborted" not in visits[1]["heads"].get(fault, []):
+            fails.append(f"load 2's HEAD did not stall: {visits[1]['heads'].get(fault)}")
     last = visits[-1]
-    wrong = {m: last["answers"].get(m) for m in profile["months"]
-             if last["requests"].get(m) != 1 or last["answers"].get(m) != ["304"]}
+    wrong = {m: last["heads"].get(m) for m in profile["months"] if last["heads"].get(m) != ["200"]}
     if wrong:
-        fails.append(f"load {len(visits)} should get one 304 per month: {wrong}")
+        fails.append(f"load {len(visits)} should send one HEAD per month: {wrong}")
+
+    def downloads(n, want):   # the months load n took from the server, each this many times
+        got = {m: len(found) for m, found in visits[n - 1]["answers"].items()}
+        if got != want:
+            fails.append(f"load {n} should download {want or 'nothing'}, downloaded {got or 'nothing'}")
+    if name == "revisit":
+        downloads(2, {fault: 1})   # load 1's backup came from the plain address, so ?v= was never kept
+        downloads(3, {})
+    else:
+        downloads(3, {fault: 1} if name == "changed-stall" else {})
     return fails
 
 
@@ -313,6 +331,9 @@ def judge(result, profile):
         wrong = {m: n for m, n in most.items() if n != 1}
         if wrong:
             fails.append(f"not one request per month: {wrong}")
+        wrong = {m: result["heads"].get(m, 0) for m in months if result["heads"].get(m) != 1}
+        if wrong:
+            fails.append(f"not one HEAD per month: {wrong}")
     elif name in ("stream-heals", "connection-heals", "all-months", "reset"):
         all_runs()
     elif name in ("self-heal", "slow-2g"):
@@ -324,7 +345,8 @@ def judge(result, profile):
             fails.append(f"no error shown ({result['kind']})")
         fault = max(profile["months"], key=lambda m: profile["months"][m][0])
         asked, served = result["requests"].get(fault, 0), result["server"].get(fault, 0)
-        if (asked, served) != (2, 2) or not all("stream stalled" in x for x in result["fault_month_log"]):
+        downloads = [x for x in result["fault_month_log"] if x.startswith("GET")]
+        if (asked, served) != (2, 2) or not all("stream stalled" in x for x in downloads):
             fails.append(f"the request and its backup should both have stalled: asked {asked}, "
                          f"served {result['fault_month_log']}")
         extra = {m: n for m, n in most.items() if m != fault and n != 1}
@@ -425,9 +447,9 @@ def main():
             took = f"{v['ms']} ms" if v["ms"] is not None else "never"
             answers = collections.Counter(o for found in v["answers"].values() for o in found)
             print(f"    load {n}: {v['kind']} {took}, runs {v['runs']}, changed {v['changed']}, "
-                  f"asked {counts(v['requests'], months)}; answers "
+                  f"HEADs {sum(map(len, v['heads'].values()))}, asked {counts(v['requests'], months)}; GET answers "
                   + (", ".join(f"{k} x{c}" for k, c in sorted(answers.items())) or "none")
-                  + f"; {fault_month}: {v['answers'].get(fault_month, [])}")
+                  + f"; {fault_month}: GET {v['answers'].get(fault_month, [])}, HEAD {v['heads'].get(fault_month, [])}")
         if r["name"] in SLOW_ONLY:
             print(f"    {sum(r['server'].values())} month requests; first month byte at {r['first_month_byte_ms']} ms")
         for line in r["fault_month_log"]:

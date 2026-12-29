@@ -1,0 +1,28 @@
+{
+  "branch": "claude/project-thread-b4em3w-tap",
+  "summary": "On a touch screen, a tap opens a hover box again after a swipe closed it",
+  "acceptance": [
+    "Tapping the Modded tag on a run page, swiping, then tapping the tag again shows the Mods loaded box"
+  ],
+  "player": "splitswigs",
+  "checks": [
+    {
+      "name": "Modded tag box reopens after a swipe",
+      "path": "/u/{player}#detail/1797484931",
+      "viewport": [390, 844],
+      "touch": true,
+      "ready_when": "#detail-run-header .run-modded-tag",
+      "steps": [
+        {"tap": "#detail-run-header .run-modded-tag"},
+        {"wait_for": ".chart-tooltip.tip-live"},
+        {"swipe": "#detail-run-header .rh-portrait"},
+        {"wait_for": "body:not(:has(.chart-tooltip.tip-live))"},
+        {"tap": "#detail-run-header .run-modded-tag"}
+      ],
+      "expect": [
+        {"selector": ".chart-tooltip.tip-live", "text": "Mods loaded:", "new": true},
+        {"selector": "#detail-run-header .run-modded-tag", "visible": true}
+      ]
+    }
+  ]
+}

@@ -10,7 +10,8 @@
 // Options:
 //   upstream      "http://127.0.0.1:N"
 //   cert, key     PEM files made for this run by the caller
-//   log           file that gets one JSON line per month request
+//   log           file that gets one JSON line per month request (with its method and the body bytes sent)
+//   controlLog    file that gets the path of each request for the catalog, a file the browser keeps for good
 //   overlay       folder served instead of the upstream for paths outside /users (an older dist)
 //   month         "YYYY-MM": the month file the fault applies to, or "all" (with "connection" only: the
 //                 connection freezes once each of the `months` requests has part of its body)
@@ -19,10 +20,12 @@
 //                 "connection"  after ~30% of the body the whole TCP connection freezes
 //                 "reset"       the stream is reset mid-body
 //                 "no-headers"  never answered
-//                 A request with If-None-Match that a fault catches gets no headers at all, whatever the fault.
+//   faultOn       the method the fault applies to (default "GET"); a HEAD it catches gets no headers, whatever the fault
 //   affected      how many attempts at that month get the fault: a number, or "all"
 //   faultAt       the first attempt at that month to get the fault (default 1)
-//   changeFrom    from this attempt on, that month's file has other contents (each run's seed is "MONTH_B")
+//   changeFrom    from this GET of that month on, its file has other contents (each run's seed is "MONTH_B"). A HEAD
+//                 answers for the GET that would come next, so its ETag changes with them.
+//                 Attempts are counted per method.
 //   healMs        a stalled stream or frozen connection resumes after this long; null = never
 //   freezeAll     with "connection": every connection freezes, new ones too (else a new one is healthy)
 //   kbps          server -> client bandwidth, one token bucket for all connections (kilobits per second)
@@ -40,8 +43,10 @@ const upstream = new URL(opt.upstream);
 const started = Date.now();
 const affected = opt.affected === 'all' ? Infinity : (opt.affected ?? 1);
 const faultAt = opt.faultAt ?? 1;
+const faultOn = opt.faultOn ?? 'GET';
 const halfLatency = (opt.latencyMs || 0) / 2;
 const MONTH_RE = /^\/users\/[a-z0-9-]+\/(\d{4}-\d{2})\.json\.gz$/;
+const CONTROL_RE = /^\/catalog\.[0-9a-f]+\.json$/;
 const PART = 0.3;
 const SETTLE_MS = 150;   // time for the first part of a body to leave the relay before it freezes
 
@@ -123,7 +128,7 @@ function relay(innerPort) {
 
 // ---- the h2 server --------------------------------------------------------
 
-const attempts = new Map();   // month path -> requests so far
+const attempts = new Map();   // "method month-path" -> requests so far
 const open = new Set();       // month requests not yet logged
 const held = [];              // month "all": the streams waiting for the last one before the freeze
 
@@ -170,11 +175,14 @@ async function answer(stream, headers) {
   const conn = byPort.get(stream.session.socket.remotePort);
   let entry = null;
   let attempt = 0;
+  const method = headers[':method'];
   stream.on('error', () => {});
+  if (opt.controlLog && CONTROL_RE.test(pathname)) fs.appendFileSync(opt.controlLog, pathname + '\n');
   if (month) {
-    attempt = (attempts.get(pathname) || 0) + 1;
-    attempts.set(pathname, attempt);
-    entry = { url, month, attempt, conn: conn?.id ?? null, ms: Date.now() - started, cookie: !!headers.cookie,
+    const key = `${method} ${pathname}`;
+    attempt = (attempts.get(key) || 0) + 1;
+    attempts.set(key, attempt);
+    entry = { url, method, month, attempt, bytes: 0, conn: conn?.id ?? null, ms: Date.now() - started, cookie: !!headers.cookie,
       range: !!headers.range, conditional: !!headers['if-none-match'], onFrozen: !!conn?.frozen, outcome: 'sent', t0: Date.now() };
     open.add(entry);
     stream.on('close', () => {
@@ -182,12 +190,15 @@ async function answer(stream, headers) {
       logLine(entry);
     });
   }
-  const fault = month && (opt.month === 'all' || month === opt.month) &&
+  const fault = month && method === faultOn && (opt.month === 'all' || month === opt.month) &&
     attempt >= faultAt && attempt < faultAt + affected ? opt.fault : null;
-  if (fault === 'no-headers') { entry.outcome = 'no-headers'; return; }
-  if (fault && headers['if-none-match']) { entry.outcome = 'no-headers (conditional)'; return; }
+  if (fault === 'no-headers' || (fault && method === 'HEAD')) {
+    entry.outcome = method === 'HEAD' ? 'no-headers (HEAD)' : 'no-headers';
+    return;
+  }
 
-  const got = fromOverlay(pathname) || await fetchUpstream(headers[':method'], url);
+  // A month's HEAD is answered from the file itself, which the ETag and any changed contents come from.
+  const got = fromOverlay(pathname) || await fetchUpstream(month ? 'GET' : method, url);
   if (stream.destroyed) return;
   let { body } = got;
   const send = { ':status': got.status };
@@ -195,7 +206,8 @@ async function answer(stream, headers) {
     if (got.headers[name]) send[name] = got.headers[name];
   }
   if (month && got.status === 200) {
-    if (opt.changeFrom && month === opt.month && attempt >= opt.changeFrom) {
+    const download = method === 'HEAD' ? (attempts.get(`GET ${pathname}`) || 0) + 1 : attempt;
+    if (opt.changeFrom && month === opt.month && download >= opt.changeFrom) {
       const doc = JSON.parse(zlib.gunzipSync(body));
       for (const run of doc.runs) run.seed = 'MONTH_B';
       body = zlib.gzipSync(JSON.stringify(doc));
@@ -213,7 +225,12 @@ async function answer(stream, headers) {
     send['content-encoding'] = 'gzip';
   }
   send['content-length'] = body.length;
-  if (headers[':method'] === 'HEAD' || got.status === 304) { stream.respond(send, { endStream: true }); return; }
+  if (method === 'HEAD' || got.status === 304) {
+    if (entry) entry.outcome = String(got.status);
+    stream.respond(send, { endStream: true });
+    return;
+  }
+  if (entry) entry.bytes = body.length;
   stream.respond(send);
   if (!fault) { stream.end(body); return; }
 

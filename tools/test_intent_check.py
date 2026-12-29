@@ -158,6 +158,18 @@ class Validate(unittest.TestCase):
                     ["#list", "40"], ["", 40], [3, 40], ["#list", 40, 1]):
             self.has(add(bad), "scroll needs [selector, pixels]")
 
+    def test_swipe_step_rules(self):
+        def add(value, touch=True):
+            def mutate(o):
+                o["checks"][0]["steps"].append({"swipe": value})
+                if touch:
+                    o["checks"][0]["touch"] = True
+            return mutate
+        self.assertEqual(self.problems(add("#x")), [])
+        self.has(add(""), "swipe needs a selector string")
+        self.has(add(["#x", 120]), "swipe needs a selector string")
+        self.has(add("#x", touch=False), 'swipe needs "touch": true')
+
     def test_topmost_takes_only_literal_true(self):
         add = lambda v: (lambda o: o["checks"][0]["expect"].append({"selector": "a", "topmost": v}))
         self.assertEqual(self.problems(add(True)), [])
@@ -399,6 +411,39 @@ class Runner(unittest.TestCase):
             r = self.run_it([{"selector": "#cards", "visible": True}], steps=[{"scroll": [sel, 20]}])
             self.assertFalse(r.ok, sel)
             self.assertIn(why, r.failures[0])
+
+    def test_swipe_drags_a_finger_up_and_fails_off_screen_or_missing(self):
+        spec = self.spec([{"selector": "#cards", "visible": True}], steps=[{"swipe": "#go"}])
+        spec["checks"][0].update(touch=True, viewport=[390, 600])
+        seen = []
+        orig = ic.evaluate
+
+        def spy(page, e, **kw):
+            seen.append(page.evaluate("() => scrollY"))
+            return orig(page, e, **kw)
+        tall = PAGE.replace("</body>", '<div id="far" style="margin-top:2000px">far</div></body>')
+        with mock.patch.object(ic, "evaluate", spy), mock.patch(__name__ + ".PAGE", tall):
+            r = ic.run_spec([spec], self.url)
+            self.assertTrue(r.ok, r.failures)
+            self.assertGreater(seen[0], 0)   # the page scrolled under the finger
+            for sel, why in (("#far", "off screen"), ("#missing", "step")):
+                spec["checks"][0]["steps"] = [{"swipe": sel}]
+                r = ic.run_spec([spec], self.url)
+                self.assertFalse(r.ok, sel)
+                self.assertIn(why, r.failures[0])
+
+    def test_tap_on_a_target_below_the_fold_opens_its_box(self):
+        # The site's own tooltip script: a title opens only on the tap it sees, and not right after a scroll.
+        js = "".join((ROOT / "js" / f).read_text(encoding="utf-8") for f in ("popup-place.js", "tooltip.js"))
+        page = PAGE.replace("</body>", '<style>.chart-tooltip { position: fixed }</style>'
+                            '<div id="far" style="margin-top:2000px" title="Far words">far</div>'
+                            '<script>window.Chart = { defaults: { plugins: { tooltip: {} } }, instances: {} };</script>'
+                            f"<script>{js}</script></body>")
+        spec = self.spec([{"selector": ".chart-tooltip.tip-live", "text": "Far words"}], steps=[{"tap": "#far"}])
+        spec["checks"][0].update(touch=True, viewport=[390, 600])
+        with mock.patch(__name__ + ".PAGE", page):
+            r = ic.run_spec([spec], self.url)
+        self.assertTrue(r.ok, r.failures)
 
     def test_failure_line_carries_url_selector_operator_expected_observed(self):
         r = self.run_it([{"selector": ".card", "count": 3}])
@@ -697,6 +742,29 @@ class PatchedRuns(unittest.TestCase):
         for s in ({}, {"months": {}}, {"runs": []}):
             with self.assertRaises(ic.PatchError):
                 ic.newest_month(s)
+
+    def test_route_lets_head_through_and_patches_the_get(self):
+        page = mock.Mock()
+        page.context.request.get.return_value.body.return_value = json.dumps({"months": {"2026-02": [1]}}).encode()
+        state = ic._patch_runs_route(page, "http://h/p/zed", "zed", {"mod": "SpeedX", "which": "newest"})
+        answer = page.route.call_args[0][1]
+
+        head = mock.Mock()
+        head.request.method, head.request.url = "HEAD", "http://h/users/zed/2026-02.json.gz"
+        answer(head)
+        head.fallback.assert_called_once_with()
+        head.fetch.assert_not_called()
+        head.fulfill.assert_not_called()
+        self.assertEqual(state, {"applied": 0, "error": None})
+
+        get = mock.Mock()
+        get.request.method, get.request.url = "GET", "http://h/users/zed/2026-02.json.gz?v=abc"
+        get.fetch.return_value.status = 200
+        get.fetch.return_value.body.return_value = ic.encode_gz(self.DOC)
+        answer(get)
+        self.assertEqual(state, {"applied": 1, "error": None})
+        runs = json.loads(get.fulfill.call_args.kwargs["body"])["runs"]
+        self.assertEqual(runs[1]["mods"], [{"id": "SpeedX", "version": "1.0"}])
 
     def test_gz_round_trip(self):
         self.assertEqual(json.loads(ic.gunzip_if_needed(ic.encode_gz(self.DOC))), self.DOC)

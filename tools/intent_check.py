@@ -20,7 +20,8 @@ Rules the runner follows:
     --baseline, a new expectation that passes, an old one that fails, or a ready_when/step that fails, is a
     failure with its own line (the last is inconclusive: the baseline could not show anything).
   - A {"scroll": [selector, pixels]} step sets the first match's scrollTop at once (no smooth scrolling) and fails
-    if there is no match or it did not move. A "topmost" expectation passes only when the first match is visible
+    if there is no match or it did not move. A {"swipe": selector} step (needs "touch": true) drags one finger 120 px up
+    from the centre of the first match, and fails if there is no match or that point is off screen. A "topmost" expectation passes only when the first match is visible
     and every point sampled across its on-screen box hits it or a descendant (nothing is painted over it).
   - Screenshots go to output/intent/<release id or branch>/ on failure (--shots keeps the passes too).
   - Playwright missing is an error, never a silent skip.
@@ -102,7 +103,7 @@ def spec_path(branch: str) -> str:
 TOP_KEYS = {"branch", "summary", "acceptance", "player", "rederive", "reparse", "checks"}
 CHECK_KEYS = {"name", "path", "viewport", "ready_when", "steps", "expect", "upload_stub", "patch_runs", "touch", "hold_months"}
 UPLOAD_STAMP_RX = re.compile(r"\d{8}T\d{6}Z")  # never the whole name: its random suffix is a lookup token
-STEP_KEYS = {"click", "tap", "select", "fill", "wait_for", "pick_files", "scroll"}
+STEP_KEYS = {"click", "tap", "select", "fill", "wait_for", "pick_files", "scroll", "swipe"}
 EXPECT_OPS = {"count", "min", "max", "absent", "visible", "text", "attr", "topmost", "style"}
 EXPECT_KEYS = EXPECT_OPS | {"selector", "new"}
 REQUEST_KEYS = {"request", "min", "max", "new"}   # an expectation that counts requests instead of elements
@@ -128,9 +129,9 @@ def _validate_step(where: str, s) -> list[str]:
     out = _unknown(where, s, STEP_KEYS)
     ops = [k for k in s if k in STEP_KEYS]
     if len(ops) != 1:
-        return out + [f"{where}: exactly one of click/tap/select/fill/wait_for/pick_files/scroll per step (got {len(ops)})"]
+        return out + [f"{where}: exactly one of click/tap/select/fill/wait_for/pick_files/scroll/swipe per step (got {len(ops)})"]
     k, v = ops[0], s[ops[0]]
-    if k in ("click", "tap", "wait_for", "pick_files"):
+    if k in ("click", "tap", "swipe", "wait_for", "pick_files"):
         if not _is_str(v):
             out.append(f"{where}: {k} needs a selector string")
     elif k == "scroll":
@@ -281,6 +282,8 @@ def validate_spec(obj, branch: str) -> list[str]:
         else:
             for j, s in enumerate(steps):
                 out += _validate_step(f"{where} step {j + 1}", s)
+                if isinstance(s, dict) and "swipe" in s and c.get("touch") is not True:
+                    out.append(f"{where} step {j + 1}: swipe needs \"touch\": true on the check")
         exp = c.get("expect")
         if not (isinstance(exp, list) and exp):
             out.append(f"{where}: expect must hold at least one expectation")
@@ -655,6 +658,26 @@ TOPMOST_JS = """el => {
 }"""
 
 
+def swipe(page, selector: str) -> None:
+    """One finger, 120 px up, from the centre of the first match, as real touch input (Chromium's CDP)."""
+    target = page.locator(selector).first
+    target.wait_for(state="visible", timeout=EXPECT_TIMEOUT_MS)
+    box = target.bounding_box()
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    w, h = page.viewport_size["width"], page.viewport_size["height"]
+    if not (0 <= x < w and 0 <= y < h):
+        raise RuntimeError(f"it is off screen (its centre is at {x:.0f}, {y:.0f} in a {w}x{h} viewport)")
+    cdp = page.context.new_cdp_session(page)
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
+    for k in range(1, 7):
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": x, "y": y - 20 * k}]})
+        page.wait_for_timeout(16)
+    page.wait_for_timeout(100)  # the finger rests, or the page flings on and the next tap only stops it
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+    cdp.detach()
+    page.wait_for_timeout(200)
+
+
 def _record_requests(page, url: str) -> list[str]:
     """A list that fills with the path and query of each same-origin request the page makes. Nothing else about a
     request is kept, and no query of a sign-in path. Listening leaves the browser cache on; page.route would not."""
@@ -961,6 +984,8 @@ def _patch_runs_route(page, url: str, player: str, cfg: dict) -> dict:
     rx = re.compile(r"/users/" + re.escape(player) + r"/(\d{4}-\d{2})\.json\.gz(\?.*)?$")
 
     def answer(route):
+        if route.request.method == "HEAD":  # the site asks for the ETag first; there is no body to patch
+            return route.fallback()
         try:
             month = rx.search(route.request.url).group(1)
             summary = json.loads(gunzip_if_needed(page.context.request.get(f"{origin}/users/{player}.json.gz").body()))
@@ -1008,7 +1033,12 @@ def _run_check(page, chk: dict, url: str, label: str, baseline: bool, res: Resul
             if "click" in s:
                 page.locator(s["click"]).first.click(timeout=EXPECT_TIMEOUT_MS)
             elif "tap" in s:
-                page.locator(s["tap"]).first.tap(timeout=EXPECT_TIMEOUT_MS)
+                target = page.locator(s["tap"]).first
+                target.scroll_into_view_if_needed(timeout=EXPECT_TIMEOUT_MS)
+                page.wait_for_timeout(150)  # a press right after a scroll counts as stopping it (js/tooltip.js)
+                target.tap(timeout=EXPECT_TIMEOUT_MS)
+            elif "swipe" in s:
+                swipe(page, s["swipe"])
             elif "select" in s:
                 page.locator(s["select"][0]).first.select_option(s["select"][1], timeout=EXPECT_TIMEOUT_MS)
             elif "pick_files" in s:

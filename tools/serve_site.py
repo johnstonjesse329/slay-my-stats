@@ -151,6 +151,13 @@ def _presign(key, max_bytes, expires):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def do_HEAD(self):
+        # The page asks for a month file's ETag this way. The GET's status and headers, no body.
+        if urlsplit(self.path).path.startswith("/auth/"):
+            self.send_error(405)
+            return
+        self.do_GET()
+
     def do_GET(self):
         url_path = unquote(urlsplit(self.path).path)
         parts = [p for p in url_path.split("/") if p]
@@ -391,7 +398,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Encoding", content_encoding)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     def log_message(self, fmt, *args):
         sys.stderr.write(f"{self.address_string()} - {fmt % args}\n")
