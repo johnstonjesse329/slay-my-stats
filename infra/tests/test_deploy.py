@@ -529,7 +529,10 @@ class UiBaselineWiring(unittest.TestCase):
     SHA = "b" * 40
 
     def run_validate(self, decision, check_result):
-        with mock.patch.object(deploy, "check_data_inputs"), mock.patch.object(deploy, "run"), \
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        with mock.patch.object(deploy, "check_data_inputs"), mock.patch.object(deploy, "run", fake_build), \
+             mock.patch.object(deploy, "SRC", Path(tmp.name)), \
              mock.patch.object(deploy, "borrowed_fingerprint", return_value="fp"), \
              mock.patch.object(deploy, "ui_skip_decision", return_value=decision), \
              mock.patch.object(deploy, "check_ui", return_value=check_result) as ui, \
@@ -1240,6 +1243,7 @@ class ProfileRebuildGuard(unittest.TestCase):
         patches = [mock.patch.object(deploy, name) for name in (
             "check_site_pages", "check_tests", "require_feedback_table", "deploy_infra", "smoke_test_ingest",
             "ingest_function_url", "deploy_site", "smoke_test_site", "report_timings", "clear_stage_ok")]
+        patches.append(mock.patch.object(deploy, "validate_site", return_value=None))
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
@@ -1253,6 +1257,7 @@ class ProfileRebuildGuard(unittest.TestCase):
         patches = [mock.patch.object(deploy, name) for name in (
             "check_site_pages", "check_tests", "require_feedback_table", "deploy_infra", "smoke_test_ingest",
             "ingest_function_url", "deploy_site", "smoke_test_site", "report_timings", "clear_stage_ok")]
+        patches.append(mock.patch.object(deploy, "validate_site", return_value=None))
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
@@ -1304,10 +1309,53 @@ class ProfileRebuildGuard(unittest.TestCase):
         self.s3.put_object.assert_not_called()
 
 
+    def test_the_inputs_validation_returned_are_not_worked_out_again(self):
+        self.marker(self.inputs)
+        deploy.rebuild_held_runs("gamma", self.inputs)
+        deploy.profile_rebuild_inputs.assert_not_called()
+
+
+class RollbackInputs(unittest.TestCase):
+    def test_a_missing_layout_constant_is_tolerated_only_on_a_rollback(self):
+        names = ("PICK_SLOTS", "ASC_PICK_VERSION", "ACT_PICK_VERSION", "EVENTS_VERSION", "OFFERS_VERSION")
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(deploy, "SRC", Path(tmp)):
+            (Path(tmp) / "run.py").write_text("PARSER_VERSION = 7\n")
+            ingest = Path(tmp) / "infra" / "lambda" / "ingest"
+            ingest.mkdir(parents=True)
+            (ingest / "handler.py").write_text("".join(f"{n} = 1\n" for n in names) + "DERIVATION_VERSION = 2\n")
+            with self.assertRaisesRegex(deploy.DeployError, "stats layout"):
+                deploy.profile_rebuild_inputs()
+            with mock.patch.object(sys, "argv", ["deploy.py", "--rollback"]):
+                self.assertTrue(deploy.profile_rebuild_inputs()["stats_layout"].startswith("1.1.1.1.1.-."))
+
+
+class FakeMarkerStore:
+    """get_object/put_object over one stored rebuild marker, with S3's conditional writes."""
+    def __init__(self, value):
+        self.body = None if value is None else (value if isinstance(value, str) else json.dumps(value)).encode()
+        self.writes = 0
+
+    @property
+    def marker(self):
+        return json.loads(self.body)
+
+    def get_object(self, Bucket, Key):
+        if self.body is None:
+            raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+        return {"Body": io.BytesIO(self.body), "ETag": str(self.writes)}
+
+    def put_object(self, Bucket, Key, Body, ContentType, IfMatch=None, IfNoneMatch=None):
+        if (IfNoneMatch and self.body is not None) or (IfMatch is not None and IfMatch != str(self.writes)):
+            raise ClientError({"Error": {"Code": "PreconditionFailed"}}, "PutObject")
+        self.body = Body
+        self.writes += 1
+
+
 def fake_build(args):
     """Stands in for deploy.run: running build_site.py leaves a dist/ beside the script."""
     if Path(str(args[-1])).name == "build_site.py":
         (Path(args[-1]).parent / "dist").mkdir(exist_ok=True)
+        (Path(args[-1]).parent / "dist" / "index.html").write_text("<html></html>")
 
 
 def read_build_stamp(src):
@@ -1339,9 +1387,11 @@ class PushThenDeploy(unittest.TestCase):
         export = tempfile.TemporaryDirectory()
         self.addCleanup(export.cleanup)
         self.export = Path(export.name)
+        (self.export / "encounter_art").mkdir()
         names = ("export_commit", "finish_export", "check_site_pages", "check_tests", "require_feedback_table",
                  "check_art", "check_game_builds", "check_ingest_bundle", "check_ui", "report_timings", "set_stage", "record_validated",
-                 "borrowed_fingerprint", "ui_skip_decision", "record_ui_baseline", "ui_inputs_key") + self.WRITERS
+                 "borrowed_fingerprint", "ui_skip_decision", "record_ui_baseline", "ui_inputs_key",
+                 "profile_rebuild_inputs") + self.WRITERS
         for name in names:
             p = mock.patch.object(deploy, name, getattr(self.calls, name))
             p.start()
@@ -1478,6 +1528,217 @@ class PushThenDeploy(unittest.TestCase):
         stamp = read_build_stamp(self.export)
         self.assertEqual((stamp["commit"], stamp["stage"], stamp["dirty"]), (self.SHA, "gamma", False))
 
+    real_rebuild = staticmethod(deploy.rebuild_held_runs)
+
+    def live(self, stage, run):
+        """A shipped live deploy of `stage` with `run` in place of deploy.run."""
+        with mock.patch.object(deploy, "use_stage", return_value=stage), mock.patch.object(deploy, "run", run), \
+                mock.patch.object(deploy, "require_gamma_ok"):
+            return self.main(["--stage", stage, "--ref", self.SHA, "--shipped"],
+                             {"SHIP_ORCHESTRATED": "1", "DEPLOY_YES": "prod" if stage == "prod" else "1"})
+
+    def test_a_refusal_in_validation_changes_nothing_live(self):
+        def build_fails(args):
+            if Path(str(args[-1])).name == "build_site.py":
+                raise deploy.DeployError("build broke")
+
+        def build_leaves_a_map(args):
+            fake_build(args)
+            if Path(str(args[-1])).name == "build_site.py":
+                (self.export / "dist" / "app.js.map").write_text("{}")
+
+        cases = [(name, fake_build) for name in ("check_art", "check_game_builds", "check_ingest_bundle",
+                                                 "profile_rebuild_inputs")]
+        def build_without_index(args):
+            fake_build(args)
+            if Path(str(args[-1])).name == "build_site.py":
+                (self.export / "dist" / "index.html").unlink()
+
+        cases += [("site build", build_fails), ("unknown dist file", build_leaves_a_map),
+                  ("missing index", build_without_index)]
+        for stage in ("gamma", "prod"):
+            for name, build in cases:
+                with self.subTest(stage=stage, failing=name):
+                    failing = getattr(self.calls, name, None) if " " not in name else None
+                    if failing:
+                        failing.side_effect = deploy.DeployError(name + " broke")
+                    self.cdk.clear()
+
+                    def run(args, **kw):
+                        self.cdk.append(list(args))
+                        build(args)
+                        return mock.Mock(stdout="[~] changed")
+                    self.err.seek(0)
+                    self.err.truncate()
+                    self.assertEqual(self.live(stage, run), 1)
+                    self.assertIn({"unknown dist file": "app.js.map", "missing index": "dist/index.html"}.get(name, "broke"),
+                                  self.err.getvalue())
+                    self.assertNoLiveWrite()   # no cdk deploy, no upload, the stage's pass is not cleared
+                    if failing:
+                        failing.side_effect = None
+                    shutil.rmtree(self.export / "dist", ignore_errors=True)
+
+    def test_the_live_order_builds_first_and_works_the_rebuild_inputs_out_once(self):
+        inputs = {"parser_version": 7, "derivation": 3, "stats_layout": "1", "known_ids_sha256": "k"}
+        self.calls.profile_rebuild_inputs.return_value = inputs
+        s3 = mock.Mock()
+        s3.get_object.return_value = {"Body": io.BytesIO(json.dumps(inputs).encode()), "ETag": '"e"'}
+        for stage in ("gamma", "prod"):
+            with self.subTest(stage=stage):
+                self.calls.reset_mock()
+                s3.get_object.return_value["Body"].seek(0)
+                order = []
+                for name in ("clear_stage_ok", "smoke_test_ingest", "upload_changed_dist"):
+                    getattr(self.calls, name).side_effect = \
+                        lambda *a, _n=name: order.append(_n) or (["index.html"] if _n == "upload_changed_dist" else None)
+
+                def run(args, **kw):
+                    fake_build(args)
+                    if Path(str(args[-1])).name == "build_site.py":
+                        order.append("build")
+                    elif args[:2] == ["cdk", "deploy"]:
+                        order.append("cdk deploy")
+                    return mock.Mock(stdout="[~] changed")
+                with mock.patch.object(deploy, "rebuild_held_runs", self.real_rebuild), \
+                        mock.patch("boto3.client", return_value=s3):
+                    self.assertEqual(self.live(stage, run), 0, self.err.getvalue())
+                self.assertEqual(order, ["build", "clear_stage_ok", "cdk deploy", "smoke_test_ingest",
+                                         "upload_changed_dist"])
+                self.calls.profile_rebuild_inputs.assert_called_once()
+                s3.get_object.assert_any_call(Bucket=deploy.DATA_BUCKETS[stage], Key=deploy.PROFILE_REBUILD_KEY)
+
+    real_mark = staticmethod(deploy.mark_rollback)
+
+    NEW = {"parser_version": 8, "derivation": 4, "stats_layout": "2", "known_ids_sha256": "k"}
+    OLD = {"parser_version": 7, "derivation": 3, "stats_layout": "1", "known_ids_sha256": "k"}
+
+    def stage_marker(self, value, tip=None):
+        """A fake S3 that really holds the stage's rebuild marker. `tip` is what the branch tip's files read
+        (the marker's versions by default; {} for an unreadable tip)."""
+        self.s3 = FakeMarkerStore(value)
+        self.tip = value if tip is None else tip
+        real_git = deploy.git
+
+        def git(*args, cwd=None):
+            if args[0] != "show":
+                return real_git(*args, cwd=cwd)
+            name, key = (("PARSER_VERSION", "parser_version") if args[1].endswith(":run.py")
+                         else ("DERIVATION_VERSION", "derivation"))
+            return f"{name} = {self.tip[key]}  # why" if isinstance(self.tip, dict) and key in self.tip else ""
+        for p in (mock.patch("boto3.client", return_value=self.s3), mock.patch.object(deploy, "git", git),
+                  mock.patch.object(deploy, "rebuild_held_runs", self.real_rebuild),
+                  mock.patch.object(deploy, "mark_rollback", self.real_mark)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def switch(self, inputs, rollback=False, fail=None):
+        """One live gamma deploy of a commit with `inputs`: (exit code, the rebuild scripts it ran)."""
+        self.calls.reset_mock()
+        self.calls.profile_rebuild_inputs.return_value = inputs
+        self.cdk.clear()
+        self.err.seek(0)
+        self.err.truncate()
+        ran = []
+
+        def run(args, **kw):
+            self.cdk.append(list(args))
+            fake_build(args)
+            if len(args) > 2 and Path(args[1]).name.startswith("rebuild_"):
+                name = Path(args[1]).name
+                ran.append(name if name == "rebuild_stats.py" else args[2])
+                if name == fail:
+                    raise deploy.DeployError(name + " failed")
+            return mock.Mock(stdout="[~] changed")
+        argv = ["--rollback"] if rollback else []
+        with mock.patch.object(deploy, "use_stage", return_value="gamma"), mock.patch.object(deploy, "run", run):
+            code = self.main(["--stage", "gamma", "--ref", self.SHA, "--shipped", *argv],
+                             {"SHIP_ORCHESTRATED": "1", "DEPLOY_YES": "1"})
+        return code, ran
+
+    def test_back_then_forward_rebuilds_every_profile_once(self):
+        self.stage_marker(self.NEW)
+        self.assertEqual(self.switch(self.OLD, rollback=True), (0, ["rebuild_stats.py"]))
+        self.assertEqual(self.s3.marker, {**self.OLD, "rolled_back": True})
+        self.assertEqual(self.switch(self.NEW), (0, ["--all", "--measured", "rebuild_stats.py"]))
+        self.assertEqual(self.s3.marker, self.NEW)
+        self.assertEqual(self.switch(self.NEW), (0, []))
+
+    def test_a_rollback_that_fails_after_the_switch_still_rebuilds_on_the_way_forward(self):
+        newer_parser = {**self.OLD, "parser_version": 8}
+        self.stage_marker(newer_parser)
+        self.calls.upload_changed_dist.side_effect = deploy.DeployError("upload failed")
+        self.assertEqual(self.switch(self.OLD, rollback=True)[0], 1)
+        self.calls.upload_changed_dist.side_effect = None
+        self.assertEqual(self.switch(newer_parser), (0, ["--all", "rebuild_stats.py"]))
+        self.assertEqual(self.s3.marker, newer_parser)
+
+    def test_a_release_that_failed_half_way_is_flagged_although_the_marker_matches(self):
+        newer_parser = {**self.OLD, "parser_version": 8}
+        self.stage_marker(self.OLD, tip=newer_parser)
+        self.calls.upload_changed_dist.side_effect = deploy.DeployError("upload failed")
+        self.assertEqual(self.switch(newer_parser)[0], 1)
+        self.calls.upload_changed_dist.side_effect = None
+        self.assertEqual(self.s3.marker, self.OLD)
+        self.assertEqual(self.switch(self.OLD, rollback=True), (0, ["rebuild_stats.py"]))
+        self.assertEqual(self.s3.marker, {**self.OLD, "rolled_back": True})
+        self.assertEqual(self.switch(newer_parser), (0, ["--all", "rebuild_stats.py"]))
+
+    def test_an_unreadable_tip_flags(self):
+        for tip in ({}, {"parser_version": 7}):
+            with self.subTest(tip=tip):
+                self.stage_marker(self.OLD, tip=tip)
+                self.assertEqual(self.switch(self.OLD, rollback=True)[0], 0)
+                self.assertTrue(self.s3.marker["rolled_back"])
+        with mock.patch.object(deploy, "remote_tip", side_effect=deploy.DeployError("no network")):
+            self.assertFalse(deploy.tip_has_versions("gamma", self.OLD))
+
+    def test_a_rollback_while_a_re_read_is_owed_keeps_it_owed(self):
+        self.stage_marker(self.OLD)   # derivation 3; the commit with 4 never finished its pass
+        self.switch(self.NEW, rollback=True)
+        self.assertEqual(self.s3.marker["derivation"], 3)
+        self.assertIn("--measured", self.switch(self.NEW)[1])
+
+    def test_a_second_rollback_keeps_the_flag_and_the_lower_log_reading(self):
+        self.stage_marker(self.NEW)
+        self.switch(self.OLD, rollback=True)
+        for inputs in (self.NEW, self.OLD):   # forward to a middle commit, then one whose inputs match
+            self.assertEqual(self.switch(inputs, rollback=True), (0, ["rebuild_stats.py"]))
+            self.assertEqual(self.s3.marker, {**inputs, "derivation": 3, "rolled_back": True})
+
+    def test_a_missing_or_unreadable_marker_counts_as_no_log_reading(self):
+        for value in (None, "not json", {**self.OLD, "derivation": "3"}):
+            with self.subTest(value=value):
+                self.stage_marker(value)
+                self.switch(self.OLD, rollback=True)
+                self.assertEqual(self.s3.marker, {**self.OLD, "derivation": 0, "rolled_back": True})
+
+    def test_a_rollback_that_changes_nothing_writes_nothing(self):
+        self.stage_marker(self.OLD)
+        self.assertEqual(self.switch(self.OLD, rollback=True), (0, []))
+        self.assertEqual(self.s3.writes, 0)
+
+    def test_a_marker_that_cannot_be_read_or_written_refuses_the_rollback(self):
+        for op in ("get_object", "put_object"):
+            with self.subTest(op=op):
+                self.stage_marker(self.NEW)
+                setattr(self.s3, op, mock.Mock(side_effect=ClientError({"Error": {"Code": "AccessDenied"}}, op)))
+                self.assertEqual(self.switch(self.OLD, rollback=True)[0], 1)
+                self.assertIn("rollback refused", self.err.getvalue())
+                self.assertNoLiveWrite()
+
+    def test_a_failed_recount_on_a_rollback_only_warns(self):
+        self.stage_marker(self.NEW)
+        self.assertEqual(self.switch(self.OLD, rollback=True, fail="rebuild_stats.py")[0], 0)
+        self.assertIn("stats recount did not complete", self.err.getvalue())
+        self.assertTrue(self.s3.marker["rolled_back"])
+        self.calls.record_gamma_ok.assert_called_once()
+
+    def test_a_failed_step_on_the_way_forward_leaves_the_flag(self):
+        flagged = {**self.NEW, "rolled_back": True}
+        self.stage_marker(flagged)
+        self.switch(self.NEW, fail="rebuild_profiles.py")
+        self.assertEqual(self.s3.marker, flagged)
+
     def test_a_validated_commit_skips_the_browser_checks_in_the_deploy(self):
         with mock.patch.object(deploy, "is_validated", return_value=True):
             self.main(["--stage", "gamma", "--ref", self.SHA, "--shipped"], {"SHIP_ORCHESTRATED": "1", "DEPLOY_YES": "1"})
@@ -1512,13 +1773,14 @@ class ArtDeploy(unittest.TestCase):
         # The browser checks are tested by UiCheckGate/UiSelection; here they would launch a real browser.
         self.check_ui = mock.Mock(return_value=False)
         for name, value in (("check_ui", self.check_ui), ("borrowed_fingerprint", mock.Mock(return_value=None)),
+                            ("profile_rebuild_inputs", mock.Mock(return_value={})),
                             ("ui_skip_decision", mock.Mock(return_value=(False, "mocked")))):
             patcher = mock.patch.object(deploy, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
 
     def built_src(self):
-        """A temporary SRC that passes the ingest bundle check; the stubbed build puts dist/ in it."""
+        """A temporary SRC that passes the data checks; the stubbed build puts dist/ in it."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         return self.ingest_root(tmp.name)
@@ -1545,9 +1807,12 @@ class ArtDeploy(unittest.TestCase):
                     self.real_check_game_builds()
 
     def ingest_root(self, tmp, cards=True, policy=True, prices=True,
-                    copies=("CARD_VERSIONS", "BUILDS_POLICY", "RELIC_PRICES", "SHOP_PRICES_SEED"), replay=True):
+                    copies=("CARD_VERSIONS", "BUILDS_POLICY", "RELIC_PRICES", "SHOP_PRICES_SEED"), replay=True,
+                    listing=f"INGEST_BUNDLE_FILES = {deploy.INGEST_BUNDLE_FILES!r}\n"):
         root = Path(tmp)
         (root / "tools").mkdir()
+        (root / "tools" / "deploy.py").write_text(listing)
+        (root / "encounter_art").mkdir()
         (root / "infra" / "slay_my_stats").mkdir(parents=True)
         if cards:
             (root / "card_versions.json").write_text("{}")
@@ -1600,6 +1865,51 @@ class ArtDeploy(unittest.TestCase):
                 with self.assertRaisesRegex(deploy.DeployError, "card_versions.json does not parse"):
                     deploy.check_ingest_bundle()
 
+    def test_an_older_commit_is_held_only_to_the_files_it_lists(self):
+        listing = f"INGEST_BUNDLE_FILES = {deploy.INGEST_BUNDLE_FILES[:2]!r}\n"
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("sys.stdout", io.StringIO()) as out, \
+                mock.patch.object(deploy, "SRC", self.ingest_root(tmp, listing=listing, prices=False, replay=False,
+                                                                  copies=("CARD_VERSIONS", "BUILDS_POLICY"))):
+            deploy.check_ingest_bundle()
+        self.assertIn("holds card_versions.json and game_builds_policy.json.", out.getvalue())
+
+    def test_a_bundle_list_that_cannot_be_read_stops_the_deploy(self):
+        good = 'INGEST_BUNDLE_FILES = (("card_versions.json", "CARD_VERSIONS"),)\n'
+        for listing, text in (("", "predates the bundle check"),
+                              ("x = (", "cannot read"),
+                              ("INGEST_BUNDLE_FILES = ()\n", "non-empty tuple"),
+                              ("INGEST_BUNDLE_FILES = tuple(NAMES)\n", "not a literal"),
+                              ("INGEST_BUNDLE_FILES += (1,)\n", "not a literal"),
+                              (good + "INGEST_BUNDLE_FILES += ()\n", "more than once"),
+                              (good + good, "more than once"),
+                              ('INGEST_BUNDLE_FILES = ("card_versions.json",)\n', "non-empty tuple"),
+                              ('INGEST_BUNDLE_FILES = (("card_versions.json",),)\n', "non-empty tuple"),
+                              ('INGEST_BUNDLE_FILES = (("card_versions.json", 1),)\n', "non-empty tuple"),
+                              ('INGEST_BUNDLE_FILES = (("card_versions.json", "A"), ("card_versions.json", "B"))\n',
+                               "twice"),
+                              ('INGEST_BUNDLE_FILES = (("card_versions.json", "A"), ("relic_prices.json", "A"))\n',
+                               "twice")):
+            with self.subTest(listing=listing), tempfile.TemporaryDirectory() as tmp:
+                with mock.patch.object(deploy, "SRC", self.ingest_root(tmp, listing=listing)):
+                    with self.assertRaisesRegex(deploy.DeployError, text):
+                        deploy.check_ingest_bundle()
+
+    def test_a_stack_without_the_bundler_stops_the_deploy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.ingest_root(tmp)
+            (root / "infra" / "slay_my_stats" / "slay_my_stats_stack.py").write_text("class Other:\n    pass\n")
+            with mock.patch.object(deploy, "SRC", root):
+                with self.assertRaisesRegex(deploy.DeployError, "_CopyIngestSources"):
+                    deploy.check_ingest_bundle()
+
+    def test_a_missing_committed_art_folder_stops_the_deploy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.ingest_root(tmp)
+            (root / "encounter_art").rmdir()
+            with mock.patch.object(deploy, "SRC", root):
+                with self.assertRaisesRegex(deploy.DeployError, "Missing art folder"):
+                    deploy.check_data_inputs()
+
     def test_the_real_commit_passes_the_ingest_bundle_check(self):
         with mock.patch.object(deploy, "SRC", REPO):
             deploy.check_ingest_bundle()
@@ -1642,6 +1952,7 @@ class ArtDeploy(unittest.TestCase):
                 mock.patch.object(deploy, "upload_art_object", calls.upload), \
                 mock.patch.object(deploy, "invalidate", calls.invalidate):
             self.s3.attach_mock(calls, "deploy")
+            deploy.validate_site("prod")
             deploy.deploy_site("prod")
         self.check_ui.assert_called_once()   # prod still goes through the gate (it skips itself there)
         self.assertEqual([entry[0] for entry in self.s3.mock_calls],
@@ -1661,6 +1972,7 @@ class ArtDeploy(unittest.TestCase):
                 mock.patch.object(deploy, "upload_changed_dist", lambda: stamps.append(read_build_stamp(src)) or dist), \
                 mock.patch.object(deploy, "upload_art_object"), \
                 mock.patch.object(deploy, "invalidate", invalidate):
+            deploy.validate_site(stage)
             deploy.deploy_site(stage)
         self.assertEqual([s["stage"] for s in stamps], [stage])   # build.json is in dist/ before the upload
         self.check_ui.assert_called_once()

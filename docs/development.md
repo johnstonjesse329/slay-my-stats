@@ -334,14 +334,14 @@ flowchart TB
     push["tools/ship.py: git push (main or gamma)"] --> hook["githooks/pre-push<br/>(validation only)"]
     hook --> check{"fast-forward (main)?<br/>no other deploy holding the lock?"}
     check -- no --> abort["push aborted"]
-    check -- yes --> export["export the pushed commit<br/>to local_data/deploy-build/"] --> diff["cdk diff"]
+    check -- yes --> export["export the pushed commit<br/>to local_data/deploy-build/"]
+    export --> build["art, data, bundle and build checks<br/>build_site.py"] --> diff["cdk diff"]
     diff -- "changes" --> ask{"Deploy these<br/>infra changes? y/N<br/>(asked after the push landed)"}
     ask -- N --> abort2["deploy declined"]
     ask -- y --> deploy["cdk deploy"] --> smoke
     diff -- "no differences" --> smoke
     smoke{"ingest function answers an<br/>empty POST below 500?"} -- no --> abort3["push aborted"]
-    smoke -- yes --> build
-    build["build_site.py<br/>(ingest URL from stack outputs)"] --> upload["Write build.json (commit, time, stage, dirty),<br/>then upload changed site files and art<br/>using top-level S3 ETags<br/>and the stage's art manifest"]
+    smoke -- yes --> upload["Write build.json (commit, time, stage, dirty),<br/>then upload changed site files and art<br/>using top-level S3 ETags<br/>and the stage's art manifest"]
     upload --> inval["prod: CloudFront invalidation of the changed<br/>files that keep their name (/* past 10)"]
     inval --> visit{"tools/smoke_site.py: the site loads<br/>for a visitor, fast, with other hosts hanging?"}
     visit -- no --> abort4["deploy fails"]
@@ -772,7 +772,18 @@ stored runs (`users/` and `raw/` in the data bucket), only the stack, the site f
 #### Taking a release back without the owner
 
 Use the agent role (`AWS_PROFILE=sms-claude`), from a release worktree, with the repo folder's `infra/.venv`
-python.
+python. Use the release's own folder and the current tools. You don't need a worktree of the old commit.
+
+- It works back to the first `main` commit with `INGEST_BUNDLE_FILES` (c916530, 2026-12-11). Older ones are refused.
+- All the file, art, game-data and build checks run before anything live changes, so such a refusal leaves the
+  stage as it was.
+- Browser and intent checks don't run on a rollback.
+- Stored runs are not put back. A rollback restores code and never rebuilds profiles. Restoring stored runs is a
+  separate step, from the backup or with a rebuild.
+- The site-wide stats are recounted only when what the rebuild reads differs from the stage's last rebuild, or the
+  branch tip has another parser or log reading version (a release that failed part way). A failed recount only
+  warns. If the stage's rebuild marker can't be read or written, the rollback is refused
+  before anything changes.
 
 1. Pick the last good commit `<good>` (the previous prod tip, see `git log origin/main`).
 2. Gamma first: `python tools/ship_live.py gamma --redeploy <good> --rollback` (no push). Check the deploy
@@ -785,7 +796,10 @@ python.
 4. Check: `python tools/whats_at.py live` shows `<good>` on prod, the Lambda `CodeSha256` changed
    (`aws lambda get-function-configuration`), the site pages return 200, a signed-out `/auth/upload` returns
    401, and the alarms are OK.
-5. To go forward again, redeploy the newer commit the same way (gamma, then prod).
+5. To go forward again, redeploy the branch tip the same way (gamma, then prod), without `--rollback`. Only a
+   deploy of the tip re-reads the runs uploaded during the rollback, and it rebuilds every profile once. If the way
+   forward crosses a `DERIVATION_VERSION` change, it also re-reads every log, so compare the numbers before and
+   after.
 
 This was tested on gamma (b2ab140 to 07d5d38 and back); the same two-step order applies to prod.
 

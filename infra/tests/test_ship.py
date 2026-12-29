@@ -484,6 +484,22 @@ class RebuildPreview(unittest.TestCase):
         self.assertIn("known IDs hash changes", out)
         self.assertIn("rebuild: scoped", out)
 
+    def test_the_first_deploy_after_a_rollback_says_all(self):
+        d = self.checkout(22)
+        self.assertEqual(self.line(d, self.marker(d, rolled_back=True)), "  rebuild: all (first deploy after a rollback)")
+
+    def test_a_rollback_says_profiles_are_not_rebuilt(self):
+        d = self.checkout(22)
+        out = ship.rebuild_preview("gamma", d, lambda stage: 1 / 0, self.SCOPES, rollback=True)
+        self.assertEqual(out, "  rebuild: none (rollback: profiles are not rebuilt)")
+
+    def test_a_rollback_plan_passes_the_flag_to_the_preview(self):
+        r = Repos(Path(tempfile.mkdtemp()))
+        r.gamma_ahead()
+        out = io.StringIO()
+        ship.run_ship("gamma", None, redeploy=r.a, rollback=True, repo=r.work, dry_run=True, out=out, env={**os.environ}, read_marker=lambda s: None)
+        self.assertIn("profiles are not rebuilt", out.getvalue())
+
     def test_an_unreadable_marker_is_unknown_and_never_raises(self):
         d = self.checkout(22)
         self.assertIn("rebuild: unknown (marker unreadable)", self.line(d, None))

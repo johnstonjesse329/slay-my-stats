@@ -33,10 +33,14 @@ Steps:
      printed, the same y/N is asked, and `cdk deploy --app <saved assembly>` deploys it without synthesizing
      again. Any other case runs a fresh diff and a normal `cdk deploy`. Prod's validation diff always runs.
      Gamma's `cdk deploy` uses `--method=direct` (no change set); prod's does not.
+  A live deploy runs the gates and then the site's checks and build (the art, game-data, ingest-bundle and
+     dist/ checks, `build_site.py`, the browser checks) before `cdk diff` and `cdk deploy`, so a refusal there
+     leaves the stage as it was. The bundle check reads INGEST_BUNDLE_FILES from the deployed commit's copy of
+     this file.
   1b. Before the build: tools/refresh_fight_demand.py pulls the live rating cutoffs into the main checkout's
      fight_demand.json (the build's fallback copy). A failed refresh warns if that file is under 3 days old,
      else stops the deploy; build_site.py itself refuses a file older than 3 days.
-  2. `build_site.py`, then upload only changed site files and art. Site files are compared
+  2. After `cdk deploy`: upload only changed site files and art. Site files are compared
      with top-level S3 objects. Art is compared with the stage's content manifest.
   3. Prod only: CloudFront invalidation of the uploaded paths that keep their
      name (index.html, the manifest, art; /* past ten of them). Content-hashed
@@ -72,6 +76,11 @@ upload from the mod) gets caught on gamma rather than found in the mod's log.
 After smoke checks, a changed parser version, log reading (DERIVATION_VERSION) or known-ID list triggers a profile and stats rebuild.
 Each stage records the inputs of its last successful rebuild in its own data bucket. A failure
 warns and leaves the previous marker in place so the next deploy retries.
+With --rollback (tools/ship.py passes it for an older commit) stored runs are never rebuilt. Before anything is
+switched the marker is flagged (a marker that can't be read or written refuses the rollback), and after the deploy
+the stats are recounted; a failed recount warns. When the marker already matches the commit and the branch tip has
+its PARSER_VERSION and DERIVATION_VERSION, the marker is left alone and nothing is recounted. The next forward deploy
+of a flagged stage rebuilds every profile.
 
 Production only deploys a commit that gamma has already deployed and passed that check on. A
 successful gamma deploy of a commit writes it to `slay-my-stats-gamma-ok` inside the git directory
@@ -159,6 +168,7 @@ import ast
 import contextlib
 import base64
 import datetime
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import fnmatch
 import hashlib
@@ -1257,23 +1267,30 @@ def deploy_infra(apply: bool = True) -> None:
         note_deploy_finished()
 
 
+def version_in(src: str, name: str) -> re.Match | None:
+    """The `NAME = <number>` line of a source file (run.py, handler.py)."""
+    return re.search(rf"^{name} = (\d+)[ \t]*(?:#.*)?$", src, re.MULTILINE)
+
+
 def profile_rebuild_inputs() -> dict:
-    """Read the parser version and the stats layout, and generate the same known-ID list CDK packages."""
+    """Read the parser version and the stats layout, and generate the same known-ID list CDK packages.
+    With --rollback a layout constant the older commit lacks counts as "-", so a release that added one
+    can still be undone."""
     src = (SRC / "run.py").read_text(encoding="utf-8")
-    version = re.search(r"^PARSER_VERSION = (\d+)[ \t]*(?:#.*)?$", src, re.MULTILINE)
+    version = version_in(src, "PARSER_VERSION")
     if version is None:
         raise DeployError("Could not read PARSER_VERSION from run.py")
     # The site-wide stats are only complete when counted from empty, and the pages hide
     # the "All players" columns of a total counted with an older layout (pickSlots, ...),
     # so changing the layout alone must trigger a recount too.
     handler_src = (SRC / "infra" / "lambda" / "ingest" / "handler.py").read_text(encoding="utf-8")
-    layout = [re.search(rf"^{name} = (\d+)[ \t]*(?:#.*)?$", handler_src, re.MULTILINE)
+    layout = [version_in(handler_src, name)
               for name in ("PICK_SLOTS", "ASC_PICK_VERSION", "ACT_PICK_VERSION", "EVENTS_VERSION", "OFFERS_VERSION", "SINCE_VERSION")]
-    if not all(layout):
+    if not all(layout) and "--rollback" not in sys.argv:
         raise DeployError("Could not read the stats layout (PICK_SLOTS, ASC_PICK_VERSION, ACT_PICK_VERSION, EVENTS_VERSION, OFFERS_VERSION, SINCE_VERSION) from handler.py")
     # How an event log is read into what a run publishes (per-floor numbers, records): a change
     # to that reading re-derives every run from its stored log, whether or not the parser moved.
-    derivation = re.search(r"^DERIVATION_VERSION = (\d+)[ \t]*(?:#.*)?$", handler_src, re.MULTILINE)
+    derivation = version_in(handler_src, "DERIVATION_VERSION")
     if derivation is None:
         raise DeployError("Could not read DERIVATION_VERSION from handler.py")
     known = None
@@ -1282,7 +1299,7 @@ def profile_rebuild_inputs() -> dict:
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         known = hashlib.sha256(json.dumps(mod.load(), separators=(",", ":")).encode()).hexdigest()
-    return {"parser_version": int(version[1]), "stats_layout": ".".join(m[1] for m in layout)
+    return {"parser_version": int(version[1]), "stats_layout": ".".join(m[1] if m else "-" for m in layout)
             # which cards the since-last-change tallies cover follows card_versions.json
             + "." + hashlib.sha256((SRC / "card_versions.json").read_bytes() if (SRC / "card_versions.json").is_file() else b"").hexdigest()[:12],
             "derivation": int(derivation[1]), "known_ids_sha256": known}
@@ -1362,8 +1379,11 @@ def seal_builds(stage: str, store=None, sealed: dict | None = None) -> list[str]
         return []
 
 
-def rebuild_held_runs(stage: str) -> None:
-    """Refresh profiles and stats only for inputs the stage has yet to rebuild."""
+def rebuild_held_runs(stage: str, inputs: dict | None = None) -> None:
+    """Refresh profiles and stats only for inputs the stage has yet to rebuild. `inputs` is what
+    validate_site returned; None works them out here. A marker left by a rollback (mark_rollback) rebuilds
+    every profile: the profiles uploaded to meanwhile still carry the newer parser's stamp, so --scoped
+    would pass them over. A --rollback deploy does not come here (recount_after_rollback)."""
     import boto3
     from botocore.exceptions import BotoCoreError, ClientError
 
@@ -1377,7 +1397,8 @@ def rebuild_held_runs(stage: str) -> None:
     backfill_done = False
     try:
         with TIMINGS.step("rebuild gate", warn_on=carried) as gate:
-            inputs = profile_rebuild_inputs()
+            if inputs is None:
+                inputs = profile_rebuild_inputs()
             s3 = boto3.client("s3", config=retry_config())
             try:
                 marker = s3.get_object(Bucket=bucket, Key=PROFILE_REBUILD_KEY)
@@ -1396,6 +1417,9 @@ def rebuild_held_runs(stage: str) -> None:
             changed_keys = [key for key in inputs if not isinstance(previous, dict) or previous.get(key) != inputs[key]]
             changed = ", ".join(labels[key] for key in changed_keys)
             backfill_pending = "derivation" in changed_keys
+            rolled_back = isinstance(previous, dict) and bool(previous.get("rolled_back"))
+            if rolled_back:
+                changed = ", ".join(filter(None, ("first deploy after a rollback", changed)))
             gate.note("rebuild needed: " + changed if previous != inputs else "inputs match the last rebuild")
         if previous == inputs:
             print(f"Runs: {stage} parser version, log reading and known IDs match the last successful rebuild. Skipping.")
@@ -1403,11 +1427,11 @@ def rebuild_held_runs(stage: str) -> None:
             TIMINGS.skipped("rebuild_stats", "inputs unchanged")
             return
         print(f"Runs: rebuilding {stage} profiles and stats ({changed})...", flush=True)
-        if changed_keys != ["derivation"]:
+        if rolled_back or changed_keys != ["derivation"]:
             with TIMINGS.step("rebuild_profiles", warn_on=carried):
                 # --scoped rebuilds only the profiles the change can affect (tools/rebuild_scope.py) and
                 # prints one decision line; with no earlier marker there is nothing to scope against.
-                mode = "--scoped" if isinstance(previous, dict) else "--all"
+                mode = "--scoped" if isinstance(previous, dict) and not rolled_back else "--all"
                 run([str(python), str(SRC / "tools" / "rebuild_profiles.py"), mode, "--strict", "--bucket", bucket], stream=True)
         else:
             TIMINGS.skipped("rebuild_profiles", "log reading changed only")
@@ -1451,6 +1475,86 @@ def rebuild_held_runs(stage: str) -> None:
             raise BackfillFailed(f"{stage} log-reading backfill could not be shown to complete ({exc}); "
                                  "the deploy is not certified. Fix it and deploy again.") from exc
         print(f"Warning: {stage} profile rebuild did not complete ({exc}). The next deploy will retry.",
+              file=sys.stderr)
+
+
+def tip_has_versions(stage: str, inputs: dict) -> bool:
+    """Whether the stage's branch tip on origin has the PARSER_VERSION and DERIVATION_VERSION of `inputs`.
+    False when the tip or a version can't be read."""
+    try:
+        tip = remote_tip(next(b for b, st in DEPLOY_BRANCHES.items() if st == stage))
+        for path, name, key in (("run.py", "PARSER_VERSION", "parser_version"),
+                                ("infra/lambda/ingest/handler.py", "DERIVATION_VERSION", "derivation")):
+            found = version_in(git("show", f"{tip}:{path}"), name) if tip else None
+            if not found or int(found[1]) != inputs[key]:
+                return False
+    except (DeployError, OSError):
+        return False
+    return True
+
+
+def mark_rollback(stage: str, inputs: dict) -> bool:
+    """Before a --rollback deploy switches anything: flag the stage's rebuild marker, so the next forward
+    deploy rebuilds every profile. The marker keeps the lower log reading, so a re-read that was owed, or
+    that the older code undoes for new uploads, still runs then. Returns False, writing nothing, when the
+    marker already equals `inputs` and the branch tip has the same versions (a rollback that changes nothing
+    the rebuild reads). The marker alone does not show that: a release that failed half way has switched the
+    code, and ship.py pushes before it deploys, so the tip covers it. A marker that can't be read or written
+    refuses the rollback."""
+    import boto3
+    from botocore.exceptions import BotoCoreError, ClientError
+
+    bucket = DATA_BUCKETS[stage]
+    try:
+        with TIMINGS.step("rollback marker"):
+            s3 = boto3.client("s3", config=retry_config())
+            try:
+                marker = s3.get_object(Bucket=bucket, Key=PROFILE_REBUILD_KEY)
+            except ClientError as exc:
+                if exc.response["Error"]["Code"] not in ("NoSuchKey", "404"):
+                    raise
+                marker = None
+            previous = None
+            if marker:
+                try:
+                    previous = json.loads(marker["Body"].read())
+                except ValueError:
+                    pass  # replaced below
+            if previous == inputs and tip_has_versions(stage, inputs):
+                return False
+            old = previous.get("derivation") if isinstance(previous, dict) else None
+            flagged = {**inputs, "derivation": min(old if type(old) is int else 0, inputs["derivation"]),
+                       "rolled_back": True}
+            condition = {"IfMatch": marker["ETag"]} if marker else {"IfNoneMatch": "*"}
+            s3.put_object(Bucket=bucket, Key=PROFILE_REBUILD_KEY, Body=json.dumps(flagged).encode(),
+                          ContentType="application/json", **condition)
+    except (BotoCoreError, ClientError, OSError) as exc:
+        raise DeployError(f"rollback refused, nothing was switched: {stage}'s rebuild marker could not be "
+                          f"read or written ({exc}).") from exc
+    return True
+
+
+def recount_after_rollback(stage: str, flagged: bool) -> None:
+    """After a --rollback deploy: recount the stats when mark_rollback flagged the marker. Stored runs are
+    never rebuilt (a rollback puts back code, and an older reading would overwrite published numbers without
+    the backup newer versions make), and the marker is left alone. A failed recount only warns: it must not
+    block an urgent undo, and the flag makes the next forward deploy recount."""
+    from botocore.exceptions import BotoCoreError, ClientError
+
+    TIMINGS.skipped("rebuild_profiles", "rollback: code only")
+    if not flagged:
+        TIMINGS.skipped("rebuild_stats", "inputs unchanged")
+        return
+    print("Runs: this rollback put back code only; stored runs were not rebuilt. See "
+          'docs/development.md, "Taking a release back without the owner".', flush=True)
+    carried = (BotoCoreError, ClientError, DeployError, OSError, ValueError)
+    python = _venv_bin() / ("python.exe" if os.name == "nt" else "python")
+    print(f"Runs: recounting {stage} stats...", flush=True)
+    try:
+        with TIMINGS.step("rebuild_stats", warn_on=carried):
+            run([str(python), str(SRC / "tools" / "rebuild_stats.py"), "--bucket", DATA_BUCKETS[stage]], stream=True)
+    except carried as exc:
+        print(f"Warning: {stage} stats recount did not complete ({exc}). The next forward deploy recounts.",
               file=sys.stderr)
 
 
@@ -2345,21 +2449,35 @@ def test_files_changed(commit: str | None) -> list[str] | None:
     return None if diff.returncode else [line for line in diff.stdout.splitlines() if line]
 
 
+def top_level_values(path: Path) -> tuple[dict, Counter]:
+    """(value node of each name assigned at `path`'s top level, how often each name is bound there), read
+    without importing: what a deployed commit's own tools/deploy.py lists."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    values, bound = {}, Counter()
+    for node in tree.body:
+        targets = []
+        if isinstance(node, ast.Assign):
+            values.update({t.id: node.value for t in node.targets if isinstance(t, ast.Name)})
+            targets = node.targets
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            values[node.target.id] = node.value
+            targets = [node.target]
+        elif isinstance(node, ast.AugAssign):
+            targets = [node.target]
+        bound.update(n.id for t in targets for n in ast.walk(t)
+                     if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store))
+    return values, bound
+
+
 def gate_lists() -> tuple[tuple[str, ...], set[str]]:
     """(test modules, allowed skip names) as SRC's own tools/deploy.py lists them, read without importing it:
     an export of an older commit has its own tests, not necessarily this checkout's. The modules are its
     TEST_MODULES, or the single TEST_MODULE of an older file. A list that can't be read stops the deploy."""
     path = Path(SRC) / "tools" / "deploy.py"
     try:
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+        values, _ = top_level_values(path)
     except (OSError, SyntaxError, ValueError) as e:
         raise DeployError(f"Tests failed: cannot read the test list from {path}: {e}")
-    values = {}
-    for node in tree.body:
-        if isinstance(node, ast.Assign):
-            values.update({t.id: node.value for t in node.targets if isinstance(t, ast.Name)})
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            values[node.target.id] = node.value
 
     def literal(node):
         try:
@@ -2435,19 +2553,48 @@ def check_tests(commit: str | None, st: Step | None = None) -> None:
         _tests_ok_file().write_text(commit, encoding="utf-8")
 
 
+# Read from the deployed commit's own copy of this file (bundle_files), so keep it a plain literal bound once.
 INGEST_BUNDLE_FILES = (("card_versions.json", "CARD_VERSIONS"), ("tools/game_builds_policy.json", "BUILDS_POLICY"),
                        ("relic_prices.json", "RELIC_PRICES"), ("shop_prices_seed.py", "SHOP_PRICES_SEED"))
 
 
+def bundle_files() -> tuple[tuple[str, str], ...]:
+    """INGEST_BUNDLE_FILES as SRC's own tools/deploy.py lists it: an older commit's bundle holds the files
+    that commit reads, not the ones added since. A list that can't be read stops the deploy."""
+    path = Path(SRC) / "tools" / "deploy.py"
+    try:
+        values, bound = top_level_values(path)
+    except (OSError, SyntaxError, ValueError) as e:
+        raise DeployError(f"the ingest bundle check cannot read {path}: {e}")
+    if not bound["INGEST_BUNDLE_FILES"]:
+        raise DeployError(f"{path} has no INGEST_BUNDLE_FILES: this commit predates the bundle check (added "
+                          "2026-12-11), so this tool cannot tell whether its uploads would work.")
+    if bound["INGEST_BUNDLE_FILES"] > 1:
+        raise DeployError(f"INGEST_BUNDLE_FILES in {path} is bound more than once at top level.")
+    try:
+        files = ast.literal_eval(values["INGEST_BUNDLE_FILES"])
+    except (KeyError, ValueError, TypeError, SyntaxError):
+        raise DeployError(f"INGEST_BUNDLE_FILES in {path} is not a literal list.")
+    if not (isinstance(files, tuple) and files and all(
+            isinstance(f, tuple) and len(f) == 2 and all(isinstance(x, str) and x for x in f) for f in files)):
+        raise DeployError(f"INGEST_BUNDLE_FILES in {path} is not a non-empty tuple of (file, constant) text pairs.")
+    if any(len(set(column)) != len(files) for column in zip(*files)):
+        raise DeployError(f"INGEST_BUNDLE_FILES in {path} lists a file or a constant twice.")
+    return files
+
+
 def check_ingest_bundle() -> None:
     """Stop unless the ingest Lambda's bundle will hold the files handler.since_rules() and run.py read from next to
-    handler.py: each source file exists at its exact (case-sensitive) tracked path and parses, and the
+    handler.py, as the deployed commit lists them (bundle_files): each source file exists at its exact (case-sensitive) tracked path and parses, and the
     bundler (`_CopyIngestSources`) copies it. A missing file in Lambda raises on every upload (2026-12-12)."""
     problems = []
     stack = (Path(SRC) / "infra" / "slay_my_stats" / "slay_my_stats_stack.py").read_text(encoding="utf-8")
+    if "class _CopyIngestSources" not in stack:
+        raise DeployError("the stack file has no class _CopyIngestSources, so the ingest bundle cannot be checked.")
     bundler = stack[stack.index("class _CopyIngestSources"):]
     bundler = bundler[:bundler.index("\nclass ") if "\nclass " in bundler[10:] else len(bundler)]
-    for rel, const in INGEST_BUNDLE_FILES:
+    files = bundle_files()
+    for rel, const in files:
         path = Path(SRC) / rel
         names = {p.name for p in path.parent.iterdir()} if path.parent.is_dir() else set()
         if path.name not in names:
@@ -2463,22 +2610,29 @@ def check_ingest_bundle() -> None:
             problems.append(f"the ingest bundler does not copy {const} ({rel}) next to handler.py")
     if problems:
         raise DeployError("the ingest Lambda bundle is incomplete:" + chr(10) + "  " + (chr(10) + "  ").join(problems))
-    print("Site: the ingest bundle holds card_versions.json, game_builds_policy.json, relic_prices.json and "
-          "shop_prices_seed.py.", flush=True)
+    names = [Path(rel).name for rel, _ in files]
+    held = ", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1 else names[0]
+    print(f"Site: the ingest bundle holds {held}.", flush=True)
 
 
-def check_data_inputs() -> None:
-    """The input checks of the site validation that need no build: the art and the per-build game data.
+def check_data_inputs() -> dict:
+    """The input checks of the site validation that need no build: the art, the per-build game data, the
+    ingest bundle and what the profile rebuild reads (returned, for rebuild_held_runs).
     One function, so the push validation and `--preflight` cannot drift apart."""
     check_art()
     check_game_builds()
     check_ingest_bundle()
+    for folder in COMMITTED_ART_DIRS:
+        if not (Path(SRC) / folder).is_dir():
+            raise DeployError(f"Missing art folder: {Path(SRC) / folder}")
+    return profile_rebuild_inputs()
 
 
 def preflight(commit: str | None = None) -> None:
-    """`--preflight`: export `commit` (default HEAD) and run every non-AWS validation the pre-push path
-    runs on it (the export's top-level game-data check, the page check, the art and game-data checks),
-    writing nothing live and not building or deploying. Run it before a push to see a failure now."""
+    """`--preflight`: export `commit` (default HEAD) and run the pre-push path's checks that need no build
+    and no AWS (the export's top-level game-data check, the page check, and check_data_inputs: art, game
+    data, ingest bundle, committed art folders, what the profile rebuild reads), writing nothing live and
+    not building or deploying. Run it before a push to see a failure now."""
     global SRC
     commit = commit or git("rev-parse", "HEAD")
     with deploy_lock("preflight", commit):
@@ -2500,14 +2654,22 @@ def validation_runs_site_lane(stage: str) -> bool:
 
 
 def validate_site(stage: str, commit: str | None = None, validated: bool = False,
-                  inputs: tuple[dict | None, str] | None = None) -> None:
-    """The site steps that write nothing live: the art check, the build into dist/ and the browser checks.
-    `validated` (the push already passed them for this commit and stage) skips the browser checks."""
+                  inputs: tuple[dict | None, str] | None = None) -> dict:
+    """The site steps that write nothing live: the art and data checks, the build into dist/ and the browser
+    checks. `validated` (the push already passed them for this commit and stage) skips the browser checks.
+    Returns what the profile rebuild reads (check_data_inputs)."""
     with TIMINGS.step("art check"):
-        check_data_inputs()
+        rebuild_inputs = check_data_inputs()
     print("Site: building dist/...", flush=True)
     with TIMINGS.step("site build"):
         run([sys.executable, str(SRC / "build_site.py")])
+        dist = SRC / "dist"   # upload_changed_dist would only fail on these half way through
+        unknown = sorted(f.relative_to(dist).as_posix() for f in dist.rglob("*")
+                         if f.is_file() and f.suffix not in CONTENT_TYPES)
+        if unknown:
+            raise DeployError("dist/ holds files with no content type in CONTENT_TYPES: " + ", ".join(unknown))
+        if not (dist / "index.html").is_file():
+            raise DeployError("the build wrote no dist/index.html.")
     with TIMINGS.step("ui checks") as st:
         if validated:
             print("Check: the push already passed the UI checks for this commit, skipping them.")
@@ -2524,14 +2686,13 @@ def validate_site(stage: str, commit: str | None = None, validated: bool = False
                 print(f"ui checks run: {why}.")
                 if check_ui(stage, commit, st, inputs) is True and commit and fingerprint:
                     record_ui_baseline(stage, commit, fingerprint)
+    return rebuild_inputs
 
 
-def deploy_site(stage: str, commit: str | None = None, validated: bool = False,
-                inputs: tuple[dict | None, str] | None = None) -> None:
-    """Validate the site (validate_site), then upload art and dist/ and invalidate: the live writes."""
+def deploy_site(stage: str, commit: str | None = None) -> None:
+    """Upload art and the dist/ validate_site built, and invalidate: the site's live writes."""
     import boto3
 
-    validate_site(stage, commit, validated, inputs)
     s3 = boto3.client("s3", config=retry_config())
     bucket = DATA_BUCKETS[stage]
     with TIMINGS.step("art discovery") as st:
@@ -2732,15 +2893,22 @@ def main() -> int:
                     require_feedback_table(commit)
                     if stage == "prod":
                         require_gamma_ok(commit)
+                    rebuild_inputs = validate_site(stage, commit, validated=shipped and is_validated(stage, commit),
+                                                   inputs=inputs)
+                    rollback = "--rollback" in sys.argv
+                    flagged = rollback and mark_rollback(stage, rebuild_inputs)   # before anything is switched
                     clear_stage_ok(stage)   # after the gates that write nothing: a refusal keeps the old pass
                     deploy_infra()
                     with TIMINGS.step("ingest smoke"):
                         smoke_test_ingest(ingest_function_url())
-                    deploy_site(stage, commit, validated=shipped and is_validated(stage, commit), inputs=inputs)
+                    deploy_site(stage, commit)
                     with TIMINGS.step("site smoke"):
                         smoke_test_site()
                     seal_builds(stage)
-                    rebuild_held_runs(stage)
+                    if rollback:
+                        recount_after_rollback(stage, flagged)
+                    else:
+                        rebuild_held_runs(stage, rebuild_inputs)
                     if stage == "gamma":
                         record_gamma_ok(commit)
                     else:
