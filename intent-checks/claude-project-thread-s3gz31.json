@@ -1,74 +1,47 @@
 {
   "branch": "claude/project-thread-s3gz31",
-  "summary": "Final boss numbers count only Act 3 bosses, and run and seed figures read correctly",
+  "summary": "Run records says when some fights were not fully recorded",
   "acceptance": [
-    "Final boss win % and Final boss deaths leave out Act 1 and Act 2 bosses",
-    "A run's Events count leaves out ? rooms that held no event",
-    "The Cards hover on a run lists every rarity",
-    "Floor badges on Seeds count from 1",
-    "A shop card on an old run is priced by the rarity it had in that version",
-    "The home page tile names the runs left out of solo and multiplayer"
+    "A run with a fight missing from its log shows the note and labels the two totals as recorded turns",
+    "A wholly recorded run shows no note and keeps the whole run labels"
   ],
   "player": "splitswigs",
   "checks": [
     {
-      "name": "Final boss table and deaths count Act 3 only, runs up to a fixed date",
-      "path": "/u/{player}",
-      "ready_when": "#final-boss-win-table tr.total-row",
-      "steps": [
-        {"click": "#shared-filter-summary"},
-        {"fill": ["#shared-date-to", "2026-06-30"]}
-      ],
+      "name": "A run with a missing fight says so",
+      "path": "/u/{player}#detail/1797178854",
+      "ready_when": "#detail-records .run-records",
       "expect": [
-        {"selector": "#final-boss-win-table tr.total-row td.all-col:has-text(\"111W / 145 runs\")", "count": 1, "new": true},
-        {"selector": ".pb-table td[data-col=\"Total\"] [data-tip=\"34 of 495 runs\"]", "count": 1, "new": true}
+        {
+          "selector": "#detail-records .chart-caption",
+          "text": "Some fights weren't fully recorded, so these numbers may be too low.",
+          "new": true
+        },
+        {
+          "selector": "#detail-records td:text-is(\"Overkill, recorded turns\")",
+          "count": 1,
+          "new": true
+        },
+        {
+          "selector": "#detail-records td:text-is(\"Block gained, recorded turns\")",
+          "count": 1,
+          "new": true
+        }
       ]
     },
     {
-      "name": "Events leaves out empty ? rooms",
-      "path": "/u/{player}#detail/1797398067",
-      "ready_when": ".run-headline-stat",
+      "name": "A wholly recorded run has no note",
+      "path": "/u/{player}#detail/1797484931",
+      "ready_when": "#detail-records .run-records",
       "expect": [
-        {"selector": ".run-headline-stat:has(.run-headline-label:text-is(\"Events\")) .run-headline-value:text-is(\"6\")", "min": 1, "new": true}
-      ]
-    },
-    {
-      "name": "Card rarity hover lists every card",
-      "path": "/u/{player}#detail/1797398067",
-      "ready_when": ".run-headline-stat",
-      "expect": [
-        {"selector": ".run-headline-stat[data-tip=\"9 Starter, 6 Common, 5 Uncommon, 3 Ancient, 3 Curse\"]", "min": 1, "new": true}
-      ]
-    },
-    {
-      "name": "Seed floor badges count from 1",
-      "path": "/u/{player}#seeds",
-      "ready_when": "#seeds-relic-input",
-      "steps": [
-        {"fill": ["#seeds-relic-input", "Lead Paperweight"]},
-        {"click": "#seeds-relic-dropdown [data-id='RELIC.LEAD_PAPERWEIGHT']"},
-        {"wait_for": ".seed-loc-badge"}
-      ],
-      "expect": [
-        {"selector": ".seed-loc-badge", "min": 1},
-        {"selector": ".seed-loc-badge > span:text-is(\"0\")", "count": 0, "new": true}
-      ]
-    },
-    {
-      "name": "An old run's shop shelf is priced by the game's rule for its version",
-      "path": "/u/{player}#detail/1775997521",
-      "ready_when": ".run-headline-stat",
-      "expect": [
-        {"selector": ".deck-shop-card[data-card=\"CARD.DOMINATE\"]", "min": 1},
-        {"selector": ".deck-shop-card[data-card=\"CARD.DOMINATE\"] .deck-shop-price:text-is(\"75\")", "min": 1, "new": true}
-      ]
-    },
-    {
-      "name": "Home tile names daily, Blitz and Custom runs",
-      "path": "/",
-      "ready_when": ".sub:has-text(\" solo · \")",
-      "expect": [
-        {"selector": ".sub:has-text(\"daily, Blitz and Custom\")", "count": 1, "new": true}
+        {
+          "selector": "#detail-records .chart-caption",
+          "absent": true
+        },
+        {
+          "selector": "#detail-records td:text-is(\"Overkill, whole run\")",
+          "count": 1
+        }
       ]
     }
   ]
