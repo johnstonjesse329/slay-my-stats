@@ -11,28 +11,35 @@ import pytest
 
 import check_published as cp
 import daily_data_check as ddc
+import run as site_parser
 import run_lock
 import test_check_published as made
 from test_check_published import made_up_key  # noqa: F401  (autouse)
 
 RAW = f"raw/{made.ACCOUNT}/20200101T000000Z-a.ndjson.gz"
-# The relic rules need what the shared made-up run lacks: a shop with gold and priced relics, and a
-# multiplayer chest with a logged vote. Both floors follow its boss.
+# The relic and shop rules need what the shared made-up run lacks: a shop with gold and three priced relics on
+# a build and seed the prices can be replayed from, and a multiplayer chest with a logged vote. Both floors
+# follow its boss.
+BUILD = "v0.114.0"
+SEED = made.rolled_seed()  # rolls a Common then an Uncommon on the first two slots
+SHELF = {"RELIC.LEFT": "Common", "RELIC.BOUGHT": "Uncommon", "RELIC.SHELF": "Shop"}  # in slot order
 GAME = cp.Game(made.GAME.card_types,
-               made.GAME.known | {"RELIC.BOUGHT", "RELIC.LEFT", "RELIC.VOTED", "RELIC.PASSED"},
-               relic_rarity={"RELIC.BOUGHT": "Uncommon", "RELIC.LEFT": "Common"})
+               made.GAME.known | {*SHELF, "RELIC.VOTED", "RELIC.PASSED"}, relic_rarity=SHELF)
 NEW_RELICS = ("RELIC.BOUGHT", "RELIC.VOTED")
 
 
 def run_file():
     doc = made.run_file()
+    doc.update(seed=SEED, build_id=BUILD)
     doc["players"].append({"id": "1002", "character": "CHARACTER.TESTER"})
     doc["players"][0]["relics"] += [{"id": relic} for relic in NEW_RELICS]
     floors = doc["map_point_history"][0]
     floors[-1]["player_stats"][0]["current_gold"] = 300  # held on entering the shop
-    shop = made.node("shop", 50, current_gold=85, gold_spent=225, bought_relics=["RELIC.BOUGHT"],
-                     relic_choices=[{"choice": "RELIC.BOUGHT", "was_picked": True},
-                                    {"choice": "RELIC.LEFT", "was_picked": False}])
+    spent = made.shelf_prices(SEED)[1]
+    # 310 to buy with: the 300 held and the floor's 10. It covers each relic left on the shelf.
+    shop = made.node("shop", 50, current_gold=310 - spent, gold_spent=spent, bought_relics=["RELIC.BOUGHT"],
+                     relic_choices=[{"choice": relic, "was_picked": relic == "RELIC.BOUGHT"}
+                                    for relic in ("RELIC.BOUGHT", "RELIC.LEFT", "RELIC.SHELF")])
     chest = made.node("treasure", 50, relic_choices=[{"choice": "RELIC.VOTED", "was_picked": True}])
     shop["rooms"][0]["room_type"], chest["rooms"][0]["room_type"] = "shop", "treasure"
     floors += [shop, chest]
@@ -48,15 +55,26 @@ def log():
     return events
 
 
+def shop_rows():
+    """The shop's relicsOffered rows as the site's parser makes them from the run file."""
+    table = site_parser._relic_prices()
+    priced = {relic: cp.shop_prices_seed.BASES[rarity] for relic, rarity in SHELF.items()}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(site_parser, "_relic_prices",
+                      lambda: {**table, "prices": {**table["prices"], **priced}})
+        offered = site_parser.parse_run_data(run_file(), made.ACCOUNT)["relicsOffered"]
+    return {relic: [row for row in offered[relic] if row["type"] == "shop"] for relic in SHELF}
+
+
 def page():
     pub = made.page()
-    pub.update(mp=True, floor=5, goldGained=50)
+    pub.update(mp=True, floor=5, goldGained=50, seed=SEED, build=BUILD,
+               measured=[{"floor": 3, "resourcesBySlot": [{"gained": 4, "resourceTurns": 1}, None]}])
     pub["timeline"] += [{"type": "shop", "hpBefore": 50}, {"type": "treasure", "hpBefore": 50}]
     pub["finalRelics"] += [{"id": relic} for relic in NEW_RELICS]
-    for relic, floor, kind, picked in [("RELIC.BOUGHT", 3, "shop", True), ("RELIC.LEFT", 3, "shop", False),
-                                       ("RELIC.VOTED", 4, "treasure", True),
-                                       ("RELIC.PASSED", 4, "treasure", False)]:
-        pub["relicsOffered"][relic] = [{"floor": floor, "type": kind, "picked": picked}]
+    pub["relicsOffered"].update(shop_rows())
+    for relic, picked in [("RELIC.VOTED", True), ("RELIC.PASSED", False)]:
+        pub["relicsOffered"][relic] = [{"floor": 4, "type": "treasure", "picked": picked}]
     return pub
 
 
@@ -66,13 +84,16 @@ def totals():
     turned_down, taken = [0, 0, 0, 0, 1, 1, 0, 0], [1, 1, 0, 0, 1, 0, 0, 0]
     for picks in (stats["multi"]["picks"], stats["multi"]["ascPicks"]["3"]["picks"]):
         picks["TESTER"]["relics"].update({"RELIC.BOUGHT": [1, 1, 1, 1, 1, 0, 0, 0], "RELIC.LEFT": turned_down,
-                                          "RELIC.VOTED": taken, "RELIC.PASSED": turned_down})
+                                          "RELIC.VOTED": taken, "RELIC.PASSED": turned_down,
+                                          "RELIC.SHELF": turned_down})
     stats["multi"]["relics"].update({relic: [1, 1] for relic in NEW_RELICS})
     return stats
 
 
 def key():
-    return made.key(floors=5, final_relic_count=4, gold_gained_total=50)
+    doc = made.key(floors=5, final_relic_count=4, gold_gained_total=50)
+    doc["runs"][0]["version"] = BUILD
+    return doc
 
 
 class FakeS3:
@@ -180,7 +201,7 @@ def test_a_failure_pops_up_once_until_it_changes(tmp_path):
 
 
 def test_the_accepted_list_matches_rule_version_and_field(tmp_path, quiet):
-    entry = {"rule": "hp_entering", "version": "v1", "field": "timeline[2].hpBefore", "reason": "known"}
+    entry = {"rule": "hp_entering", "version": BUILD, "field": "timeline[2].hpBefore", "reason": "known"}
     for change, rc in (({"version": "v2"}, 1), ({"field": "other"}, 1), ({}, 0)):
         quiet.write_text(json.dumps({"accepted": [{**entry, **change}]}), encoding="utf-8")
         assert run(tmp_path, bucket(wrong_page()))[0] == rc
@@ -189,7 +210,7 @@ def test_the_accepted_list_matches_rule_version_and_field(tmp_path, quiet):
 
 
 def test_an_entry_may_not_name_a_run(tmp_path, quiet):
-    quiet.write_text(json.dumps({"accepted": [{"rule": "hp_entering", "version": "v1", "field": "x",
+    quiet.write_text(json.dumps({"accepted": [{"rule": "hp_entering", "version": BUILD, "field": "x",
                                                "start_time": made.TS, "reason": "why"}]}), encoding="utf-8")
     assert run(tmp_path, bucket())[2]["verdict"] == "error"
 
@@ -208,7 +229,7 @@ def test_a_rule_that_checked_nothing_is_never_excused(tmp_path, monkeypatch, qui
     monkeypatch.setattr(cp, "KEY", tmp_path / "key.json")
     (tmp_path / "key.json").write_text(json.dumps(key()), encoding="utf-8")
     quiet.write_text(json.dumps({"accepted": [
-        {"rule": "choice_gain", "version": "v1", "field": "x", "reason": "known"}]}), encoding="utf-8")
+        {"rule": "choice_gain", "version": BUILD, "field": "x", "reason": "known"}]}), encoding="utf-8")
     rc, shown, last, _ = run(tmp_path, bucket())
     assert (rc, last["verdict"], last["reason"]) == (1, "failed", "nothing checked: choice_gain")
     assert len(shown) == 1
