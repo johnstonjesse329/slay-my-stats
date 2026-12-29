@@ -372,7 +372,7 @@ class TurnRecordsCountEachPlayOnce(unittest.TestCase):
         self.assertEqual({k: got[k] for k in ("cardsInTurn", "damageInTurn", "blockInTurn", "largestHit",
                                               "mostOverkill", "energyInTurn", "overkillTotal", "blockTotal")},
                          {"cardsInTurn": None, "damageInTurn": None, "blockInTurn": None, "largestHit": None,
-                          "mostOverkill": None, "energyInTurn": None, "overkillTotal": 0, "blockTotal": 5})
+                          "mostOverkill": None, "energyInTurn": None, "overkillTotal": None, "blockTotal": None})
         log = {"v": 3, "log": [{"q": q, "f": 0, "t": 1, "k": k, "a": a}
                                for q, (k, a) in enumerate([("fight0", {}), *items])]}
         self.assertEqual(showcase.turn_peaks(log), showcase.turn_peaks({"v": 3, "log": []}))
@@ -420,6 +420,10 @@ class TurnRecordsNameTheSeatsOwnTurn(unittest.TestCase):
         return [(f, t, "side1", {"side": "Player", "energy": 0}), (f, t, "side0", {"side": "Enemy"}),
                 (f, t, "side1", {"side": "Enemy", "energy": 0})]
 
+    def clean_fight(self):
+        """A second fight with 1 block, less than an unsettled first fight logs, so that no block record is published."""
+        return [(0, 9, "fight1", {}), *self.start(1, "ENCOUNTER.NEXT"), *self.opening(1, 1), (1, 1, "blk", {"c": "P", "n": 1})]
+
     def assertPeak(self, row, n, fight, turn):
         self.assertEqual((row["n"], row["fight"], row["turn"]), (n, fight, turn))
 
@@ -464,8 +468,8 @@ class TurnRecordsNameTheSeatsOwnTurn(unittest.TestCase):
                               (0, 1, "eps", {"sourceSlot": 0, "n": 2, "energy": 1}),
                               (0, 1, "blk", {"c": "P", "n": 40}),
                               (0, 1, "energy+", {"targetSlot": 0, "n": 1, "energy": 4}), *self.ending(0, 1),
-                              *self.opening(0, 2), (0, 2, "blk", {"c": "P", "n": 6}))
-        self.assertPeak(got["blockInTurn"], 6, 0, 2)
+                              *self.opening(0, 2), (0, 2, "blk", {"c": "P", "n": 6}), *self.clean_fight())
+        self.assertIsNone(got["blockInTurn"])  # the unsettled fight logs more than the clean one
 
     def test_two_enemy_sides_before_a_reset_advance_the_turn_once(self):
         items = [*self.start(), *self.opening(0, 1, seat=0), *self.opening(0, 1, seat=1), *self.ending(0, 1),
@@ -497,17 +501,18 @@ class TurnRecordsNameTheSeatsOwnTurn(unittest.TestCase):
         got = self.records_of(*self.start(), *self.opening(0, 1), block(1, 40), *self.ending(0, 1),
                               *self.opening(0, 2), block(2, 30), *self.opening(0, 1), block(1, 20),
                               *self.ending(0, 1), *self.opening(0, 2), *self.ending(0, 2),
-                              *self.opening(0, 3), block(3, 6))
-        self.assertPeak(got["blockInTurn"], 6, 0, 3)
-        self.assertEqual(got["blockTotal"], 96)
+                              *self.opening(0, 3), block(3, 6), *self.clean_fight())
+        self.assertIsNone(got["blockInTurn"])  # the unsettled fight logs more than the clean one
+        # No action marks where the player went back to, so the fight is not settled and no total is given.
+        self.assertIsNone(got["blockTotal"])
 
     def test_energy_coming_back_with_no_gain_logged_is_a_take_back(self):
         def pay(t, n, left, instance=1):
             return (0, t, "eps", {"sourceSlot": 0, "n": n, "energy": left, "card": "CARD.A", "instance": instance})
         got = self.records_of(*self.start(), *self.opening(0, 1), pay(1, 2, 1), pay(1, 1, 1),
                               (0, 1, "blk", {"c": "P", "n": 40}), *self.ending(0, 1), *self.opening(0, 2),
-                              (0, 2, "blk", {"c": "P", "n": 6}))
-        self.assertPeak(got["blockInTurn"], 6, 0, 2)
+                              (0, 2, "blk", {"c": "P", "n": 6}), *self.clean_fight())
+        self.assertIsNone(got["blockInTurn"])  # the unsettled fight logs more than the clean one
 
     def test_a_gain_logged_before_the_payment_that_triggers_it_is_no_take_back(self):
         got = self.records_of(*self.start(), *self.opening(0, 1),
@@ -1067,11 +1072,12 @@ class DerivationVersionGuard(unittest.TestCase):
     reading wrote (an abandoned attempt's numbers, for one). That is the version in handler.py,
     and this fails loudly the moment the reading's text moves without it."""
 
-    FILES = ("tools/power_curve/derive_telemetry.py", "tools/power_curve/fight_hp.py", "infra/lambda/ingest/measured.py",
+    FILES = ("tools/power_curve/derive_telemetry.py", "tools/power_curve/fight_hp.py", "tools/power_curve/kept.py",
+             "infra/lambda/ingest/measured.py",
              "infra/lambda/ingest/records.py")
-    # A run.PARSER_VERSION bump also rebuilds records and measured rows, from the raw uploads; 32 does that here,
+    # A run.PARSER_VERSION bump also rebuilds records and measured rows, from the raw uploads; 33 does that here,
     # so the version stays 5 (moving it would re-read every stored log).
-    PINNED_AT = (5, "9cb6cc99d295a43cc33d6fdbacd3526e629b586ef34680164938ef37148a546e")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
+    PINNED_AT = (5, "44d4188371ec3132efa41bf653cdc5bdd58c02303a2cb6b7613e9ebc9117c8df")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
 
     def digest(self):
         import hashlib
@@ -1083,7 +1089,7 @@ class DerivationVersionGuard(unittest.TestCase):
     def test_the_reading_and_its_version_move_together(self):
         self.assertEqual(
             (handler.DERIVATION_VERSION, self.digest()), self.PINNED_AT,
-            "The text of derive_telemetry.py, fight_hp.py, measured.py or records.py changed. If what a run publishes "
+            "The text of derive_telemetry.py, fight_hp.py, kept.py, measured.py or records.py changed. If what a run publishes "
             "can differ, bump DERIVATION_VERSION in handler.py (the deploy then re-derives every run's "
             "numbers and records from its stored log), unless the same change bumps run.PARSER_VERSION with an "
             "\"all\" scope, which rebuilds them from the raw uploads; either way put the new pair in PINNED_AT.")

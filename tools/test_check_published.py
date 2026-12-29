@@ -111,7 +111,7 @@ def folder(tmp_path, pub=None, stats=None, events=None, raw=None):
     write(tmp_path / "raw" / ACCOUNT / "a.jsonl.gz", {**(raw or run_file()), "telemetry": {"log": events or log()}})
     write(tmp_path / "ids" / f"{ACCOUNT}.json.gz", {"slug": SLUG})
     write(tmp_path / "users" / SLUG / "2026-09.json.gz", {"runs": [pub]})
-    write(tmp_path / "users" / f"{SLUG}.json.gz", {"parser": 33})
+    write(tmp_path / "users" / f"{SLUG}.json.gz", {"parser": 34})
     write(tmp_path / "users" / "_stats.json.gz", stats or totals())
     return tmp_path
 
@@ -517,12 +517,176 @@ def test_a_party_row_shorter_than_the_party_fails(slots, fails):
     assert bool(cp.rule_energy_gained(run)[1]) is fails
 
 
-def test_a_fight_with_a_taken_back_turn_has_no_judged_gain(tmp_path):
-    events = log() + [{"f": 0, "t": 1, "k": "turn0", "a": {"turn": 2, "energy": 3}},
-                      {"f": 0, "t": 1, "k": "turn0", "a": {"turn": 1, "energy": 3}}]
-    checked, passed, found = cp.check(folder(tmp_path, events=numbered(events)), GAME, {"energy_gained"})
-    assert [f["unjudged"] for f in found] == ["a turn in the fight was taken back"]
-    assert not checked["energy_gained"] and not passed["energy_gained"]
+def redone():
+    """Two turns played, back into the first, then both again. Final version: 6 gained, 1.5 spent a
+    turn, 1 then 2 energy left. The raw log holds 12 gained, 7 spent and no play."""
+    def end(level):
+        return 0, "side1", {"side": "Player", "energy": level}
+
+    return seat_log(turn0(), eps(1, 2), end(2), turn0(2), eps(3, 0), turn0(), eps(2, 1), end(1), turn0(2),
+                    eps(1, 2), (0, "fight1", {}))
+
+
+def fight_row(events, **row):
+    pub = {"measured": [{"floor": 1, **row}], "timeline": [{"floor": 0, "turns": 2, "enc": "ENCOUNTER.ONE"}]}
+    doc = {"players": [{}], "map_point_history": [[{"rooms": [{"turns_taken": 2}]}]]}
+    run = cp.Run(pub, doc, 0, cp.log_facts(events, 0, solo=True), GAME)
+    return run, cp.rule_energy_gained(run)
+
+
+FINAL_ROW = {"gained": 6, "spent": 1.5, "resourceTurns": 2, "played": 0.0}
+
+
+@pytest.mark.parametrize("change, failed", [
+    ({}, []),
+    ({"resourceTurns": 3, "spent": 1.0}, ["turns"]),
+    ({"gained": 9}, ["closing"]),
+    ({"gained": 13, "spent": 5.0}, ["bound", "bound"]),
+    ({"gained": 13, "spent": 3.5}, ["closing", "bound"]),
+    ({"played": 0.5}, ["bound"]),
+], ids=["final version", "turns", "energy left over", "spent over the log", "gained over the log", "played"])
+def test_a_fight_with_an_undone_turn_is_judged_on_the_final_facts(change, failed):
+    run, (checked, bad, unjudged) = fight_row(redone(), **{**FINAL_ROW, **change})
+    assert checked and not unjudged
+    if failed == ["bound", "bound"]:
+        assert run.counts["bound failed"] == 2
+    else:
+        assert all(run.counts[f"{fact} failed"] for fact in failed)
+    assert bool(bad) is bool(failed)
+
+
+def test_a_figure_left_out_of_a_fight_with_an_undone_turn_is_listed():
+    _, (checked, bad, unjudged) = fight_row(redone())
+    assert not checked and not bad and unjudged == [cp.LEFT_OUT]
+
+
+@pytest.mark.parametrize("gained, spent, fails", [(3, 1.0, False), (4, 1.0, False), (5, 1.0, True)])
+def test_energy_lost_unlogged_accounts_for_exactly_its_own_amount(gained, spent, fails):
+    """Turn 1: 3 energy, Void takes 1, 1 is left after paying 1."""
+    events = seat_log(turn0(2), turn0(), (0, "draw1", {"targetSlot": 0, "card": "CARD.VOID"}), eps(1, 1),
+                      (0, "fight1", {}))
+    run, (_, bad, _) = fight_row(events, gained=gained, spent=spent, resourceTurns=2)
+    assert bool([b for b in bad if "energy left" in b[0]]) is fails
+    assert bool(run.notes) is (gained == 4)
+
+
+def test_a_turn_gone_back_into_can_end_the_fight():
+    back = (0, "energy+", {"targetSlot": 0, "n": 1, "playerTurn": 1, "energy": 1})
+    events = seat_log(turn0(), eps(2, 1), (0, "side1", {"side": "Player", "energy": 1}), turn0(2), back,
+                      eps(1, 0), (0, "fight1", {}))
+    final = cp.log_facts(events, 0, solo=True)["finals"][0]
+    assert final["end"] == 0 and final["losses"] == []
+
+
+def undone_blocks():
+    """Fight 0 goes back from turn 3 to turn 2; fight 1 has no undo. Raw block 41, 21 without the turn 3
+    that was taken back, best clean turn 9."""
+    return seat_log(turn0(), blk(5, playerTurn=1), turn0(2), blk(7, playerTurn=2), turn0(3),
+                    blk(20, playerTurn=3), turn0(2), (0, "fight1", {}), (1, "fight0", {"enc": "ENCOUNTER.TWO"}),
+                    turn0(f=1), blk(9, f=1))
+
+
+def block_records(**records):
+    run = cp.Run({"records": records}, {"players": [{}]}, 0,
+                 cp.log_facts(undone_blocks(), 0, solo=True), GAME)
+    return cp.rule_block_turn(run)
+
+
+@pytest.mark.parametrize("n, fight, turn, total, fails", [
+    (9, 1, 1, 21, False), (20, 0, 3, 9, False), (8, 1, 1, 21, True), (21, 0, 3, 21, True),
+    (9, 1, 1, 22, True), (9, 1, 1, 8, True),
+], ids=["clean turn", "redone turn", "under the best clean turn", "over the log", "total over", "total under"])
+def test_records_of_a_run_with_an_undone_turn_stay_in_bounds(n, fight, turn, total, fails):
+    found = block_records(blockInTurn={"n": n, "fight": fight, "turn": turn}, blockTotal=total)
+    assert bool(found[1]) is fails
+
+
+@pytest.mark.parametrize("n, turn, row, fails", [
+    (9, 1, {}, True), (20, 3, {}, False), (9, 1, {"gained": 3}, False),
+], ids=["a left-out fight reaches higher", "reaches the left-out fight", "fight not left out"])
+def test_a_record_reaches_every_fight_left_without_gained(n, turn, row, fails):
+    """Fight 1 gains 9 Block in a turn; fight 0, gone back over, logs 20."""
+    pub = {"records": {"blockInTurn": {"n": n, "fight": 1 if turn == 1 else 0, "turn": turn}},
+           "measured": [{"floor": 1, **row}, {"floor": 2, "gained": 3}],
+           "timeline": [{"floor": 0, "turns": 3, "enc": "ENCOUNTER.ONE"},
+                        {"floor": 1, "turns": 1, "enc": "ENCOUNTER.TWO"}]}
+    events = undone_blocks()
+    run = cp.Run(pub, {"players": [{}]}, 0, cp.log_facts(events, 0, solo=True), GAME)
+    assert bool(cp.rule_block_turn(run)[1]) is fails
+
+
+def test_an_energy_gain_before_the_opening_is_not_reached_twice():
+    facts = cp.log_facts(seat_log(gain(3), turn0(energy=7), gain(1), (0, "fight1", {})), 0, solo=True)
+    assert facts["reached"]["energy"][0, 1] == 8
+
+
+@pytest.mark.parametrize("gained, spent, fails", [(6, 1.0, False), (5, 0.5, True)])
+def test_a_fight_with_no_sign_is_compared_exactly(gained, spent, fails):
+    """Two turns that open with 3 and spend 1: a gained that is wrong never earns the weaker rule."""
+    def end(level):
+        return 0, "side1", {"side": "Player", "energy": level}
+
+    events = seat_log(turn0(), eps(1, 2), end(2), turn0(2), eps(1, 2), end(2), (0, "fight1", {}))
+    _, (_, bad, unjudged) = fight_row(events, gained=gained, spent=spent, resourceTurns=2)
+    assert bool(bad) is fails and not unjudged
+
+
+def move(to, frm):
+    return 0, "pile", {"targetSlot": 0, "instance": 5, "from": frm, "to": to}
+
+
+@pytest.mark.parametrize("source, signed", [("Hand", False), ("Discard", True)])
+def test_a_card_out_of_place_counts_its_fight_as_undone(source, signed):
+    events = seat_log(turn0(), blk(5), move("Hand", "Draw"), move("Play", source), (0, "fight1", {}))
+    facts = cp.log_facts(events, 0, solo=True)
+    assert facts["undone"] is signed
+    assert facts["gained"][0][3] is signed
+    assert facts["block"] == (0 if signed else 5)
+    assert facts["block_bounds"] == ((0, 5) if signed else (5, 5))
+
+
+def turn_with_redo(carried=0, redo=True):
+    """One turn: 8 block, taken back and 5 gained instead; the snapshot shows what stood."""
+    def snap(why, block):
+        return 0, "snap", {"why": why, "creatures": [{"you": True, "blk": block}]}
+
+    again = [turn0(), snap("turn0", carried), blk(5)] if redo else []
+    return seat_log(turn0(), snap("turn0", carried), blk(8), *again,
+                    snap("side1", carried + (5 if redo else 8)), (0, "fight1", {}))
+
+
+@pytest.mark.parametrize("carried", [0, 4])
+@pytest.mark.parametrize("total, fails", [(5, False), (10, True), (4, True)])
+def test_block_total_is_judged_by_the_snapshot_at_the_turns_end(carried, total, fails):
+    assert cp.block_bounds(turn_with_redo(carried)) == (5, 5 + carried)
+    events = turn_with_redo(carried)
+    events.insert(-1, {"q": 0.5, "f": 0, "t": 1, "k": "hp", "a": {}})
+    least, most = cp.block_bounds(events)
+    assert (least <= total <= most) is not fails
+
+
+def test_block_hits_took_and_a_turn_with_no_end_snapshot_widen_the_bounds():
+    events = turn_with_redo()
+    events.insert(-2, {"f": 0, "t": 1, "k": "hit", "a": {"t": "P", "blk": 2, "damageId": 1}})
+    assert cp.block_bounds(events) == (5, 7)
+    assert cp.block_bounds(seat_log(turn0(), blk(8), turn0(), blk(5))) == (0, 13)
+
+
+def test_a_record_or_total_left_out_of_a_run_with_an_undone_turn_is_listed():
+    with pytest.raises(cp.NotJudged, match=cp.NO_RECORD):
+        block_records()
+    assert block_records(blockInTurn={"n": 9, "fight": 1, "turn": 1})[2] == [cp.NO_RECORD]
+
+
+def test_a_card_moved_unlogged_lowers_only_the_lower_bound():
+    def move(to, frm):
+        return 0, "pile", {"targetSlot": 0, "instance": 5, "from": frm, "to": to}
+
+    play = (0, "play1", {"sourceSlot": 0, "auto": False, "playIndex": 0, "instance": 5})
+    events = seat_log(turn0(), play, turn0(2), move("Hand", "Draw"), move("Discard", "Hand"),
+                      move("Play", "Hand"), play, play, turn0(3), turn0(), play)
+    facts = cp.log_facts(events, 0, solo=True)
+    assert facts["undone"] and facts["cards"] == 0
 
 
 @pytest.mark.parametrize("total, gaps", [(6, []), (5, [((0, 0, 1), -1)])])
@@ -572,8 +736,8 @@ def test_block_between_fights_counts_in_the_next_fights_first_turn(stamp):
 
 def test_a_turn_taken_back_is_left_out():
     ev = seat_log(turn0(), blk(40, playerTurn=1), turn0(2), blk(30, playerTurn=2), turn0(), blk(20, playerTurn=1),
-                  turn0(2), turn0(3), blk(6, playerTurn=3))
-    assert peak(cp.log_facts(ev, 0, solo=True), "block") == (6, {(0, 3)})
+                  (0, "fight1", {}), (1, "fight0", {"enc": "ENCOUNTER.TWO"}), turn0(f=1), blk(6, f=1))
+    assert peak(cp.log_facts(ev, 0, solo=True), "block") == (6, {(1, 1)})
 
 
 def test_a_card_paid_twice_without_a_play_counts_twice():
@@ -1025,7 +1189,7 @@ def rows(*entries):
     return out
 
 
-def judged(rule, floors, offered, players=1, parser=33, help_entries=(), **doc):
+def judged(rule, floors, offered, players=1, parser=34, help_entries=(), **doc):
     """(checked, failures, unjudged) of one relic rule on a made-up run."""
     doc = {"build_id": "v0.114.0", "players": [{}] * players, "map_point_history": [floors],
            "slay_my_stats_mod": {"help": list(help_entries)}, **doc}
@@ -1111,13 +1275,13 @@ def test_a_cheap_purchase_is_a_known_exception_only_before_v0_100(build, spent, 
     rule = cp.BY_NAME["relics_afford"]
     floors = shop(300, ["RELIC.U"], spent=spent, bought_relics=["RELIC.U"])
     doc = {"build_id": build, "players": [{}], "map_point_history": [floors]}
-    run = cp.Run({"relicsOffered": rows((1, "RELIC.U", "picked"))}, doc, 0, None, RELIC_GAME, parser=33)
+    run = cp.Run({"relicsOffered": rows((1, "RELIC.U", "picked"))}, doc, 0, None, RELIC_GAME, parser=34)
     (bad,) = rule.fn(run)[1]
     assert any(test(run, *bad) for _, test in rule.exceptions) is excepted
 
 
 def test_other_shop_failures_before_v0_100_are_not_excepted():
-    run = cp.Run({}, {"build_id": "v0.99.1"}, 0, None, RELIC_GAME, parser=33)
+    run = cp.Run({}, {"build_id": "v0.99.1"}, 0, None, RELIC_GAME, parser=34)
     assert not cp.cheaper_before_v0_100(run, "floor 1 shop RELIC.U offered under the lowest price", 1, 2)
 
 
@@ -1150,7 +1314,7 @@ def test_a_game_relic_on_a_shelf_with_no_price_fails():
     floors = leave(shop(0), "RELIC.E")
     doc = {"build_id": "v0.114.0", "players": [{}], "map_point_history": [floors]}
     game = cp.Game({}, frozenset(), relic_rarity={"RELIC.E": "Event"})
-    run = cp.Run({"relicsOffered": rows((1, "RELIC.E", "gold"))}, doc, 0, None, game, parser=33)
+    run = cp.Run({"relicsOffered": rows((1, "RELIC.E", "gold"))}, doc, 0, None, game, parser=34)
     (bad,) = cp.rule_relics_afford(run)[1]
     assert "game relic with no price" in bad[0]
 
@@ -1160,7 +1324,7 @@ def test_a_bought_relic_with_no_price_fails_only_for_a_game_relic(relic, fails):
     floors = shop(300, [relic], spent=200, bought_relics=[relic])
     game = cp.Game({}, frozenset(), relic_rarity={"RELIC.E": "Event"})
     run = cp.Run({"relicsOffered": rows((1, relic, "picked"))}, {"build_id": "v0.105.0",
-                 "map_point_history": [floors]}, 0, None, game, parser=33)
+                 "map_point_history": [floors]}, 0, None, game, parser=34)
     _, bad, unjudged = cp.rule_relics_afford(run)
     if fails:
         assert "game relic with no price" in bad[0][0] and not unjudged
@@ -1303,11 +1467,11 @@ def test_a_courier_sale_is_judged_on_the_gold_left():
 
 def test_an_older_build_prices_a_relic_by_its_older_rarity(monkeypatch):
     monkeypatch.setattr(cp, "_rarity_before", ((0, 101, 0), {"RELIC.U": "Common"}))
-    run = cp.Run({}, {"build_id": "v0.99.1"}, 0, None, RELIC_GAME, parser=33)
+    run = cp.Run({}, {"build_id": "v0.99.1"}, 0, None, RELIC_GAME, parser=34)
     assert cp._price(run, "RELIC.U", 1.0, []) == 200  # Common, with the surcharge
-    run = cp.Run({}, {"build_id": "v0.100.0"}, 0, None, RELIC_GAME, parser=33)
+    run = cp.Run({}, {"build_id": "v0.100.0"}, 0, None, RELIC_GAME, parser=34)
     assert cp._price(run, "RELIC.U", 1.0, []) == 175  # still Common, surcharge gone
-    run = cp.Run({}, {"build_id": "v0.101.0"}, 0, None, RELIC_GAME, parser=33)
+    run = cp.Run({}, {"build_id": "v0.101.0"}, 0, None, RELIC_GAME, parser=34)
     assert cp._price(run, "RELIC.U", 1.0, []) == 225
 
 
@@ -1329,7 +1493,7 @@ def replay(build="v0.114.0", seed=None, players=1, held=(), bought=("RELIC.C",),
     floors = [floor("monster", 999, held), {**floor("shop", 0, gold_spent=spent, **stats)}]
     floors[1]["player_stats"][0]["relic_choices"] = choices
     doc = {"build_id": build, "seed": seed, "players": [{}] * players, "map_point_history": [floors]}
-    run = cp.Run({}, doc, 0, None, RELIC_GAME, parser=33)
+    run = cp.Run({}, doc, 0, None, RELIC_GAME, parser=34)
     cp.rule_shop_replay(run)
     return {(key[2], key[3]): n for key, n in run.tally.items() if len(key) == 4}
 

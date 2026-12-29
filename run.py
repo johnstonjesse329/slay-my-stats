@@ -920,13 +920,15 @@ def parse_run(path: Path) -> dict:
 # v32: turn records name the player's own turn and count only usable energy, and the energy gained per fight
 # leaves out gains outside a turn (infra/lambda/ingest/records.py, measured.py).
 # v32 affects: any run with a mod log.
-# v33: relicsOffered says which relics were chosen. A shelf relic the player could not afford is "void": "gold", one
+# v33: turns a player took back are left out of a solo run's per-fight figures and records (tools/power_curve/kept.py).
+# v33 affects: a run whose mod log holds an undo.
+# v34: relicsOffered says which relics were chosen. A shelf relic the player could not afford is "void": "gold", one
 # they may or may not have been able to afford is "void": "price_unknown" (shop_prices_seed.py replays the price), a
 # multiplayer chest vote for a relic the player did not get is "void": "vote" (from the mod's help log, which keeps the
 # first click only, so a lost roll and a changed vote cannot be told apart), a relic obtained with no recorded
 # choice is "granted", and more events' fixed relics are offered (EVENT_RELIC_OPTIONS). See _node_relics.
-# v33 affects: any run, from any upload type (shop, event and chest rows).
-PARSER_VERSION = 33
+# v34 affects: any run, from any upload type (shop, event and chest rows).
+PARSER_VERSION = 34
 
 # What the ancient's pick upgrades the starter relic into (Touch of Orobas).
 TOUCH_UPGRADES = {

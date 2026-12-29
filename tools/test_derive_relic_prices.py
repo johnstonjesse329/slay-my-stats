@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT))
 import run  # noqa: E402
 
 # Parser version -> digest of the price table it shipped with. Stored runs are only re-read on a parser bump.
-PRICE_DIGESTS = {33: "34b4e8eb5c35a600"}
+PRICE_DIGESTS = {34: "34b4e8eb5c35a600"}
 # The list price of each rarity a shop sells (the game's RelicModel.MerchantCost).
 SOLD = {"Common": 175, "Uncommon": 225, "Rare": 275, "Shop": 200}
 

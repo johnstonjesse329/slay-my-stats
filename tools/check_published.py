@@ -26,12 +26,37 @@ what was gained before the turn ended. energy_balance checks, for every seat, th
 gains and the payments leave the level the log shows (in co-op the seats' levels also add up to the
 total at the turn's end). The losses the log does not write are named: Void drawn, the Bread relic on
 turn 1, Amnesia, a co-op death and a play with no payment event. Any other gap fails, naming the run,
-fight, turn and gap. A turn taken back with an undo mod is left out of the records: a turn number
-going down, an HP take-back, or (only in a run that shows one of those) energy rising with nothing
+fight, turn and gap. A sign that a turn was taken back with an undo mod is a turn number going down,
+an HP take-back, or (only in a run that shows one of those) energy rising with nothing
 logged. A co-op log with no seat numbers is reported as "no seats" and neither passes nor fails.
 
+Such a turn is not counted here. The site publishes the final version of a solo fight with an undone
+turn, which this check does not rebuild. A solo fight shows a sign of an undo when the log itself does:
+an HP take-back, a turn number going down, the energy level rising with nothing logged, or a card leaving
+a pile it was not put in. Only the log decides this: a published figure that differs from the log never
+moves its fight to the weaker rule. A fight with no sign is compared exactly; one with a sign is judged on
+facts that hold for any correct final version:
+- the fight row's turns equal the run file's turns_taken (checked on every solo fight row);
+- energy closes: gained less spent equals the energy left at the end of each final turn, summed, where
+  a turn's end is the last player side1 of its number (the level before fight1 for a turn with none).
+  Energy lost with nothing logged (Void, a level drop) may account for exactly its own amount, and
+  each fight where it does is listed;
+- gained, spent and cards played are no larger than the raw log holds;
+- in a run with such a fight, a turn record is no larger than the raw log holds for its turn and no
+  smaller than the best turn of the fights with no sign;
+- in such a run, blockTotal is exact for the fights with no sign. For each final turn of a fight with
+  one, the game's snapshot at the turn's end bounds the block gained: at least the player's block less
+  what was carried into the turn (the turn's opening snapshot less the block logged since the clear), at
+  most that block plus the block hits took during the turn (and never more than the log holds for the
+  turn's number). Unproven, so anything from nothing to all the log holds passes: a turn with no
+  snapshot at its end (the one a fight ends in, or a log without snapshots), and block gained after the
+  turn's end snapshot. Turn numbers past the fight's last were taken back and count nothing.
+A figure or record left out of such a fight or run is listed each time, neither passed nor failed.
+A record published in such a run must also reach the highest as-logged value of every fight whose measured row
+leaves `gained` out: the site cannot say what stood there, so it may publish no record that fight could beat.
+
 The relic rules (relics_obtained, relics_afford, relics_vote) judge only profiles whose summary
-(users/<slug>.json.gz) says parser 33 or later: an older record has no "void" rows, so it is "not
+(users/<slug>.json.gz) says parser 34 or later: an older record has no "void" rows, so it is "not
 judged", never passed.
 
 Known gaps:
@@ -39,7 +64,12 @@ Known gaps:
 - Logs from before gained energy was recorded have no energy ledger.
 - Block given between two fights counts in the next fight's first turn by the same rule here as on the site, so
   a mistake in that rule is invisible here.
-- A figure in a fight with a taken-back turn still counts the undone plays in the per-fight chart rows.
+- In a fight with a sign of an undo the figures are only bounded: a wrong final version that still
+  closes its energy passes, and listPrice and draw are not judged.
+- blockTotal is judged only in solo runs with an undone turn, and a turn record there only by its bounds.
+- An undone turn with no sign here fails the exact comparison of its gained energy if the site rewrote it.
+- A card out of place is followed by card instance alone, so a log whose pile events carry none shows none.
+- An energy gain that was itself undone looks like a level drop, so it widens what the closing allows.
 - energy_gained pairs a fight row with the log by encounter; where the run file and the log disagree
   on how often an encounter was fought, any of the log's fights with it may match.
 
@@ -129,7 +159,7 @@ UNSAFE_SEED = "refused: seed has characters the upload check refuses"
 UNSAFE_CARD = "refused: a card holds text the upload check refuses"
 MAX_ABS_INT = 2 ** 53
 NO_KEY_PROFILE = "answer key profile not published"
-VOID_PARSER = 33  # the first parser that writes "granted" and "void" relic rows as the relic rules read them
+VOID_PARSER = 34  # the first parser that writes "granted" and "void" relic rows as the relic rules read them
 # Shop list prices by rarity (game source: Models/RelicModel.cs MerchantCost); each was 25 more before
 # v0.100.0 (patch notes). The shop rolls 0.85 to 1.15 of it (Entities/Merchant/MerchantRelicEntry.cs),
 # then the discount relics apply (Models/Relics/MembershipCard.cs, TheCourier.cs).
@@ -147,6 +177,10 @@ REPLAY_KINDS = (("paid", "gold paid for relics"), ("shelf", "shelf rarities"),
 REPLAY_SHARE, REPLAY_SAMPLES = 0.90, 20
 VERDICT = "shop verdict"  # key of the counts of relics left on a shelf
 LEDGER = "ledger"  # key of the informational counts of the energy ledger
+FINAL = "final"  # key of the informational counts of the facts a final version must hold
+UNLOGGED_LOSS = "energy lost with nothing logged, allowed in closing the fight"
+LEFT_OUT = "figure left out of a fight with an undone turn"
+NO_RECORD = "record left out of a run with an undone turn"
 RECORDS = (("cards", "cardsInTurn"), ("energy", "energyInTurn"), ("block", "blockInTurn"))
 # (slug, start_time) of the one run whose log has neither the payment nor the play of some cards.
 UNLOGGED_CARDS = ("akura", 1797728723)
@@ -420,6 +454,151 @@ class Ledger:
             self.gaps[turns[0].key].append(gap)
 
 
+def final_turns(events):
+    """What a solo fight's final version must agree with, read straight off the log. A turn's number
+    is the latest one stamped, so a turn gone back into ends at its own last side1. "end" is the
+    energy left after each turn, "losses" what left the level with nothing logged, "spent" and
+    "played" the raw totals."""
+    end, losses, level, cur, last, spent, played = {}, {}, 0, None, 0, 0, 0
+    ended = False  # no energy has moved since the last side1
+    for e in events:
+        a, k = e.get("a") or {}, e.get("k")
+        stamp, shown = a.get("playerTurn"), a.get("energy")
+        if k == "turn0" and type(a.get("turn")) is int and a["turn"] > 0:
+            cur = last = a["turn"]
+            level, losses[cur], ended = whole(shown), [], False
+            end.pop(cur, None)
+            continue
+        if k == "eps":
+            spent += whole(a.get("n"))
+        elif k == "play1":
+            played += 1
+        if cur is None:
+            continue
+        jumped = False
+        if k in ("energy+", "play1", "draw1") and type(stamp) is int and 0 < stamp <= last:
+            jumped, cur = stamp < cur, stamp  # gone back: the level carried here is another turn's
+        lost = losses.setdefault(cur, [])
+        if k in ("energy+", "eps"):
+            expected = level + whole(a.get("n")) * (1 if k == "energy+" else -1)
+            if type(shown) is int and shown < expected and not jumped:
+                lost.append(expected - shown)
+            level, ended = shown if type(shown) is int else expected, False
+        elif k == "draw1" and a.get("card") == "CARD.VOID" and level > 0:
+            lost.append(1)
+            level -= 1
+        elif k == "side1" and a.get("side") == "Player" and type(shown) is int:
+            if shown < level:
+                lost.append(level - shown)
+            end[cur], level, ended = shown, shown, True
+        elif k == "fight1" and not ended:
+            end[cur], last = level, cur  # a turn gone back into can be the fight's last
+    return {"end": sum(v for n, v in end.items() if n <= last),
+            "losses": [x for n, found in losses.items() if n <= last for x in found],
+            "spent": spent, "played": played}
+
+
+def card_out_of_place(events, seat):
+    """Whether one of the seat's cards leaves a pile it was not put in. Older logs name no pile a card
+    goes to, so theirs cannot be followed and show nothing."""
+    mine = [(e.get("k"), e.get("a") or {}) for e in events]
+    mine = [(k, a) for k, a in mine if k in ("pile", "draw1") and (a.get("targetSlot") or 0) == seat
+            and a.get("instance") is not None]
+    if not any(k == "pile" and a.get("to") == "Hand" for k, a in mine):
+        return False
+    where = {}
+    for k, a in mine:
+        card = a["instance"]
+        if k == "draw1":
+            if a.get("hand"):
+                where[card] = "Hand"
+            continue
+        source = a.get("from")
+        if source != "None" and where.get(card, source) != source:
+            return True
+        where[card] = a.get("to") or "gone"
+    return False
+
+
+def block_bounds(events):
+    """(least, most) block a solo fight's final version can have gained, by the game's snapshots; the
+    module docstring says how and what stays unproven."""
+    # per turn number: block logged while the turn was open, after its end, and taken by hits while open
+    raw, tail, lost = Counter(), Counter(), Counter()
+    opening, closing, carried = {}, {}, {}
+    number, is_open, pre, ended, fixed, hits = None, False, 0, False, 0, set()
+    for e in events:
+        a, k = e.get("a") or {}, e.get("k")
+        if k == "fight1":
+            ended = True
+        elif k in ("blk", "energy+", "eps", "play1", "draw1"):
+            if k == "blk" and a.get("c") != "P":
+                continue
+            stamp = a.get("playerTurn")
+            if not ended and number is not None:
+                back = type(stamp) is int and 0 < stamp < number  # gone back into an earlier turn
+                # a card played or paid by hand after the turn ended: the end was taken back
+                again = not is_open and number in closing and (k == "eps" or k == "play1" and a.get("auto") is False)
+                if back or again:
+                    number, is_open, pre = stamp if back else number, True, None
+                    closing.pop(number, None)
+            if k != "blk":
+                continue
+            if ended:
+                fixed += whole(a.get("n"))  # the fight is over: nothing can take it back
+            elif is_open:
+                raw[number] += whole(a.get("n"))
+            elif number is None or pre is not None:
+                pre += whole(a.get("n"))  # opening block, for the turn about to start
+            else:
+                tail[number] += whole(a.get("n"))
+        elif k == "blkc" and a.get("c") == "P":
+            # block logged before the first turn (given as the fight starts) outlives that turn's clear
+            is_open, pre = False, pre or 0
+        elif k == "turn0" and type(a.get("turn")) is int and not ended:
+            number, is_open = a["turn"], True
+            opening[number] = pre or 0
+            raw[number] += pre or 0
+            pre = None
+            closing.pop(number, None)  # entered again: an earlier end of this turn did not stand
+            carried.pop(number, None)
+        elif k in ("hit", "recv") and is_open and a.get("t") == "P" and whole(a.get("blk")) > 0:
+            # one blow can be logged as both
+            if a.get("damageId") is None and k == "hit" or a.get("damageId") not in hits:
+                hits.add(a.get("damageId"))
+                lost[number] += a["blk"]
+        elif k == "snap" and a.get("why") in ("turn0", "side1") and number is not None and not ended:
+            you = next((c for c in a.get("creatures") or [] if c.get("you")), None)
+            if you is None or type(you.get("blk")) is not int:
+                continue
+            if a["why"] == "turn0":
+                carried[number] = max(you["blk"] - opening.get(number, 0), 0)
+            elif is_open:
+                closing[number] = you["blk"]
+                is_open, pre = False, None
+    least = most = fixed
+    if pre:
+        most += pre  # opening block of a turn the log never opened
+    for n in {*raw, *tail}:
+        if number is not None and n > number:
+            continue  # taken back and never played again
+        high = raw[n]
+        if n in closing:
+            high = min(high, closing[n] + lost[n])
+            if n in carried:
+                least += min(max(closing[n] - carried[n], 0), high)
+        most += high + tail[n]
+    return least, most
+
+
+def sums(amounts):
+    """Every total some of the amounts add up to."""
+    out = {0}
+    for amount in amounts:
+        out |= {x + amount for x in out}
+    return out
+
+
 def log_facts(log, seat, solo, flagged=(), party=1, bread=()):
     """What a log says for one seat: the most cards played by hand, energy and block in one turn, each
     with the (fight, turn)s that tie for it (None where the log cannot say, with the reason in "why").
@@ -439,7 +618,9 @@ def log_facts(log, seat, solo, flagged=(), party=1, bread=()):
     book = Ledger()
     plays, blocked, energy = Counter(), Counter(), {}  # per (fight, turn) of `seat`
     paid, played = defaultdict(Counter), defaultdict(set)  # payments and plays by instance, per (fight, turn) of `seat`
-    fights, gained = Counter(), []
+    fights, gained, finals = Counter(), [], []
+    marked, rose = set(), set()  # fights with an HP take-back or a card out of place; with an unlogged rise
+    blocks = {}  # fight: (least, most) block its final version can have gained
     indexed = seats = hand = False
 
     for n, first in enumerate(starts):
@@ -450,6 +631,12 @@ def log_facts(log, seat, solo, flagged=(), party=1, bread=()):
         fights[enc] += 1
         undone = fight_hp.read(fight_events).touched
         number, top, last_reset, dead = {}, {}, {}, 0
+        if party == 1:
+            if undone or card_out_of_place(fight_events, seat):
+                marked.add(f)
+            blocks[f] = *block_bounds(fight_events), sum(
+                whole(e["a"].get("n")) for e in fight_events
+                if e.get("k") == "blk" and e["a"].get("c") == "P")
         reset_q = {}
         amnesia, got = set(), {}
         over = False
@@ -643,11 +830,12 @@ def log_facts(log, seat, solo, flagged=(), party=1, bread=()):
         else:
             figure = figure and all(type(a.get("n")) is int for a in grants)
         gained.append((enc, {s: total for s, (total, _) in got.items()}, figure, f))
+        finals.append(final_turns(fight_events) if party == 1 else None)
 
     unjudged = None if solo or seats else "no seats"
     # A rise with nothing logged is a take-back when the same fight shows one another way. A run that
     # shows one only elsewhere leaves the turn out too, and lists it.
-    signed = {f for (_, f, _), why in book.taken.items() if why}
+    signed = {f for (_, f, _), why in book.taken.items() if why} | marked
     gaps, unsigned = [], []
     for key, found in sorted(book.gaps.items(), key=str):
         if key in book.taken:
@@ -670,6 +858,12 @@ def log_facts(log, seat, solo, flagged=(), party=1, bread=()):
                 ledger.update(f"turns taken back, {sign}" for sign in why)
 
     gone = {key[1:] for key in book.taken if key[0] == seat}
+    if party == 1:
+        # An older log records no gained energy, so its level rises prove nothing.
+        rose = {f for (_, f, _), found in book.gaps.items() if attributed and any(g > 0 for g in found)}
+        hit = {f for f, _ in gone} | marked
+    else:
+        rose, hit = set(), {key[1] for key, why in book.taken.items() if why}
     cards = Counter(plays)
     for key, payments in paid.items():  # each payment of a card with no play in the turn is a play
         cards[key] += sum(n for instance, n in payments.items() if instance not in played[key])
@@ -680,14 +874,43 @@ def log_facts(log, seat, solo, flagged=(), party=1, bread=()):
         why["energy"] = "the log records no turn's opening energy"
     elif not attributed:
         why["energy"] = "the log is from before gained energy was recorded"
+    # The most one opening of each turn held, with every gain the log has for that turn number.
+    openings, gains, turn_at = Counter(), Counter(), {}
+    running, reached = {}, Counter()  # as logged: an opening and the gains after it (earlier ones are in it)
+    for e in events:
+        a, k = e.get("a") or {}, e.get("k")
+        if (a.get("targetSlot") or 0) != seat:
+            continue
+        if k == "turn0":
+            turn_at[e.get("f")] = a.get("turn")
+            key = e.get("f"), a.get("turn")
+            openings[key] = max(openings[key], whole(a.get("energy")))
+            running[key] = whole(a.get("energy"))
+            reached[key] = max(reached[key], running[key])
+        elif k == "energy+":
+            number = a.get("playerTurn") or turn_at.get(e.get("f"))
+            key = e.get("f"), number
+            gains[key] += max(whole(a.get("n")), 0)
+            if key in running:
+                running[key] += max(whole(a.get("n")), 0)
+                reached[key] = max(reached[key], running[key])
+    most_held = {key: max(openings[key] + gains[key], energy.get(key, 0)) for key in {*openings, *energy}}
     out = {"why": why, "unjudged": unjudged, "fights": fights, "events": len(events), "turns": {},
            "gaps": gaps if ledger_on else [], "balance": bool(ledger_on and book.turns), "ledger": ledger,
-           "gained": [(enc, got, figure, any(key[1] == f for key, why in book.taken.items() if why))
-                      for enc, got, figure, f in gained],
+           "gained": [(enc, got, figure, f in hit | rose) for enc, got, figure, f in gained],
+           "finals": finals, "undone": bool(hit) and party == 1, "numbers": [f for *_, f in gained],
+           "raw": {"cards": cards, "energy": most_held, "block": blocked},
+           "reached": {"cards": cards, "energy": reached, "block": blocked},  # what a turn shows as logged
+           "block_total": sum(blocked.values()),
+           # exact for a fight with no sign of an undo, bounded by its snapshots for one with a sign
+           "block_bounds": tuple(map(sum, zip((0, 0), *(
+               (least, most) if f in hit else (most_raw, most_raw)
+               for f, (least, most, most_raw) in blocks.items())))),
            "unsigned": unsigned if ledger_on and not unjudged else [], "party": party,
            "cut": cut_fight(log, events, flagged)}
     for name, table in (("cards", cards), ("energy", energy), ("block", blocked)):
-        counted = {key: v for key, v in table.items() if key not in gone}
+        # solo: a lower bound only, since the site may leave every turn of such a fight out
+        counted = {key: v for key, v in table.items() if (key[0] not in hit if party == 1 else key not in gone)}
         most = max(counted.values(), default=0)
         out[name] = None if name in why else most
         out["turns"][name] = {key for key, v in counted.items() if v == most}
@@ -713,6 +936,7 @@ class Run:
         self.pub, self.doc, self.log, self.game, self.name = pub, doc, log, game, name
         self.parser = parser  # of the profile the run is published in
         self.tally = Counter()  # counts over the whole data folder a rule adds to
+        self.counts, self.notes = Counter(), []  # what a rule counts and lists beside its failures
         self.seat, self.other_logs = seat, other_logs
         players = doc.get("players") or [{}]
         self.player = players[seat] if seat < len(players) else {}
@@ -1025,6 +1249,27 @@ def rule_boss_deaths(run):
                + differs("boss deaths", [a for a, f in zip(acts, fights) if not f.get("won")], died))
 
 
+def _left_out(run):
+    """The log's fight numbers whose measured row leaves `gained` out though the log has the figure."""
+    rows = {r.get("floor"): r for r in run.pub.get("measured") or []}
+    by_floor = {e["floor"] + 1: e.get("fight") or e.get("enc") for e in run.timeline
+                if type(e.get("floor")) is int and e.get("turns")}
+    out = set()
+    for floor, row in rows.items():
+        enc = by_floor.get(floor)
+        if "gained" in row or enc is None:
+            continue
+        floors = sorted(n for n, e in by_floor.items() if e == enc)
+        logged = [(f, figure) for (name, _, figure, _), f in zip(run.log["gained"], run.log["numbers"])
+                  if name == enc]
+        if len(logged) == len(floors):
+            logged = [logged[floors.index(floor)]]
+        elif any("gained" in rows.get(n, {}) for n in floors):
+            continue  # which of the log's fights this row is cannot be told
+        out.update(f for f, figure in logged if figure)
+    return out
+
+
 def _turn_record(run, key, fact):
     if run.log is None:
         return 0, []  # no log to compare with
@@ -1035,12 +1280,24 @@ def _turn_record(run, key, fact):
         raise NotJudged(run.log["why"][fact])
     record = (run.pub.get("records") or {}).get(key) or {}
     shown = record.get("n")
+    undone = run.log["undone"]
+    if undone and shown is None and (want or run.log["raw"][fact]):
+        raise NotJudged(NO_RECORD)
     if shown is None and not want:
         return 0, []  # nothing to show
     if shown is None and run.log.get("unpublishable"):
         raise NotJudged("the only log is on a copy the site holds or refuses")
-    bad = differs(f"records.{key}.n", shown, want)
     at = (record.get("fight"), record.get("turn"))
+    if undone:
+        run.counts["records judged"] += 1
+        most = run.log["raw"][fact].get(at, 0)
+        left = _left_out(run)
+        least = max([want, *(v for (f, _), v in run.log["reached"][fact].items() if f in left)])
+        bad = [] if type(shown) is int and least <= shown <= most else [
+            (f"records.{key}.n", shown, f"from {least} to {most}")]
+        run.counts["records failed"] += bool(bad)
+        return 1, bad
+    bad = differs(f"records.{key}.n", shown, want)
     if not bad and want and at not in run.log["turns"][fact]:  # any turn that ties for the most
         bad = [(f"records.{key}.turn", list(at), [list(t) for t in sorted(run.log["turns"][fact], key=str)])]
     return 1, bad
@@ -1055,7 +1312,20 @@ def rule_energy_turn(run):
 
 
 def rule_block_turn(run):
-    return _turn_record(run, "blockInTurn", "block")
+    n, bad = _turn_record(run, "blockInTurn", "block")
+    if run.log is None or not run.log["undone"]:
+        return n, bad
+    shown = (run.pub.get("records") or {}).get("blockTotal")
+    if shown is None:
+        if not run.log["block_total"]:
+            return n, bad
+        return n, bad, [NO_RECORD]
+    run.counts["blockTotal judged"] += 1
+    least, most = run.log["block_bounds"]
+    if not least <= shown <= most:
+        run.counts["blockTotal failed"] += 1
+        bad = bad + [("records.blockTotal", shown, f"from {least} to {most}")]
+    return 1, bad
 
 
 def rule_energy_balance(run):
@@ -1069,9 +1339,46 @@ def rule_energy_balance(run):
     return 1, [(f"fight {f} turn {t} seat {s} energy gap", gap, 0) for (s, f, t), gap in run.log["gaps"]]
 
 
+def _turns_taken(run, floor):
+    """turns_taken of the fight the run file holds on this floor, None unless it names exactly one."""
+    node = run.nodes[floor - 1] if type(floor) is int and 0 < floor <= len(run.nodes) else {}
+    found = [r["turns_taken"] for r in node.get("rooms") or [] if type(r.get("turns_taken")) is int
+             and r["turns_taken"] > 0]
+    return found[0] if len(found) == 1 else None
+
+
+def _fact(run, bad, fact, ok, field, published, expected):
+    run.counts[f"{fact} judged"] += 1
+    if not ok:
+        run.counts[f"{fact} failed"] += 1
+        bad.append((field, published, expected))
+
+
+def _final_version(run, row, raw_gained, final):
+    """The facts a fight row must hold whichever way its undone turns were settled."""
+    bad, floor = [], row.get("floor")
+    field = f"measured floor {floor}"
+    turns, gained, spent = row.get("resourceTurns"), row.get("gained"), row.get("spent")
+    if None not in (turns, gained, spent):
+        paid = round(spent * turns)
+        left = gained - paid - final["end"]
+        _fact(run, bad, "closing", left in sums(final["losses"]), f"{field} energy left", gained - paid,
+              final["end"])
+        if left and left in sums(final["losses"]):
+            run.notes.append((f"{field} energy left", left, final["losses"], UNLOGGED_LOSS))
+    if gained is not None:
+        _fact(run, bad, "bound", gained <= raw_gained, f"{field} gained", gained, f"at most {raw_gained}")
+    for key in ("spent", "played"):
+        if turns is not None and row.get(key) is not None:
+            total = round(row[key] * turns)
+            _fact(run, bad, "bound", total <= final[key], f"{field} {key}", total, f"at most {final[key]}")
+    return bad
+
+
 def rule_energy_gained(run):
     """A fight row's energy gained is the openings plus what was gained before each turn ended. A row
-    without the figure fails when the log gives one."""
+    without the figure fails when the log gives one. A solo row's turns are the run file's, and a
+    fight with a sign of an undo is judged on what any final version of it must hold."""
     rows = run.pub.get("measured") or []
     if not rows or run.log is None:
         return 0, []
@@ -1085,25 +1392,40 @@ def rule_energy_gained(run):
     bad, unjudged, checked = [], [], 0
     for row in rows:
         has = "gained" in row or "resourcesBySlot" in row
+        taken_turns = _turns_taken(run, row.get("floor"))
+        if party == 1 and row.get("resourceTurns") is not None and taken_turns is not None:
+            checked += 1
+            _fact(run, bad, "turns", row["resourceTurns"] == taken_turns,
+                  f"measured floor {row['floor']} resourceTurns", row["resourceTurns"], taken_turns)
         enc = by_floor.get(row.get("floor"))
         floors = sorted(floor for floor, e in by_floor.items() if e == enc)
-        logged = [fight for fight in run.log["gained"] if fight[0] == enc]
+        logged = [(*fight, final) for fight, final in zip(run.log["gained"], run.log["finals"]) if fight[0] == enc]
         if enc is None or not logged:
             if has:
                 unjudged.append("the row's fight cannot be found in the log")
             continue
         if len(logged) == len(floors):
             logged = [logged[floors.index(row["floor"])]]
-        if not has and not all(figure for _, _, figure, _ in logged):
+        undone = any(taken for _, _, _, taken, _ in logged)
+        if not has and not all(figure for _, _, figure, _, _ in logged):
             continue  # the site has no figure for this fight either
-        if any(taken for _, _, _, taken in logged):
-            unjudged.append("a turn in the fight was taken back")
-            continue
         if party > 1:
+            if undone:
+                unjudged.append("a turn in the fight was taken back")
+                continue
             shown = [x.get("gained") if x else None for x in row.get("resourcesBySlot") or []]
-            want = [[got.get(s) for s in range(party)] for _, got, _, _ in logged]
+            want = [[got.get(s) for s in range(party)] for _, got, _, _, _ in logged]
         else:
-            shown, want = row.get("gained"), [got.get(0, 0) for _, got, _, _ in logged]
+            shown, want = row.get("gained"), [got.get(0, 0) for _, got, _, _, _ in logged]
+        if party == 1 and undone:
+            if not has:
+                unjudged.append(LEFT_OUT)
+            elif len(logged) > 1:
+                unjudged.append("the row's fight cannot be told apart in the log")
+            else:
+                checked += 1
+                bad += _final_version(run, row, want[0], logged[0][4])
+            continue
         checked += 1
         if shown not in want:
             bad.append((f"measured floor {row['floor']} gained", shown, want[0] if len(want) == 1 else want))
@@ -2104,6 +2426,10 @@ def check_player(data, account, slug, rule_names, since):
                 note(rule.name, ts, pub.get("build"), rule.field, None, None, unjudged=str(why))
                 continue
             unjudged = unjudged[0] if unjudged else []
+            checked.update({(FINAL, fact): run.counts.pop(fact) for fact in list(run.counts)})
+            for field, published, expected, why in run.notes:
+                note(rule.name, ts, pub.get("build"), field, published, expected, why)
+            run.notes.clear()
             if rule.name == "log_coverage" and n and _lacks_fight(run, run.log):
                 mod = run.doc.get("slay_my_stats_mod")
                 checked[LACKS_FIGHT, str((mod.get("version") if isinstance(mod, dict) else None) or "unknown")] += 1
@@ -2234,6 +2560,10 @@ def report(rule_names, checked, passed, found):
               for key, n in sorted((k, v) for k, v in checked.items() if isinstance(k, tuple) and k[0] == LEDGER)]
     lines += [f"{UNSIGNED_RISE}: {f['run']} {f['ts']} fight {at['fight']} turn {at['turn']} seat {at['seat']}"
               for f in found if f["unjudged"] == UNSIGNED_RISE for at in [f["expected"]]]
+    lines += [f"final versions, {key[1]}: {n}"
+              for key, n in sorted((k, v) for k, v in checked.items() if isinstance(k, tuple) and k[0] == FINAL)]
+    lines += [f"{f['exception']}: {f['run']} {f['ts']} {f['field']}: {f['published']}"
+              for f in found if f["exception"] == UNLOGGED_LOSS]
     empty = [r.name for r in RULES if r.name in rule_names and not checked[r.name]]
     lines += [f"FAILED, nothing checked: {name}" for name in empty]
     for rule in RULES:

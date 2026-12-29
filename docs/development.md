@@ -236,15 +236,17 @@ obtained, with no offer.
 
 **Turn records.** The most cards, energy and block in one turn are recounted from the event log, and the fight
 and turn must match too (any turn that ties). A turn is the player's own turn number. Block counts for the player
-whose card gave it. A card paid for with no play in that turn counts once per payment. Turns taken back with an
-undo mod are left out. `energy_balance` proves that for every seat the opening energy, the gains and the payments
+whose card gave it. A card paid for with no play in that turn counts once per payment. The site publishes the
+final version of a solo fight with an undone turn (see `docs/architecture.md`), which this check does not rebuild, so it
+judges such a fight on what any correct final version must hold: the fight's turns equal the run file's `turns_taken`,
+energy gained less energy spent equals the energy left at the end of each turn, and no figure is larger than the raw log
+holds. A figure or record it can't judge that way is listed, neither passed nor failed. `energy_balance` proves that for every seat the opening energy, the gains and the payments
 give the energy level the log shows, and in co-op that the seats add up to the party total. The losses the log
 does not write are named: Void, Bread, Amnesia, a co-op death and a play with no payment. Any other gap fails and
 names the run, fight, turn and gap. `energy_gained` checks each fight row's figure the same way. A co-op log with
 no seat numbers is not judged. One written exception: a single run whose log has neither the payment nor the play
 of some cards is excused in `cards_in_turn` and `energy_balance`. A rise with nothing logged, in a fight with
-no other sign of an undo, is listed after the ledger lines without failing, and `energy_gained` does not judge a
-fight with a taken-back turn.
+no other sign of an undo, is listed after the ledger lines without failing.
 
 **Daily data check.** `tools/daily_data_check.py` runs the check above on the live data once a day: read-only AWS,
 only the files the check reads, through the S3 cache. It waits for the daily test run and for a deploy to end. Its

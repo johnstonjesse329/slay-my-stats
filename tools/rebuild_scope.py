@@ -109,8 +109,11 @@ PARSER_SCOPES = {
     31: {"all": "number 31 was never shipped; listed so the range from 30 has no hole"},
     # 32: records and measured rows are recomputed from the raw uploads' logs.
     32: {"all": "turn records and energy gained per fight are read from every run's mod log, so any profile can change"},
-    # 33: shop, event and chest rows of relicsOffered are read differently (void and granted rows, more events).
-    33: {"all": "shop, event and chest relic rows can change in any run, from any upload type"},
+    # 33: undone turns are left out of the per-fight figures and records. Only a run whose mod log holds an undo
+    # changes, but telling which needs the log itself, not a line or a file name.
+    33: {"all": "undone turns are found by reading each run's mod log, so which profiles change is not known from the uploads"},
+    # 34: shop, event and chest rows of relicsOffered are read differently (void and granted rows, more events).
+    34: {"all": "shop, event and chest relic rows can change in any run, from any upload type"},
 }
 
 SIDECAR_KEY = "analytics/deploy/profile-rebuild-known-ids.json.gz"

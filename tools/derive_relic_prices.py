@@ -6,7 +6,7 @@ Models/RelicModel.cs MerchantCost gives a price by rarity, and a relic class may
 override the rarity's price (the Fake Merchant's fakes). The game then rolls the
 price within 15% (Entities/Merchant/MerchantRelicEntry.cs), which a save does not
 keep, so the table holds the list price. run.py reads it to tell whether a shelf
-relic was within the player's gold (parser v33).
+relic was within the player's gold (parser v34).
 
 "surchargeBefore" / "surcharge": builds older than this asked that much more for
 every relic (patch notes v0.100.0: relics in the shop cost 25 Gold less since).

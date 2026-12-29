@@ -14,7 +14,7 @@ Badges are never worked out from stats; a run whose file carries none has none.
 """
 from collections import defaultdict
 
-from measured import dt, read_fights, turn_edge  # derive_telemetry, loaded the way measured.py loads it
+from measured import dt, read_final, read_fights, turn_edge  # derive_telemetry, loaded the way measured.py loads it
 
 # Events about the player in `targetSlot` (the rest name their player first in `sourceSlot`).
 _TARGETED = frozenset(("erese", "turn0", "extra", "energy+", "draw1"))
@@ -150,14 +150,25 @@ def _own_turns(events, view, touched):
             if (opened or not windows) and (e["f"], e["t"]) in touched}
 
 
-def records(log, slot):
+def records(log, slot, timeline=None, *, log_health=None, final=None):
     """Largest-of-the-run numbers for one player's slot, from one run's event log (None when
-    the log has no event that may be public)."""
+    the log has no event that may be public). In a solo run, turns a player took back are left out
+    of the log first (measured.read_final, which `timeline`'s turn counts settle ties for), so the
+    turns that replaced them count like any other. A fight that can't be settled gives no turn record,
+    largest hit or most overkill, and the run totals it could overstate are None. A record is left
+    out (None) when such a fight could beat it: any of its turns or hits, as logged with the undone
+    plays included (an upper bound on what stood), is higher than the best settled one. A tie keeps
+    the record. `final` is read_final's result for this log, when the caller has it."""
     # Attempts the player quit and replayed are for private study: never part of a record.
-    ev = dt.public_events(log.get("log") or [])
+    final = final or read_final(log, timeline, log_health)
+    ev = final.projected.get("log") or []
     if not ev:
         return None  # nothing public to read (a log of only abandoned attempts): no records, like no log
     kinds = {e["k"] for e in ev}
+    count = len(ev)
+    solved, unsure = set(), set()   # fight numbers with an undo left out, and of fights not settled
+    if _solo(ev):
+        ev, solved, unsure = final.events, final.solved, final.unsure
     # What this log can say. `action0` and `damageCalc` arrived with the card-attributed hits,
     # `energy+` events and sourceSlot; a log without them cannot name the card or count gained energy.
     new_mod = "action0" in kinds
@@ -182,6 +193,8 @@ def records(log, slot):
     blk = defaultdict(int)
     start = {}                    # (fight, turn) -> energy the turn opened with
     cards = defaultdict(int)      # (fight, turn) -> energy gained by cards and relics
+    held = defaultdict(int)       # (fight, turn) -> the most energy it reached, undone gains included
+    hit_bound = over_bound = 0    # the largest card hit and overkill logged in an unsettled fight
     best_hit = None
     best_over = None              # the most overkill one hit carried past an enemy's last HP
     over_total = 0
@@ -192,6 +205,11 @@ def records(log, slot):
     if not seatless:
         view, back = seat_turns(ev, slot)
         touched = back | _own_turns(ev, view, touched)
+        # A settled fight's log holds one version of every turn: none is left out.
+        touched = {key for key in touched if key[0] not in solved}
+    # An unsettled fight's undone turns can't be told from the rest: none of its turns is a record.
+    touched = set(touched) | {(e["f"], turn) for e, (_, turn, _) in zip(ev, view) if e["f"] in unsure} \
+        | {(e["f"], e["t"]) for e in ev if e["f"] in unsure}
     for e, (fight, turn, opened) in zip(ev, view):
         a, k = e["a"], e["k"]
         key = (fight, turn)
@@ -220,7 +238,9 @@ def records(log, slot):
             dmg[key] += n + over
             dealt[key] += n
             ovk[key] += over
-            if key in touched:
+            if fight in unsure and a.get("card"):
+                hit_bound, over_bound = max(hit_bound, n + over), max(over_bound, over)
+            if key in touched or fight in unsure:
                 over_total += over
                 continue
             # A card's hit only: what a power, orb or Osty hits for is not a card. The hit is
@@ -238,8 +258,10 @@ def records(log, slot):
         elif k == "turn0" and a.get("targetSlot", 0) == slot:
             start[key] = a.get("energy")
             cards.pop(key, None)   # energy gained before this is already in `energy`
+            held[key] = max(held[key], start[key] or 0)
         elif k == "energy+" and opened and a.get("targetSlot", 0) == slot:
             cards[key] += a.get("n") or 0
+            held[key] = max(held[key], (start.get(key) or 0) + cards[key])
 
     if indexed:
         # A card paid for whose play never reached the log was still played by hand.
@@ -247,11 +269,18 @@ def records(log, slot):
             if card not in played:
                 plays[card[0]].add(("q", dt.fight_hp.ref(e)))
 
+    def reach(table):
+        """The highest value a turn of an unsettled fight has in `table`."""
+        return max((v for k, v in table.items() if k[0] in unsure), default=0)
+
     def top(table, extra=None):
+        bound = reach(table)
         table = {k: v for k, v in table.items() if k not in touched}
         if not table:
             return None
         key = max(table, key=lambda x: table[x])
+        if bound > table[key]:
+            return None
         row = {"n": table[key], "fight": key[0], "turn": key[1], "enc": encounters.get(key[0])}
         if extra:
             row.update(extra(key))
@@ -261,22 +290,34 @@ def records(log, slot):
     keys = (set(start) | set(cards)) - touched
     if new_mod and keys:
         best = max(keys, key=lambda x: (start.get(x) or 0) + cards.get(x, 0))
-        energy = {"n": (start.get(best) or 0) + cards.get(best, 0), "start": start.get(best) or 0,
-                  "fromCards": cards.get(best, 0), "fight": best[0], "turn": best[1], "enc": encounters.get(best[0])}
-        by_cards = max(keys, key=lambda x: cards.get(x, 0))
-        energy["mostFromCards"] = {"n": cards.get(by_cards, 0), "fight": by_cards[0], "turn": by_cards[1],
-                                   "enc": encounters.get(by_cards[0])}
+        n = (start.get(best) or 0) + cards.get(best, 0)
+        if reach(held) <= n:
+            energy = {"n": n, "start": start.get(best) or 0, "fromCards": cards.get(best, 0),
+                      "fight": best[0], "turn": best[1], "enc": encounters.get(best[0])}
+            by_cards = max(keys, key=lambda x: cards.get(x, 0))
+            if reach(cards) <= cards.get(by_cards, 0):
+                energy["mostFromCards"] = {"n": cards.get(by_cards, 0), "fight": by_cards[0], "turn": by_cards[1],
+                                           "enc": encounters.get(by_cards[0])}
+    if best_hit and hit_bound > best_hit["n"]:
+        best_hit = None
+    if best_over and over_bound > best_over["n"]:
+        best_over = None
+    # A total over a fight that could not be settled might count block or overkill that was undone.
+    left = [e for e in ev if e["f"] in unsure]
+    block_unsure = any(e["k"] == "blk" and e["a"].get("c") == "P" and _slot(e["a"]) == slot for e in left)
+    over_unsure = any(e["k"] == "hit" and e["a"].get("by") == "P" and e["a"].get("t") != "P"
+                      and e["a"].get("ovk") for e in left)
     return {
         "cardsInTurn": top({k: len(v) for k, v in plays.items()}),
         "damageInTurn": top(dmg, (lambda k: {"dealt": dealt[k], "overkill": ovk[k]}) if has_ovk else None),
         "blockInTurn": top(blk),
-        "blockTotal": blk_total if blk else None,
+        "blockTotal": blk_total if blk and not block_unsure else None,
         "largestHit": best_hit if has_card_hits else None,
         # Only logs from a mod that records `ovk` can say; an older one has no overkill to show.
         "mostOverkill": best_over,
-        "overkillTotal": over_total if has_ovk and not seatless else None,
+        "overkillTotal": over_total if has_ovk and not seatless and not over_unsure else None,
         "energyInTurn": energy,
-        "events": len(ev), "truncated": bool(log.get("truncated")),
+        "events": count, "truncated": bool(log.get("truncated")),
         "attributed": bool(new_mod and has_card_hits),
     }
 

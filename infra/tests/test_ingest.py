@@ -4175,7 +4175,7 @@ class RelicChoiceParsingTests(unittest.TestCase):
 
 
 class RelicRowTests(unittest.TestCase):
-    """Parser v33: which relicsOffered rows were choices (picked / skipped), handed over ("granted") or
+    """Parser v34: which relicsOffered rows were choices (picked / skipped), handed over ("granted") or
     never a choice ("void": "gold" not affordable, "price_unknown" maybe not, "vote" a chest vote not got). See run._node_relics."""
 
     # ---- node builders; a relic name without "RELIC." is one
