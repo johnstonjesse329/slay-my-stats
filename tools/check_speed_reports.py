@@ -185,6 +185,8 @@ class Check:
         released = asyncio.Event()
 
         async def hold(route):
+            if route.request.method == "HEAD":   # a month is asked for twice (HEAD, then GET): one hold, not two
+                return await route.continue_()
             await asyncio.sleep(seconds / 2)
             if midway:
                 await midway()
