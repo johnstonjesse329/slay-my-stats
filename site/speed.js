@@ -20,10 +20,14 @@
   const queue = [];
   let sends = 0, code;
   function post(page, t, fields) {
-    // Errors have their own cap of 3. A wait or a count past the limit is sent as the limit; line and column as they are.
+    // Errors have their own cap of 3. A count (n, m, mx, ox) past 1000 or a time past 120000 ms is sent as that limit;
+    // line and column are sent as they are.
     if (t !== "err") {
       if (++sends > 60) return;
-      for (const k in fields) if (fields[k] > 120000) fields[k] = 120000;
+      for (const k in fields) {
+        const limit = /^(n|m|mx|ox)$/.test(k) ? 1000 : 120000;
+        if (fields[k] > limit) fields[k] = limit;
+      }
     }
     code ||= document.querySelector('meta[name="site-code"]')?.content;
     const phone = matchMedia("(pointer: coarse)").matches && Math.min(screen.width, screen.height) < 600;
@@ -70,7 +74,7 @@
     if (view.page === page && view.key == null) { view.key = key; return; }
     // Not shown yet and the visitor has done nothing since: the same wait, under its right name.
     if (!view.done && tapAt <= view.start && navAt <= view.start) { view.page = page; view.key = key; view.asked = false; return; }
-    const at = now(), nav = at - navSeen < 500, since = (nav ? navSeen : at) - tapSeen;
+    const at = now(), nav = navSeen >= tapSeen && at - navSeen < 500, since = (nav ? navSeen : at) - tapSeen;
     const start = since >= 0 && since <= 500 ? tapAt : nav ? navAt : at;
     if (!view.done) close(view, "left");
     sendTaps(view);
@@ -106,7 +110,7 @@
     t.wait++;
     afterPaint(() => {
       t.end = now() - t.start;
-      if (!--t.wait) setTimeout(safe(() => commit(t)), Math.max(0, 500 - t.end));
+      if (!--t.wait) setTimeout(safe(() => commit(t)), Math.max(0, t.seen + 500 - now()));
     });
   }
   // Only what the tap's own press set off, on what was tapped, within half a second.

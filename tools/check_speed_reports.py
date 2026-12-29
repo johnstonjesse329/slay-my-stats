@@ -9,7 +9,7 @@ older game build and a run made with mods (local_data/users, $SMS_LOCAL_USERS, o
 
 It proves: a run opened by link is timed, and a slow month file and a slow build catalog are in that time (the
 catalog is not in dl); a page left before it was drawn says so; switching runs and tabs is timed once and a filter
-is not; a slow tap names its control and is not lengthened by a later hover or tap; a switch keeps the wait of a
+is not; a second tab tapped soon after a first is timed from its own tap; a slow tap names its control and is not lengthened by a later hover or tap; a switch keeps the wait of a
 busy page; a catalog that arrives after the Runs tab was left is not put on the other tabs; a pop-up that shuts by itself is counted and one that stays is not; a script
 error sends its file and line and never its message; no report names the player or a run; an automated browser
 sends nothing; and speed.js does not slow a page down. What a browser cannot do is printed as SKIP. Exit 1 on a failure, 2 when it cannot run, 0 when clean.
@@ -354,6 +354,38 @@ class Check:
             self.note(f"two touch taps 300 ms apart: n {r.get('n')}, slowest ms {r.get('ms')}")
             self.expect(r.get("n") == "2" and int(r["ms"]) < 250, f"two taps ran into each other: {r.get('query')}")
 
+    async def two_tabs(self):
+        async with self.visit() as v:
+            await v.goto(self.url("new"))
+            await v.wait("view")
+            points = []
+            for tab in ("#tab-cards", "#tab-relics"):
+                box = await v.page.locator(tab).bounding_box()
+                points.append((box["x"] + box["width"] / 2, box["y"] + box["height"] / 2))
+            # Seen apart from speed.js: the second tap, and that tab being ready and painted.
+            await v.page.evaluate("""addEventListener('pointerup', e => { window.__up = e.timeStamp; }, true);
+                addEventListener('hashchange', () => { window.__nav ??= performance.now(); }, true);
+                const section = document.getElementById('page-relics');
+                new MutationObserver((_, watch) => {
+                  if (section.hasAttribute('data-ready')) {
+                    watch.disconnect(); requestAnimationFrame(() => setTimeout(() => { window.__seen = performance.now(); }, 0)); }
+                }).observe(section, { attributes: true });""")
+            await v.page.mouse.click(*points[0])
+            await v.page.wait_for_timeout(300)
+            await v.page.mouse.click(*points[1])
+            found = await v.wait("view", p="relics", k="move", s="shown")
+            await v.page.wait_for_function("window.__seen", timeout=10000)
+            up, nav, seen = await v.page.evaluate("[window.__up, window.__nav, window.__seen]")
+            r = found[-1] if found else {}
+            if up - nav >= 500:
+                self.skips.append(f"two tab taps: the second came {up - nav:.0f} ms after the first tab's hashchange, "
+                                  f"too late to set up (move ms {r.get('ms')})")
+                return
+            self.note(f"tab tapped {up - nav:.0f} ms after another tab's hashchange: move ms {r.get('ms')}, "
+                      f"seen ready {seen - up:.0f} ms after the tap")
+            self.expect(bool(r) and abs(int(r["ms"]) - (seen - up)) < 150,
+                        f"the second tab's move: ms {r.get('ms')}, but it was seen ready {seen - up:.0f} ms after its tap")
+
     async def busy_switch(self):
         async with self.visit() as v:
             await v.goto(self.url("new"))
@@ -499,7 +531,7 @@ class Check:
 
     async def run(self):
         for step in (self.timed_loads, self.left, self.moves, self.slow_tap, self.later_hover, self.two_taps,
-                     self.busy_switch, self.left_tab, self.popups, self.errors, self.automated, self.cost):
+                     self.two_tabs, self.busy_switch, self.left_tab, self.popups, self.errors, self.automated, self.cost):
             started = time.monotonic()
             try:
                 await step()
