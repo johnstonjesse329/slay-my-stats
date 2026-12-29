@@ -543,11 +543,23 @@ function renderCardsByFloorHtml(deck, added, timeline = [], relics = []) {
   return `<div class="deck-tile-row deck-sequence">${tiles.join("")}</div>`;
 }
 
+const rarestRelics = run => [...(run.finalRelics || [])]
+  .sort((a, b) => rarityRank(relicInfo(b.id)?.rarity) - rarityRank(relicInfo(a.id)?.rarity));
+
+// A run's synergy links, worked out once per run and card data: the Jump to bar counts them before they are drawn.
+const runLinksCache = new WeakMap();
+function runDeckLinks(run) {
+  let hit = runLinksCache.get(run);
+  if (!hit || hit.cards !== DATA.cardData) {
+    runLinksCache.set(run, hit = { cards: DATA.cardData, links: deckLinks(run.finalDeck || [], rarestRelics(run)) });
+  }
+  return hit.links;
+}
+
 function renderDetailDeckRelics(run) {
   const deck   = run.finalDeck   || [];
   // Rarest first; Array.sort is stable, so the order picked up in is kept within a rarity.
-  const relics = [...(run.finalRelics || [])]
-    .sort((a, b) => rarityRank(relicInfo(b.id)?.rarity) - rarityRank(relicInfo(a.id)?.rarity));
+  const relics = rarestRelics(run);
 
   if (deck.length === 0 && relics.length === 0) {
     document.getElementById("detail-deck-relics").innerHTML = "";
@@ -565,7 +577,7 @@ function renderDetailDeckRelics(run) {
   const relicHtml  = renderRelicTiles(relics);
 
   // Synergies sit below the deck cards, in their own Jump to section.
-  document.getElementById("detail-synergies").innerHTML = renderDeckLinksHtml(deck, relics, run.char);
+  document.getElementById("detail-synergies").innerHTML = renderDeckLinksHtml(deck, relics, run.char, undefined, runDeckLinks(run));
   document.getElementById("detail-deck-relics").innerHTML = `
     <section class="chart-box" aria-label="Final deck">
     <h2>Final deck</h2>
@@ -730,9 +742,9 @@ const warnedMissingSynergyArt = new Set();
 
 // `only` names one synergy family: the explorer then shows just that group
 // (What if paths, where the other families already have their own path).
-function renderDeckLinksHtml(deck, relics, character, only) {
+function renderDeckLinksHtml(deck, relics, character, only, all = deckLinks(deck, relics)) {
   const onlyKeys = only ? new Set(SYNERGY_FAMILIES[character]?.[only] || []) : null;
-  const links = deckLinks(deck, relics).filter(l => !onlyKeys || onlyKeys.has(l.key));
+  const links = all.filter(l => !onlyKeys || onlyKeys.has(l.key));
   if (!links.length) return "";
   const explanations = {
     "aim": "Aim boosts the next Shot; Heavy Shot multiplies it.",

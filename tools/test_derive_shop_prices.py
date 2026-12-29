@@ -125,6 +125,12 @@ class DiscountRelics(unittest.TestCase):
         self.assertEqual(got["RELIC.THE_COURIER"], 20)
 
 
+def choice_js():
+    """site/boot.js catalogChoice, the rule js/game-builds.js calls, with a window to hang it on."""
+    boot = (ROOT / "site" / "boot.js").read_text(encoding="utf-8")
+    return "const window = {};\n" + boot[boot.index("window.catalogChoice = function"):boot.index("// end catalogChoice")]
+
+
 class PagePrice(unittest.TestCase):
     """shopPriceOf (js/card-face.js) through whatIfPrice (js/whatif.js), with each
     version's card data in DATA as js/game-builds.js puts it there."""
@@ -143,6 +149,7 @@ class PagePrice(unittest.TestCase):
             "const DATA = %s; let gameDataWanted = null, gameDataShown = null;" % json.dumps(data),
             "const cardInfo = id => DATA.cardData[id] || null;",
             cards[cards.index("const buildNums"):cards.index('// "v0.113.0')],
+            choice_js(),
             builds[builds.index("function gameDataFor"):builds.index("// Whether a build has game data")],
             face[face.index("function shopPriceOf"):face.index("// The relics the run was holding")],
             "console.log(JSON.stringify(%s.map(build => { gameDataWanted = {build}; gameDataShown = gameDataFor(build);"
