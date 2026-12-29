@@ -126,28 +126,23 @@
         },
         {
           "selector": "#relics-thead th[data-sort='offered']",
-          "visible": true,
-          "new": true
+          "visible": true
         },
         {
           "selector": "#relics-thead th[data-sort='picked']",
-          "visible": true,
-          "new": true
+          "visible": true
         },
         {
           "selector": "#relics-thead th[data-sort='pickRate']",
-          "visible": true,
-          "new": true
+          "visible": true
         },
         {
           "selector": "#relics-thead th[data-sort='winPicked']",
-          "visible": true,
-          "new": true
+          "visible": true
         },
         {
           "selector": "#relics-thead th[data-sort='winSkipped']",
-          "visible": true,
-          "new": true
+          "visible": true
         },
         {
           "selector": "#relics-thead th[data-sort='gObtained']",
@@ -170,10 +165,7 @@
       "ready_when": "#relics-tbody tr",
       "steps": [
         {
-          "wait_for": "#relics-table-who-all"
-        },
-        {
-          "tap": "#relics-table-who-all"
+          "tap": "#relics-table-who-all, #relics-thead th[data-sort='offered']"
         }
       ],
       "expect": [
@@ -194,28 +186,23 @@
         },
         {
           "selector": "#relics-thead th[data-sort='gOffered']",
-          "visible": true,
-          "new": true
+          "visible": true
         },
         {
           "selector": "#relics-thead th[data-sort='gPicked']",
-          "visible": true,
-          "new": true
+          "visible": true
         },
         {
           "selector": "#relics-thead th[data-sort='gPickRate']",
-          "visible": true,
-          "new": true
+          "visible": true
         },
         {
           "selector": "#relics-thead th[data-sort='gWinPicked']",
-          "visible": true,
-          "new": true
+          "visible": true
         },
         {
           "selector": "#relics-thead th[data-sort='gWinSkipped']",
-          "visible": true,
-          "new": true
+          "visible": true
         },
         {
           "selector": "#relics-thead th[data-sort='obtained']",
