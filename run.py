@@ -3491,6 +3491,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
 <div class="chart-box">
   <h2>Relic offer &amp; pick rates</h2>
   <p class="chart-caption" id="relics-caption">Every relic offered under the current filters.</p>
+  <p class="chart-caption" id="relics-explainer">Obtained is every time you got a relic during a run. Picked and skipped only count real choices: shop relics you could afford, event and Ancient offers, and multiplayer chest votes our mod recorded.</p>
   <div class="empty-action" id="relics-empty-action" hidden></div>
   <input type="text" class="seeds-input" id="relics-name-filter" placeholder="Filter by relic name…" aria-label="Filter relics by name" style="max-width:260px;margin-bottom:0.75rem">
   <div class="filter-group relics-table-who" id="relics-table-who" hidden>
