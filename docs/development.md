@@ -76,6 +76,13 @@ gone died without saying so. Files of jobs ended or dead for 7 days are removed.
 else. A `ready` record names its step and why the branch did not get into the queue.
 Deploys keep their own record (`::step` lines and `deploy-timings.jsonl`).
 
+A test run's usual time comes from the last 10 green test runs whose estimate was within a factor of 3 of this run's:
+their median preflight, plus this run's estimate times the median of their testing time over estimate, with waits for
+a turn left out of both. With fewer than 3 such runs it is "not recorded" and no run is called stuck for
+being slow.
+While a release is ready for prod, the status says what `release.py waiting` recorded, and the watch says it once
+when it is set or changed instead of repeating that the release is still waiting.
+
 A plain run leaves two groups out unless what differs from `--base COMMIT` (default `origin/main`, uncommitted files
 included) selects them:
 
@@ -452,6 +459,9 @@ older tip is ended. Branches run only what they need. A failed or unchecked run 
 waived, and runs again on the next `run`. A release already on prod is never deployed again: every `run` of a release
 that was approved checks prod still serves it with a recorded pass, and stops if not, naming the undo command (or, when
 prod serves the tip without a pass, the `ship.py prod --redeploy` command first).
+
+While a release waits for the go-ahead, `python tools/release.py waiting "<what>"` records what it waits for and
+`release.py waiting --clear` removes it. A new release, a new tip or going to prod drops it by itself.
 
 `ship.py prod` is refused without the approval file, a passing full suite and,
 when the upload path changed, a passing upload check for

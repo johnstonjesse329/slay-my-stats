@@ -96,7 +96,7 @@ def test_verdicts(repo):
     repo.state(release(approval={"tip": "a" * 40, "at": stamp(T0)}))
     repo.procs = []
     assert state() == ws.READY
-    assert "nothing needed from you" in ws.render(repo.look(T0 + 60))
+    assert "has not recorded what it is waiting for" in ws.render(repo.look(T0 + 60))
     assert "waited 16 min for the go-ahead" in ws.render(repo.look(T0 + 960))
     repo.procs = [proc(11, "python tools/release.py run --continue abc")]
     assert state() == "Shipping release R2 to prod"
@@ -276,6 +276,103 @@ def test_long_wait_for_the_go_ahead_is_pushed_once(repo):
     late = watch(repo, T0 + 60, ack_of(first), every=3600)
     assert "has waited 15 min for the go-ahead" in late
     assert not ws.events(repo.look(T0 + 1500), repo.look(T0 + 2000))[0]
+
+
+def ready_release(note=None, note_tip="a" * 40, **kw):
+    waiting = {"waiting_for": {"text": note, "at": stamp(T0), "tip": note_tip}} if note else {}
+    return release(approval={"tip": "a" * 40, "at": stamp(T0)}, **waiting, **kw)
+
+
+def test_the_status_says_what_a_ready_release_waits_for(repo):
+    repo.state(ready_release())
+    assert ("Normal. The release session gives the go-ahead. It has not recorded what it is waiting for."
+            in ws.render(repo.look(T0 + 30)))
+    repo.state(ready_release("the game to close"))
+    text = ws.render(repo.look(T0 + 5000))
+    assert f"**Looks:** Waiting for: the game to close (since {ws.clock(T0)})" in text
+    assert "longer than usual" not in text
+    for stale in (ready_release("x", note_tip="b" * 40), ready_release("x", approved="a" * 40)):
+        repo.state(stale)
+        assert "Waiting for:" not in ws.render(repo.look(T0 + 30))
+
+
+def test_a_recorded_wait_is_posted_once_and_not_repeated(repo):
+    repo.state(ready_release())
+    repo.procs = [RUN]
+    first = watch(repo, T0 + 30, every=60)
+    repo.procs = []
+    repo.state(ready_release("the game to close"))
+    said = watch(repo, T0 + 60, ack_of(first), every=60)
+    assert "\nWaiting for: the game to close\n" in said
+    assert said.endswith("Next update when this release moves on.") and "Next update by" not in said
+    # no repeat, no "Still waiting", no "longer than usual"
+    assert posts_nothing(repo, T0 + 2000, ack_of(said))
+    repo.state(ready_release("the maintainer"))
+    assert "\nWaiting for: the maintainer\n" in watch(repo, T0 + 3000, every=60)
+
+
+def test_a_note_is_told_only_while_ready_and_only_once(repo):
+    going = proc(11, "python tools/release.py run --continue abc")
+    repo.state(ready_release("the game to close"))
+    before = repo.look(T0)
+    repo.procs = [going]
+    shipping = repo.look(T0 + 10)
+    assert not any("Waiting for" in p for p in ws.events(None, shipping)[0]) and "Waiting for" not in ws.render(shipping)
+    repo.procs = []
+    ready = repo.look(T0 + 20)  # set before the release was ready: told when it is
+    assert "Waiting for: the game to close" in ws.events(shipping, ready)[0]
+    for now, procs in ((T0 + 30, [going]), (T0 + 40, [])):  # ready, not ready, ready again
+        repo.procs = procs
+        later = repo.look(now)
+        assert not any("Waiting for" in p for p in ws.events(ready, later)[0])
+        ready = later
+    assert before["release"]["waiting"]
+
+
+def test_a_note_comes_with_the_running_tests_new_failures(records):
+    records.state(ready_release("the game to close"))
+    job = job_of(records, "tests", "wt-a", age=70)
+    job.count(1, ["t1"])
+    assert "Waiting for: the game to close (since " in (text := ws.render(records.look(ws.time.time())))
+    assert "1 new test failure so far." in text.split("**Looks:**")[1].split("\n")[0]
+
+
+def test_a_state_of_an_older_shape_still_tells_the_standing_note(repo):
+    repo.state(ready_release("the game to close"))
+    repo.write(repo.main / "feed.json", json.dumps({"schema": 1, "last_post_at": T0 + 10}))
+    assert "\nWaiting for: the game to close\n" in watch(repo, T0 + 100)
+
+
+@pytest.mark.parametrize("now_is", [ready_release(), ready_release("the game to close", note_tip="b" * 40),
+                                    ready_release("the game to close", approved="a" * 40)])
+def test_an_unacknowledged_wait_that_no_longer_holds_is_not_carried(repo, now_is):
+    repo.state(ready_release("the game to close"))
+    assert "Waiting for: the game to close" in watch(repo, T0 + 30)  # not acknowledged
+    repo.state(now_is)
+    assert posts_nothing(repo, T0 + 400)  # past the reprint time, and it was all there was to send
+    repo.procs = [proc(11, "python tools/release.py run --continue abc")]
+    said = watch(repo, T0 + 600)
+    assert "Started shipping release R2" in said or "Shipping release R2 to prod" in said
+    assert "Waiting for" not in said
+
+
+@pytest.mark.parametrize("told", [True, False])
+def test_a_state_of_an_older_shape_tells_only_an_untold_note(repo, told):
+    repo.state(ready_release("the game to close"))
+    last = {"announced": ["R2", "a" * 40, "the game to close"]} if told else {}
+    repo.write(repo.main / "feed.json", json.dumps({"schema": 1, "last_post_at": T0 + 10, "last": last}))
+    if told:
+        assert posts_nothing(repo, T0 + 100)
+    else:
+        assert "\nWaiting for: the game to close\n" in watch(repo, T0 + 100)
+
+
+def test_clearing_the_wait_brings_back_the_usual_posts(repo):
+    repo.state(ready_release("the game to close"))
+    before = repo.look(T0 + 2000)
+    repo.state(ready_release())
+    posts = ws.events(before, repo.look(T0 + 2010))[0]
+    assert any("longer than usual" in p for p in posts) and not any("Waiting for" in p for p in posts)
 
 
 def test_deployed_release_is_live_and_keeps_its_summary(repo):
@@ -534,7 +631,7 @@ def test_a_continue_run_that_did_not_finish(records, verdict, word):
         job.save()
     s = records.look(now + 5)
     text = ws.render(s)
-    assert ws.READY not in text and "nothing needed" not in text and word in text
+    assert ws.READY not in text and "release session gives" not in text and word in text
     assert "It is not recorded whether prod changed." in text
 
 
@@ -548,13 +645,68 @@ def test_waiting_for_the_go_ahead_is_not_release_time(repo):
     assert "11 min; a release usually takes 10 min" in ws.render(s)
 
 
+def past_runs(repo, *seconds, expected=100, preflight=30, verdict="green"):
+    """History rows of test runs that planned `expected` and tested for each of `seconds` after a preflight."""
+    folder = progress.folder_for(repo.main)
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / "history.jsonl", "a", encoding="utf-8") as f:
+        for sec in seconds:
+            f.write(json.dumps({"kind": "tests", "name": "wt", "seconds": sec + preflight, "waited_s": 0, "total": 5,
+                                "expected_s": expected, "verdict": verdict,
+                                "steps": {"preflight": preflight, "tests": sec}, "at": T0}) + "\n")
+
+
+@pytest.mark.parametrize("runs,usual", [((), None), ((200, 300), None), ((100, 200, 300), 150),
+                                        ((900,) * 3 + (200,) * 10, 150)])
+def test_the_usual_time_of_a_test_run_is_calibrated(records, runs, usual):
+    past_runs(records, *runs)
+    past_runs(records, 9000, 9000, 9000, verdict="not green")
+    past_runs(records, 9000, 9000, 9000, expected=19)  # over three times smaller, or larger, than this run
+    past_runs(records, 9000, 9000, 9000, expected=181)
+    job = job_of(records, "tests", "wt-a", age=70)
+    job.plan(5, 60)
+    s = records.look(ws.time.time())
+    assert s["jobs"][0]["usual_s"] == s["tests"][0]["estimate_s"] == usual
+    assert ("usually 2 min" if usual else "usual time not recorded") in ws.render(s)
+
+
+@pytest.mark.parametrize("before,in_preflight,in_tests", [(500, 0, 0), (500, 400, 0), (0, 0, 400), (500, 0, 400)])
+def test_no_wait_counts_in_a_past_test_runs_time(before, in_preflight, in_tests):
+    row = {"seconds": before + 30 + in_preflight + 100 + in_tests, "waited_s": before + in_preflight + in_tests,
+           "steps": {"preflight": 30 + in_preflight, "tests": 100 + in_tests}}
+    assert ws.split_run(row) == (30, 100)
+
+
+def test_a_past_run_with_no_testing_time_is_skipped():
+    rows = [{"kind": "tests", "verdict": "green", "expected_s": 60, "seconds": sec, "waited_s": 0,
+             "steps": {"preflight": 30}} for sec in (90, 90, 90, 30)]
+    assert ws.test_usual(rows, 60) == 90
+
+
+def test_a_test_run_without_an_estimate_has_no_usual_time(records):
+    past_runs(records, 100, 100, 100)
+    job_of(records, "tests", "wt-a", age=70).plan(5, None)
+    assert records.look(ws.time.time())["jobs"][0]["usual_s"] is None
+
+
+def test_new_test_failures_are_not_no_problem(records):
+    job = job_of(records, "tests", "wt-a", age=70)
+    job.plan(5, None)
+    assert "No problem recorded." in ws.render(records.look(ws.time.time()))
+    job.count(1, [f"t{n}" for n in range(11)])
+    text = ws.render(records.look(ws.time.time()))
+    assert "**Looks:** 11 new test failures so far." in text and "No problem recorded" not in text
+
+
 def test_twice_the_estimate_needs_three_minutes_over_and_an_estimate(records):
-    job = job_of(records, "tests", "wt-a", expected_s=60)
+    past_runs(records, 60, 60, 60, expected=30, preflight=0)  # the usual time is twice the estimate
+    job = job_of(records, "tests", "wt-a", expected_s=30)
     now = job.state["started"]
-    for later, expected, stuck in ((200, 60, False), (245, 60, True), (500, None, False)):
+    for later, expected, stuck in ((100, 30, False), (245, 30, True), (500, None, False)):
         job.state.update(expected_s=expected, last_progress_at=now + later)
         job.save()
-        assert any(p[1].startswith("long:") for p in ws.judge(records.look(now + later))["problems"]) is stuck
+        said = [p[2] for p in ws.judge(records.look(now + later))["problems"] if p[1].startswith("long:")]
+        assert bool(said) is stuck and all(x.endswith("more than twice its usual time.") for x in said)
 
 
 def test_older_state_neither_swallows_nor_repeats_work_started(repo):

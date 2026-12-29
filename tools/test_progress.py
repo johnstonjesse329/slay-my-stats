@@ -58,8 +58,27 @@ def test_snapshot_journal_and_history(folder):
     assert [e["n"] for e in events] == list(range(1, 7))
     [row] = [json.loads(x) for x in (folder / "history.jsonl").read_text(encoding="utf-8").splitlines()]
     assert (row["kind"], row["name"], row["verdict"], row["total"]) == ("tests", "wt", "green", 3)
-    assert "tests" in row["steps"] and row["waited_s"] == s["waited_s"]
+    assert "tests" in row["steps"] and row["waited_s"] == s["waited_s"] and row["expected_s"] == 12.0
     assert list(folder.glob("*.tmp")) == []
+
+
+def test_a_step_that_is_spent_waiting_keeps_its_time(folder, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(progress.time, "time", lambda: now[0])
+    job = progress.start("tests", "wt")
+
+    def at(seconds, call, *args):
+        now[0] = 1000.0 + seconds
+        call(*args)
+
+    at(0, job.step, "preflight")
+    at(10, job.waiting, "a release")
+    at(40, job.step, "tests")
+    at(100, job.resumed)
+    at(150, job.waiting, "a release")
+    at(170, job.resumed)
+    at(200, job.end, "green")
+    assert snap(job)["steps"] == {"preflight": 40, "tests": 160}
 
 
 def test_a_busy_file_is_retried(monkeypatch, capsys):

@@ -253,7 +253,7 @@ class Job:
         self.journal("ended", verdict=verdict, detail=detail)
         _append(self.path.parent / "history.jsonl",
                 {"kind": s["kind"], "name": s["name"], "seconds": round(now - s["started"], 3),
-                 "waited_s": s["waited_s"], "total": s["total"], "verdict": verdict, "steps": s["steps"], "at": now})
+                 "waited_s": s["waited_s"], "total": s["total"], "expected_s": s["expected_s"], "verdict": verdict, "steps": s["steps"], "at": now})
 
 
 OFF = Job()

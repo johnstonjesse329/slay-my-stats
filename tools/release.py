@@ -3,6 +3,8 @@
 
     python tools/release.py ready <branch> --summary "..." [--with <branch> ...] [--session <id>]
     python tools/release.py status | drop <branch> | hold <branch> | requeue <branch>
+    python tools/release.py waiting "<what>" | waiting --clear    # what a release ready for prod waits for, for
+                                  tools/work_status.py; dropped by itself on a new release, a new tip or going to prod
     python tools/release.py run [<branch>...] [--also <sha>] [--continue <sha7>] [--dry-run]   # site only: the whole
                                   release with one approval stop; exit 0 done, 1 failed, 2 unchecked, 3 approval
                                   (tools/release_run.py)
@@ -587,6 +589,24 @@ def cmd_set_state(repo, branch, state, reason, say=print) -> int:
         if was_member:
             invalidate(data, f"{branch} was {state}", say)
     say(f"release: {branch} is {state}.")
+    return 0
+
+
+def cmd_waiting(repo, what: str | None, say=print) -> int:
+    """Record (or with None clear) what the active release waits for before the go-ahead."""
+    if what is not None and not what.strip():
+        raise Refused('say what the release waits for: release.py waiting "<what>" (or --clear).')
+    with queue(repo) as data:
+        c = data.get("release")
+        if not c or c["state"] != "active":
+            raise Refused("there is no active release, so nothing can be waiting (see: release.py status).")
+        if what is None:
+            c.pop("waiting_for", None)
+        elif c.get("approved") == c["tip"]:
+            raise Refused(f"release {c['id']} has already started shipping to prod, so it waits for no go-ahead.")
+        else:
+            c["waiting_for"] = {"text": what.strip(), "at": now(), "tip": c["tip"]}
+    say(f"release: release {c['id']} " + ("has no recorded wait." if what is None else f"is waiting for: {what.strip()}"))
     return 0
 
 
@@ -1858,6 +1878,9 @@ def main(argv=None) -> int:
     p.add_argument("--with", dest="with_", action="append", default=[], metavar="BRANCH")
     p.add_argument("--session", default="")
     sub.add_parser("status")
+    p = sub.add_parser("waiting").add_mutually_exclusive_group(required=True)
+    p.add_argument("what", nargs="?")
+    p.add_argument("--clear", action="store_true")
     for n in ("drop", "hold", "requeue"):
         sub.add_parser(n).add_argument("branch")
     p = sub.add_parser("run")
@@ -1909,6 +1932,8 @@ def main(argv=None) -> int:
             return cmd_set_state(repo, a.branch, "dropped", "dropped")
         if a.cmd == "hold":
             return cmd_set_state(repo, a.branch, "held", "held by the maintainer")
+        if a.cmd == "waiting":
+            return cmd_waiting(repo, None if a.clear else a.what)
         if a.cmd == "status":
             return cmd_status(repo)
         if a.cmd == "run":
