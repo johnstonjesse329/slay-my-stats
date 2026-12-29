@@ -29,6 +29,8 @@ NAMED = ["ascWinChart", "monthlyWinChart"]
 
 def add_unknown_character(route):
     """Serve the month's runs with one extra run by a character nothing else knows."""
+    if route.request.method == "HEAD":
+        return route.fallback()
     resp = route.fetch()
     body = resp.json()
     runs = body["runs"]

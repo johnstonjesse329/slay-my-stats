@@ -186,8 +186,14 @@ daily run, and the daily run pauses for one that starts during it. Logs and `las
   not run them.
 - **Stalled month downloads.** `python tools/check_month_stall.py` (after `python build_site.py`; needs node) serves
   a local profile over HTTP/2, stalls, resets or slows its month downloads, and fails if the page does not recover
-  or show its error as it should. It also reloads in one browser to check that kept month files are asked about
-  again (304 when unchanged, new contents when not); `--only warm` times a first load and a reload. It is run by hand and never touches a live site.
+  or show its error as it should. It also reloads in one browser to check that kept month files are not downloaded
+  again (a HEAD each, then a download only for a file that changed); `--only warm` times a first load and a reload. It
+  is run by hand and never touches a live site.
+- **Run link repeat visits.** `python tools/check_run_link.py` (same needs, plus Playwright's WebKit) opens a run from
+  its link at phone size in Chromium and WebKit, and fails if a repeat visit downloads a month file that has not
+  changed. If WebKit drops its cache on all three tries, it says so and judges WebKit on the page's requests
+  (one HEAD per month, `?v=<ETag>` download addresses, new contents shown). `tools/ui_checks.py` runs it with the
+  other browser checks.
 - **Other flags.** `--files` runs a subset, `--workers` sets parallelism, `--no-baseline` treats every failure
   as new, `--collect-check` compares the total with `pytest --collect-only`. `--clean-new` deletes new untracked
   tempfile folders in `tools/` or `infra/`; without it new entries are only reported.

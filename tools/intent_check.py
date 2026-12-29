@@ -961,6 +961,8 @@ def _patch_runs_route(page, url: str, player: str, cfg: dict) -> dict:
     rx = re.compile(r"/users/" + re.escape(player) + r"/(\d{4}-\d{2})\.json\.gz(\?.*)?$")
 
     def answer(route):
+        if route.request.method == "HEAD":  # the site asks for the ETag first; there is no body to patch
+            return route.fallback()
         try:
             month = rx.search(route.request.url).group(1)
             summary = json.loads(gunzip_if_needed(page.context.request.get(f"{origin}/users/{player}.json.gz").body()))

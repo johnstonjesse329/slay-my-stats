@@ -698,6 +698,29 @@ class PatchedRuns(unittest.TestCase):
             with self.assertRaises(ic.PatchError):
                 ic.newest_month(s)
 
+    def test_route_lets_head_through_and_patches_the_get(self):
+        page = mock.Mock()
+        page.context.request.get.return_value.body.return_value = json.dumps({"months": {"2026-02": [1]}}).encode()
+        state = ic._patch_runs_route(page, "http://h/p/zed", "zed", {"mod": "SpeedX", "which": "newest"})
+        answer = page.route.call_args[0][1]
+
+        head = mock.Mock()
+        head.request.method, head.request.url = "HEAD", "http://h/users/zed/2026-02.json.gz"
+        answer(head)
+        head.fallback.assert_called_once_with()
+        head.fetch.assert_not_called()
+        head.fulfill.assert_not_called()
+        self.assertEqual(state, {"applied": 0, "error": None})
+
+        get = mock.Mock()
+        get.request.method, get.request.url = "GET", "http://h/users/zed/2026-02.json.gz?v=abc"
+        get.fetch.return_value.status = 200
+        get.fetch.return_value.body.return_value = ic.encode_gz(self.DOC)
+        answer(get)
+        self.assertEqual(state, {"applied": 1, "error": None})
+        runs = json.loads(get.fulfill.call_args.kwargs["body"])["runs"]
+        self.assertEqual(runs[1]["mods"], [{"id": "SpeedX", "version": "1.0"}])
+
     def test_gz_round_trip(self):
         self.assertEqual(json.loads(ic.gunzip_if_needed(ic.encode_gz(self.DOC))), self.DOC)
         self.assertEqual(ic.gunzip_if_needed(b'{"a":1}'), b'{"a":1}')

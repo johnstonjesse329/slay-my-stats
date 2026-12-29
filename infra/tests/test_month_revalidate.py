@@ -23,18 +23,20 @@ def cut(name, start, end):
 
 
 LOAD_RUNS = cut("site/boot.js", "  async function loadRuns(", r"(?=^  main\(\);)")
+# What boot.js hands the app.js readers; LOAD_RUNS already holds it.
+FETCH_MONTH = cut("site/boot.js", "  async function fetchMonth(", r"^  }") + "\n"
 
 # Each reader as (its code, a call that resolves to the seed of the run it read).
 READERS = {
     "loadPartnerCopy": (
-        cut("js/run-detail.js", "const partnerDocs", r"^  return partnerCopies\.get\(key\);\n}"),
+        FETCH_MONTH + cut("js/run-detail.js", "const partnerDocs", r"^  return partnerCopies\.get\(key\);\n}"),
         f"loadPartnerCopy('pal', {TS}).then(run => run.seed)"),
     "partnersMonth": (
-        "const PARTNERS_MAX_FETCHES = 4;\n"
+        FETCH_MONTH + "const PARTNERS_MAX_FETCHES = 4;\n"
         + cut("js/partners.js", "const partnersCache", r"(?=^// The team's matched runs)"),
         f"partnersCopies('pal', [{TS}]).then(copies => copies.get({TS}).seed)"),
     "loadOtherRunDeck": (
-        cut("js/seeds.js", "const seedMonthDocs", r"^function loadOtherRunDeck.*?^}"),
+        FETCH_MONTH + cut("js/seeds.js", "const seedMonthDocs", r"^function loadOtherRunDeck.*?^}"),
         f"(run => loadOtherRunDeck(run).then(() => run.finalDeck[0]))({{ slug: 'pal', ts: {TS} }})"),
     "loadRuns": (
         LOAD_RUNS,
@@ -51,6 +53,9 @@ class Site(BaseHTTPRequestHandler):
 
     protocol_version = "HTTP/1.1"  # Chromium ignores an ETag on an HTTP/1.0 response
 
+    def do_HEAD(self):
+        self.do_GET()
+
     def do_GET(self):
         if self.path == "/":
             return self.answer(200, b"<!doctype html>", {"Content-Type": "text/html"})
@@ -60,21 +65,21 @@ class Site(BaseHTTPRequestHandler):
             queue = self.server.summaries
             summary = queue.pop(0) if len(queue) > 1 else queue[0]
             if summary == "stall":  # headers and part of the body, then nothing
-                self.server.log.append((self.path, 200))
+                self.server.log.append((self.command, self.path, 200))
                 self.answer(200, b"{", {"Content-Type": "application/json"}, length=100)
                 self.wfile.flush()
                 self.server.release.wait(30)
                 return
             files = {} if summary is None else {SUMMARY: summary}
         if path not in files:
-            self.server.log.append((self.path, 404))
+            self.server.log.append((self.command, self.path, 404))
             return self.answer(404, b"", {})
         body = gzip.compress(json.dumps(files[path]).encode(), mtime=0)
         headers = {"Content-Type": "application/json", "Content-Encoding": "gzip",
                    "Cache-Control": "public, max-age=31536000",
                    "ETag": f'"{hashlib.md5(body).hexdigest()}"'}
         status = 304 if self.headers.get("If-None-Match") == headers["ETag"] else 200
-        self.server.log.append((self.path, status))
+        self.server.log.append((self.command, self.path, status))
         self.answer(status, body if status == 200 else b"", headers)
 
     def answer(self, status, body, headers, length=None):
@@ -84,21 +89,27 @@ class Site(BaseHTTPRequestHandler):
         if status != 304:
             self.send_header("Content-Length", str(length or len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     def log_message(self, *args):
         pass
 
 
 @pytest.fixture(scope="module")
-def browser():
+def playwright():
     with sync_api.sync_playwright() as p:
-        try:
-            chromium = p.chromium.launch()
-        except sync_api.Error as e:
-            pytest.skip(f"Chromium is not installed: {e}")
-        yield chromium
-        chromium.close()
+        yield p
+
+
+@pytest.fixture(scope="module")
+def browser(playwright):
+    try:
+        chromium = playwright.chromium.launch()
+    except sync_api.Error as e:
+        pytest.skip(f"Chromium is not installed: {e}")
+    yield chromium
+    chromium.close()
 
 
 @pytest.fixture
@@ -116,27 +127,37 @@ def server():
     httpd.server_close()
 
 
+@pytest.fixture(scope="module", params=["chromium", "webkit"])
+def engine(playwright, request):
+    kind = getattr(playwright, request.param)
+    if not Path(kind.executable_path).exists():
+        pytest.skip(f"{request.param} is not installed")
+    return kind
+
+
 @pytest.mark.parametrize("name", READERS)
-def test_a_rewritten_month_is_seen_and_an_unchanged_one_is_a_304(browser, server, name):
+def test_a_rewritten_month_is_seen_and_an_unchanged_one_is_not_downloaded(engine, server, tmp_path, name):
     code, call = READERS[name]
-    # No page.route here: it turns the browser's HTTP cache off.
-    context = browser.new_context()
+    # A persistent context: WebKit keeps no HTTP cache in a normal one. No page.route here: it turns
+    # the browser's HTTP cache off.
+    context = engine.launch_persistent_context(str(tmp_path))
+    page = context.new_page()
 
     def visit(seed):
-        """A fresh page load in the same browser: what the reader got, and the month requests."""
+        """A new document in the same browser: what the reader got, and the month requests."""
         server.files[MONTH] = month_file(seed)
         server.log.clear()
-        page = context.new_page()
+        page.goto("about:blank")  # WebKit drops its cache on repeated reloads (tools/check_run_link.py)
         page.goto(f"http://127.0.0.1:{server.server_port}/")
         page.add_script_tag(content=code)
         got = page.evaluate(call)
-        page.close()
-        return got, [entry for entry in server.log if entry[0].startswith(MONTH)]
+        return got, [(method, status) for method, path, status in server.log if path.partition("?")[0] == MONTH]
 
     try:
-        assert visit("OLD") == ("OLD", [(MONTH, 200)])
-        assert visit("NEW") == ("NEW", [(MONTH, 200)])
-        assert visit("NEW") == ("NEW", [(MONTH, 304)])
+        downloaded = [("HEAD", 200), ("GET", 200)]
+        assert visit("OLD") == ("OLD", downloaded)
+        assert visit("NEW") == ("NEW", downloaded)
+        assert visit("NEW") == ("NEW", [("HEAD", 200)])
     finally:
         context.close()
 
@@ -168,7 +189,7 @@ def recheck(browser, server, months, summaries):
         page.add_script_tag(content=LOAD_RUNS)
         got = page.evaluate("doc => loadRuns('pal', doc).then(runs => runs.map(r => r.seed), () => 'error')",
                             listing(*months))
-        return got, [path for path, _ in server.log].count(SUMMARY), page.evaluate("waited")
+        return got, [path for _, path, _ in server.log].count(SUMMARY), page.evaluate("waited")
     finally:
         context.close()
 
@@ -191,7 +212,7 @@ def test_the_refreshed_months_are_the_ones_loaded(browser, server):
 def test_a_month_still_listed_after_two_rechecks_is_an_error(browser, server):
     serve_months(server, "02")
     assert recheck(browser, server, ["01", "02"], [listing("01", "02")])[:2] == ("error", 2)
-    assert [path for path, _ in server.log].count(MONTH) == 3
+    assert [path for _, path, _ in server.log].count(MONTH) == 3
 
 
 @pytest.mark.parametrize("summary", [{}, None], ids=["empty", "unreadable"])
@@ -218,6 +239,7 @@ def test_the_summary_is_not_fetched_again_when_every_month_arrives(browser, serv
         page.goto(f"http://127.0.0.1:{server.server_port}/")
         page.add_script_tag(content=LOAD_RUNS)
         page.evaluate(f"loadRuns('pal', {{ months: {{ '2026-01': [{TS}] }} }})")
-        assert [entry for entry in server.log if entry[0] != "/favicon.ico"] == [(MONTH, 200)]
+        requests = [(method, path.partition("?")[0]) for method, path, _ in server.log if path != "/favicon.ico"]
+        assert requests == [("HEAD", MONTH), ("GET", MONTH)]
     finally:
         context.close()

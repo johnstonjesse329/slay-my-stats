@@ -602,7 +602,8 @@ function partnersLethal(matched) {
 
 const partnersCache = { docs: new Map(), coops: new Map(), months: new Map() };
 
-const partnersJson = (url, opts) => fetch(url, opts).then(r => r.ok ? r.json() : null).catch(() => null);
+const partnersRead = response => response.then(r => r.ok ? r.json() : null).catch(() => null);
+const partnersJson = (url, opts) => partnersRead(fetch(url, opts));
 
 // Run `worker` over `items`, at most `limit` at a time.
 async function partnersPool(items, worker, limit = PARTNERS_MAX_FETCHES) {
@@ -623,10 +624,10 @@ const partnersDoc = slug => partnersOnce(partnersCache.docs, slug,
 const partnersCoop = slug => partnersOnce(partnersCache.coops, slug,
   () => partnersJson(`/users/${encodeURIComponent(slug)}/_coop.json.gz`, { cache: "no-cache" }).then(d => d ? (d.runs || {}) : {}));
 
-// "no-cache": a month file can be rewritten while its run list stays the same.
+// fetchMonth (site/boot.js): a month file can be rewritten while its run list stays the same.
 function partnersMonth(slug, month) {
   return partnersOnce(partnersCache.months, `${slug}/${month}`,
-    () => partnersJson(`/users/${encodeURIComponent(slug)}/${month}.json.gz`, { cache: "no-cache" }).then(d => d ? (d.runs || []) : null));
+    () => partnersRead(fetchMonth(`/users/${encodeURIComponent(slug)}/${month}.json.gz`)).then(d => d ? (d.runs || []) : null));
 }
 
 // The partner's copies of the linked runs: Map ts -> run, loading each month once.

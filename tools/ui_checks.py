@@ -155,6 +155,9 @@ CHECKS = (
           own_files=("tools/partners_pages.py",), usual_s=15),
     Check("table_clip", "check_table_clip.py", pages=("partners",), group="partners",
           own_files=("tools/partners_pages.py",), usual_s=10),
+    # Repeat visits to a run link: kept month files are not downloaded again (boot.js fetchMonth).
+    Check("run_link", "check_run_link.py", pages=("solo-run",), own_files=("tools/stall_server.mjs",),
+          usual_s=22),
     Check("bundle_smoke", "check_bundle_smoke.py", pages=PAGES, usual_s=19),
 )
 # The full Overview-to-runs layout-shift run; only the nightly sweep (--all --full-cls) takes it.
