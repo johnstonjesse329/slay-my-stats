@@ -476,29 +476,37 @@ Every release:
 
 - Read the members in `output/releases/<release id>.md` and stop if one was not meant to ship. Do it again before
   `--continue`.
-- Check that the ignored files a deploy borrows from the main checkout (game data, art) have not changed since the
-  release started. They are in no commit, so no diff shows them, and one that changes in between makes prod differ
-  from the gamma build that was tested. Content counts, except the `fetched` block in `fight_demand.json`, which
-  every deploy refreshes.
+- Check that the ignored game data a deploy borrows from the main checkout has not changed since the gamma deploy. It
+  is in no commit, so no diff shows it, and a change makes prod differ from the gamma build that was tested. If it
+  changed, redeploy gamma and check again. `fight_demand.json` is the exception: every deploy replaces it with the
+  live cutoffs. Art needs no check by hand, because a deploy refuses art that does not match
+  `tools/art_manifest.json`.
 - Look at every changed page, on gamma and then on prod, at desktop and phone width.
 - Note the commit prod serves before you continue. It is the rollback target.
 
-When server code or the stack should be unchanged, record each Lambda's `CodeSha256`, settings and last change, and
-the data bucket's event notifications (they start upload processing). Compare them after gamma and after prod.
-Nothing should differ.
+When no stack file, game data or Lambda input changed (`LAMBDA_INPUTS` in `tools/release_run.py`, which includes
+`run.py`), record each Lambda's `CodeSha256`, last change and a hash of its settings, and a hash of the data bucket's
+event notifications (they start upload processing). Compare them after gamma and after prod: nothing should differ.
+Never print the settings, which hold account ids.
 
 When uploads, sign-in, stored player data, deletions or the stack change:
 
 - Copy the data bucket first (gamma's before gamma, prod's right before prod), with each object's content type,
-  encoding, cache header and metadata, and a hash of every file. A redeploy brings back code, never stored data. List
-  `raw/` without copying it, and check afterwards that nothing in it changed or went missing.
-- Prove the way back on gamma: undo or redeploy, restore the copy, compare it with the bucket, then ship forward again.
+  encoding, cache header and metadata, and a hash of every file. A redeploy brings back code, never stored data. The
+  copy holds player data, so keep it out of git (the ignored `local_data/`, or outside the repo). List `raw/` without
+  copying it. Check afterwards that nothing in it changed, and explain anything missing (junk uploads are deleted on
+  purpose).
+- Prove the way back on gamma before `--continue`: `python tools/ship_live.py gamma --redeploy <previous sha>
+  --rollback`, restore the copy and compare it with the bucket. Then plain `python tools/release.py run` puts the
+  release back on gamma. Do not use `release.py undo` for this: it replaces the release, and the change cannot come
+  back until the undo is on prod.
 - After prod, watch for 30 minutes, or until a real upload arrives, and check its runs are in the player's stored
   months. The upload check only proves gamma. If nothing arrives in that time, say so; that is not a pass.
 
-If `--continue` stops with "prod's health could not be read", nothing has shipped. Run `tools/prod_check.py` by
-itself. If all ten checks pass it was a one-off, so repeat the same `--continue` once: the suite and gamma results
-still count. If it fails again, find the cause first.
+If `--continue` stops with "prod's health could not be read", nothing has shipped to prod. Run `tools/prod_check.py`
+by itself and read its lines, not only the exit code (a SKIP still exits 0). If all ten checks ran and none SKIPs or
+crashes, it was a one-off, so repeat the same `--continue` once: the suite and gamma results still count. Look into
+any FAIL first. If it stops again, find the cause.
 
 #### Undoing a release
 
