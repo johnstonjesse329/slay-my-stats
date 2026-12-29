@@ -330,7 +330,7 @@ class Digest(unittest.TestCase):
 class Bundle(unittest.TestCase):
     def test_run_imports_from_a_folder_holding_only_the_bundled_files(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for name in ("run.py", "shop_prices_seed.py"):
+            for name in ("run.py", "relic_rolls.py", "shop_prices_seed.py"):
                 shutil.copy(ROOT / name, tmp)
             out = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import run",
                                   tmp], capture_output=True, text=True, timeout=60)
