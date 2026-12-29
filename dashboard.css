@@ -4424,7 +4424,17 @@ html:not(:has(body[data-page]:not([data-page="overview"]))) { scroll-padding-top
 .opb-nums { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.3rem; }
 .opb-pager .opb-num { min-width: 40px; padding: 0.3rem 0.4rem; }
 .opb-pager .opb-num[aria-current="page"] { color: #fff; border-color: transparent; background: var(--raise); }
-@media (max-width: 700px) { .opb-pager .opb-num:not([aria-current]) { display: none; } .opb-pager .opb-gap { display: none; } .opb-range { flex-basis: 100%; text-align: center; } }
+/* On a phone every paged list's pager (.list-pager) is one line, Prev, range, Next, stuck to the
+   bottom of the screen while its own list (the pager's parent) is on it. The side padding keeps
+   Next clear of the Feedback tab on the right edge (site/feedback.js). */
+@media (max-width: 700px) {
+  div.list-pager, nav.list-pager { position: sticky; bottom: 0; z-index: 20; flex-wrap: nowrap; justify-content: center; gap: 6px; padding: 6px 24px calc(6px + env(safe-area-inset-bottom, 0px)); background: var(--bg-deep); border-top: 1px solid var(--hairline); white-space: nowrap; }
+  div.list-pager[hidden], nav.list-pager[hidden] { display: none; }
+  .list-pager button { min-height: 44px; padding: 0 0.7rem; }
+  .list-pager .opb-nums { display: none; }
+  .list-pager .opb-range { order: 1; }
+  .list-pager .opb-nums + button { order: 2; }
+}
 @media (max-width: 420px) { .opb-meta { flex-wrap: wrap; } }
 .opb-records { display: flex; flex-wrap: wrap; gap: 0.3rem 0.9rem; font-size: var(--fs-sm); }
 .opb-rec { display: inline-flex; align-items: center; gap: 0.3rem; }
