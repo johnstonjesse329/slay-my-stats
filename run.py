@@ -1547,7 +1547,7 @@ def _log_text(value):
 
 def _relic_rolls(data: dict) -> dict:
     """{"relicRolls": kept chests} from "slay_my_stats_mod"."chests" of a multiplayer run (relic_rolls.py), else {}.
-    A logged list with nothing kept stays [], so "logged, nothing" is apart from "not logged"."""
+    The mod sends no "chests" when it has none, so a list with nothing kept was unreadable: no relicRolls then."""
     reported = data.get("slay_my_stats_mod")
     raw = reported.get("chests") if isinstance(reported, dict) else None
     players = data.get("players") or []
@@ -1556,7 +1556,7 @@ def _relic_rolls(data: dict) -> dict:
     kept, dropped = relic_rolls.clean(raw, len(players))
     if dropped:
         logging.getLogger("run").warning("run.relicRolls dropped: %s", dict(Counter(dropped)))
-    return {"relicRolls": kept}
+    return {"relicRolls": kept} if kept else {}
 
 
 def _log_health(data):

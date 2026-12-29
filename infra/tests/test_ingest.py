@@ -1495,7 +1495,7 @@ class RelicRollUploadTests(Uploads, unittest.TestCase):
             res = self.mod_upload(n, mod)
             self.assertEqual((res["status"], res["added"], res["rejected"]), ("done", 1, 0), mod)
         stored = [r.get("relicRolls") for r in self.store.runs()]
-        self.assertEqual(stored, [[self.CHEST], None, [], None])
+        self.assertEqual(stored, [[self.CHEST], None, None, None])
 
 
 class ProcessTests(Uploads, unittest.TestCase):

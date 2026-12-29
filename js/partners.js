@@ -340,11 +340,12 @@ function partnersRecords(matched, players) {
 function partnersRolls(matched, count) {
   const cells = Array.from({ length: count }, () => null);
   matched.forEach(m => {
-    const seen = new Set();
+    let seen = null;  // made at the first readable copy: most runs have no log
     m.players.forEach(p => {
       if (!Array.isArray(p.run.relicRolls)) return;
       const seats = m.players.map(x => x === p || x.slug === p.slug ? p.seat : (p.frame.get(x.slug) ?? null));
       if (seats.some(s => s === null)) return;
+      seen = seen || new Set();
       seats.forEach((_, i) => { cells[i] = cells[i] || { won: 0, lost: 0 }; });
       p.run.relicRolls.forEach(chest => {
         const key = `${chest.floor}:${chest.round || 0}`;

@@ -100,12 +100,13 @@ class Parsed(unittest.TestCase):
     def test_kept_chests_are_on_a_multiplayer_run(self):
         self.assertEqual(self.parse({"chests": [self.ONE]})["relicRolls"], [self.ONE])
 
-    def test_logged_nothing_stays_apart_from_not_logged(self):
+    def test_a_list_with_nothing_readable_publishes_nothing(self):
         with self.assertLogs("run", "WARNING") as log:
-            self.assertEqual(self.parse({"chests": [{"floor": "secret"}]})["relicRolls"], [])
+            self.assertNotIn("relicRolls", self.parse({"chests": [{"floor": "secret"}]}))
         self.assertIn("floor", log.output[0])
         self.assertNotIn("secret", log.output[0])
-        for mod, players in ((None, 2), ({}, 2), ({"chests": "x"}, 2), ({"chests": [self.ONE]}, 1)):
+        for mod, players in ((None, 2), ({}, 2), ({"chests": "x"}, 2), ({"chests": []}, 2),
+                             ({"chests": [self.ONE]}, 1)):
             self.assertNotIn("relicRolls", self.parse(mod, players))
 
 
@@ -135,6 +136,31 @@ class Replay(unittest.TestCase):
         self.assertEqual(replay(doc, [logged(2, ["PR"])]), {"not checkable": 1})  # floor 1 is not in the log
         self.assertEqual(replay({**doc, "build_id": "v0.112.0"}, [logged(1, ["PR"])]), {"not checkable": 1})
         self.assertEqual(replay(doc, [{**logged(1, ["PR"]), "blitz": True}]), {"not checkable": 1})
+
+    # A made-up seed, four players, three chests on floors 1 to 3. The first two chests have the same votes
+    # (leftover relics: 0, 1 or 3), the third is voted "0101". A vote string is each seat's shelf place.
+    # (place, rounds) per contested relic. The values come from two programs independent of the replay: the
+    # study solver (its own generator and shuffle) and a harness calling the real v0.115.0 game dll
+    # (RunRngSet, RollRarity, GenerateRelicFight, StableShuffle of the leftovers). Both gave these.
+    RUNS = {
+        "0123": ([], [], [(0, ["SS", "PS"]), (1, ["RR", "SS", "SS", "PS"])]),
+        "0012": ([(0, ["RS"])], [(0, ["RR", "PS"])], [(0, ["SS", "SS", "PS"]), (1, ["PP", "RP"])]),
+        "0000": ([(0, ["RSRP", "RPSR", "RPSS", "PSRR", "SSSS", "PSPP"])],
+                 [(0, ["RRRR", "PRSP", "PSSS", "-PSS", "--SP"])],
+                 [(0, ["RP"]), (1, ["SS", "PP", "PP", "PP", "PP", "PS"])]),
+    }
+
+    def test_three_chests_whatever_the_earlier_ones_left_over(self):
+        doc = {"build_id": "v0.115.0", "seed": "MADEUPSEED7", "game_mode": "standard",
+               "map_point_history": [[{"map_point_type": "treasure"}] * 3]}
+        for first, chests in self.RUNS.items():
+            logged = [{"floor": floor, "relics": ["A", "B", "C", "D"],
+                       "rolls": [{"relic": place, "who": [s for s in range(4) if int(votes[s]) == place],
+                                  "rounds": rounds} for place, rounds in rolls]}
+                      for floor, (votes, rolls) in enumerate(zip((first, first, "0101"), chests), 1)]
+            with self.subTest(first=first):
+                self.assertEqual(relic_rolls_replay.replay(doc, logged),
+                                 {"matched": sum(map(len, chests))})
 
 
 if __name__ == "__main__":
