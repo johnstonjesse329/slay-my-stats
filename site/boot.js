@@ -914,7 +914,7 @@
 
     // The A10 list follows Players only. A file without "a10_by" shows its "a10" list whatever is picked.
     const chips = el("div", { className: "hof-chips" });
-    const chipsNone = el("p", { className: "site-note", textContent: "No runs in this category.", hidden: true });
+    const chipsNone = el("p", { className: "site-note", textContent: "No players yet.", hidden: true });
     draws.push(() => {
       const list = (players !== "all" && doc?.a10_by?.[players]) || doc?.a10 || [];
       chips.replaceChildren(...list.map(p => el("a", { className: "pill", href: href(p) }, [
