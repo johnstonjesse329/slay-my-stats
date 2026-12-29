@@ -343,6 +343,30 @@ def test_a_state_of_an_older_shape_still_tells_the_standing_note(repo):
     assert "\nWaiting for: the game to close\n" in watch(repo, T0 + 100)
 
 
+@pytest.mark.parametrize("now_is", [ready_release(), ready_release("the game to close", note_tip="b" * 40),
+                                    ready_release("the game to close", approved="a" * 40)])
+def test_an_unacknowledged_wait_that_no_longer_holds_is_not_carried(repo, now_is):
+    repo.state(ready_release("the game to close"))
+    assert "Waiting for: the game to close" in watch(repo, T0 + 30)  # not acknowledged
+    repo.state(now_is)
+    assert posts_nothing(repo, T0 + 400)  # past the reprint time, and it was all there was to send
+    repo.procs = [proc(11, "python tools/release.py run --continue abc")]
+    said = watch(repo, T0 + 600)
+    assert "Started shipping release R2" in said or "Shipping release R2 to prod" in said
+    assert "Waiting for" not in said
+
+
+@pytest.mark.parametrize("told", [True, False])
+def test_a_state_of_an_older_shape_tells_only_an_untold_note(repo, told):
+    repo.state(ready_release("the game to close"))
+    last = {"announced": ["R2", "a" * 40, "the game to close"]} if told else {}
+    repo.write(repo.main / "feed.json", json.dumps({"schema": 1, "last_post_at": T0 + 10, "last": last}))
+    if told:
+        assert posts_nothing(repo, T0 + 100)
+    else:
+        assert "\nWaiting for: the game to close\n" in watch(repo, T0 + 100)
+
+
 def test_clearing_the_wait_brings_back_the_usual_posts(repo):
     repo.state(ready_release("the game to close"))
     before = repo.look(T0 + 2000)
@@ -644,6 +668,19 @@ def test_the_usual_time_of_a_test_run_is_calibrated(records, runs, usual):
     s = records.look(ws.time.time())
     assert s["jobs"][0]["usual_s"] == s["tests"][0]["estimate_s"] == usual
     assert ("usually 2 min" if usual else "usual time not recorded") in ws.render(s)
+
+
+@pytest.mark.parametrize("before,in_preflight,in_tests", [(500, 0, 0), (500, 400, 0), (0, 0, 400), (500, 0, 400)])
+def test_no_wait_counts_in_a_past_test_runs_time(before, in_preflight, in_tests):
+    row = {"seconds": before + 30 + in_preflight + 100 + in_tests, "waited_s": before + in_preflight + in_tests,
+           "steps": {"preflight": 30 + in_preflight, "tests": 100 + in_tests}}
+    assert ws.split_run(row) == (30, 100)
+
+
+def test_a_past_run_with_no_testing_time_is_skipped():
+    rows = [{"kind": "tests", "verdict": "green", "expected_s": 60, "seconds": sec, "waited_s": 0,
+             "steps": {"preflight": 30}} for sec in (90, 90, 90, 30)]
+    assert ws.test_usual(rows, 60) == 90
 
 
 def test_a_test_run_without_an_estimate_has_no_usual_time(records):

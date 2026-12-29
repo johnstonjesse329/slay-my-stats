@@ -456,15 +456,28 @@ def history_median(history: list, kind: str, total: int | None) -> float | None:
 _ENDED: dict = {}  # a finished job's file does not change: read it once per process
 
 
+def split_run(row: dict) -> tuple[float, float]:
+    """(preflight, testing) seconds a past test run worked. Its row has one total for all waiting: what was not
+    spent before the first step was a pause inside one, taken to be preflight when that step is long enough."""
+    steps = row.get("steps") or {}
+    preflight, waited = steps.get("preflight", 0), row.get("waited_s") or 0
+    paused = max(0, waited - max(0, row["seconds"] - sum(steps.values())))
+    if paused <= preflight:
+        preflight -= paused
+    return preflight, row["seconds"] - waited - preflight
+
+
 def test_usual(history: list, expected_s: float) -> float | None:
     """A test run's usual working time. Its own estimate is an ideal for the testing alone, so it is scaled by how
-    long the tests of the last 10 green runs of a like size really took, and their usual preflight is added."""
-    rows = [r for r in history if r.get("kind") == "tests" and r.get("verdict") == "green" and r.get("expected_s")
-            and expected_s / 3 <= r["expected_s"] <= expected_s * 3 and "tests" in r.get("steps", {})][-10:]
+    long the testing of the last 10 green runs of a like size really took, and their usual preflight is added."""
+    rows = [(r["expected_s"], *split_run(r)) for r in history
+            if r.get("kind") == "tests" and r.get("verdict") == "green" and r.get("expected_s")
+            and expected_s / 3 <= r["expected_s"] <= expected_s * 3]
+    rows = [x for x in rows if x[2] > 0][-10:]
     if len(rows) < 3:
         return None
-    return (statistics.median(r["steps"].get("preflight", 0) for r in rows)
-            + expected_s * statistics.median(r["steps"]["tests"] / r["expected_s"] for r in rows))
+    return (statistics.median(pre for _, pre, _ in rows)
+            + expected_s * statistics.median(tests / est for est, _, tests in rows))
 
 
 def usual_time(history: list, state: dict) -> float | None:
@@ -1551,8 +1564,8 @@ def compare(memory: dict, cur: dict) -> tuple[list, list]:
         before = set()
     memory["started"] = memory.get("started", []) + [k for k in current_keys(cur) if k in before]
     posts += [STARTED] if is_running(cur) else []
-    mark_announced(None, cur)
-    posts += [waiting_line(cur)] if noted(cur) else []
+    if mark_announced(last if isinstance(last, dict) else None, cur):
+        posts.append(waiting_line(cur))
     return posts + [f"Failed: {text}" for kind, _, text in j["problems"] if kind == "FAILED"], notes
 
 
@@ -1593,6 +1606,14 @@ def watch(state: Path, look, every_s: float, poll_s: float, ack: str | None, clo
             if cur["unreadable"]:
                 raise RuntimeError("; ".join(cur["unreadable"]))
             cur["told_stalls"] = list(work.get("stalls", {}))
+            # a carried "Waiting for" that no longer holds is dropped, and counts as not told
+            carried = unsent
+            if unsent:
+                line = waiting_line(cur) if noted(cur) else None
+                carried = [e for e in unsent if e == line or not e.startswith("Waiting for: ")]
+                if carried != unsent:
+                    (work.get("last") or {}).pop("announced", None)
+                    carried = carried or None
             found, notes = compare(work, cur)
             running = is_running(cur)  # an unreadable process list keeps what ran before
             started = work.get("started", [])
@@ -1615,9 +1636,9 @@ def watch(state: Path, look, every_s: float, poll_s: float, ack: str | None, clo
             waiting = judge(cur)["approval"]
             beat = HEARTBEAT if running else STILL_WAITING
             explained = waiting and noted(cur)  # a recorded wait is not repeated
-            if unsent is not None:
+            if carried is not None:
                 due = bool(found) or now - pending["at"] >= REPRINT_S
-                found = list(dict.fromkeys(unsent + found)) or \
+                found = list(dict.fromkeys(carried + found)) or \
                     [beat if running or waiting else "The running work has finished."]
                 if explained and not running and found == [STILL_WAITING]:
                     due = False

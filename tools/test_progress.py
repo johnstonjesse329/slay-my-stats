@@ -62,7 +62,7 @@ def test_snapshot_journal_and_history(folder):
     assert list(folder.glob("*.tmp")) == []
 
 
-def test_a_wait_is_left_out_of_the_step_times(folder, monkeypatch):
+def test_a_step_that_is_spent_waiting_keeps_its_time(folder, monkeypatch):
     now = [1000.0]
     monkeypatch.setattr(progress.time, "time", lambda: now[0])
     job = progress.start("tests", "wt")
@@ -73,12 +73,12 @@ def test_a_wait_is_left_out_of_the_step_times(folder, monkeypatch):
 
     at(0, job.step, "preflight")
     at(10, job.waiting, "a release")
-    at(40, job.step, "tests")   # the wait runs on into the next step
+    at(40, job.step, "tests")
     at(100, job.resumed)
     at(150, job.waiting, "a release")
     at(170, job.resumed)
     at(200, job.end, "green")
-    assert snap(job)["steps"] == {"preflight": 10, "tests": 80}
+    assert snap(job)["steps"] == {"preflight": 40, "tests": 160}
 
 
 def test_a_busy_file_is_retried(monkeypatch, capsys):

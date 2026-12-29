@@ -178,19 +178,11 @@ class Job:
     def _close_step(self, now: float) -> None:
         s = self.state
         if s["step"]:
-            took = now - s["step_started"] - self._waited_in_step(now)
-            s["steps"][s["step"]] = round(s["steps"].get(s["step"], 0) + took, 3)
-
-    def _waited_in_step(self, now: float) -> float:
-        """How much of the wait going on now falls in the current step: a step's time is working time."""
-        s = self.state
-        return 0 if s["waiting_since"] is None else now - max(s["waiting_since"], s["step_started"])
+            s["steps"][s["step"]] = round(s["steps"].get(s["step"], 0) + now - s["step_started"], 3)
 
     def _close_wait(self, now: float) -> None:
         s = self.state
         if s["waiting_since"] is not None:
-            if s["step"]:
-                s["steps"][s["step"]] = round(s["steps"].get(s["step"], 0) - self._waited_in_step(now), 3)
             s["waited_s"] = round(s["waited_s"] + now - s["waiting_since"], 3)
             s["waiting_on"] = s["waiting_since"] = None
 
