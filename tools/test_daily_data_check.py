@@ -91,7 +91,7 @@ def page():
 
 
 def totals():
-    stats = made.totals()
+    stats = {"shopVersion": 1, **made.totals()}
     stats["multi"], stats["solo"] = stats["solo"], {}
     turned_down, taken = [0, 0, 0, 0, 1, 1, 0, 0], [1, 1, 0, 0, 1, 0, 0, 0]
     offered = [card for card, rows in parsed_shop()[1].items() if any("void" not in row for row in rows)]
@@ -100,6 +100,11 @@ def totals():
         picks["TESTER"]["relics"].update({"RELIC.BOUGHT": [1, 1, 1, 1, 1, 0, 0, 0], "RELIC.LEFT": turned_down,
                                           "RELIC.VOTED": taken, "RELIC.PASSED": turned_down,
                                           "RELIC.SHELF": turned_down})
+        # slots 8 and 9: every card and relic of the shop was offered there, those left in a won run
+        shop_left = turned_down + [1, 1]
+        picks["TESTER"]["cards"].update({card: list(shop_left) for card in offered})
+        picks["TESTER"]["relics"].update({"RELIC.BOUGHT": [1, 1, 1, 1, 1, 0, 0, 0, 1, 0],
+                                          "RELIC.LEFT": shop_left, "RELIC.SHELF": shop_left})
     stats["multi"]["relics"].update({relic: [1, 1] for relic in NEW_RELICS})
     return stats
 
@@ -146,7 +151,7 @@ def bucket(pub=None):
             f"users/{made.SLUG}.json.gz": packed({"parser": cp.CARD_VOID_PARSER}),
             "users/_stats.json.gz": packed(totals()),
             # the made-up run's offers sit on floors with no act, so no act holds any
-            "users/_stats_acts.json.gz": packed({"v": 1, "actPickVersion": 1, "solo": {"actPicks": {}},
+            "users/_stats_acts.json.gz": packed({"v": 1, "actPickVersion": 1, "shopVersion": 1, "solo": {"actPicks": {}},
                                                  "multi": {"actPicks": {}}})}
 
 

@@ -34,7 +34,7 @@ const CARDS_RATE_KEYS = new Set(["gPickRate", "gWinPicked", "gWinSkipped"]);
   // Card name filter
   document.getElementById("cards-name-filter").addEventListener("input", (e) => {
     cardsNameFilter = e.target.value.trim().toLowerCase();
-    renderCardsPage();
+    renderCardsTable();
   });
 
   // Only runs since a card's last change (DATA.cardLastChange): older runs played a different card.
@@ -55,7 +55,7 @@ const CARDS_RATE_KEYS = new Set(["gPickRate", "gWinPicked", "gWinSkipped"]);
       cardsView = v;
       ["rewards","shops"].forEach(x =>
         document.getElementById(`cards-view-${x}`).setAttribute("aria-pressed", String(x === v)));
-      renderCardsPage();
+      renderCardsTable();
     });
   });
 
@@ -180,7 +180,7 @@ function aggregateCards() {
   const shops = cardsView === "shops";
   filterRuns().forEach(run => {
     Object.entries(countedCardRows(run.cardsOffered)).forEach(([id, rows]) => {
-      const locs = rows.filter(loc => isShopRow(loc) === shops);
+      const locs = rows.filter(loc => isShopRow(loc, run) === shops);
       if (!locs.length) return;
       if (act && !locs.some(loc => offerAct(run, loc.floor) === act)) return;
       // Runs of a build before the card's last change played another card, so they are left out.
@@ -264,7 +264,13 @@ function sortCardRows(rows) {
 
 function renderCardsPage() {
   renderCardFavorites();
-  document.getElementById("cards-explainer").textContent = CARDS_VIEW_TEXT[cardsView];
+  renderCardsTable();
+}
+
+// The table alone: the view, the sort and the name filter change nothing in the favorites.
+function renderCardsTable() {
+  const explainer = document.getElementById("cards-explainer");   // aria-live: written only on a change
+  if (explainer.textContent !== CARDS_VIEW_TEXT[cardsView]) explainer.textContent = CARDS_VIEW_TEXT[cardsView];
   renderActFilter("cards-act-group", renderCardsPage);
   const raw  = aggregateCards();
   const global = globalCardTallies();
@@ -398,7 +404,7 @@ function renderCardsPage() {
       const k = th.dataset.sort;
       if (cardsSortKey === k) cardsSortDir *= -1;
       else { cardsSortKey = k; cardsSortDir = -1; }
-      renderCardsPage();
+      renderCardsTable();
     });
     bindEnterSpace(th);
   });
@@ -524,7 +530,11 @@ function favTalliesYou(act = 0) {
         const q = byKind[kind][id] || (byKind[kind][id] = [0, 0, 0, 0, 0, 0, 0, 0]);
         q[0]++; q[1] += run.won ? 1 : 0;
         if (loc.granted) { q[6]++; q[7] += run.won ? 1 : 0; }
-        else if (isShopRow(loc)) { q[2]++; q[3] += run.won ? 1 : 0; }
+        else if (isShopRow(loc)) {
+          q[2]++; q[3] += run.won ? 1 : 0;
+          // Of those buys, the Blitz picks [count, wins]: a property, since the site totals use the later slots.
+          if (!isShopRow(loc, run)) { const b = q.blitz || (q.blitz = [0, 0]); b[0]++; b[1] += run.won ? 1 : 0; }
+        }
       }));
     });
   });
@@ -615,7 +625,8 @@ function favPicksFor(tallies, slot, chars) {
       b[0] += q[0]; b[1] += q[1]; b[4] += runs;
       b[5] += q[6] || 0; b[6] += q[7] || 0;
       // A card's "Most picked" is about rewards: every shop buy is left out, those of another pool too.
-      if (slot.kind === "cards") { b[7] += q[2]; b[8] += q[3]; }
+      // A Blitz shop pick is a reward, so it stays in.
+      if (slot.kind === "cards") { b[7] += q[2] - (q.blitz?.[0] || 0); b[8] += q[3] - (q.blitz?.[1] || 0); }
       if (slot.kind === "relics" || favBuyCounts(id, char)) { b[2] += q[2]; b[3] += q[3]; }
     });
   });

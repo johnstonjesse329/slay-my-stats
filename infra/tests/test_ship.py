@@ -446,7 +446,7 @@ class RebuildPreview(unittest.TestCase):
         (d / "infra" / "lambda" / "ingest").mkdir(parents=True)
         (d / "run.py").write_text(f"PARSER_VERSION = {parser}\n")
         names = ("PICK_SLOTS", "ASC_PICK_VERSION", "ACT_PICK_VERSION", "EVENTS_VERSION", "OFFERS_VERSION",
-                 "SINCE_VERSION", "DERIVATION_VERSION")
+                 "SINCE_VERSION", "SHOP_VERSION", "DERIVATION_VERSION")
         (d / "infra" / "lambda" / "ingest" / "handler.py").write_text("".join(f"{n} = 1\n" for n in names))
         return d
 

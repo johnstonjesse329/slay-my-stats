@@ -155,7 +155,7 @@ class RebuildInputsTest(unittest.TestCase):
         inputs = deploy.profile_rebuild_inputs()
         # the handler's layout numbers, then a hash of card_versions.json: the since-last-change tallies
         # follow it, so a change to that file must change this value and recount the totals
-        self.assertRegex(inputs["stats_layout"], r"^\d+(\.\d+){5}\.[0-9a-f]{12}$")
+        self.assertRegex(inputs["stats_layout"], r"^\d+(\.\d+){6}(\.[0-9a-f]{12}){2}$")
         self.assertIn("parser_version", inputs)
         self.assertIsInstance(inputs["derivation"], int)  # a change to how a log is read re-derives every run
 
@@ -168,14 +168,40 @@ class RebuildInputsTest(unittest.TestCase):
             (root / "run.py").write_text("PARSER_VERSION = 7  # 7: why\n", encoding="utf-8")
             ingest = root / "infra" / "lambda" / "ingest"
             ingest.mkdir(parents=True)
-            names = ("PICK_SLOTS", "ASC_PICK_VERSION", "ACT_PICK_VERSION", "EVENTS_VERSION", "OFFERS_VERSION", "SINCE_VERSION")
+            names = ("PICK_SLOTS", "ASC_PICK_VERSION", "ACT_PICK_VERSION", "EVENTS_VERSION", "OFFERS_VERSION", "SINCE_VERSION",
+                     "SHOP_VERSION")
             lines = [f"{n} = {i + 1}  # note" for i, n in enumerate(names)] + ["DERIVATION_VERSION = 2  # 2: costs"]
             (ingest / "handler.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
             with mock.patch.object(deploy, "SRC", root):
                 inputs = deploy.profile_rebuild_inputs()
         self.assertEqual(inputs["parser_version"], 7)
         self.assertEqual(inputs["derivation"], 2)
-        self.assertTrue(inputs["stats_layout"].startswith("1.2.3.4.5.6."))
+        self.assertTrue(inputs["stats_layout"].startswith("1.2.3.4.5.6.7."))
+
+    def test_a_new_build_with_game_data_changes_the_stats_layout_only(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "run.py").write_text("PARSER_VERSION = 7\n", encoding="utf-8")
+            (root / "card_data.json").write_text("{}", encoding="utf-8")
+            (root / "relic_data.json").write_text("{}", encoding="utf-8")
+            (root / "tools").mkdir()
+            ingest = root / "infra" / "lambda" / "ingest"
+            ingest.mkdir(parents=True)
+            names = ("PICK_SLOTS", "ASC_PICK_VERSION", "ACT_PICK_VERSION", "EVENTS_VERSION", "OFFERS_VERSION",
+                     "SINCE_VERSION", "SHOP_VERSION", "DERIVATION_VERSION")
+            (ingest / "handler.py").write_text("".join(f"{n} = 1\n" for n in names), encoding="utf-8")
+
+            def inputs(builds):
+                (root / "tools" / "build_known_ids.py").write_text(
+                    f"def load():\n    return ['CARD.X']\ndef known_builds():\n    return {builds}\n",
+                    encoding="utf-8")
+                with mock.patch.object(deploy, "SRC", root), mock.patch.object(sys, "dont_write_bytecode", True):
+                    return deploy.profile_rebuild_inputs()
+            before, after = inputs(["v0.1.0"]), inputs(["v0.1.0", "v0.2.0"])
+        self.assertEqual([k for k in before if before[k] != after[k]], ["stats_layout"])
 
 
 class CircularDependencyTest(unittest.TestCase):

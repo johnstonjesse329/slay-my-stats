@@ -2259,7 +2259,10 @@ def shop_stats():
 @pytest.fixture
 def shop_game(monkeypatch):
     monkeypatch.setattr(cp, "card_changes", lambda: {"CARD.ZAP": "v0.2.0"})
-    monkeypatch.setattr(cp, "data_builds", lambda: (frozenset({"v0.1.0", "v0.2.0"}), (0, 1, 0)))
+    monkeypatch.setattr(cp, "data_builds", lambda: (frozenset({"v0.1.0", "v0.2.0"}), (0, 1, 0), "v0.2.0"))
+    cp.counts_since_change.cache_clear()  # it remembers what the builds above say
+    yield
+    cp.counts_since_change.cache_clear()
 
 
 def shop_check(tmp_path, stats=None, acts=None, pages=None):
@@ -2332,24 +2335,38 @@ def test_more_shop_offers_than_offers_breaks_an_identity(tmp_path, shop_game):
     assert "solo.picks.TESTER.cards.CARD.ZAP identities" in bad
 
 
-def test_without_shop_version_the_shop_slots_are_not_judged(tmp_path, shop_game):
+@pytest.mark.parametrize("lacking", [(0,), (1,), (0, 1)])
+def test_a_file_without_its_shop_version_fails(tmp_path, shop_game, lacking):
+    docs = shop_stats()
+    for i in lacking:
+        del docs[i]["shopVersion"]
+    bad, unjudged = shop_check(tmp_path, *docs)
+    assert bad == {("_stats", "_stats_acts")[i] + ".shopVersion" for i in lacking} and unjudged == []
+
+
+def without_the_newest_build(stats, acts):
+    """The totals of a site that does not have v0.2.0's game data yet: its run counts, but not since a change."""
+    tables = [stats["solo"]["picks"], stats["solo"]["ascPicks"]["3"]["picks"]]
+    for act in acts["solo"]["actPicks"].values():
+        tables += [act["picks"], act["asc"]["3"]]
+    for table in tables:
+        table["TESTER"].pop("cardsSince", None)
+
+
+def test_the_newest_build_left_out_since_a_change_is_not_judged(tmp_path, shop_game):
     stats, acts = shop_stats()
-    del stats["shopVersion"], acts["shopVersion"]
-    stats["solo"]["picks"]["TESTER"]["cards"]["CARD.BONK"][8] = 0  # not judged, so neither passed nor failed
+    without_the_newest_build(stats, acts)
     bad, unjudged = shop_check(tmp_path, stats=stats, acts=acts)
     assert bad == set()
-    assert [(f["run"], f["field"]) for f in unjudged] == [("_stats", "slots 8 and 9"),
-                                                          ("_stats_acts", "slots 8 and 9")]
+    assert [f["unjudged"] for f in unjudged] == ["game data for v0.2.0 is not deployed or not recounted yet"]
 
 
-def test_an_older_per_act_file_leaves_only_its_shop_slots_unjudged(tmp_path, shop_game):
-    _, acts = shop_stats()
-    del acts["shopVersion"]
-    bad, unjudged = shop_check(tmp_path, acts=acts)
-    assert bad == set() and [(f["run"], f["field"]) for f in unjudged] == [("_stats_acts", "slots 8 and 9")]
-    acts["solo"]["actPicks"]["1"]["picks"]["TESTER"]["cards"]["CARD.ZAP"][4] += 1  # offers are still judged
-    bad, _ = shop_check(tmp_path, acts=acts)
-    assert bad == {"solo.actPicks.1.picks.TESTER.cards.CARD.ZAP.offers"}
+def test_the_newest_build_left_out_beside_a_wrong_figure_fails(tmp_path, shop_game):
+    stats, acts = shop_stats()
+    without_the_newest_build(stats, acts)
+    stats["solo"]["picks"]["TESTER"]["cardsSince"] = {"CARD.ZAP": [0, 0, 0, 0, 5, 0, 0, 0, 0, 0]}
+    bad, unjudged = shop_check(tmp_path, stats=stats, acts=acts)
+    assert "solo.picks.TESTER.cardsSince.CARD.ZAP.offers" in bad and unjudged == []
 
 
 @pytest.mark.parametrize("kind, row_type, reward, ok", [

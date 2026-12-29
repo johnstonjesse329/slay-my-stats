@@ -1285,23 +1285,28 @@ def profile_rebuild_inputs() -> dict:
     # so changing the layout alone must trigger a recount too.
     handler_src = (SRC / "infra" / "lambda" / "ingest" / "handler.py").read_text(encoding="utf-8")
     layout = [version_in(handler_src, name)
-              for name in ("PICK_SLOTS", "ASC_PICK_VERSION", "ACT_PICK_VERSION", "EVENTS_VERSION", "OFFERS_VERSION", "SINCE_VERSION")]
+              for name in ("PICK_SLOTS", "ASC_PICK_VERSION", "ACT_PICK_VERSION", "EVENTS_VERSION", "OFFERS_VERSION",
+                           "SINCE_VERSION", "SHOP_VERSION")]
     if not all(layout) and "--rollback" not in sys.argv:
-        raise DeployError("Could not read the stats layout (PICK_SLOTS, ASC_PICK_VERSION, ACT_PICK_VERSION, EVENTS_VERSION, OFFERS_VERSION, SINCE_VERSION) from handler.py")
+        raise DeployError("Could not read the stats layout (PICK_SLOTS, ASC_PICK_VERSION, ACT_PICK_VERSION, EVENTS_VERSION, OFFERS_VERSION, SINCE_VERSION, SHOP_VERSION) from handler.py")
     # How an event log is read into what a run publishes (per-floor numbers, records): a change
     # to that reading re-derives every run from its stored log, whether or not the parser moved.
     derivation = version_in(handler_src, "DERIVATION_VERSION")
     if derivation is None:
         raise DeployError("Could not read DERIVATION_VERSION from handler.py")
-    known = None
+    known, builds = None, []
     if all((SRC / name).is_file() for name in ("card_data.json", "relic_data.json")):
         spec = importlib.util.spec_from_file_location("deploy_known_ids", SRC / "tools" / "build_known_ids.py")
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         known = hashlib.sha256(json.dumps(mod.load(), separators=(",", ":")).encode()).hexdigest()
+        # a commit from before known_builds (a rollback) lists none
+        builds = sorted(getattr(mod, "known_builds", list)())
     return {"parser_version": int(version[1]), "stats_layout": ".".join(m[1] if m else "-" for m in layout)
             # which cards the since-last-change tallies cover follows card_versions.json
-            + "." + hashlib.sha256((SRC / "card_versions.json").read_bytes() if (SRC / "card_versions.json").is_file() else b"").hexdigest()[:12],
+            + "." + hashlib.sha256((SRC / "card_versions.json").read_bytes() if (SRC / "card_versions.json").is_file() else b"").hexdigest()[:12]
+            # and which builds' runs they count follows the builds with game data: a new one recounts
+            + "." + hashlib.sha256(json.dumps(builds).encode()).hexdigest()[:12],
             "derivation": int(derivation[1]), "known_ids_sha256": known}
 
 

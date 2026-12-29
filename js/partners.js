@@ -421,7 +421,7 @@ function partnersFavoriteCards(matched, idx, coopIds, limit = 5, minRuns = 2) {
   cards.forEach(c => matched.forEach(m => {
     const locs = m.players[idx].run.cardsOffered?.[c.id];
     // A "void" row (a card that was no choice) is neither offered nor picked; shop rows are not rewards.
-    if (Array.isArray(locs)) locs.forEach(loc => { if (loc.void || isShopRow(loc)) return; c.offered++; if (loc.picked) c.picked++; });
+    if (Array.isArray(locs)) locs.forEach(loc => { if (loc.void || isShopRow(loc, m.players[idx].run)) return; c.offered++; if (loc.picked) c.picked++; });
   }));
   // Most runs first, then most won; equal cards keep the order they first appeared in (oldest run first).
   return [...cards.values()].filter(c => c.n >= minRuns).sort((a, b) => b.n - a.n || b.wins - a.wins).slice(0, limit);

@@ -106,8 +106,10 @@ function countedCardRows(cardsOffered) {
   return out;
 }
 // A shop row: a shelf card or relic with a price to pay. A reward screen opened in a shop and a thing handed
-// over there are not. handler.py's _tally_picks splits slots 8 and 9 by the same rule.
-const isShopRow = loc => loc.type === "shop" && !loc.reward && !loc.granted;
+// over there are not. handler.py's _tally_picks splits slots 8 and 9 by the same rule. A Blitz shop sells card
+// reward screens and no shelf, so a Blitz run has no shop rows (the site totals hold no Blitz runs). Called
+// without a run it answers for any mode: the favorites' "Most bought" counts Blitz buys too.
+const isShopRow = (loc, run) => loc.type === "shop" && !loc.reward && !loc.granted && run?.mode !== "blitz";
 DATA.runsData.forEach(run => { if (run.relicsOffered) run.relicsOffered = ancientHandedOver(run.relicsOffered, run.char); });
 
 // The one character roster. Every chart, table and lane iterates DATA.characters, and a

@@ -145,6 +145,40 @@ const fav = (kind, id) => {
 out.fav = { cards: fav('cards', 'CARD.A'), relics: fav('relics', 'CARD.A'), otherPool: fav('cards', 'CARD.S') };
 ctx.matched = input.runs.map(run => ({ owner: { run }, players: [{ run: { ...run, finalDeck: [{ id: 'CARD.A' }] } }] }));
 out.partners = load("partnersFavoriteCards(matched, 0, new Set(['CARD.A']), 9, 1)");
+
+// A Blitz run: its shop picks are reward screens.
+const blitz = input.blitz;
+ctx.filterRuns = () => [blitz]; ctx.cardsSinceChange = false; act = 0;
+const side = v => { ctx.cardsView = v; return load('aggregateCards()'); };
+const mine = load('favTalliesYou(0)');
+ctx.t = mine; ctx.scaled = load('favTalliesYou(2)');
+load(cut(page, 'function favActScale', '// The three picks'));
+ctx.scaled = load('favActScale(scaled, t)');
+const best = (name, kind) => {
+  if (kind === 'relics') ctx.t2 = { picks: { IRONCLAD: { relics: ctx[name].picks.IRONCLAD.cards } }, runs: { IRONCLAD: 1 } };
+  ctx.slot = { kind, test: () => true };
+  const f = load("favPicksFor(" + (kind === 'relics' ? 't2' : name) + ", slot, ['IRONCLAD'])");
+  return [f.picked && [f.picked.real, f.picked.realWins], f.bought && [f.bought.buys, f.bought.buyWins]];
+};
+ctx.matched = [{ owner: { run: blitz }, players: [{ run: { ...blitz, finalDeck: [{ id: 'CARD.A' }] } }] }];
+out.blitz = { rewards: side('rewards'), shops: side('shops'), cards: best('t', 'cards'), relics: best('t', 'relics'),
+  act: best('scaled', 'cards'), partners: load("partnersFavoriteCards(matched, 0, new Set(['CARD.A']), 9, 1)") };
+
+// Switching the view or typing in the name filter leaves the favorites alone.
+const calls = { fav: 0, tally: 0, table: 0 }, on = {};
+ctx.document = { getElementById: id => ({ addEventListener: (type, fn) => { on[id] = fn; }, setAttribute() {},
+  classList: { toggle() {} } }) };
+ctx.updateFilterSummary = () => {};
+load(cut(page, 'function renderCardsPage', 'function renderCardsTable'));
+ctx.renderCardFavorites = () => { calls.fav++; };
+ctx.favTalliesYou = () => { calls.tally++; };
+ctx.renderCardsTable = () => { calls.table++; };
+vm.runInContext(cut(page, '(function initCardsFilters', '// Whether a run of').replace(/^(let|const) /gm, 'var '), ctx);
+on['cards-view-shops']();
+on['cards-name-filter']({ target: { value: 'a' } });
+out.calls = { ...calls };
+on['cards-since-change']({ target: { checked: true } });
+out.callsAfterFilter = calls;
 console.log(JSON.stringify(out));
 """ % str(ROOT).replace("\\", "/")
 
@@ -155,7 +189,9 @@ class Page(unittest.TestCase):
     def setUpClass(cls):
         total = stats()
         acts = handler.split_acts(total)
-        out = subprocess.run([NODE, "-e", PAGE], input=json.dumps({"runs": RUNS, "stats": total, "acts": acts}),
+        blitz = {**a_run(True, A=[row(1, "shop", True), row(2, "shop", True)]), "mode": "blitz"}
+        out = subprocess.run([NODE, "-e", PAGE],
+                             input=json.dumps({"runs": RUNS, "blitz": blitz, "stats": total, "acts": acts}),
                              capture_output=True, text=True, timeout=60, encoding="utf-8")
         if out.returncode:
             raise AssertionError(out.stderr)
@@ -204,6 +240,19 @@ class Page(unittest.TestCase):
 
     def test_partners_leave_shop_rows_out(self):
         self.assertEqual([[c["offered"], c["picked"]] for c in self.page["partners"]], [[3, 1]])
+
+    def test_blitz_shop_picks_are_rewards(self):
+        got = self.page["blitz"]
+        self.assertEqual([got["rewards"]["CARD.A"][k] for k in ("offered", "picked")], [2, 2])
+        self.assertEqual(got["shops"], {})
+        self.assertEqual(got["cards"], [[2, 2], [2, 2]])    # Most picked keeps them, Most bought still lists them
+        self.assertEqual(got["relics"], [[2, 2], [2, 2]])
+        self.assertEqual(got["act"], [[1, 1], [1, 1]])
+        self.assertEqual([[c["offered"], c["picked"]] for c in got["partners"]], [[2, 2]])
+
+    def test_view_and_name_filter_redraw_only_the_table(self):
+        self.assertEqual(self.page["calls"], {"fav": 0, "tally": 0, "table": 2})
+        self.assertEqual(self.page["callsAfterFilter"], {"fav": 1, "tally": 0, "table": 3})
 
 
 if __name__ == "__main__":

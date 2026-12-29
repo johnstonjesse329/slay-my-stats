@@ -64,9 +64,11 @@ each entry's slots, shopOffers counts the shop rows (type "shop", not "reward", 
 shopSkipWins those not picked in a won run. An offer belongs to the act of its floor in the published
 timeline, a boss reward to the next act, one past the last act to none. "cardsSince" counts the runs whose
 build is at or after the card's last change in card_versions.json and has game data (a snapshot in
-game_builds, an approved mapping to one, or a build older than the first). A file without its shopVersion,
-givenVersion, sinceVersion or actPickVersion has the figures that version vouches for listed as not judged. A
-folder with no per-act file fails.
+game_builds, an approved mapping to one, or a build older than the first). A new build's snapshot is here
+before the site deploys it, so when the cardsSince figures differ only by every run of the newest snapshot
+build, that is listed once as not judged. A file without its givenVersion, sinceVersion or actPickVersion has
+the figures that version vouches for listed as not judged. A folder with no per-act file, or a file without
+its shopVersion, fails.
 
 floor_cards holds the data behind the run page's floor box: the cards published as joining the deck on a
 floor are the ones the run file lists there as gained or as a transform's result (floor 1 may also hold the
@@ -2963,15 +2965,17 @@ def card_changes():
 
 @functools.lru_cache(maxsize=None)
 def data_builds():
-    """(builds with game data, the oldest of them as numbers), or None when there is no snapshot to say."""
+    """(builds with game data, the oldest of them as numbers, the newest snapshot), or None when there is no
+    snapshot to say."""
     snapshots = Resolver(ROOT)
     if not snapshots.builds:
         return None
     builds = set(snapshots.builds)
     builds |= {b for b, target in snapshots.policy["mappings"].items() if target in snapshots.builds}
-    return frozenset(builds), min(map(version_tuple, builds))
+    return frozenset(builds), min(map(version_tuple, builds)), max(snapshots.builds, key=version_tuple)
 
 
+@functools.lru_cache(maxsize=None)
 def counts_since_change(build, changed):
     """Whether a run of this build counts toward a card last changed in `changed`."""
     mine, since = _version_of(build), _version_of(changed)
@@ -3060,11 +3064,15 @@ def add_to_totals(t, pub, slug=None):
                 if act:
                     by_act[act] += q
             since = kind == "cards" and item in changes and counts_since_change(build, changes[item])
+            known = data_builds() if since else None
+            newest = known is not None and build == known[2]  # kept apart too: the site may not have it yet
             for act, q in by_act.items():
                 for table in tables[act]:
                     t[table, char, kind, item] += q
                     if since:
                         t[table, char, "cardsSince", item] += q
+                        if newest:
+                            t[table, char, "cardsSinceNewest", item] += q
     fights = pub.get("fights") or []
     if not won and fights and fights[-1].get("won") is False and fights[-1].get("enc"):
         t[f"{mode}.killers.{fights[-1]['enc']}"] += 1
@@ -3112,7 +3120,7 @@ def published_totals(stats, acts=None):
 def compare_totals(stats, acts, counted):
     """(figures, not-judged notes): figures yields (field, published, counted) of every total; a figure its
     file cannot vouch for is left out and named in a note."""
-    site, notes = published_totals(stats, acts), []
+    site, notes, missing = published_totals(stats, acts), [], []
     hidden = {"_stats": set(), "_stats_acts": set()}  # slot names and "cardsSince" not judged, per file
 
     def note(run, what, why):
@@ -3127,7 +3135,7 @@ def compare_totals(stats, acts, counted):
             note(name, "slot 7", "no givenVersion: the granted wins are not complete")
         if not doc.get("shopVersion"):
             hidden[name].update(("shopOffers", "shopSkipWins"))
-            note(name, "slots 8 and 9", "no shopVersion: the shop offers are not complete")
+            missing.append((f"{name}.shopVersion", "missing", "present"))
     if not stats.get("sinceVersion"):
         note("_stats", "cardsSince", "no sinceVersion: the runs since each card's change were not counted")
     elif data_builds() is None:
@@ -3137,10 +3145,33 @@ def compare_totals(stats, acts, counted):
     if acts is not None and not acts_ok:
         note("_stats_acts", "actPicks", "no actPickVersion: the per-act picks are not complete")
 
+    keys = set(site) | {k for k in counted if not (isinstance(k, tuple)
+                                                  and (k[0] == "fastestWin" or k[2] == "cardsSinceNewest"))}
+
+    def cards_since_differ(without_newest):
+        for key in keys:
+            if not isinstance(key, tuple) or key[2] != "cardsSince":
+                continue
+            act = ".actPicks." in key[0]
+            if act and not acts_ok:
+                continue
+            want = counted.get(key, 0)
+            if without_newest:
+                want -= counted.get((key[0], key[1], "cardsSinceNewest", key[3]), 0)
+            got = list(site.get(key) or []) + [0] * len(SLOTS)
+            skip = hidden["_stats_acts" if act else "_stats"]
+            if any(a != b for slot, a, b in zip(SLOTS, got, unpack(want)) if slot not in skip):
+                return True
+        return False
+
+    if since_ok and cards_since_differ(False) and not cards_since_differ(True):
+        note("_stats", "cardsSince", f"game data for {data_builds()[2]} is not deployed or not recounted yet")
+        since_ok = False
+
     def figures():
         if acts is None:  # one failure for the file, not one for every figure it should hold
             yield "_stats_acts.json.gz", "missing", "present"
-        keys = set(site) | {k for k in counted if not (isinstance(k, tuple) and k[0] == "fastestWin")}
+        yield from missing
         for key in sorted(keys, key=str):
             if not isinstance(key, tuple):
                 yield key, site[key], counted[key]
