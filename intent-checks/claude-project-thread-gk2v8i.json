@@ -1,0 +1,20 @@
+{
+  "branch": "claude/project-thread-gk2v8i",
+  "summary": "A floor's tooltip on the run timeline shows every card that entered the deck there",
+  "acceptance": [
+    "The floor where Sea Glass was taken lists the cards it handed over"
+  ],
+  "player": "splitswigs",
+  "checks": [
+    {
+      "name": "Sea Glass floor lists its cards",
+      "path": "/u/{player}#detail/1796006986",
+      "viewport": [1920, 1080],
+      "ready_when": "#detail-timeline .node-card",
+      "expect": [
+        {"selector": "#detail-timeline .node-card:has(.node-floor:text-is(\"F17\")) .node-tooltip [data-card=\"CARD.LEG_SWEEP\"]", "min": 1, "new": true},
+        {"selector": "#detail-timeline .node-card:has(.node-floor:text-is(\"F17\")) .node-tooltip", "text": "Floor 17"}
+      ]
+    }
+  ]
+}
