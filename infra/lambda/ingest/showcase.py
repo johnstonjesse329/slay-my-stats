@@ -120,13 +120,11 @@ def deck_synergies(char, deck, relics, table=None, limit=SYNERGIES_SHOWN) -> lis
 
 def turn_peaks(log, slot=None, timeline=None, log_health=None) -> dict:
     """The most Block gained, the most Block held at once and the most damage dealt (overkill included) in one
-    turn of a run's event log
-    (the same reading as tools/export_run_records.py, for a solo run's one player). A key
-    is left out when the log has none: a hit total only exists in logs from a mod that records
-    `ovk`. For multiplayer, only events attributed to the uploader's slot count. A solo run is read
-    as records() reads it (measured.read_final), so a tile and the run page agree: with a fight
-    that can't be settled, "blocked" and "hit" are left out when records() leaves that record out,
-    and "held" when a snapshot of such a fight is higher than the best settled one."""
+    turn of a run's event log. A key is left out when the log has none: a hit total only exists in logs
+    from a mod that records `ovk`. A solo run's "blocked" and "hit" are records()' blockInTurn and
+    damageInTurn, so a tile and the run page agree, and a record left out leaves its figure out; "held"
+    is left out when a snapshot of an unsettled fight is higher than the best settled one. For
+    multiplayer, only events attributed to the uploader's slot count."""
     block, hit, held, unsure_held = {}, {}, 0, 0
     final = read_final(log or {}, timeline, log_health)
     events = final.projected.get("log") or []  # not the attempts the player quit
@@ -144,26 +142,28 @@ def turn_peaks(log, slot=None, timeline=None, log_health=None) -> dict:
             continue
         if touched and key in touched:   # hashed only when a turn was undone
             continue   # a turn a player took back: the log holds both versions
-        if e.get("k") == "blk" and a.get("c") == "P" and (slot is None or a.get("targetSlot") == slot):
+        if slot is not None and e.get("k") == "blk" and a.get("c") == "P" and a.get("targetSlot") == slot:
             block[key] = block.get(key, 0) + (a.get("n") or 0)
         elif e.get("k") == "snap" and a.get("why") in ("turn0", "side1"):
             # The player's Block as the turn opens and as it ends (what the enemies attack into),
             # carry-over included: gains alone miss Block kept from earlier turns.
             held = max([held] + [c.get("blk") or 0 for c in a.get("creatures") or []
                                  if c.get("c") == "P" and (slot is None or c.get("slot") == slot)])
-        elif e.get("k") == "hit" and a.get("by") == "P" and a.get("t") != "P" and "ovk" in a \
+        elif slot is not None and e.get("k") == "hit" and a.get("by") == "P" and a.get("t") != "P" and "ovk" in a \
                 and cause.get(dt.fight_hp.ref(e), "hit") in dt.COUNTED:
             # Damage that got past Block plus the overshoot on a kill: the whole hit.
-            if slot is None or (a.get("sourceSlot") == slot and a.get("enemy") is True):
+            if a.get("sourceSlot") == slot and a.get("enemy") is True:
                 hit[key] = hit.get(key, 0) + (a.get("unb") or 0) + (a.get("ovk") or 0)
     out = {name: max(table.values()) for name, table in (("blocked", block), ("hit", hit)) if table}
     if held and held >= unsure_held:
         out["held"] = held
-    if unsure and out:
-        page = records(log, slot or 0, timeline, log_health=log_health, final=final) or {}
-        for name, record in (("blocked", "blockInTurn"), ("hit", "damageInTurn")):
-            if not page.get(record):
-                out.pop(name, None)
+    if slot is None:
+        page = records(log or {}, 0, timeline, log_health=log_health, final=final) or {}
+        if page.get("blockInTurn"):
+            out["blocked"] = page["blockInTurn"]["n"]
+        damage = page.get("damageInTurn") or {}
+        if "overkill" in damage:   # only a log that records `ovk` has a hit total
+            out["hit"] = damage["n"]
     return out
 
 
