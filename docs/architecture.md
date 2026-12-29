@@ -465,7 +465,8 @@ would pass the size limit is not fetched, and the listing stops once it is past 
 were and which errors it hit. `infra/lambda/ingest/speed.py` reads those from the same pass over the same rows. It
 takes only the listed fields, each from a fixed list or pattern, so a request with anything else is left out whole
 (the count of those is kept in the day file and written to the digest's log). At most 5,000 reports a day and 500
-from one address are kept; the address is only used for that cap. The **Page speed** section follows Page views,
+from one address are kept; the address is only used for that cap. A report still counts when the visitor
+closed the connection before the reply (status `000` in the log). The **Page speed** section follows Page views,
 never in the subject: the last 7 days beside the 7 before, so it reads 13 earlier day files where Page views
 needs 6. Its percentiles are nearest-rank (a value someone actually reported), and a page with under 20 visits
 shows its longest time in place of the slowest quarter. If it fails, the digest logs `speed_failed` and sends the

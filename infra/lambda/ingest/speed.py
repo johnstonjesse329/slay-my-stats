@@ -86,9 +86,12 @@ _FIELDS = {
 
 
 def is_report(row: dict) -> bool:
-    """A /perf.txt request that should hold a report: a served GET that isn't a bot's."""
+    """A /perf.txt request that should hold a report: a GET the gate didn't refuse that isn't a bot's."""
+    # CloudFront logs status "000" when the visitor closed the connection before the reply.
+    # The query is still logged whole, so dropping it would lose the visitors who leave.
+    status = row.get("sc-status", "")
     return (row.get("cs-uri-stem") == PING and row.get("cs-method") == "GET"
-            and row.get("sc-status", "")[:1] in ("2", "3") and not views.is_bot(row))
+            and (status[:1] in ("2", "3") or status == "000") and not views.is_bot(row))
 
 
 def parse(row: dict) -> dict | None:

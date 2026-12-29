@@ -107,6 +107,12 @@ class Parse(unittest.TestCase):
         self.assertIsNone(parse(ua="Googlebot/2.1"))
         self.assertIsNone(speed.parse(next(rows([ping("/u/jesse")]))))
 
+    def test_a_report_counts_when_the_visitor_left_before_the_reply(self):
+        self.assertEqual(parse(status="000")["ms"], 1200)
+        for status in ("403", "404"):
+            with self.subTest(status):
+                self.assertIsNone(parse(status=status))
+
     def test_automated_browsers_are_not_page_views_either(self):
         agent = "Mozilla/5.0%20HeadlessChrome/126.0"
         c = views.count_views(rows([ping("/", ua=agent), line("/about", ua=agent)]), DAY)
