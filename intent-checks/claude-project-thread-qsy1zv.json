@@ -1,0 +1,25 @@
+{
+  "branch": "claude/project-thread-qsy1zv",
+  "summary": "The Partners team page counts rock paper scissors rolls on multiplayer relics",
+  "acceptance": [
+    "A team whose runs have a chest log gets a Rock paper scissors row under Totals",
+    "Each player's cell reads rolls won and lost"
+  ],
+  "player": "splitswigs",
+  "checks": [
+    {
+      "name": "A logged roll shows on the team page",
+      "path": "/u/{player}#partners/milworkz",
+      "ready_when": ".partners-records",
+      "patch_runs": {
+        "relic_rolls": [{"floor": 9, "relics": ["ANCHOR"], "votes": [0, 0], "got": [0], "rolls": [{"relic": 0, "who": [0, 1], "rounds": ["PR"]}]}],
+        "which": "linked",
+        "with": "milworkz"
+      },
+      "expect": [
+        {"selector": ".partners-records th[scope='row']", "text": "Rock paper scissors", "new": true},
+        {"selector": ".partners-records td b[aria-label$=' lost']", "count": 2, "new": true}
+      ]
+    }
+  ]
+}

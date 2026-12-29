@@ -74,7 +74,7 @@ QUIET_CAP_S = 10.0       # a page still busy after this long is inconclusive
 # when the entry ends in "/", else as the exact path. Everything build_site.py / run.py read from the
 # repo root (or import from tools/) is either here or in UI_EXCLUDED; tools/test_intent_check.py enforces it.
 UI_PATHS = (
-    "build_site.py", "run.py", "dashboard.css", "js/", "site/", "vendor/",
+    "build_site.py", "run.py", "relic_rolls.py", "dashboard.css", "js/", "site/", "vendor/",
     "badge_catalog.json", "card_versions.json", "encounter_slots.json", "event_catalog.json", "shop_prices.json",
     "encounter_art/",
     "tools/game_builds.py", "tools/game_builds_policy.json", "tools/game_data_resolver.py",
@@ -150,11 +150,21 @@ def _validate_step(where: str, s) -> list[str]:
 
 PATCH_KEYS = {"mod", "which"}
 PATCH_WHICH = {"newest"}
+ROLLS_PATCH_KEYS = {"relic_rolls", "which", "with"}   # which "linked": the newest run shared with that one player
 
 
 def _validate_patch_runs(where: str, v) -> list[str]:
     if not isinstance(v, dict):
         return [f"{where}: patch_runs must be {{\"mod\": \"SpeedX\", \"which\": \"newest\"}}"]
+    if "relic_rolls" in v:
+        out = _unknown(f"{where} patch_runs", v, ROLLS_PATCH_KEYS)
+        if not (isinstance(v["relic_rolls"], list) and v["relic_rolls"] and all(isinstance(c, dict) for c in v["relic_rolls"])):
+            out.append(f"{where}: patch_runs.relic_rolls must be a non-empty list of chests")
+        if not (isinstance(v.get("with"), str) and SLUG_RX.match(v["with"])):
+            out.append(f"{where}: patch_runs.with must be a profile slug")
+        if v.get("which") != "linked":
+            out.append(f"{where}: patch_runs.which must be linked with relic_rolls")
+        return out
     out = _unknown(f"{where} patch_runs", v, PATCH_KEYS)
     if not (isinstance(v.get("mod"), str) and SLUG_RX.match(v["mod"])):
         out.append(f"{where}: patch_runs.mod must be a mod id (letters, digits, _ . -)")
@@ -1102,6 +1112,25 @@ def patch_month(doc: dict, mod: str, which: str = "newest") -> dict:
     return out
 
 
+def linked_ts(coop: dict, slug: str) -> int:
+    """The newest of the player's runs that the _coop file links to `slug` and nobody else; PatchError when none."""
+    runs = coop.get("runs") if isinstance(coop, dict) else None
+    found = [int(ts) for ts, v in (runs or {}).items() if [w.get("slug") for w in v.get("with") or []] == [slug]]
+    if not found:
+        raise PatchError(f"no run of this profile is linked with only {slug}")
+    return max(found)
+
+
+def patch_rolls(doc: dict, ts: int, chests: list) -> dict | None:
+    """A copy of a decoded month file whose run at `ts` has relicRolls = chests, or None when it holds no such run."""
+    runs = doc.get("runs") if isinstance(doc, dict) else None
+    if not any(r.get("ts") == ts for r in runs or []):
+        return None
+    out = json.loads(json.dumps(doc))
+    next(r for r in out["runs"] if r.get("ts") == ts)["relicRolls"] = chests
+    return out
+
+
 def encode_gz(doc: dict) -> bytes:
     return gzip.compress(json.dumps(doc).encode("utf-8"))
 
@@ -1118,6 +1147,17 @@ def _patch_runs_route(page, url: str, player: str, cfg: dict) -> dict:
             return route.fallback()
         try:
             month = rx.search(route.request.url).group(1)
+            if "relic_rolls" in cfg:   # whichever month holds the linked run
+                coop = json.loads(gunzip_if_needed(
+                    page.context.request.get(f"{origin}/users/{player}/_coop.json.gz").body()))
+                real = route.fetch()
+                patched = patch_rolls(json.loads(gunzip_if_needed(real.body())), linked_ts(coop, cfg["with"]),
+                                      cfg["relic_rolls"])
+                if patched is None:
+                    return route.fallback()
+                state["applied"] += 1
+                return route.fulfill(status=real.status, content_type="application/json",
+                                     body=json.dumps(patched).encode("utf-8"))
             summary = json.loads(gunzip_if_needed(page.context.request.get(f"{origin}/users/{player}.json.gz").body()))
             if month != newest_month(summary):
                 return route.fallback()
@@ -1157,7 +1197,7 @@ def _run_check(page, chk: dict, url: str, label: str, baseline: bool, res: Resul
                  "so nothing was asserted" + (f" (second try: {stall[0]} {stall[1]})" if stall else ""), True)
         return
     if patch is not None and (patch["applied"] < 1 or patch["error"]):
-        res.fail(f"{label}: {url}: patch_runs could not patch the newest run (patched {patch['applied']}"
+        res.fail(f"{label}: {url}: patch_runs could not patch its run (patched {patch['applied']}"
                  + (f", {patch['error']}" if patch["error"] else "") + "): inconclusive, nothing was asserted", True)
         return
     for s in chk.get("steps", []):

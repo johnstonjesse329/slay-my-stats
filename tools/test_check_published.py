@@ -109,9 +109,99 @@ def failed(data):
 def test_a_right_page_passes_every_rule(tmp_path):
     checked, passed, found = cp.check(folder(tmp_path), GAME)
     assert found == []
-    rules = set(cp.BY_NAME) - {"choice_gain"}
+    rules = set(cp.BY_NAME) - {"choice_gain", "relic_rolls"}  # no chest log on the made-up run
     ledger = {(cp.LEDGER, "turns balanced"), (cp.LEDGER, "spend missing")}
     assert set(checked) == rules | ledger and passed == {rule: checked[rule] for rule in rules}
+
+
+CHEST = {"floor": 2, "relics": ["ANCHOR"], "votes": [0, 0], "got": [0],
+         "rolls": [{"relic": 0, "who": [0, 1], "rounds": ["PR"]}]}
+
+
+def chest_folder(tmp_path, logged, published):
+    """The made-up run with a second player, a treasure floor and its logged chests."""
+    raw = run_file()
+    raw["players"].append({**raw["players"][0], "id": "1002"})
+    second = node("treasure", 60, relic_choices=[{"choice": "RELIC.ANCHOR", "was_picked": True}])
+    second["player_stats"].append({"current_hp": 60})
+    raw["map_point_history"][0][1] = second
+    raw["slay_my_stats_mod"] = {"chests": logged}
+    return folder(tmp_path, pub={**page(), **({} if published is None else {"relicRolls": published})}, raw=raw)
+
+
+@pytest.mark.parametrize("logged, published, ok", [
+    ([CHEST], [CHEST], True),
+    ([CHEST], None, False),
+    ([CHEST], [], False),
+    ([{**CHEST, "got": [1]}], None, False),                                     # dropped by the site
+    ([1], None, False),
+    ([{**CHEST, "rolls": 1}], None, False),
+    ([{**CHEST, "rolls": [1]}], None, False),
+    ([{**CHEST, "rolls": "PR"}], None, False),
+    ([{**CHEST, "got": [-1], "votes": [-1, -1], "rolls": []}],
+     [{**CHEST, "got": [-1], "votes": [-1, -1], "rolls": []}], False),           # the run file gave it to seat 0
+    ([{**CHEST, "relics": ["LANTERN"]}], [{**CHEST, "relics": ["LANTERN"]}], False),   # not what the run file gave
+])
+def test_logged_chests(tmp_path, logged, published, ok):
+    checked, passed, found = cp.check(chest_folder(tmp_path, logged, published), GAME, ["relic_rolls"])
+    assert (checked["relic_rolls"], passed["relic_rolls"], bool(cp.failures(found))) == (1, int(ok), not ok)
+
+
+def test_a_dropped_chest_is_reported_by_reason(tmp_path):
+    for n, rolls in enumerate((1, [1], "PR")):
+        found = cp.check(chest_folder(tmp_path / str(n), [{**CHEST, "rolls": rolls}], None), GAME, ["relic_rolls"])[2]
+        assert any(f["field"].startswith("relicRolls dropped: ") for f in cp.failures(found))
+
+
+@pytest.mark.parametrize("last, picked, unjudged", [(True, False, True), (False, False, False), (True, True, False)])
+def test_a_last_floor_chest_the_game_never_saved_is_not_judged(last, picked, unjudged):
+    raw = run_file()
+    raw["players"].append({**raw["players"][0], "id": "1002"})
+    second = node("treasure", 60, relic_choices=[{"choice": "RELIC.OTHER", "was_picked": picked}])
+    second["player_stats"].append({"current_hp": 60})
+    if last:
+        raw["map_point_history"] = [[raw["map_point_history"][0][0], second]]
+    else:
+        raw["map_point_history"][0][1] = second
+    raw["slay_my_stats_mod"] = {"chests": [CHEST]}
+    run = cp.Run({"relicRolls": [CHEST]}, raw, 0, None, GAME)
+    _, bad, why = cp.rule_relic_rolls(run)
+    assert (bool(why), bool(bad)) == (unjudged, not unjudged)
+
+
+def test_blitz_awards_of_a_floor_are_judged_together():
+    first = {**CHEST, "blitz": True, "relics": ["ANCHOR", None], "got": [0, -1]}
+    second = {**CHEST, "blitz": True, "round": 1, "relics": ["LANTERN"], "got": [1]}
+    picks = [{"relic_choices": [{"choice": f"RELIC.{r}", "was_picked": True}]} for r in ("ANCHOR", "LANTERN")]
+    raw = {"players": [{}, {}], "slay_my_stats_mod": {"chests": [first, second]},
+           "map_point_history": [[{}, {"map_point_type": "treasure", "player_stats": picks}, {}]]}
+    run = cp.Run({"relicRolls": [first, second]}, raw, 0, None, GAME)
+    assert [b for b in cp.rule_relic_rolls(run)[1] if "floor" in b[0]] == []
+    assert cp.rule_relic_rolls(cp.Run({"relicRolls": [first]}, raw, 0, None, GAME))[1]
+
+
+def test_no_chest_log_anywhere_is_information_not_a_failure(tmp_path):
+    checked, passed, found = cp.check(folder(tmp_path), GAME, ["relic_rolls"])
+    text, failed_ = cp.report({"relic_rolls"}, checked, passed, found)
+    assert not failed_ and checked["relic_rolls"] == 0
+    assert "no run has a chest log: relic_rolls" in text
+
+
+@pytest.mark.parametrize("room, excused", [("treasure", True), ("monster", False)])
+def test_nothing_judged_is_excused_only_for_a_quit_before_the_chest_was_saved(tmp_path, room, excused):
+    raw = run_file()
+    raw["players"].append({**raw["players"][0], "id": "1002"})
+    last = node(room, 60, relic_choices=[{"choice": "RELIC.OTHER", "was_picked": False}])
+    last["player_stats"].append({"current_hp": 60})
+    raw["map_point_history"][-1].append(last)
+    chest = {**CHEST, "floor": sum(len(act) for act in raw["map_point_history"])}
+    raw["slay_my_stats_mod"] = {"chests": [chest]}
+    data = folder(tmp_path, raw=raw, pub={**page(), "relicRolls": [chest]})
+    checked, passed, found = cp.check(data, GAME, ["relic_rolls"])
+    text, failed_ = cp.report({"relic_rolls"}, checked, passed, found)
+    assert checked["relic_rolls"] == 0 and failed_ is not excused
+    assert cp.unchecked(["relic_rolls"], checked) == ([] if excused else ["relic_rolls"])
+    assert ("every run with a chest log was quit" in text) is excused
 
 
 def corrupt(path, value):
