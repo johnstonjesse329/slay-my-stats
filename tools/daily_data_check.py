@@ -210,8 +210,9 @@ def download(s3, cache_root: Path, data: Path, started: dt.datetime) -> set:
 def load_accepted(path: Path) -> list:
     entries = json.loads(path.read_text(encoding="utf-8"))["accepted"]
     for e in entries:
-        if set(e) != {"rule", "version", "field", "reason"} or e["rule"] not in cp.BY_NAME or not all(e.values()):
-            raise Failure("an accepted-list entry needs a known rule, a version, a field and a reason, only")
+        if (set(e) != {"rule", "version", "field", "reason"} or e["rule"] not in cp.BY_NAME
+                or not all(e.values())):
+            raise Failure("an accepted-list entry needs a known rule, a version, a field and a reason only")
     return entries
 
 

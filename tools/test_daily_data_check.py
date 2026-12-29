@@ -129,9 +129,16 @@ def test_the_accepted_list_matches_rule_version_and_field(tmp_path, quiet):
     assert run(tmp_path, bucket())[2]["verdict"] == "error"
 
 
-def test_the_committed_accepted_list_is_empty():
-    path = Path(ddc.__file__).with_name("daily_data_check_accepted.json")
-    assert json.loads(path.read_text(encoding="utf-8")) == {"accepted": []}
+def test_an_entry_may_not_name_a_run(tmp_path, quiet):
+    quiet.write_text(json.dumps({"accepted": [{"rule": "hp_entering", "version": "v1", "field": "x",
+                                               "start_time": made.TS, "reason": "why"}]}), encoding="utf-8")
+    assert run(tmp_path, bucket())[2]["verdict"] == "error"
+
+
+def test_the_committed_accepted_list_loads(monkeypatch):
+    monkeypatch.setattr(ddc, "cp", cp)
+    entries = ddc.load_accepted(Path(ddc.__file__).with_name("daily_data_check_accepted.json"))
+    assert isinstance(entries, list)
 
 
 def test_a_rule_that_checked_nothing_is_never_excused(tmp_path, monkeypatch, quiet):

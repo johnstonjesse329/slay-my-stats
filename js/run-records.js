@@ -69,7 +69,20 @@ function recordsBadgeText(text) {
   return escapeHtml(text || "").replace(/\[(?:blue|gold|red|green)\](.*?)\[\/(?:blue|gold|red|green)\]/g, "<b>$1</b>");
 }
 
-function recordsPanelHtml(entry) {
+const RECORDS_FIGURES = ["cardsInTurn", "damageInTurn", "blockInTurn", "blockTotal", "largestHit",
+  "mostOverkill", "overkillTotal", "energyInTurn"];
+
+// True when the run's own event log missed a fight: a fight on the timeline with no row in
+// run.measured, while the box has a figure that could be too low. A fight cut off midway has
+// no row either but still feeds the figures, so rows say nothing about how many were recorded.
+function recordsPartial(run) {
+  const r = run.records;
+  if (!r || !RECORDS_FIGURES.some(key => r[key] != null)) return false;
+  const floors = new Set((run.measured || []).map(row => row.floor));
+  return (run.timeline || []).some(n => keepFight(n) && !floors.has(n.floor + 1));
+}
+
+function recordsPanelHtml(entry, partial) {
   const catalog = DATA.badgeCatalog || {};
   const r = entry.records;
   const peaks = !r ? "" : `
@@ -96,9 +109,9 @@ function recordsPanelHtml(entry) {
       ${row("Most overkill on a single hit", over ? `<b>${fmtInt(over.n)}</b> ${escapeHtml(fmtCardLabel(over.card))}`
               : r.overkillTotal != null ? `<b>0</b>` : recordsNone(),
             over ? recordsOn(over) : "")}
-      ${row("Overkill, whole run", r.overkillTotal != null ? `<b>${fmtInt(r.overkillTotal)}</b>` : recordsNone())}
+      ${row(partial ? "Overkill, recorded turns" : "Overkill, whole run", r.overkillTotal != null ? `<b>${fmtInt(r.overkillTotal)}</b>` : recordsNone())}
       ${row("Peak Block in a turn", r.blockInTurn ? `<b>${fmtInt(r.blockInTurn.n)}</b>` : recordsNone(), recordsPlace(r.blockInTurn))}
-      ${row("Block gained, whole run", r.blockTotal != null ? `<b>${fmtInt(r.blockTotal)}</b>` : recordsNone())}
+      ${row(partial ? "Block gained, recorded turns" : "Block gained, whole run", r.blockTotal != null ? `<b>${fmtInt(r.blockTotal)}</b>` : recordsNone())}
       ${row("Highest energy in a single turn", en ? `<b>${fmtInt(en.n)}</b>` : recordsNone(),
             en ? `${en.start} opened the turn + ${en.fromCards} gained from cards, ${recordsPlace(en)}` : "")}
     </tbody></table>`;
@@ -115,10 +128,11 @@ function recordsPanelHtml(entry) {
         <div><strong>${escapeHtml(info.title || b.id)}</strong><small>${recordsBadgeText(info.desc)}</small></div>
       </div>`;
   }).join("")}</div>`;
+  const note = partial ? `<p class="chart-caption">Some fights weren't fully recorded, so these numbers may be too low.</p>` : "";
   return `<section class="run-records chart-box" aria-label="Run records">
     <div class="run-records-head"><h2>Run records</h2></div>
     <div class="run-records-grid">
-      <div>${peaks}<h3>Largest of the run</h3>${table}</div>
+      <div>${note}${peaks}<h3>${partial ? "Largest recorded" : "Largest of the run"}</h3>${table}</div>
       <div><h3>Win badges, as the game awarded them</h3>${badges}</div>
     </div></section>`;
 }
@@ -136,5 +150,5 @@ function renderRunRecords(run) {
     style.textContent = RECORDS_STYLE;
     document.head.appendChild(style);
   }
-  host.innerHTML = recordsPanelHtml(entry);
+  host.innerHTML = recordsPanelHtml(entry, recordsPartial(run));
 }

@@ -15,7 +15,10 @@ GAME = cp.Game(card_types={"CARD.ZAP": "Skill", "CARD.BONK": "Attack"},
 
 
 def node(kind, hp, **stats):
-    return {"map_point_type": kind, "rooms": [{"model_id": f"ENCOUNTER.MADE_UP_{kind.upper()}"}],
+    room = {"model_id": f"ENCOUNTER.MADE_UP_{kind.upper()}"}
+    if kind == "boss":
+        room["room_type"] = kind  # the one fight the made-up log holds
+    return {"map_point_type": kind, "rooms": [room],
             "player_stats": [{"current_hp": hp, "max_hp": 80, "gold_gained": 10, **stats}]}
 
 
@@ -130,6 +133,9 @@ CORRUPTIONS = {
     "cards_in_turn": corrupt(["records", "cardsInTurn", "n"], 2),
     "energy_in_turn": corrupt(["records", "energyInTurn", "n"], 3),
     "answer_key": corrupt(["fights", 0, "hp"], 59),
+    # a fight floor with no measured row, though the log has every fight
+    "log_coverage": corrupt(["timeline", 2], {"type": "boss", "act": 1, "hpBefore": 60, "floor": 2,
+                                              "turns": 3, "enc": "ENCOUNTER.MADE_UP_BOSS"}),
 }
 
 
@@ -568,3 +574,231 @@ def test_a_failed_player_check_raises_a_safe_error_that_crosses_processes(monkey
     back = pickle.loads(pickle.dumps(err.value))
     assert type(back) is cp.PlayerCheckFailed
     assert re.fullmatch(r"a player's check failed: KeyError at line \d+", str(back))
+
+
+EVENT_FIGHT = "ENCOUNTER.MADE_UP_EVENT_FIGHT"
+
+
+def covered(measured=(3,), event_fight=False, log_cut=False):
+    """A boss fight on floor 3 (and, if asked, an event's fight on floor 2); the page measures `measured`."""
+    raw, pub = run_file(), page()
+    pub["timeline"][2].update(floor=2, turns=3, enc="ENCOUNTER.MADE_UP_BOSS")
+    if event_fight:
+        raw["map_point_history"][0][1]["rooms"] = [{"model_id": "EVENT.X", "room_type": "event"},
+                                                   {"model_id": EVENT_FIGHT, "room_type": "monster"}]
+        pub["timeline"][1].update(floor=1, turns=2, enc="EVENT.X", fight=EVENT_FIGHT)
+    pub["measured"] = [{"floor": f} for f in measured]
+    if log_cut:
+        pub["logCut"] = {"floor": 3, "reason": "cut"}
+    return raw, pub
+
+
+def coverage(data):
+    return cp.check(data, GAME, {"log_coverage"})
+
+
+def coverage_failures(found):
+    return [(f["published"], f["expected"]) for f in cp.failures(found)]
+
+
+@pytest.mark.parametrize("measured, event_fight, log_cut, bad", [
+    ((3,), False, False, []),
+    ((), False, False, [("partial", "whole")]),
+    ((), False, True, [("partial", "whole")]),  # logCut alone proves nothing
+    ((2, 3), True, False, [("whole", "partial")]),
+    ((3,), True, False, []),  # the event's fight is missing from the log, and the page says so
+])
+def test_the_missing_fights_note_matches_the_log(tmp_path, measured, event_fight, log_cut, bad):
+    raw, pub = covered(measured, event_fight, log_cut)
+    checked, passed, found = coverage(folder(tmp_path, pub, raw=raw))
+    assert checked["log_coverage"] == 1 and coverage_failures(found) == bad
+
+
+def numbered(events):
+    return [{**e, "q": q} for q, e in enumerate(events)]
+
+
+def cut_case(kind):
+    """(log, logHealth) of a run whose one boss fight was, or was not, cut off."""
+    events, health = log(), None
+    if kind == "err":
+        events = numbered(events + [{"f": 0, "t": 1, "k": "err", "a": {}}])
+    elif kind == "flagged":
+        health = {"v": 1, "incompleteFights": [0]}
+    elif kind == "open, not last":
+        events = numbered(events + [{"f": 1, "t": 1, "k": "fight0", "a": {"enc": "ENCOUNTER.OTHER"}},
+                                    {"f": 1, "t": 1, "k": "fight1", "a": {}}])
+    return events, health
+
+
+@pytest.mark.parametrize("kind", ["err", "flagged", "open, not last", "open, last"])
+@pytest.mark.parametrize("has_row", [True, False])
+def test_a_cut_fight_is_worked_out_from_the_log(tmp_path, monkeypatch, kind, has_row):
+    # an open earlier fight would be an abandoned attempt to the real projection: keep every event
+    if kind == "open, not last":
+        monkeypatch.setattr(cp, "public_events", lambda events: events)
+    events, health = cut_case(kind)
+    raw, pub = covered((3,) if has_row else ())
+    if health:
+        raw["slay_my_stats_mod"] = {"logHealth": health}
+    found = coverage(folder(tmp_path, pub, events=events, raw=raw))[2]
+    cut = kind != "open, last"
+    assert coverage_failures(found) == ([] if cut != has_row else
+                                        [("whole", "partial")] if cut else [("partial", "whole")])
+
+
+def test_a_timeline_fight_with_no_floor_has_no_row(tmp_path):
+    raw, pub = covered()
+    del pub["timeline"][2]["floor"]
+    assert coverage_failures(coverage(folder(tmp_path, pub, raw=raw))[2]) == [("partial", "whole")]
+
+
+def test_the_fights_are_compared_once_per_run(tmp_path, monkeypatch):
+    calls, real = [], cp._compare_fights
+    monkeypatch.setattr(cp, "_compare_fights", lambda *a: calls.append(a) or real(*a))
+    raw, pub = covered(event_fight=True)
+    checked, _, _ = coverage(folder(tmp_path, pub, raw=raw))
+    assert checked[cp.LACKS_FIGHT, "unknown"] == 1 and len(calls) == 1
+
+
+def test_the_report_counts_runs_lacking_a_fight_by_mod_version_without_failing(tmp_path):
+    raw, pub = covered(event_fight=True)
+    raw["slay_my_stats_mod"] = {"version": "9.9"}
+    checked, passed, found = coverage(folder(tmp_path, pub, raw=raw))
+    text, bad = cp.report({"log_coverage"}, checked, passed, found)
+    assert not bad and "lacks a fight, mod 9.9: 1" in text
+
+
+def test_a_run_with_no_log_is_not_judged_for_coverage(tmp_path):
+    data = folder(tmp_path)
+    write(data / "raw" / ACCOUNT / "a.jsonl.gz", run_file())
+    assert [f["unjudged"] for f in coverage(data)[2]] == ["no event log to compare with"]
+
+
+def longer_log(cards=2):
+    """log() with more plays in its turn, and the energy left to match."""
+    events = log()
+    play = events[4]
+    events[5:5] = [copy.deepcopy(play) for _ in range(cards - 1)]
+    for e in events[5:-1]:
+        e["a"]["energySpent"] = 0
+    for q, e in enumerate(events):
+        e["q"] = q
+    return events
+
+
+@pytest.mark.parametrize("first, second, kept", [
+    (longer_log(), log(), 2),  # a longer earlier copy is kept
+    (log(), longer_log(), 2),
+    (log(), longer_log(1), 1),
+])
+def test_the_compared_log_is_the_one_the_site_keeps(tmp_path, first, second, kept):
+    pub = page()
+    pub["records"]["cardsInTurn"]["n"] = 7
+    data = folder(tmp_path, pub, events=first)
+    add_copy(data, {**run_file(), "telemetry": {"log": second}})
+    found = cp.failures(cp.check(data, GAME, {"cards_in_turn"})[2])
+    assert [f["expected"] for f in found] == [kept]
+
+
+def test_the_later_copy_is_kept_on_a_tie(tmp_path):
+    other = log()
+    other[3]["a"]["n"], other[5]["a"]["energy"] = 2, 3
+    pub = page()
+    pub["records"]["energyInTurn"]["n"] = 7
+    data = folder(tmp_path, pub)
+    add_copy(data, {**run_file(), "telemetry": {"log": other}})
+    assert [f["expected"] for f in cp.failures(cp.check(data, GAME, {"energy_in_turn"})[2])] == [5]
+
+
+@pytest.mark.parametrize("rule, key, shorter", [("cards_in_turn", "cardsInTurn", 1),
+                                                ("energy_in_turn", "energyInTurn", 4)])
+def test_a_figure_from_a_shorter_copy_is_excepted_and_one_from_no_copy_fails(tmp_path, rule, key, shorter):
+    longer = longer_log()
+    longer[3]["a"]["n"], longer[-1]["a"]["energy"] = 2, 3
+    pub = page()
+    pub["records"]["events"] = len(log())
+    data = folder(tmp_path, pub)
+    add_copy(data, {**run_file(), "telemetry": {"log": longer}})
+    found = cp.check(data, GAME, {rule})[2]
+    assert [(f["published"], f["exception"]) for f in found] == [
+        (shorter, "published from a shorter copy of the log")]
+    pub["records"][key]["n"] = 9
+    write(data / "users" / SLUG / "2026-09.json.gz", {"runs": [pub]})
+    assert [f["published"] for f in cp.failures(cp.check(data, GAME, {rule})[2])] == [9]
+
+
+def test_a_coverage_note_from_a_shorter_copy_is_excepted(tmp_path):
+    raw, pub = covered(measured=())
+    pub["records"]["events"] = len(log()) - 1
+    data = folder(tmp_path, pub, raw=raw)
+    assert coverage_failures(coverage(data)[2]) == [("partial", "whole")]
+    # a shorter copy without the boss fight explains the page's partial
+    write(data / "raw" / ACCOUNT / "0.jsonl.gz", {**raw, "telemetry": {"log": log()[1:]}})
+    found = coverage(data)[2]
+    assert [f["exception"] for f in found] == ["published from a shorter copy of the log"]
+
+
+@pytest.mark.parametrize("shown, events, excepted", [
+    (None, 4, True),  # the short copy records no turn: nothing shown is what it gives
+    (None, 3, False),  # no copy has that many events
+    (9, 4, False),  # the event count matches, the figure does not
+])
+def test_the_shorter_copy_is_the_one_the_records_were_read_from(tmp_path, shown, events, excepted):
+    short = [e for e in log() if e["k"] not in ("turn0", "play1")]
+    pub = page()
+    pub["records"] = {"events": events, **({} if shown is None else {"cardsInTurn": {"n": shown}})}
+    data = folder(tmp_path, pub)
+    write(data / "raw" / ACCOUNT / "0.jsonl.gz", {**run_file(), "telemetry": {"log": short}})
+    found = cp.check(data, GAME, {"cards_in_turn"})[2]
+    assert bool(found) and bool(cp.failures(found)) is not excepted
+
+
+@pytest.mark.parametrize("model", ["", None])
+@pytest.mark.parametrize("extra, lacks", [(0, True), (1, False)])
+def test_an_unnamed_fight_is_recorded_when_the_log_has_one_over(tmp_path, model, extra, lacks):
+    raw, pub = covered()
+    raw["map_point_history"][0][1]["rooms"] = [{"room_type": "monster", "model_id": model}]
+    other = [{"q": -2, "f": 0, "t": 1, "k": "fight0", "a": {"enc": "ENCOUNTER.OTHER"}},
+             {"q": -1, "f": 0, "t": 1, "k": "fight1", "a": {}}]
+    events = other * extra + log()
+    found = coverage(folder(tmp_path, pub, events=events, raw=raw))[2]
+    assert coverage_failures(found) == ([("whole", "partial")] if lacks else [])
+
+
+def test_one_copy_has_to_explain_every_figure(tmp_path):
+    cards_only, energy_only = log(), log()
+    cards_only[3]["a"]["n"] = 3
+    del energy_only[4]["a"]["playIndex"]
+    longer = longer_log()
+    longer[3]["a"]["n"], longer[-1]["a"]["energy"] = 2, 3
+    pub = page()
+    pub["records"]["events"] = len(log())
+    data = folder(tmp_path, pub, events=longer)
+    for name, events in (("0", cards_only), ("1", energy_only)):
+        write(data / "raw" / ACCOUNT / f"{name}.jsonl.gz", {**run_file(), "telemetry": {"log": events}})
+    found = cp.check(data, GAME, {"cards_in_turn", "energy_in_turn"})[2]
+    assert sorted(f["rule"] for f in cp.failures(found)) == ["cards_in_turn", "energy_in_turn"] == sorted(
+        f["rule"] for f in found)
+
+
+@pytest.mark.parametrize("dropped, rule", [("turn0", "cards_in_turn"), ("play1", "energy_in_turn")])
+def test_a_copy_with_something_to_publish_does_not_explain_a_missing_figure(tmp_path, dropped, rule):
+    short = [copy.deepcopy(e) for e in log() if e["k"] != dropped]
+    for e in short:
+        e["a"].pop("playIndex", None)
+    pub = page()
+    pub["records"] = {"events": len(short)}
+    data = folder(tmp_path, pub)
+    write(data / "raw" / ACCOUNT / "0.jsonl.gz", {**run_file(), "telemetry": {"log": short}})
+    assert [f["rule"] for f in cp.failures(cp.check(data, GAME, {rule})[2])] == [rule]
+
+
+def test_a_copy_without_action0_has_no_energy_to_publish(tmp_path):
+    short = [e for e in log() if e["k"] != "action0"]
+    pub = page()
+    pub["records"] = {"events": len(short), "cardsInTurn": {"n": 1}}
+    data = folder(tmp_path, pub)
+    write(data / "raw" / ACCOUNT / "0.jsonl.gz", {**run_file(), "telemetry": {"log": short}})
+    found = cp.check(data, GAME, {"energy_in_turn"})[2]
+    assert found and not cp.failures(found)

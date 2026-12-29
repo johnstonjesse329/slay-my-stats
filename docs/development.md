@@ -203,7 +203,12 @@ runs in, the game-build snapshots in `game_builds/` (required) with `tools/game_
 only the files the check reads, through the S3 cache. It waits for the daily test run and for a deploy to end. Its
 log and `last.json` are in the repo folder's `local_data/daily_data_check/`. It shows a popup for a failure that
 `tools/daily_data_check_accepted.json` (rule, version, field, reason) does not cover, for a rule that checked
-nothing, or when it cannot finish; the same set of failures pops up once, and `release.py run` keeps printing a
+nothing, or when it cannot finish. Event counts are compared with the log the site keeps (the publishable copy
+with the most events, the later on a tie). A figure that differs is listed as published from a shorter copy, not
+failed, only when one copy with `records.events` public events, fewer than the kept log's, gives both turn records
+and the page's note. `log_coverage` fails when a run with records has a fight its log lacks or cut off (worked out
+from the log, not from `logCut`) and the page does not treat the run as partial, or the reverse; the report counts
+runs lacking a fight by mod version. The same set of failures pops up once, and `release.py run` keeps printing a
 warning that never blocks. Install the task only once the check passes. A deliberate change to a published field
 updates `tools/answer_key.json` in the same commit. `tools/install_daily_data_check.ps1` registers the
 04:00 task (`-DryRun`, `-Remove`), which runs from the daily tests worktree.

@@ -17,7 +17,8 @@ A run missing from the page is excused only when no uploaded copy of it could be
 copy is judged alone (under 3 floors, no integer ascension, or content the site holds a run for).
 Where one run was uploaded more than once, the copy compared is the last publishable one in upload
 order (files by name, which starts with the upload time, then line order), since a later upload
-replaces an earlier parse and a held or refused copy replaces nothing.
+replaces an earlier parse and a held or refused copy replaces nothing. The log compared is the one
+the site keeps: of the publishable copies' logs the one with the most events, the later on a tie.
 
 A log can be missing events, and a count from such a log proves nothing. A solo run whose energy
 does not add up on a turn without auto-plays is reported as "unproven", and a co-op log with no
@@ -38,6 +39,7 @@ every changed value as run, field, old, new. Exit 1 when anything changed.
 """
 import argparse
 import datetime
+import functools
 import gzip
 import json
 import math
@@ -99,6 +101,8 @@ UNSAFE_SEED = "refused: seed has characters the upload check refuses"
 UNSAFE_CARD = "refused: a card holds text the upload check refuses"
 MAX_ABS_INT = 2 ** 53
 NO_KEY_PROFILE = "answer key profile not published"
+FIGHT_ROOMS = ("monster", "elite", "boss")  # an event's fight is a room of one of these too
+LACKS_FIGHT = "lacks a fight"  # key of the informational count, by mod version
 
 # -- Reading ------------------------------------------------------------------
 
@@ -264,20 +268,54 @@ def published_copy(docs):
     return docs[-1]
 
 
-def log_facts(log, seat, solo):
+def flagged_fights(doc):
+    """The fights the mod's logHealth on this upload lists as incomplete: 0-based over every fight0 of
+    the raw log."""
+    reported = doc.get("slay_my_stats_mod")
+    health = reported.get("logHealth") if isinstance(reported, dict) else None
+    listed = health.get("incompleteFights") if isinstance(health, dict) and health.get("v") == 1 else None
+    return {max(0, n) for n in listed[:50] if type(n) is int} if isinstance(listed, list) else set()
+
+
+def cut_fight(log, events, flagged):
+    """Whether a public fight was cut off: flagged by the mod, holding an `err` event, or left without
+    `fight1` with a later fight in the log. An open last fight is the run's own end unless the log
+    lacks a later fight, which makes the run partial anyway."""
+    starts = [e.get("q") for e in sorted((e for e in log if isinstance(e, dict)), key=lambda e: e.get("q", 0))
+              if e.get("k") == "fight0"]
+    listed = {starts[n] for n in flagged if n < len(starts)}
+    fights = []
+    for e in events:
+        if e.get("k") == "fight0":
+            fights.append([e])
+        elif fights and fights[-1][-1].get("k") != "fight1":
+            fights[-1].append(e)
+    return any(f[0].get("q") in listed or any(e.get("k") == "err" for e in f)
+               or (f[-1].get("k") != "fight1" and i < len(fights) - 1) for i, f in enumerate(fights))
+
+
+def log_facts(log, seat, solo, flagged=()):
     """Most cards played by hand in one turn and most energy in one turn (the energy the turn
     opened with plus what was gained after that), for one seat. None where the log cannot say,
-    with the reason in "why". "unjudged" names why the log cannot prove either count."""
+    with the reason in "why". "unjudged" names why the log cannot prove either count. "fights"
+    counts the log's fights by encounter, "events" its public events. "has" says whether the log holds
+    anything to publish for each count, "cut" whether a fight was cut off."""
     plays, opened, gained, spent, left = Counter(), {}, Counter(), Counter(), {}
     indexed = False  # only logs with playIndex tell a replayed card from a second play
     attributed = False  # logs from before action0 did not record gained energy
     auto, seats = set(), False
-    for e in public_events(log):
+    fights = Counter()
+    played = False  # a play by hand, whether or not the log can count it
+    events = public_events(log)
+    for e in events:
         a, k = e.get("a") or {}, e.get("k")
+        if k == "fight0":
+            fights[a.get("enc")] += 1
         turn = (e.get("f"), e.get("t"))
         seats = seats or a.get("sourceSlot") is not None or a.get("targetSlot") is not None
         attributed = attributed or k == "action0"
         if k == "play1" and (a.get("sourceSlot") or 0) == seat:
+            played = played or (a.get("auto") is not True and a.get("playIndex", 0) == 0)
             if a.get("auto") is not False:
                 auto.add(turn)
             elif a.get("playIndex", 0) == 0:
@@ -307,7 +345,9 @@ def log_facts(log, seat, solo):
         why["energy"] = "the log is from before gained energy was recorded"
     return {"cards": None if "cards" in why else max(plays.values(), default=0),
             "energy": None if "energy" in why else max(v + gained[t] for t, v in opened.items()),
-            "why": why, "unjudged": unjudged}
+            "why": why, "unjudged": unjudged, "fights": fights,
+            "events": len(events), "has": {"cards": played, "energy": attributed and bool(opened)},
+            "cut": cut_fight(log, events, flagged)}
 
 
 # -- One run ------------------------------------------------------------------
@@ -323,8 +363,9 @@ class PlayerCheckFailed(RuntimeError):
 class Run:
     """One published run beside its source copy."""
 
-    def __init__(self, pub, doc, seat, log, game):
+    def __init__(self, pub, doc, seat, log, game, other_logs=()):
         self.pub, self.doc, self.log, self.game = pub, doc, log, game
+        self.seat, self.other_logs = seat, other_logs
         players = doc.get("players") or [{}]
         self.player = players[seat] if seat < len(players) else {}
         self.nodes = nodes_of(doc)
@@ -334,6 +375,27 @@ class Run:
             self.stats.append(s[seat] if seat < len(s) and isinstance(s[seat], dict) else {})
         self.timeline = pub.get("timeline") or []
         self.fight_nodes = [i for i, n in enumerate(self.nodes) if n.get("map_point_type") in ("elite", "boss")]
+
+    @functools.cached_property
+    def other_facts(self):
+        """The facts of the other publishable copies' logs, read only once a rule has failed."""
+        solo = len(self.doc.get("players") or []) <= 1
+        return [log_facts(log, self.seat, solo, flagged_fights(doc)) for doc, log in self.other_logs]
+
+    @functools.cached_property
+    def from_shorter_copy(self):
+        """Whether one other copy explains everything published: the one the records were read from
+        (records.events is its number of public events, fewer than the kept log's), giving both turn
+        records and the page's note."""
+        records = self.pub.get("records") or {}
+
+        def agrees(facts, key, fact):
+            shown = (records.get(key) or {}).get("n")
+            return not facts["has"][fact] if shown is None else shown == facts[fact]
+
+        return any(f["events"] == records.get("events") and f["events"] < self.log["events"]
+                   and agrees(f, "cardsInTurn", "cards") and agrees(f, "energyInTurn", "energy")
+                   and not _coverage(self, f) for f in self.other_facts)
 
     def fights(self):
         """(node index, fight number, published fight) for each elite and boss."""
@@ -640,6 +702,54 @@ def rule_energy_turn(run):
     return _turn_record(run, "energyInTurn", "energy")
 
 
+def _compare_fights(run, facts):
+    """Whether the run file holds a fight the log does not. A fight room with no model_id is taken
+    as any log fight the named ones leave over."""
+    held = Counter(room.get("model_id") or None for n in run.nodes for room in n.get("rooms") or []
+                   if room.get("room_type") in FIGHT_ROOMS)
+    unnamed = held.pop(None, 0)
+    return bool(held - facts["fights"]) or unnamed > sum((facts["fights"] - held).values())
+
+
+def _lacks_fight(run, facts):
+    """_compare_fights, once for each log of a run."""
+    if "lacks" not in facts:
+        facts["lacks"] = _compare_fights(run, facts)
+    return facts["lacks"]
+
+
+def _page_partial(run):
+    """Whether the run page takes the run's fight numbers as partial: a fight floor with no measured row."""
+    measured = {row.get("floor") for row in run.pub.get("measured") or []}
+    return any(e.get("turns") and (e.get("fight") or e.get("enc"))
+               and (e.get("floor") is None or e["floor"] + 1 not in measured)
+               for e in run.timeline)
+
+
+def _coverage(run, facts):
+    partial = _page_partial(run)
+    if _lacks_fight(run, facts) or facts["cut"]:
+        return [] if partial else [("measured", "whole", "partial")]
+    return [("measured", "partial", "whole")] if partial else []
+
+
+def rule_log_coverage(run):
+    """The page's note about missing fights is right: it is there when the log lacks a fight or one
+    was cut off."""
+    if not run.pub.get("records"):
+        return 0, []
+    if run.log is None:
+        raise NotJudged("no event log to compare with")
+    return 1, _coverage(run, run.log)
+
+
+def from_shorter_copy(run, field, published, expected):
+    return run.from_shorter_copy
+
+
+SHORTER_COPY = (("published from a shorter copy of the log", from_shorter_copy),)
+
+
 def abandoned_in_fight(run, field, published, expected):
     """Abandoned runs are losses: the elite or boss the player quit in is stored as lost."""
     m = re.match(r"fights\[(\d+)\]\.won", field)
@@ -683,8 +793,9 @@ RULES = [
          (("abandoned run, the fight it was quit in", abandoned_in_fight),)),
     Rule("boss_deaths", "fights[] and timeline[] boss rooms", "killed_by_encounter and the act the map ends in",
          rule_boss_deaths, (("abandoned run, boss death", abandoned_death),)),
-    Rule("cards_in_turn", "records.cardsInTurn", "log play1 events", rule_cards_turn),
-    Rule("energy_in_turn", "records.energyInTurn", "log turn0 and energy+ events", rule_energy_turn),
+    Rule("cards_in_turn", "records.cardsInTurn", "log play1 events", rule_cards_turn, SHORTER_COPY),
+    Rule("energy_in_turn", "records.energyInTurn", "log turn0 and energy+ events", rule_energy_turn, SHORTER_COPY),
+    Rule("log_coverage", "measured", "fights in the log vs fights in the run file", rule_log_coverage, SHORTER_COPY),
     Rule("site_totals", "users/_stats.json.gz", "a count of the published runs"),
     Rule("answer_key", "the published run", "tools/answer_key.json, read by hand"),
 ]
@@ -885,7 +996,7 @@ def check_player(data, account, slug, rule_names, since):
         return checked, passed, found, totals
     by_ts = dict(pubs)
     name = slug or "no-profile"
-    wants_log = bool({"cards_in_turn", "energy_in_turn"} & rule_names)
+    wants_log = bool({"cards_in_turn", "energy_in_turn", "log_coverage"} & rule_names)
     copies, logs = raw_runs(data, account, by_ts.keys() if wants_log else ()) if account else ({}, {})
 
     def note(rule, ts, build, field, published, expected, exception=None, unjudged=None):
@@ -932,12 +1043,17 @@ def check_player(data, account, slug, rule_names, since):
         seat = seat_of(doc, account)
         run = None
         if seat is not None:
-            facts = None
+            facts, others = None, []
             if logs.get(ts):
-                good = [log for d, log in logs[ts] if not why_unpublishable(d)]
-                facts = log_facts((good or [logs[ts][-1][1]])[-1], seat, len(doc.get("players") or []) <= 1)
+                good = [(d, log) for d, log in logs[ts] if not why_unpublishable(d)]
+                # the log the site keeps (handler._keep_telemetry): most events, the later on a tie
+                kept = max(range(len(good)), key=lambda i: (len(good[i][1]), i)) if good else None
+                others = [pair for i, pair in enumerate(good) if i != kept]
+                upload, log = logs[ts][-1] if kept is None else good[kept]
+                facts = log_facts(log, seat, len(doc.get("players") or []) <= 1, flagged_fights(upload))
                 facts["unpublishable"] = not good
-            run = Run(pub, doc, seat, facts, the_game() if {"choice_pick", "choice_gain"} & set(per_run) else None)
+            run = Run(pub, doc, seat, facts, the_game() if {"choice_pick", "choice_gain"} & set(per_run) else None,
+                      others)
         for rule in (BY_NAME[r] for r in per_run):
             if run is None:
                 checked[rule.name] += 1
@@ -949,6 +1065,9 @@ def check_player(data, account, slug, rule_names, since):
                 note(rule.name, ts, pub.get("build"), rule.field, None, None, unjudged=str(why))
                 continue
             unjudged = unjudged[0] if unjudged else []
+            if rule.name == "log_coverage" and n and _lacks_fight(run, run.log):
+                mod = run.doc.get("slay_my_stats_mod")
+                checked[LACKS_FIGHT, str((mod.get("version") if isinstance(mod, dict) else None) or "unknown")] += 1
             for why in unjudged:
                 note(rule.name, ts, pub.get("build"), rule.field, None, None, unjudged=why)
             if not bad and (unjudged or not n):
@@ -1057,6 +1176,9 @@ def report(rule_names, checked, passed, found):
     for kind, label in (("exception", "known exception"), ("unjudged", "not judged")):
         for (rule, why), n in sorted(Counter((f["rule"], f[kind]) for f in found if f[kind]).items()):
             lines.append(f"{label}, {rule}: {why}: {n}")
+    if "log_coverage" in rule_names:
+        lines += [f"runs with records whose log lacks a fight, mod {key[1]}: {n}"
+                  for key, n in sorted((k, v) for k, v in checked.items() if isinstance(k, tuple))]
     empty = [r.name for r in RULES if r.name in rule_names and not checked[r.name]]
     lines += [f"FAILED, nothing checked: {name}" for name in empty]
     for rule in RULES:
