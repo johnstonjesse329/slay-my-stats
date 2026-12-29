@@ -55,6 +55,10 @@ A figure or record left out of such a fight or run is listed each time, neither 
 A record published in such a run must also reach the highest as-logged value of every fight whose measured row
 leaves `gained` out: the site cannot say what stood there, so it may publish no record that fight could beat.
 
+floor_cards holds the data behind the run page's floor box: the cards published as joining the deck on a
+floor are the ones the run file lists there as gained or as a transform's result (floor 1 may also hold the
+starting deck). The known differences are written exceptions.
+
 The relic rules (relics_obtained, relics_afford, relics_vote) judge only profiles whose summary
 (users/<slug>.json.gz) says parser 34 or later: an older record has no "void" rows, so it is "not
 judged", never passed.
@@ -2131,6 +2135,112 @@ def rule_relic_rolls(run):
     return 1, bad, unjudged
 
 
+# Each character's starting deck (game source: StartingDeck in Models/Characters/*.cs) and Ascender's
+# Bane: the cards a run holds from floor 1 without the floor's list naming them. Written here on its own,
+# not shared with the page.
+STARTING_CARDS = {char: {f"CARD.{name}": n for name, n in {**deck, "ASCENDERS_BANE": 1}.items()} for char, deck in {
+    "IRONCLAD": {"STRIKE_IRONCLAD": 5, "DEFEND_IRONCLAD": 4, "BASH": 1},
+    "SILENT": {"STRIKE_SILENT": 5, "DEFEND_SILENT": 5, "NEUTRALIZE": 1, "SURVIVOR": 1},
+    "DEFECT": {"STRIKE_DEFECT": 4, "DEFEND_DEFECT": 4, "ZAP": 1, "DUALCAST": 1},
+    "NECROBINDER": {"STRIKE_NECROBINDER": 4, "DEFEND_NECROBINDER": 4, "BODYGUARD": 1, "UNLEASH": 1},
+    "REGENT": {"STRIKE_REGENT": 4, "DEFEND_REGENT": 4, "FALLING_STAR": 1, "VENERATE": 1},
+    "FOOL": {"STRIKE_FOOL": 5, "DEFEND_FOOL": 4, "FOOLISH_SHOT": 1},
+}.items()}
+
+
+def rule_floor_cards(run):
+    """The page shows as joining the deck on a floor what it holds with that floor (final deck and cards
+    later lost). That has to be what the run file lists there: cards_gained and transform results. Floor 1
+    may hold the starting deck as well."""
+    deck = [c.get("id") for c in run.pub.get("finalDeck") or []]
+    added = run.pub.get("deckAdded")
+    if not isinstance(added, list) or len(added) != len(deck):
+        return 1, [("deckAdded", added if added is None else len(added), len(deck))]
+    held = defaultdict(Counter)
+    for card, floor in zip(deck, added):
+        held[floor][card] += 1
+    for card, floor, _removed in run.pub.get("cardsLost") or []:
+        held[floor][card] += 1
+    listed = defaultdict(Counter)
+    for floor, s in enumerate(run.stats, 1):
+        got = [*(s.get("cards_gained") or []),
+               *(t.get("final_card") or {} for t in s.get("cards_transformed") or [])]
+        listed[floor].update(c["id"] for c in got if c.get("id"))
+    start = Counter(STARTING_CARDS.get(str(run.player.get("character")).replace("CHARACTER.", ""), {}))
+    bad = []
+    for floor in sorted(set(held) | set(listed)):
+        extra, missing = held[floor] - listed[floor], listed[floor] - held[floor]
+        if floor == 1:
+            extra -= start
+        if extra or missing:
+            bad.append((f"floor {floor}", sorted(extra.elements()), sorted(missing.elements())))
+    return 1, bad
+
+
+# Known differences between the two, each in the run file as the game wrote it.
+MOD_DECKS = {"MODIFIER.ULTIMATE_FORM_MODIFIER", "MODIFIER.SHOOTING_STAR_MODIFIER", "MODIFIER.HARD_CARRY_MODIFIER"}
+SWAPPED_CURSE = ("player-6", 1776078145, "floor 31", ["CARD.DEBT"], ["CARD.SHAME"])
+
+
+def _card_floor(run, field):
+    """(floor, room model IDs, the seat's stats) behind a rule_floor_cards field, or None."""
+    m = re.fullmatch(r"floor (\d+)", field)
+    floor = int(m.group(1)) if m else 0
+    if not 0 < floor <= len(run.nodes):
+        return None
+    return floor, {r.get("model_id") for r in run.nodes[floor - 1].get("rooms") or []}, run.stats[floor - 1]
+
+
+def doubt_not_listed(run, field, published, expected):
+    at = _card_floor(run, field)
+    return bool(at and published == ["CARD.DOUBT"] and not expected and "EVENT.CRYSTAL_SPHERE" in at[1]
+                and version_tuple(run.doc.get("build_id"))[:2] == (0, 98))
+
+
+def reward_not_listed(run, field, published, expected):
+    """A multiplayer reward in v0.105.0 that is in the deck while card_choices says it was not picked,
+    or the Lantern Key at its event."""
+    at = _card_floor(run, field)
+    if not at or expected or version_tuple(run.doc.get("build_id")) != (0, 105, 0) \
+            or len(run.doc.get("players") or []) < 2:
+        return False
+    offered = Counter((c.get("card") or {}).get("id") for c in at[2].get("card_choices") or []
+                      if not c.get("was_picked"))
+    if "EVENT.THE_LANTERN_KEY" in at[1]:
+        offered["CARD.LANTERN_KEY"] += 1
+    return not Counter(published) - offered
+
+
+def mod_starting_deck(run, field, published, expected):
+    return field == "floor 1" and not expected and any(
+        m.get("id") in MOD_DECKS for m in run.doc.get("modifiers") or [] if isinstance(m, dict))
+
+
+def stolen_card_won_back(run, field, published, expected):
+    """The Thieving Hopper's card comes back listed on that floor but keeps the floor it first had."""
+    at = _card_floor(run, field)
+    if not at or published or "ENCOUNTER.THIEVING_HOPPER_WEAK" not in at[1]:
+        return False
+    removed = set(ids(at[2].get("cards_removed")))
+    held = [*zip(ids(run.pub.get("finalDeck")), run.pub.get("deckAdded") or []),
+            *((c, f) for c, f, _ in run.pub.get("cardsLost") or [])]  # it may have left the deck since
+    earlier = {c for c, f in held if f < at[0]}
+    return set(expected) <= removed & earlier
+
+
+def swapped_curse(run, field, published, expected):
+    return (run.name, run.pub.get("ts"), field, published, expected) == SWAPPED_CURSE
+
+
+FLOOR_CARD_EXCEPTIONS = (
+    ("Doubt from the Crystal Sphere (v0.98) is in the deck but not in the floor's list", doubt_not_listed),
+    ("a multiplayer v0.105.0 reward is in the deck but not in the floor's list", reward_not_listed),
+    ("a mod's own starting deck on floor 1", mod_starting_deck),
+    ("a stolen card won back kept its first floor", stolen_card_won_back),
+    ("one run has Debt in the deck and Shame in the floor's list", swapped_curse),
+)
+
+
 @dataclass(frozen=True)
 class Rule:
     name: str
@@ -2146,6 +2256,8 @@ RULES = [
     Rule("deck", "finalDeck", "players[].deck", rule_deck),
     Rule("relics", "finalRelics", "players[].relics", rule_relics),
     Rule("minutes", "mins", "run_time", rule_minutes),
+    Rule("floor_cards", "finalDeck, deckAdded, cardsLost by floor", "cards_gained and cards_transformed",
+         rule_floor_cards, FLOOR_CARD_EXCEPTIONS),
     Rule("gold_gained", "goldGained", "sum of player_stats.gold_gained", rule_gold),
     Rule("hp_entering", "timeline[].hpBefore, fights[].hp", "previous node's current_hp", rule_hp),
     Rule("choice_pick", "timeline[].cardsRewarded", "cards_gained at a choose-a-card screen", rule_choice_pick),

@@ -35,7 +35,7 @@ def run_file():
                                                {"choice": "RELIC.A", "was_picked": False},
                                                {"choice": "RELIC.B", "was_picked": False}],
                  cards_gained=[{"id": "CARD.ZAP"}], card_choices=[{"card": {"id": "CARD.BONK"}, "was_picked": False}]),
-            node("monster", 60, potion_choices=[{"choice": "POTION.X", "was_picked": True}]),
+            node("monster", 60, cards_gained=[{"id": "CARD.BONK"}], potion_choices=[{"choice": "POTION.X", "was_picked": True}]),
             node("boss", 50),
         ]],
     }
@@ -56,6 +56,7 @@ def page():
         "mp": False, "floor": 3, "mins": 10.0, "goldGained": 30, "timeline": floors,
         "finalDeck": [{"id": "CARD.BONK", "upgrade": 0}, {"id": "CARD.ZAP", "upgrade": 1}],
         "finalRelics": [{"id": "RELIC.ROCK"}, {"id": "RELIC.HEFTY_TABLET"}],
+        "deckAdded": [2, 1], "cardsLost": [],
         "fights": [{"type": "boss", "enc": "ENCOUNTER.MADE_UP_BOSS", "won": True, "hp": 60, "potions": 1, "relics": 2}],
         "records": {"cardsInTurn": {"n": 1, "fight": 0, "turn": 1}, "energyInTurn": {"n": 4, "fight": 0, "turn": 1},
                     "blockInTurn": {"n": 6, "fight": 0, "turn": 1}},
@@ -1703,3 +1704,94 @@ def test_ten_courier_purchases_are_searched_quickly():
 
 def test_a_missing_player_id_before_v0_107_1_is_not_replayed():
     assert replay(build="v0.105.0", spent=1) == {}
+
+
+# -- floor_cards --------------------------------------------------------------
+
+def floor_cards(listed, held, lost=(), char="TESTER", doc=(), pub=(), name=None, stats=()):
+    """(bad, the written exception of each) for one run. listed: {floor: run file stats}; held: the
+    published [(card, floor)] of the final deck."""
+    floors = max([*listed, *(f for _, f in held), 1])
+    raw = {"players": [{"id": ACCOUNT, "character": f"CHARACTER.{char}"}], "build_id": "v1",
+           "map_point_history": [[{"rooms": [{"model_id": dict(stats).get(f, "ENCOUNTER.X")}],
+                                   "player_stats": [listed.get(f, {})]} for f in range(1, floors + 1)]],
+           **dict(doc)}
+    published = {"ts": TS, "finalDeck": [{"id": c} for c, _ in held], "deckAdded": [f for _, f in held],
+                 "cardsLost": [list(x) for x in lost], **dict(pub)}
+    run = cp.Run(published, raw, 0, None, None, (), name)
+    rule = cp.BY_NAME["floor_cards"]
+    n, bad = rule.fn(run)
+    assert n == 1
+    return bad, [next((why for why, test in rule.exceptions if test(run, *x)), None) for x in bad]
+
+
+def gained(*cards, **stats):
+    return {"cards_gained": [{"id": c} for c in cards], **stats}
+
+
+def test_floor_cards_match_gains_transforms_and_lost_cards():
+    listed = {2: gained("CARD.A"), 3: {"cards_transformed": [{"original_card": {"id": "CARD.A"},
+                                                             "final_card": {"id": "CARD.B"}}]}}
+    assert floor_cards(listed, [("CARD.B", 3)], [("CARD.A", 2, 3)]) == ([], [])
+
+
+@pytest.mark.parametrize("listed, held, bad", [
+    ({2: gained("CARD.A")}, [], [("floor 2", [], ["CARD.A"])]),
+    ({}, [("CARD.A", 2)], [("floor 2", ["CARD.A"], [])]),
+    ({2: gained("CARD.A")}, [("CARD.A", 2), ("CARD.A", 2)], [("floor 2", ["CARD.A"], [])]),
+])
+def test_floor_cards_fails_a_missing_or_extra_card(listed, held, bad):
+    assert floor_cards(listed, held) == (bad, [None] * len(bad))
+
+
+def test_floor_cards_fails_a_deck_with_no_floor_for_every_card():
+    assert floor_cards({}, [("CARD.A", 1)], pub={"deckAdded": []})[0] == [("deckAdded", 0, 1)]
+
+
+def test_floor_cards_allows_no_more_than_the_starting_deck():
+    start = [(c, 1) for c, n in cp.STARTING_CARDS["IRONCLAD"].items() for _ in range(n)]
+    assert floor_cards({}, start, char="IRONCLAD") == ([], [])
+    assert floor_cards({}, start + [("CARD.BASH", 1)], char="IRONCLAD")[0] == [("floor 1", ["CARD.BASH"], [])]
+    assert floor_cards({}, [("CARD.BASH", 2)], char="IRONCLAD")[0] == [("floor 2", ["CARD.BASH"], [])]
+
+
+def refused(card):
+    return {"card_choices": [{"card": {"id": card}, "was_picked": False}]}
+
+
+COOP = {"build_id": "v0.105.0", "players": [{"id": ACCOUNT, "character": "CHARACTER.TESTER"}, {"id": "2"}]}
+EXCEPTED = [
+    (dict(listed={}, held=[("CARD.DOUBT", 2)], doc={"build_id": "v0.98.3"}, stats={2: "EVENT.CRYSTAL_SPHERE"}),
+     [dict(doc={"build_id": "v0.99.0"}), dict(stats={}), dict(held=[("CARD.A", 2)])]),
+    (dict(listed={2: refused("CARD.A")}, held=[("CARD.A", 2)], doc=COOP),
+     [dict(doc={**COOP, "build_id": "v0.106.0"}), dict(doc={"build_id": "v0.105.0"}), dict(listed={}),
+      dict(held=[("CARD.A", 2), ("CARD.A", 2)])]),
+    (dict(listed={}, held=[("CARD.LANTERN_KEY", 2)], doc=COOP, stats={2: "EVENT.THE_LANTERN_KEY"}),
+     [dict(stats={})]),
+    (dict(listed={}, held=[("CARD.A", 1)], doc={"modifiers": [{"id": "MODIFIER.SHOOTING_STAR_MODIFIER"}]}),
+     [dict(doc={"modifiers": [{"id": "MODIFIER.HOARDER"}]}), dict(held=[("CARD.A", 2)])]),
+    (dict(listed={3: gained("CARD.A", "CARD.A", cards_removed=[{"id": "CARD.A"}])}, held=[("CARD.A", 2)],
+          lost=[("CARD.A", 2, 3)], stats={3: "ENCOUNTER.THIEVING_HOPPER_WEAK"}),
+     [dict(stats={}), dict(listed={3: gained("CARD.A", "CARD.A")})]),
+]
+
+
+@pytest.mark.parametrize("case, near_misses", EXCEPTED)
+def test_floor_cards_known_differences_are_narrow(case, near_misses):
+    listed = dict(case["listed"])
+    if "lost" in case:  # the earlier floor's own list holds the two copies the deck keeps
+        listed[2] = gained("CARD.A", "CARD.A")
+        case = {**case, "listed": listed}
+    reasons = floor_cards(**case)[1]
+    assert reasons and all(reasons)
+    for change in near_misses:
+        other = {**case, **change}
+        if "lost" in case and "listed" in change:
+            other["listed"] = {2: listed[2], **change["listed"]}
+        assert None in floor_cards(**other)[1], change
+
+
+def test_floor_cards_swapped_curse_is_one_run_and_floor():
+    args = dict(listed={31: gained("CARD.SHAME")}, held=[("CARD.DEBT", 31)], pub={"ts": 1776078145})
+    assert floor_cards(**args, name="player-6")[1] != [None]
+    assert floor_cards(**args, name="someone-else")[1] == [None]
