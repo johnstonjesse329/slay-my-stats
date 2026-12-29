@@ -249,6 +249,10 @@ def copy_game_data(src: Path, wt: Path) -> None:
     if missing:
         raise Stop(UNCHECKED, f"the full test suite needs files the main checkout {src} does not have: "
                               f"{', '.join(missing)}.")
+    try:
+        local_game_data.copy_run_logs(src, wt)
+    except local_game_data.RunLogError as e:
+        raise Stop(UNCHECKED, f"the full test suite cannot get its run logs: {e}")
     for f in files:
         to = wt / f.relative_to(src)
         if not to.is_file() or not filecmp.cmp(f, to, shallow=False):
@@ -262,7 +266,7 @@ def tests_verdict(rc: int, text: str) -> str:
         return "unchecked"
     if rc != 0:
         return "failed"
-    return "unchecked" if any(x.startswith("NO DATA:") for x in lines) else "passed"
+    return "unchecked" if any(x.startswith(("NO DATA:", "NO RUN LOGS:")) for x in lines) else "passed"
 
 
 def left_out_of(text: str) -> dict | None:
@@ -591,10 +595,14 @@ class Run:
         if verdict == "passed":
             self.say("run: full test suite: passed.")
             return
-        for line in [x for x in text.splitlines() if FAILING.match(x) or x.startswith("NO DATA:")][:30]:
+        for line in [x for x in text.splitlines()
+                     if FAILING.match(x) or x.startswith(("NO DATA:", "NO RUN LOGS:"))][:30]:
             self.say(f"  {line}")
         if verdict == "failed":
             raise Stop(FAILED, f"the full test suite FAILED (log: {log}).")
+        if rc == 0 and not (moved or dirty) and any(x.startswith("NO RUN LOGS:") for x in text.splitlines()):
+            raise Stop(UNCHECKED, "the full test suite skipped the real-run tests because their logs are missing "
+                                  f"(log: {log}).")
         raise Stop(UNCHECKED, f"the full test suite reached no verdict (exit {rc}, log: {log}).")
 
     def still_live(self, c: dict) -> None:

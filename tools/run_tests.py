@@ -66,6 +66,9 @@ exists the runner loads it by path and asks status(). "absent": the files it lis
 NO DATA (counted, not run, not failures); "partial": the run stops, non-zero;
 "present": none of them may skip for lack of data.
 
+NO RUN LOGS: tests skipped with NO_LOGS_SKIP (no synced event logs here) are counted per file on one summary line;
+the run's result does not change (a release and the daily run treat the line as not passed).
+
 EXPECTED_EMPTY lists browser-script files named test_*.py that hold no pytest
 tests; they report "EMPTY (expected)" and do not fail the run.
 
@@ -149,6 +152,7 @@ from select_tests import TOOL_TESTS  # noqa: E402
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import progress  # noqa: E402
+from local_game_data import RUN_LOG_DIRS  # noqa: E402
 import run_lock  # noqa: E402
 from progress import pid_alive  # noqa: E402
 
@@ -190,6 +194,7 @@ PATTERNS = ("infra/tests/test_*.py", "tools/test_*.py", "tools/power_curve/test_
 THREAD_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS")
 RUN_DIR_RE = re.compile(r"^run_tests_(\d+)_(\d+)$")
 NO_DATA_SKIP = "no local game data"  # the skip message tools/power_curve/conftest.py uses
+NO_LOGS_SKIP = "no logged runs"  # in the skip message of every test that reads local_game_data.RUN_LOG_DIRS
 GOOD_STATUS = ("OK", "FAILED", "COLLECT ERROR", "EMPTY (expected)", "NO DATA")
 NO_TIMING = ("COLLECT ERROR", "CRASH", "NOT RUN", "NO DATA")  # their seconds say nothing about the file
 # inherited settings that would change what a child runs (-x truncates a file) or which repo its git sees
@@ -389,7 +394,7 @@ def parse_junit(xml_path: Path, rel: str) -> dict | None:
     except (ET.ParseError, OSError):
         return None
     res = {"collected": 0, "passed": 0, "failed": 0, "skipped": 0, "errors": 0,
-           "failures": {}, "collect_error": False, "collect_keys": [], "nodata_skips": 0}
+           "failures": {}, "collect_error": False, "collect_keys": [], "nodata_skips": 0, "nologs_skips": 0}
     seen: dict[str, dict[str, str]] = {}  # test id -> {outcome: reason}
     for case in tree.getroot().iter("testcase"):
         cname, name = case.get("classname", ""), case.get("name", "")
@@ -412,6 +417,8 @@ def parse_junit(xml_path: Path, rel: str) -> dict | None:
             state, reason = "skipped", ""
             if NO_DATA_SKIP in (skip.get("message") or ""):
                 res["nodata_skips"] += 1
+            if NO_LOGS_SKIP in (skip.get("message") or ""):
+                res["nologs_skips"] += 1
         else:
             state, reason = "passed", ""
         outcomes = seen.setdefault(key, {})
@@ -450,7 +457,7 @@ def child_env(tmp: Path, idx: int) -> dict:
 def blank(rel: str, label: str | None = None) -> dict:
     return {"file": rel, "label": label or rel, "collected": 0, "passed": 0, "failed": 0,
             "skipped": 0, "errors": 0, "secs": 0.0, "status": "", "failures": {},
-            "collect_keys": [], "nodata_skips": 0}
+            "collect_keys": [], "nodata_skips": 0, "nologs_skips": 0}
 
 
 def run_file(path: Path, root: Path, tmp: Path, idx: int, cap: float,
@@ -538,7 +545,8 @@ def run_file(path: Path, root: Path, tmp: Path, idx: int, cap: float,
         out["detail"] = problem + (": " + " | ".join(tail) if tail else "")
     else:
         out.update({k: parsed[k] for k in ("collected", "passed", "failed", "skipped", "errors",
-                                           "failures", "collect_keys", "nodata_skips")})
+                                           "failures", "collect_keys", "nodata_skips",
+                                           "nologs_skips")})
         if parsed["collected"] == 0 and not parsed["collect_error"]:
             out["status"] = "EMPTY"
         elif parsed["collect_error"]:
@@ -625,7 +633,7 @@ def merge_shards(rel: str, parts: list[dict]) -> dict:
     out.update({"secs": max(p["secs"] for p in parts), "total_secs": sum(p["secs"] for p in parts),
                 "shards": len(parts)})
     for p in parts:
-        for k in ("collected", "passed", "failed", "skipped", "errors", "nodata_skips"):
+        for k in ("collected", "passed", "failed", "skipped", "errors", "nodata_skips", "nologs_skips"):
             out[k] += p[k]
         out["failures"].update(p["failures"])
         out["collect_keys"] += p.get("collect_keys", [])
@@ -1613,6 +1621,10 @@ def _main(argv: list[str] | None, held: list, on_turn, jobs: list) -> int:
               f"{', '.join(missing_inputs)}); not failures, nothing baselined for them.")
     elif data_state:
         print(f"Data state: {data_state}")
+    if no_logs := sorted((r["file"], r["nologs_skips"]) for r in results if r.get("nologs_skips")):
+        print(f"NO RUN LOGS: {sum(n for _, n in no_logs)} test(s) skipped "
+              f"({', '.join(f'{f}: {n}' for f, n in no_logs)}): {' and '.join(RUN_LOG_DIRS)} hold no logged runs "
+              "here; not failures.")
 
     load = run_load((r["secs"], timing_entries.get(r["file"])) for r in results
                     if not r.get("shards") and r["status"] in ("OK", "FAILED"))

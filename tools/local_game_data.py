@@ -7,6 +7,9 @@ power_curve.py reads these when it is imported, so a checkout without them canno
 Stdlib only and no import of power_curve, so tools/conftest.py (and a test runner) can load it by path before
 anything is collected: `status()` returns ("present", []), ("absent", [names]) or ("partial", [missing names]).
 """
+import filecmp
+import os
+import shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,6 +58,79 @@ POWER_DATA = "power_data.json"
 # The format of power_data.json's monsters section, written by extract_power_data.py as "monstersFormat" (a file
 # without it is format 1). Raise it when readers need something an older file lacks: they refuse an older one.
 MONSTERS_FORMAT = 2
+# Synced event logs and their runs, which some tests read (tools/power_curve/README.md). A release and the daily run
+# mirror them from the repo folder (copy_run_logs), up to RUN_LOG_LIMIT bytes in all.
+RUN_LOG_DIRS = ("tools/power_curve/telemetry_raw", "tools/power_curve/gamma_raw")
+RUN_LOG_LIMIT = 300 * 1024 * 1024
+
+
+class RunLogError(Exception):
+    """copy_run_logs refused; nothing was written or deleted."""
+
+
+def _is_link(p):
+    """A symlink or (Windows) a junction."""
+    return os.path.islink(p) or bool(getattr(os.lstat(p), "st_file_attributes", 0) & 0x400)
+
+
+def _tree(folder):
+    """(files, folders) below `folder`, deepest folders first. Refuses any link, so none is ever entered."""
+    files, folders = [], []
+    with os.scandir(folder) as entries:
+        for entry in list(entries):
+            path = Path(entry.path)
+            if _is_link(path):
+                raise RunLogError(f"{path} is a link; the run logs need plain folders and files.")
+            if entry.is_dir():
+                below = _tree(path)
+                files += below[0]
+                folders += [*below[1], path]
+            else:
+                files.append(path)
+    return files, folders
+
+
+def copy_run_logs(src_root, dst_root):
+    """Make RUN_LOG_DIRS in `dst_root` hold exactly the files they hold in `src_root`: changed files are written
+    beside their target and renamed over it, files the source lacks are deleted. Everything is checked first."""
+    src_root, dst_root = Path(src_root), Path(dst_root)
+    if os.path.samefile(src_root, dst_root):
+        raise RunLogError(f"the run logs would be copied from {src_root} onto itself.")
+    wanted = []
+    for folder in RUN_LOG_DIRS:
+        found = sorted(p for p in (src_root / folder).rglob("*") if p.is_file())
+        if not found:
+            raise RunLogError(f"{folder} in {src_root} holds no files. Sync it first (tools/power_curve/README.md).")
+        wanted += found
+    if sum(p.stat().st_size for p in wanted) > RUN_LOG_LIMIT:
+        raise RunLogError(f"the run logs in {src_root} are over {RUN_LOG_LIMIT >> 20} MB; remove old logs from the "
+                          "folders, or raise RUN_LOG_LIMIT in tools/local_game_data.py.")
+    have, folders = [], []
+    for folder in RUN_LOG_DIRS:
+        path = dst_root
+        for part in Path(folder).parts:
+            path /= part
+            if os.path.lexists(path) and _is_link(path):
+                raise RunLogError(f"{path} is a link; it has to be a plain folder.")
+        if path.is_dir():
+            files, below = _tree(path)
+            have += files
+            folders += below
+    pairs = [(p, dst_root / p.relative_to(src_root)) for p in wanted]
+    keep = {os.path.normcase(to) for _, to in pairs}
+    for old in have:
+        if os.path.normcase(old) not in keep:
+            old.unlink()
+    for folder in folders:
+        if not any(folder.iterdir()):
+            folder.rmdir()
+    for src, to in pairs:
+        if to.is_file() and (os.path.samefile(src, to) or filecmp.cmp(src, to, shallow=False)):
+            continue
+        to.parent.mkdir(parents=True, exist_ok=True)
+        tmp = to.with_name(to.name + ".copy-tmp")
+        shutil.copy2(src, tmp)
+        os.replace(tmp, to)
 
 
 def status(root=None):
