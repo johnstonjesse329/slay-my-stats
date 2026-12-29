@@ -92,9 +92,75 @@ class Entries(unittest.TestCase):
                          (1, True, True))
 
 
+def streak_records(*docs, fights=None):
+    """{start: the cache entry} of one upload of `docs`."""
+    with mock.patch.object(benchmark, "run_fights", **(fights or {"return_value": [[]]})), \
+            contextlib.redirect_stdout(io.StringIO()):
+        return benchmark.upload_fights(tb.FakeStore({tb.KEY: tb.upload(*docs)}), tb.KEY)
+
+
+class StreakRecords(unittest.TestCase):
+    def test_every_standard_and_dread_run_is_recorded_losses_and_modifiers_included(self):
+        got = streak_records(won(1, win=False), won(2, game_mode="dread", ascension=3), won(3, modifiers=[{}]),
+                             won(4, game_mode="daily"), won(5, players=[{}, {}], map_point_history=[]))
+        self.assertEqual({k: v["streak"] for k, v in got.items()},
+                         {1: ["standard", 10, False, False], 2: ["dread", 3, True, False],
+                          3: ["standard", 10, True, False], 4: None, 5: ["standard", 10, True, True]})
+        self.assertNotIn("fights", got[5])
+        self.assertEqual(got[1]["hall"] if "hall" in got[1] else None, None)
+
+    def test_a_run_without_history_players_or_readable_fights_still_counts(self):
+        got = streak_records(won(1, map_point_history=[]), won(2, players=[]))
+        self.assertEqual([got[1]["streak"][2], got[2]["streak"][2]], [True, True])
+        got = streak_records(won(1, win=False), fights={"side_effect": ValueError("bad")})
+        self.assertEqual(got[1], {"streak": ["standard", 10, False, False]})
+
+    def test_an_auto_play_copy_without_history_still_marks_the_run(self):
+        got = streak_records(won(1), won(1, map_point_history=[], slay_my_stats_mod=SPEEDX))
+        self.assertTrue(got[1]["assisted"])
+
+
+class Streaks(unittest.TestCase):
+    def runs(self, slug, *items):
+        return [({"slug": slug, "name": slug, "ts": ts}, list(record)) for ts, record in items]
+
+    def test_longest_streak_per_kind_and_player_count(self):
+        won_, lost = ("standard", 10, True, False), ("standard", 10, False, False)
+        runs = self.runs("a", (1, won_), (2, won_), (3, lost), (4, won_),
+                         (5, ("standard", 9, False, False)),      # below A10: breaks nothing
+                         (6, ("standard", 10, False, True)),      # multiplayer: its own streak
+                         (7, won_), (8, ("dread", 0, True, True)), (9, ("dread", 2, True, True)))
+        runs += self.runs("b", (1, won_), (11, lost))             # one win: left out
+        got = hall.build([], 5, runs)["streaks"]
+        self.assertEqual([(r["slug"], r["n"], r["ts"]) for r in got["a10"]["solo"]], [("a", 2, 2)])
+        self.assertEqual(got["a10"]["multi"], [])
+        self.assertEqual(got["dread"]["multi"], [{"slug": "a", "name": "a", "ts": 9, "n": 2, "mp": True}])
+
+    def test_a_tie_goes_to_the_earlier_and_only_ten_are_kept(self):
+        runs = []
+        for i in range(12):
+            runs += self.runs(f"p{i:02d}", (100 - i, ("dread", 0, True, False)), (200 - i, ("dread", 0, True, False)))
+        got = hall.build([], 5, runs)["streaks"]["dread"]["solo"]
+        self.assertEqual([r["slug"] for r in got], [f"p{i:02d}" for i in range(11, 1, -1)])
+
+
 class File(unittest.TestCase):
     def rows(self, *items):
         return [({"slug": slug, "name": slug.upper(), "ts": ts}, {"asc": 10, **e}) for slug, ts, e in items]
+
+    def test_views_split_by_players_and_game_mode(self):
+        rows = self.rows(("a", 1, {"deck": 10}), ("b", 2, {"deck": 11, "mp": True}),
+                         ("c", 3, {"deck": 12, "mode": "dread"}), ("d", 4, {"deck": 13, "mp": True, "mode": "dread"}))
+        doc = hall.build(rows, 5)
+        def who(players, mode):
+            return [r["slug"] for r in doc["views"][players][mode]["deck_small"]]
+        self.assertEqual([r["slug"] for r in doc["feats"]["deck_small"]], ["a", "b", "c", "d"])
+        self.assertEqual(sum(len(v) for v in doc["views"].values()), 8)
+        self.assertEqual(who("solo", "all"), ["a", "c"])
+        self.assertEqual(who("multi", "standard"), ["b"])
+        self.assertEqual(who("all", "dread"), ["c", "d"])
+        self.assertEqual(who("multi", "dread"), ["d"])
+        self.assertEqual(doc["views"]["multi"]["dread"]["deck_big"][0]["mode"], "dread")
 
     def test_top_ten_ties_to_the_earliest_and_missing_figures_left_out(self):
         rows = self.rows(*[("p", ts, {"deck": 30, "time": 100 + ts}) for ts in range(12, 0, -1)], ("q", 20, {}))
@@ -112,6 +178,15 @@ class File(unittest.TestCase):
         doc = hall.build(rows, 5)
         self.assertEqual([r["ts"] for r in doc["flawless"]], [5, 4, 3, 2, 1, 0])
         self.assertEqual([p["slug"] for p in doc["a10"]], ["amy", "zed"])
+
+    def test_a10_on_every_character_apart_for_solo_and_multiplayer(self):
+        rows = self.rows(*[("sol", i, {"char": c}) for i, c in enumerate(hall.CHARS)],
+                         *[("duo", 10 + i, {"char": c, "mp": True}) for i, c in enumerate(hall.CHARS)],
+                         *[("mix", 20 + i, {"char": c, "mp": i > 2}) for i, c in enumerate(hall.CHARS)])
+        doc = hall.build(rows, 5)
+        self.assertEqual([p["slug"] for p in doc["a10"]], ["duo", "mix", "sol"])
+        self.assertEqual({k: [p["slug"] for p in v] for k, v in doc["a10_by"].items()},
+                         {"solo": ["sol"], "multi": ["duo"]})
 
 
 class Refresh(tb.IncrementalRefresh):
@@ -149,6 +224,40 @@ class Refresh(tb.IncrementalRefresh):
         for _ in range(2):
             self.refresh()
             self.assertNotIn(self.a1, self.listed())
+
+    def test_streaks_reach_the_file_count_losses_and_drop_unpublished_runs(self):
+        def streak():
+            return [(r["slug"], r["n"]) for r in self.fame()["streaks"]["a10"]["solo"]]
+        docs = [tb.run_doc(self.a1), tb.run_doc(self.a2), tb.run_doc(NOW_150)]
+        docs = [{**d, "ascension": 10} for d in docs]
+        self.store.add(tb.raw_key(tb.PLAYER_A, 9, "f"), tb.upload(*docs))
+        self.refresh()
+        self.assertEqual(streak(), [("slug1", 3)])
+        # a loss with no map history, between the wins in play order
+        self.store.add(tb.raw_key(tb.PLAYER_A, 10, "f"), tb.upload(
+            {**tb.run_doc(NOW_150 - 10, win=False), "ascension": 10, "map_point_history": []}))
+        self.store.objects.update(tb.profile(tb.PLAYER_A, [self.a1, self.a2, NOW_150, NOW_150 - 10]))
+        for _ in range(2):
+            self.refresh()
+            self.assertEqual(streak(), [("slug1", 2)])
+        self.store.objects.update(tb.profile(tb.PLAYER_A, [self.a1]))
+        self.refresh()
+        self.assertEqual(streak(), [])
+
+    def test_a_copy_the_profile_would_refuse_keeps_the_good_copys_streak_record(self):
+        def streak():
+            return [(r["slug"], r["n"]) for r in self.fame()["streaks"]["a10"]["solo"]]
+        docs = [{**tb.run_doc(start), "ascension": 10} for start in (self.a1, self.a2)]
+        self.store.add(tb.raw_key(tb.PLAYER_A, 9, "f"), tb.upload(*docs))
+        self.refresh()
+        self.assertEqual(streak(), [("slug1", 2)])
+        for day, history in ((10, docs[0]["map_point_history"]), (11, [])):
+            bad = {**tb.run_doc(self.a1, win=False), "map_point_history": history}
+            del bad["ascension"]
+            self.store.add(tb.raw_key(tb.PLAYER_A, day, "f"), tb.upload(bad))
+            for _ in range(2):
+                self.refresh()
+                self.assertEqual(streak(), [("slug1", 2)], history)
 
     def test_a_failed_hall_build_costs_nothing_else(self):
         self.store.fail_put.add(benchmark.HALL_KEY)

@@ -98,7 +98,7 @@ EXPECT = {
     "relics": [".relics-name", ".site-links .site-link"],
     "players": [".rs-name", ".site-links .site-link"],
     "op-runs": [".opb-player", ".opb-tile", ".site-links .site-link"],
-    "hall-of-fame": [".hof-top > h2", ".hof-feat h3", ".hof-flawless .showcase-runs th", "#hof-a10 .pill", ".site-links .site-link"],
+    "hall-of-fame": [".hof-top > h2", ".hof-feat h3", ".hof-controls .roster-seg-btn", ".hof-streak .showcase-runs th", ".hof-flawless .showcase-runs th", "#hof-a10 .pill", ".site-links .site-link"],
 }
 # Icons and swatches inside a checked element keep their own size: one that a long name squeezes (a flex item
 # that may shrink) is wrong even when nothing overflows.
@@ -286,6 +286,10 @@ def install_fixtures(page, slug, month, empty_char=True):
                     r["card"] = "CARD.SOVEREIGN_BLADE"
         for r in doc.get("flawless", []):
             r.update(char="NECROBINDER", mp=True, asc=10)
+        # The filters and streaks show only when the file has both keys.
+        doc.setdefault("views", {})
+        row = {"name": LONG_NAME, "slug": slug, "ts": 1760000000, "n": 9999999, "mp": True}
+        doc["streaks"] = {kind: {"solo": [], "multi": [row]} for kind in ("a10", "dread")}
         route.fulfill(status=200, content_type="application/json", body=json.dumps(doc))
 
     page.route(re.compile(r"/users/_hall\.json\.gz"), hall)
