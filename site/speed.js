@@ -196,10 +196,10 @@
     popup = lastDown && lastDown.type !== "mouse" && at - lastDown.at < 1000
       ? { trigger, at, v: view, field: trigger.closest?.(".run-modded-tag") ? "mx" : "ox" } : null;
   }
-  function tipHidden() {
+  function tipHidden(onPurpose) {
     const p = popup;
     popup = null;
-    if (p && !p.disturbed && now() - p.at < 700) p.v.taps[p.field] = (p.v.taps[p.field] || 0) + 1;
+    if (p && !onPurpose && !p.disturbed && now() - p.at < 700) p.v.taps[p.field] = (p.v.taps[p.field] || 0) + 1;
   }
 
   // ---- Script errors -----------------------------------------------------------------------------------

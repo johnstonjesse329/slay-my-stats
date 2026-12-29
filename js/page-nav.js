@@ -485,6 +485,7 @@ function syncOverviewFilters(page) {
 }
 
 function showPage(page) {
+  hideSharedTooltip(true);   // a tip belongs to the page it was opened on
   closeChartExpand();
   if (!PAGES.includes(page)) page = "overview";
   const scrolled = drawsDeferred ? window.scrollY : 0;   // read before anything moves

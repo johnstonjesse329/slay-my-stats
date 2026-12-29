@@ -883,7 +883,7 @@ document.addEventListener("focusout", e => {
 document.addEventListener("click", e => {
   const button = e.target.closest("[data-synergy-item]");
   if (!button) return;
-  hideSharedTooltip();
+  hideSharedTooltip(true);
   const item = JSON.parse(decodeURIComponent(button.dataset.synergyItem));
   if (!item.id.startsWith("RELIC.")) {
     openCardLightbox(item);

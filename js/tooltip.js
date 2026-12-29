@@ -21,6 +21,33 @@
 // the canvas draw disabled. Table cells opt in with a `data-tip` attribute
 // (instead of `title`) — see the delegated listeners at the bottom of this
 // section.
+
+// WebKit re-hit-tests a tap's point after the tap swaps the page, and sends mouse-type hover events to
+// whatever is there now though nothing moved. Drop those, or that element's tip opens by itself. It also
+// sets :hover there, with no event at all when the swap didn't scroll, so a tap's click shuts the CSS
+// :hover popups until a mouse moves (js/card-face.js lifts it). A tapped popup is .tip-open, which that
+// rule exempts; the event art preview has no such class, so a tap on its thumbnail is left alone.
+let touchPressed = null, tapPoint = null;
+window.addEventListener("pointerdown", e => { touchPressed = e.pointerType !== "mouse" ? e.target : null; },
+  { capture: true, passive: true });
+window.addEventListener("mousedown", e => { if (touchPressed) tapPoint = { x: e.clientX, y: e.clientY }; },
+  { capture: true, passive: true });
+window.addEventListener("click", e => {
+  if (touchPressed && !e.target.closest?.(".event-art-thumbnail")) document.body.classList.add("suppress-hover-tooltips");
+}, true);
+function dropTapGhostHover(e) {
+  if (e.pointerType !== undefined && e.pointerType !== "mouse") return;
+  if (!touchPressed || !tapPoint) return;
+  if (Math.abs(e.clientX - tapPoint.x) > 1 || Math.abs(e.clientY - tapPoint.y) > 1) {
+    // A pointer event elsewhere is a real mouse; a plain mouse event there is a new tap's own.
+    if (e.pointerType === "mouse") touchPressed = tapPoint = null;
+    return;
+  }
+  if (e.target === touchPressed || e.target.contains?.(touchPressed)) return;   // the tap's own events
+  e.stopImmediatePropagation();
+}
+for (const type of ["pointerover", "pointerenter", "pointermove", "mouseover", "mouseenter", "mousemove"])
+  window.addEventListener(type, dropTapGhostHover, true);
 let floatingTooltipEl = null;
 function getFloatingTooltipEl(anchor = null) {
   if (!floatingTooltipEl) {
@@ -75,13 +102,14 @@ function scheduleTipHide(from = null) {
   cancelTipHide();
   tipHideTimer = setTimeout(hideSharedTooltip, TIP_GRACE_MS);
 }
-function hideSharedTooltip() {
+// `onPurpose`: the page closed it because of what the player did, so it did not shut by itself.
+function hideSharedTooltip(onPurpose) {
   cancelTipHide();
   if (tipTrigger?.classList.contains("party-support-example")) floatingTooltipEl?.replaceChildren();
   tipTrigger = null;
   tapTitleTrigger = null;
   tapDataTrigger = null;
-  window.SmsSpeed?.tipHidden();   // site/speed.js counts a tapped box that shuts by itself
+  window.SmsSpeed?.tipHidden(onPurpose === true);   // site/speed.js counts a tapped box that shuts by itself
   if (!floatingTooltipEl) return;
   unwatchPopup(floatingTooltipEl);
   floatingTooltipEl.style.opacity = 0;
