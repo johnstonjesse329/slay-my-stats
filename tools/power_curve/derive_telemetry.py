@@ -152,6 +152,26 @@ def _new_fight(fight, first):
     }
 
 
+def _player_seat(a):
+    slot = a.get("targetSlot")
+    return slot if type(slot) is int else None
+
+
+_NOBODY = object()
+
+
+def _dying_seat(unreceived, fight):
+    """Whose unanswered hit a player's `die` is the end of, else _NOBODY."""
+    hp = fight["hpNowBySlot"]
+    down = [seat for seat, left in hp.items() if left == 0]
+    if down:
+        return next((seat for seat in unreceived if seat in down), _NOBODY)
+    over = next((seat for seat, blow in unreceived.items() if blow.get("ovk")), _NOBODY)
+    if over is _NOBODY and len(unreceived) == 1:
+        return next(iter(unreceived))
+    return over
+
+
 def align_fights(fights, timeline):
     """Match encounters in order, favoring completed attempts when a floor was retried."""
     combats = [n for n in timeline if n.get("turns") or str(n.get("enc") or "").startswith("ENCOUNTER.")]
@@ -384,9 +404,10 @@ def derive(log, moves, build=None, junk=None):
     cause, is_ally, undone = {}, None, set()  # the open fight's, from fight_hp.read
     turn = None
     seen_openers = set()
-    # The last enemy hit on the player that no `recv` has followed yet. Every hit has a
-    # `recv` behind it except the one that kills: that logs `hit`, `hp` to 0, `die`.
-    unreceived = None
+    # The last enemy hit on each player that no `recv` has followed yet, by seat (None in a
+    # log with no seats), oldest first. Every hit has a `recv` behind it except the one that
+    # kills: that logs `hit`, `hp` to 0, `die`, and the `die` names no seat.
+    unreceived = {}
     # Who is Vulnerable right now. It decides which hits were boosted, which is the
     # number the formula's Vulnerable term is standing in for: how much of the damage
     # actually landed at +50%. Counting turns where it happened to be up at turn start
@@ -442,7 +463,7 @@ def derive(log, moves, build=None, junk=None):
             fight["attempt"] = _attempt(a)
             fight["abandoned"] = False
             fights.append(fight)
-            unreceived = None  # a hit left unanswered by another attempt is not this fight's killing blow
+            unreceived.clear()  # a hit left unanswered by another attempt is not this fight's killing blow
             hand_now.clear()
             eruption.clear()
             fired.clear()
@@ -683,18 +704,19 @@ def derive(log, moves, build=None, junk=None):
             turn["dmg_other"] += amount
             fight["dmg_other"] += amount
         elif kind == "hit" and a.get("t") == PLAYER and a.get("by") != PLAYER:
-            unreceived = {**a, "unb": 0, "ovk": 0} if took_back else a
-        elif kind == "die" and a.get("c") == PLAYER and unreceived is not None:
+            seat = _player_seat(a)
+            unreceived.pop(seat, None)  # to the back of the line
+            unreceived[seat] = {**a, "unb": 0, "ovk": 0} if took_back else a
+        elif kind == "die" and a.get("c") == PLAYER and (seat := _dying_seat(unreceived, fight)) is not _NOBODY:
             # The killing blow, counted from its `hit`: `unb` is what took the HP that
             # was left, `ovk` what was left over after that.
-            blow = unreceived
-            unreceived = None
+            blow = unreceived.pop(seat)
             over = blow.get("ovk") or 0
             turn["taken"] += (blow.get("unb") or 0) + over
             turn["blocked"] += blow.get("blk") or 0
             fight["overkill"] += over
         elif kind == "recv" and a.get("t") == PLAYER:
-            unreceived = None
+            unreceived.pop(_player_seat(a), None)
             # Damage that comes at us attributed to ourselves is a curse or a status
             # doing its work, not the enemy: Knowledge Demon's curse deals 6 a turn.
             # Counting it as enemy demand made 133 points of hits look like 175, and

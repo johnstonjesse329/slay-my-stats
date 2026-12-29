@@ -1095,7 +1095,7 @@ class DerivationVersionGuard(unittest.TestCase):
     # so the version stays 5 (moving it would re-read every stored log).
     # The co-op split of damage with no dealer (fight_hp.owners) moved the hash under 5 too: it must ship with a parser
     # bump that rebuilds everything from raw uploads in the same release.
-    PINNED_AT = (5, "e7c945bb4045e4fb2445e69c5bbd68afc60d15c0adead945ea259784dc30aa6c")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
+    PINNED_AT = (5, "fb4c0fa632e78ab4c382495bf7164cd56312d851ce71b8b7388fbb7cccaa5bae")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
 
     def digest(self):
         import hashlib

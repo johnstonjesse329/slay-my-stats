@@ -145,6 +145,38 @@ class TurnModel(unittest.TestCase):
         self.assertEqual(t["gained"], 3, "5 end + 1 spent - 3 start")
 
 
+class PartyKillingBlow(unittest.TestCase):
+    """A `die` names no seat, so each seat's unanswered hit is held on its own."""
+
+    def _fight(self, *events):
+        log = [ev(1, "fight0", enc="ENCOUNTER.X", hp=80, round=1, deck=12, damageSlots=2), ev(2, "turn0", turn=1),
+               *(ev(q, kind, **a) for q, (kind, a) in enumerate(events, 3)), ev(99, "fight1", hp=0, round=1)]
+        f = dt.derive({"v": 3, "log": log}, {})["fights"][0]
+        return f["taken"], f["overkill"]
+
+    @staticmethod
+    def down(slot, left=0):
+        return ("hp", {"c": "P", "targetSlot": slot, "d": -9, "hp": left})
+
+    @staticmethod
+    def blow(slot, ovk=0, unb=9, kind="hit"):
+        return (kind, {"by": "E0", "t": "P", "targetSlot": slot, "unb": unb, "ovk": ovk})
+
+    DIE = ("die", {"c": "P", "stop": False})
+
+    def test_a_teammates_recv_does_not_answer_the_killing_blow(self):
+        got = self._fight(self.down(0), self.blow(0, 1), self.blow(1, unb=8), self.blow(1, unb=8, kind="recv"), self.DIE)
+        self.assertEqual(got, (8 + 10, 1))
+
+    def test_two_players_dying_to_one_attack_both_count(self):
+        got = self._fight(self.down(0), self.blow(0, 1), self.down(1), self.blow(1, 2), self.DIE, self.DIE)
+        self.assertEqual(got, (10 + 11, 3))
+
+    def test_a_survivors_unanswered_hit_is_no_killing_blow(self):
+        got = self._fight(self.down(1, left=5), self.blow(1), self.down(0), self.DIE)
+        self.assertEqual(got, (0, 0))
+
+
 class PartyWipe(unittest.TestCase):
     def _fight(self, tail):
         return dt.derive({"v": 3, "log": [
