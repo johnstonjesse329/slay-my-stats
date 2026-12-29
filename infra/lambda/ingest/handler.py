@@ -579,7 +579,17 @@ class Spool:
             return [json.loads(line) for line in f]
 
 
-def _measured_rows(cleaned: dict, parsed: dict, *, strict: bool = False, cut: dict | None = None) -> list[dict]:
+def _final_log(cleaned: dict, parsed: dict):
+    """One run's final log (measured.read_final), shared by its rows and records; none when it can't be
+    read, and each of those then reads it and handles the failure itself."""
+    try:
+        return measured.read_final(cleaned, parsed.get("timeline"), parsed.get("logHealth"))
+    except Exception:  # noqa: BLE001 -- derived from game-process input
+        return None
+
+
+def _measured_rows(cleaned: dict, parsed: dict, *, strict: bool = False, cut: dict | None = None,
+                   final=None) -> list[dict]:
     """The run's per-floor numbers from its event log, or none: a log in an older
     shape has nothing to read, and a log this can't read costs the run's charts, not
     the run. `strict` lets the exception through, for a re-read that must tell "nothing
@@ -588,30 +598,34 @@ def _measured_rows(cleaned: dict, parsed: dict, *, strict: bool = False, cut: di
     a `cut` dict, when given, receives {"floor", "reason"} of the first one, which the caller keeps as the
     run's `logCut`."""
     try:
-        return measured.measured(cleaned, parsed.get("timeline"), run=parsed, cut=cut)
+        return measured.measured(cleaned, parsed.get("timeline"), run=parsed, cut=cut, final=final)
     except Exception:  # noqa: BLE001 -- derived from game-process input; never fail an upload over it
         if strict:
             raise
         return []
 
 
-def _run_records(cleaned: dict, data: dict, steam_id: str) -> dict | None:
+def _run_records(cleaned: dict, data: dict, steam_id: str, *, final=None) -> dict | None:
     """The uploader's largest-of-the-run numbers, or none: a summary-shaped log has no events
     to read, and one this can't read costs the run its records panel, not the run."""
     try:
         slot = run.local_player_index(data, steam_id)
-        return _slot_records(cleaned, slot, timeline=run.extract_timeline(data, slot))
+        if final is not None:
+            return _slot_records(cleaned, slot, final=final)
+        return _slot_records(cleaned, slot, timeline=run.extract_timeline(data, slot),
+                             log_health=run._log_health(data))
     except Exception:  # noqa: BLE001 -- derived from game-process input; never fail an upload over it
         return None
 
 
-def _slot_records(cleaned: dict, slot: int, *, strict: bool = False, timeline: list | None = None) -> dict | None:
+def _slot_records(cleaned: dict, slot: int, *, strict: bool = False, timeline: list | None = None,
+                  log_health: dict | None = None, final=None) -> dict | None:
     """`records` of one player's seat, or none for a log with no events (a summary-shaped one).
     `strict` lets the exception through, as for _measured_rows."""
     if not isinstance(cleaned.get("log"), list):
         return None
     try:
-        return run_records.records(cleaned, slot, timeline)
+        return run_records.records(cleaned, slot, timeline, log_health=log_health, final=final)
     except Exception:  # noqa: BLE001 -- derived from game-process input
         if strict:
             raise
@@ -835,13 +849,14 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
                 # What each fight did, read once here and kept on the run, so the page
                 # draws its energy and card-draw charts without fetching the log.
                 cut = {}
-                rows = _measured_rows(cleaned, parsed, cut=cut)
+                final = _final_log(cleaned, parsed)
+                rows = _measured_rows(cleaned, parsed, cut=cut, final=final)
                 if rows:
                     parsed["measured"] = rows
                 if cut:
                     parsed["logCut"] = cut  # why a fight has no row; the run page says where the turn stats stop
                 # The run's largest numbers, read from the same log (the Run records panel).
-                found = _run_records(cleaned, data, steam_id)
+                found = _run_records(cleaned, data, steam_id, final=final)
                 if found:
                     parsed["records"] = found
             # The game's win badges come from the .run file itself, log or no log.

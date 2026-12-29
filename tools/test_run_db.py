@@ -1131,6 +1131,54 @@ class Incremental(unittest.TestCase):
         self.assertEqual({k: v for k, v in dump(db).items() if k.startswith("tel_") and k != "tel_files"},
                          {k: v for k, v in dump(full).items() if k.startswith("tel_") and k != "tel_files"})
 
+    def test_a_solo_fight_is_read_as_it_ended(self):
+        def event(q, k, **a):
+            return {"q": q, "f": 0, "t": 1, "k": k, "a": a}
+
+        # turn 1 pays 2, takes that back and pays 1 instead
+        log = [event(0, "fight0", enc="ENCOUNTER.MADE_UP"), event(1, "action0"), event(2, "turn0", turn=1, energy=3),
+               event(3, "eps", n=2, energy=1, card="CARD.BONK"), event(4, "side1", side="Player", energy=1),
+               event(5, "fight1", won=True)]
+        log[4:5] = [event(4, "eps", n=1, energy=2, card="CARD.ZAP"), event(5, "side1", side="Player", energy=2)]
+        log[-1]["q"] = 6
+        path = self.tmp / "76561198000000001" / "1000.json.gz"
+        path.parent.mkdir(parents=True)
+        with gzip.open(path, "wt", encoding="utf-8") as fh:
+            json.dump({"v": 3, "log": log}, fh)
+        rows = run_db.tel_log_rows((str(path), None, [{"enc": "ENCOUNTER.MADE_UP", "turns": 1}]))[1]
+        self.assertEqual([(t[2], t[6]) for t in rows["turns"]], [(1, 1)])  # one turn, the 1 that stood
+
+    def test_a_fight_listed_as_incomplete_is_not_rewritten(self):
+        import duckdb
+
+        def event(q, k, **a):
+            return {"q": q, "f": 0, "t": 1, "k": k, "a": a}
+
+        # turn 1 pays 2, takes that back and pays 1 instead
+        log = [event(0, "fight0", enc="ENCOUNTER.MADE_UP"), event(1, "action0"), event(2, "turn0", turn=1, energy=3),
+               event(3, "eps", n=2, energy=1, card="CARD.BONK"), event(4, "eps", n=1, energy=2, card="CARD.ZAP"),
+               event(5, "side1", side="Player", energy=2), event(6, "fight1", won=True)]
+        logs = self.tmp / "telemetry"
+        path = logs / "76561198000000001" / "1000.json.gz"
+        path.parent.mkdir(parents=True)
+        with gzip.open(path, "wt", encoding="utf-8") as fh:
+            json.dump({"v": 3, "log": log}, fh)
+        db = self.tmp / "out" / "runs.duckdb"
+
+        def spent(health):
+            month = write_month(self.tmp, "alice", "2026-01", [dict(run_one(), ts=1000, **health)])
+            touch_later(month, 5 if health else 10)
+            with unittest.mock.patch.object(run_db, "check_intent"):  # the made-up fight has no enemy moves
+                run_db.build(args_for(self.tmp, db, telemetry_logs=str(logs)))
+            con = duckdb.connect(str(db), read_only=True)
+            try:
+                return con.execute("SELECT energy_spent FROM tel_turns").fetchall()
+            finally:
+                con.close()
+
+        self.assertEqual(spent({"logHealth": {"v": 1, "incompleteFights": [0]}}), [(3,)])  # as logged
+        self.assertEqual(spent({}), [(1,)])  # the list gone: the log is read again, as it ended
+
     def test_save_telemetry_round_trips(self):
         write_month(self.tmp, "alice", "2026-01", [run_one()])
         tel = self.tmp / "telemetry" / "telemetry.duckdb"

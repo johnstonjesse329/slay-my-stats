@@ -495,11 +495,18 @@ with `--bucket slay-my-stats-data` (needs AWS credentials). Each has `--dry-run`
   Only creatures with the Minion power (or Fabricator bots) count as leaving with their leader.
 - Turns a player took back with an undo mod are left out of a solo run. The log holds both the undone plays and the
   replacement, so `tools/power_curve/kept.py` follows the player's energy, card piles, HP and turn numbers and, where an
-  event contradicts them, keeps the history with the fewest undos that explains the rest of the fight. `measured` and
-  `records` read that final version, and its turns count like any other. A fight that can't be settled keeps its HP
-  figures, leaves out energy, cards played, draw and junk (the page shows no figure), gives no turn records for its
-  taken-back turns, and leaves the run's Block or overkill total empty if the fight could overstate it. In a multiplayer
-  run a taken-back turn counts once and gives no turn records.
+  event contradicts them, searches for the history with the fewest undos that explains the rest of the fight. A rewrite
+  is published only when it is certain: the histories left have the run file's number of turns, none gains more block
+  than the game's end-of-turn snapshot shows, and all of them publish the same figures. A fight with a recorder gap (an
+  `err` event, or listed incomplete by the mod's `logHealth`) is never rewritten. `measured`, `records` and the showcase
+  tiles read that one final version, and its turns count like any other. A fight that can't be settled keeps its HP
+  figures, leaves out energy, cards played, draw and junk (the page shows no figure), gives no turn record, largest hit
+  or most overkill, and leaves the run's Block or overkill total empty if the fight could overstate it. A turn record,
+  largest hit or most overkill is published only when no such fight could beat it: when any of its turns or hits, as
+  logged with the undone plays included, is higher than the best settled one, the record is left out (a tie keeps it).
+  In a multiplayer run a taken-back turn counts once and gives no turn records.
+- Known gap: if the mod fails to log an energy gain in a fight's last turn and writes no `err` event, the log can look
+  like it holds an undo.
 - Turn records (`records.py`) go by each player's own turn number, not the log's one `t`: an extra turn advances only
   that player, a block gained between two fights belongs to turn 1 of the next, and energy counts only when gained
   inside an open turn (also for the energy gained per fight in `measured`). A turn number going back, or energy coming

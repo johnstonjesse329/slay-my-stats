@@ -7,19 +7,27 @@ against the game's turn-start and turn-end snapshots). When an event contradicts
 went back, and the history with the fewest undos that explains every later event is searched for: an
 undo leaves from a boundary between two actions and returns to an earlier one on the same path.
 
-    kept(fight_events, turns=None) -> (events, why)
+    kept(fight_events, turns=None, gap=False) -> (events, why)
 
 `events` are the final version's, the same objects in their original order (never changed). `why` is
-None when the answer is certain, "none" when no undo sign (or nothing to drop), else why it can't be
-told ("unsolved", "ambiguous"), in which case `events` is the list given.
+None when the answer is certain, "none" when no undo sign (or a card sign with nothing to drop), else
+why the fight is unsettled, in which case `events` is the list given. A rewrite is only returned when it
+is certain:
+  "gap"        the recorder failed in the fight (an `err` event, or `gap` given): a missing event can
+               look like an undo;
+  "fits"       HP or the turn numbers show an undo, yet the log fits as it stands;
+  "turns"      no shortest history has the run file's number of turns;
+  "block"      every shortest history gains more block in a turn than the game shows at its end;
+  "ambiguous"  what would be published differs between the histories left;
+  "unsolved"   no history explains the log within the search's bounds.
 
 A sign is an HP take-back (fight_hp), a turn taken back as the turn numbers and energy levels show it
 (records.seat_turns), or a card leaving a pile it is not in. A fight with none costs one walk of each.
 Energy that only drops with nothing logged is no sign. Multiplayer fights are left alone.
 
-`turns` is the run file's turns_taken: among equally short histories the ones with that many turns are
-kept, then the ones that drop the fewest events; if what would be published still differs, the fight
-is "ambiguous". The search is bounded, and over a bound the fight is "unsolved".
+`turns` is the run file's turns_taken: among equally short histories only the ones with that many turns
+are kept (with no number, histories that differ in turns are "ambiguous"), then those the block
+snapshots contradict are dropped, and all that are left must publish the same.
 
 Stdlib only: this ships in the Lambda beside derive_telemetry.py.
 """
@@ -107,6 +115,11 @@ def _step(s, i, e, look):
     a, k = e.get("a") or {}, e.get("k")
     if k == "pile":
         return _pile_move(s, a)
+    # In an open turn (after turn0, before a side ends it) the player's own events name that turn.
+    # Between turns they may already name the next one, so those are not checked.
+    if (s.level is not None and s.reset and a.get("playerTurn") and a["playerTurn"] != s.reset
+            and (k in ("play1", "energy+", "draw1") or k == "blk" and a.get("c") == "P")):
+        return "turn"
     if k == "enter":
         s.ent[a.get("card")] += 1
     elif k == "draw1":
@@ -210,7 +223,31 @@ def _card_out_of_place(events):
 
 def _signed(events):
     from records import seat_turns  # records imports measured, which imports this module
-    return bool(fight_hp.read(events).touched or seat_turns(events, 0)[1] or _card_out_of_place(events))
+    """"turns" when HP or the turn numbers show an undo, "cards" when only a card out of place does,
+    else None."""
+    if fight_hp.read(events).touched or seat_turns(events, 0)[1]:
+        return "turns"
+    return "cards" if _card_out_of_place(events) else None
+
+
+def _over_block(events):
+    """Whether a turn gains more block after its block clear than the player holds when it ends, with
+    no hit taking any in between: two versions of the turn are both counted."""
+    gained = None
+    for e in events:
+        a, k = e.get("a") or {}, e.get("k")
+        if k == "blkc" and a.get("c") == "P":
+            gained = 0
+        elif k == "blk" and a.get("c") == "P" and gained is not None:
+            gained += a.get("n") or 0
+        elif k in ("hit", "recv") and a.get("t") == "P" and a.get("blk"):
+            gained = None
+        elif k == "snap" and a.get("why") == "side1":
+            you = [c for c in a.get("creatures") or [] if c.get("you")]
+            if you and gained is not None and type(you[0].get("blk")) is int and gained > you[0]["blk"]:
+                return True
+            gained = None
+    return False
 
 
 def _solo(events):
@@ -226,7 +263,9 @@ def _boundaries(events):
         if k == "eps" or k == "action0" and a.get("kind") == "potion" or k in ("side0", "side1"):
             out.add(i)
         elif k == "side2" and a.get("side") == "Player":
-            out.add(i + 1)
+            # The player can act once turn0 is logged: going back to between the two would leave a
+            # turn that opens with no turn0, counted by one reader and not another.
+            out.add(i + 2 if i + 1 < len(events) and events[i + 1]["k"] == "turn0" else i + 1)
         elif k == "pile" and a.get("from") == "Play" or k == "potion":
             out.add(i + 1)
     return sorted(out)
@@ -296,7 +335,7 @@ def _published(events):
     for e in events:
         a, k = e.get("a") or {}, e.get("k")
         if k == "turn0":
-            turns.append(sorted(turn))
+            turns.append(sorted(turn, key=repr))
             turn = [("turn0", a.get("energy"))]
         elif k in ("energy+", "eps", "star"):
             turn.append((k, a.get("n")))
@@ -312,31 +351,41 @@ def _published(events):
             turn.append((k, a.get("c"), a.get("d")))
         elif k in ("side0", "side1"):
             turn.append((k, a.get("side")))
-    turns.append(sorted(turn))
+        elif k == "potion":
+            turn.append((k, repr(a.get("p"))))
+    turns.append(sorted(turn, key=repr))  # by repr: a missing field is None beside a str or int
     return repr(turns)
 
 
-def kept(fight_events, turns=None):
+def kept(fight_events, turns=None, gap=False):
     """See the module docstring."""
     events = fight_events
     try:
-        if not _solo(events) or not _signed(events):
-            return events, "none"
+        sign = _solo(events) and _signed(events)
     except (AttributeError, KeyError, TypeError, ValueError):  # a malformed log shows no sign we can read
         return events, "none"
+    if not sign:
+        return events, "none"
     try:
+        if gap or any(e.get("k") == "err" for e in events):
+            return events, "gap"
         found = _search(events)
         if found is None:
             return events, "unsolved"
+        if found == [((0, len(events)),)]:  # the log fits as it stands
+            return events, "fits" if sign == "turns" else "none"
         versions = [[e for a, b in spans for e in events[a:b]] for spans in found]
-        matching = [v for v in versions if _turn_count(v) == turns]
-        versions = matching or versions
-        most = max(len(v) for v in versions)
-        versions = [v for v in versions if len(v) == most]
-        if most == len(events):
-            return events, "none"  # the log fits as it stands: nothing was undone that shows
-        if len({_published(v) for v in versions}) > 1:
+        if type(turns) is int and turns > 0:
+            versions = [v for v in versions if _turn_count(v) == turns]
+            if not versions:
+                return events, "turns"
+        elif len({_turn_count(v) for v in versions}) > 1:
+            return events, "ambiguous"
+        versions = [v for v in versions if not _over_block(v)]
+        if not versions:
+            return events, "block"
+        if len(versions) > 1 and len({_published(v) for v in versions}) > 1:
             return events, "ambiguous"
     except (AttributeError, KeyError, TypeError, ValueError):
         return events, "unsolved"
-    return versions[0], None
+    return max(versions, key=len), None

@@ -14,6 +14,7 @@ sys.path[:0] = [str(REPO), str(REPO / "infra" / "lambda" / "ingest"), str(REPO /
 import measured  # noqa: E402
 import kept  # noqa: E402
 import records  # noqa: E402
+import showcase  # noqa: E402
 
 
 def log(*items):
@@ -129,6 +130,72 @@ class Kept(unittest.TestCase):
                 self.assertUntouched(events)
 
 
+class Certainty(unittest.TestCase):
+    UNDONE = (turn(), pay(1, 2), block(5), pay(1, 2), block(7))
+
+    def why(self, events, *args):
+        final, why = kept.kept(events, *args)
+        if why is not None:
+            self.assertIs(final, events)
+        return why
+
+    def mocked(self, events, spans, turns=None, sign="turns"):
+        with mock.patch.object(kept, "_signed", return_value=sign), mock.patch.object(kept, "_search", return_value=spans):
+            return self.why(events, turns)
+
+    def test_a_recorder_gap_is_never_rewritten(self):
+        self.assertEqual(self.why(log(*self.UNDONE, ("err", {}))), "gap")
+        self.assertEqual(self.why(log(*self.UNDONE), None, True), "gap")
+        self.assertEqual(self.why(log(turn(), pay(1, 2), ("err", {}))), "none")
+        events = log(*self.UNDONE)
+        flagged = measured.incomplete_fights(events, {"incompleteFights": [0]})
+        self.assertEqual(measured.final_log(events, [], flagged)[1], {0: "gap"})
+
+    def test_the_turn_count_must_match(self):
+        self.assertEqual(self.why(log(*self.UNDONE), 2), "turns")
+        self.assertIsNone(self.why(log(*self.UNDONE), 1))
+        events = log(turn(), turn(2), pay(1, 2))
+        n = len(events)
+        self.assertEqual(self.mocked(events, [((0, 2), (3, n)), ((0, 4), (5, n))]), "ambiguous")
+
+    def test_every_history_left_must_publish_the_same(self):
+        events = log(turn(), block(5), block(7), pay(1, 2))
+        n = len(events)
+        self.assertEqual(self.mocked(events, [((0, 3), (4, n)), ((0, 3), (5, n))]), "ambiguous")
+
+    def test_a_block_snapshot_drops_a_history_that_counts_too_much(self):
+        end = ("snap", {"why": "side1", "creatures": [{"you": True, "blk": 7}]})
+        events = log(turn(), ("blkc", {"c": "P"}), block(5), block(7), end)
+        n = len(events)
+        self.assertTrue(kept._over_block(events))
+        with mock.patch.object(kept, "_signed", return_value="turns"), \
+                mock.patch.object(kept, "_search", return_value=[((0, 4), (5, n)), ((0, 1), (2, n))]):
+            final, why = kept.kept(events)
+        self.assertEqual((why, blocks(final)), (None, [7]))
+
+    def test_a_play_naming_another_turn_contradicts_the_state(self):
+        state = kept._State()
+        state.level, state.reset = 3, 2
+        play = {"k": "play1", "a": {"playerTurn": 1}}
+        self.assertEqual(kept._step(state, 0, play, {}), "turn")
+        state.level = None  # between turns the events may already name the next one
+        self.assertIsNone(kept._step(state, 0, play, {}))
+
+    def test_an_hp_or_turn_sign_that_fits_as_it_stands_is_unsettled(self):
+        events = log(turn(), pay(1, 2))
+        whole = [((0, len(events)),)]
+        self.assertEqual(self.mocked(events, whole), "fits")
+        self.assertEqual(self.mocked(events, whole, sign="cards"), "none")
+
+    def test_an_undo_never_goes_back_to_before_a_turns_opening(self):
+        events = log(("side2", {"side": "Player"}), turn(), pay(1, 2))
+        self.assertNotIn(3, kept._boundaries(events))
+        self.assertIn(4, kept._boundaries(events))
+
+    def test_published_takes_missing_fields(self):
+        kept._published(log(turn(), ("hit", {"t": "toad", "card": None}), ("hit", {"t": "toad", "card": "CARD.A"})))
+
+
 class Published(unittest.TestCase):
     UNDONE = (turn(), pay(1, 2), block(5), pay(1, 2), block(7))
     UNSOLVED = (pile("CARD.A", "Draw", "Hand"), turn(), block(5), pile("CARD.B", "Hand", "Discard"))
@@ -162,8 +229,35 @@ class Published(unittest.TestCase):
         self.assertEqual((got["blockTotal"], got["blockInTurn"]["n"]), (7, 7))
         self.assertEqual(got["events"], len(log(*self.UNDONE)))
 
-    def test_an_unsettled_fight_gives_no_block_total(self):
-        self.assertIsNone(self.records_of(log(*self.UNSOLVED))["blockTotal"])
+    def test_an_unsettled_fight_gives_no_block_total_or_turn_record(self):
+        hit = ("hit", {"by": "P", "t": "toad", "enemy": True, "total": 8, "unb": 8, "ovk": 2, "card": "CARD.A"})
+        events = log(*self.UNSOLVED, hit)
+        got = self.records_of(events)
+        for key in ("blockTotal", "blockInTurn", "damageInTurn", "largestHit", "mostOverkill"):
+            self.assertIsNone(got[key], key)
+        self.assertEqual(showcase.turn_peaks({"log": events}), {})
+
+    def two_fights(self, settled, unsettled, unsettled_hit):
+        """A settled fight gaining `settled` Block, then one that can't be settled gaining `unsettled`."""
+        def hit(n):
+            return ("hit", {"by": "P", "t": "toad", "enemy": True, "total": n, "unb": n, "ovk": 0, "card": "CARD.A"})
+
+        first = log(turn(), block(settled), hit(10))
+        second = log(*self.UNSOLVED[:2], block(unsettled), self.UNSOLVED[3], hit(unsettled_hit))
+        return first + [{**e, "q": e["q"] + len(first), "f": 1} for e in second]
+
+    def test_a_record_is_kept_unless_an_unsettled_fight_could_beat_it(self):
+        for unsettled, hit, kept_record in ((5, 9, True), (7, 10, True), (8, 11, False)):
+            events = self.two_fights(7, unsettled, hit)
+            self.assertEqual(measured.final_log(events, [])[1], {1: "unsolved"})
+            got, tile = self.records_of(events), showcase.turn_peaks({"log": events})
+            for key, n in (("blockInTurn", 7), ("largestHit", 10), ("damageInTurn", 10)):
+                self.assertEqual(got[key] and got[key]["n"], n if kept_record else None, (key, unsettled))
+            self.assertEqual((tile.get("blocked"), tile.get("hit")), (7, 10) if kept_record else (None, None))
+
+    def test_a_tile_and_the_records_agree(self):
+        events = log(*self.UNDONE)
+        self.assertEqual(showcase.turn_peaks({"log": events})["blocked"], self.records_of(events)["blockInTurn"]["n"])
 
 
 if __name__ == "__main__":

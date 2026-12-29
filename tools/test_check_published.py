@@ -564,7 +564,8 @@ def test_a_turn_gone_back_into_can_end_the_fight():
 
 
 def undone_blocks():
-    """Fight 0 goes back from turn 3 to turn 2; fight 1 has no undo. Raw block 41, best clean turn 9."""
+    """Fight 0 goes back from turn 3 to turn 2; fight 1 has no undo. Raw block 41, 21 without the turn 3
+    that was taken back, best clean turn 9."""
     return seat_log(turn0(), blk(5, playerTurn=1), turn0(2), blk(7, playerTurn=2), turn0(3),
                     blk(20, playerTurn=3), turn0(2), (0, "fight1", {}), (1, "fight0", {"enc": "ENCOUNTER.TWO"}),
                     turn0(f=1), blk(9, f=1))
@@ -577,12 +578,83 @@ def block_records(**records):
 
 
 @pytest.mark.parametrize("n, fight, turn, total, fails", [
-    (9, 1, 1, 41, False), (20, 0, 3, 9, False), (8, 1, 1, 41, True), (21, 0, 3, 41, True),
-    (9, 1, 1, 42, True), (9, 1, 1, 8, True),
+    (9, 1, 1, 21, False), (20, 0, 3, 9, False), (8, 1, 1, 21, True), (21, 0, 3, 21, True),
+    (9, 1, 1, 22, True), (9, 1, 1, 8, True),
 ], ids=["clean turn", "redone turn", "under the best clean turn", "over the log", "total over", "total under"])
 def test_records_of_a_run_with_an_undone_turn_stay_in_bounds(n, fight, turn, total, fails):
     found = block_records(blockInTurn={"n": n, "fight": fight, "turn": turn}, blockTotal=total)
     assert bool(found[1]) is fails
+
+
+@pytest.mark.parametrize("n, turn, row, fails", [
+    (9, 1, {}, True), (20, 3, {}, False), (9, 1, {"gained": 3}, False),
+], ids=["a left-out fight reaches higher", "reaches the left-out fight", "fight not left out"])
+def test_a_record_reaches_every_fight_left_without_gained(n, turn, row, fails):
+    """Fight 1 gains 9 Block in a turn; fight 0, gone back over, logs 20."""
+    pub = {"records": {"blockInTurn": {"n": n, "fight": 1 if turn == 1 else 0, "turn": turn}},
+           "measured": [{"floor": 1, **row}, {"floor": 2, "gained": 3}],
+           "timeline": [{"floor": 0, "turns": 3, "enc": "ENCOUNTER.ONE"},
+                        {"floor": 1, "turns": 1, "enc": "ENCOUNTER.TWO"}]}
+    events = undone_blocks()
+    run = cp.Run(pub, {"players": [{}]}, 0, cp.log_facts(events, 0, solo=True), GAME)
+    assert bool(cp.rule_block_turn(run)[1]) is fails
+
+
+def test_an_energy_gain_before_the_opening_is_not_reached_twice():
+    facts = cp.log_facts(seat_log(gain(3), turn0(energy=7), gain(1), (0, "fight1", {})), 0, solo=True)
+    assert facts["reached"]["energy"][0, 1] == 8
+
+
+@pytest.mark.parametrize("gained, spent, fails", [(6, 1.0, False), (5, 0.5, True)])
+def test_a_fight_with_no_sign_is_compared_exactly(gained, spent, fails):
+    """Two turns that open with 3 and spend 1: a gained that is wrong never earns the weaker rule."""
+    def end(level):
+        return 0, "side1", {"side": "Player", "energy": level}
+
+    events = seat_log(turn0(), eps(1, 2), end(2), turn0(2), eps(1, 2), end(2), (0, "fight1", {}))
+    _, (_, bad, unjudged) = fight_row(events, gained=gained, spent=spent, resourceTurns=2)
+    assert bool(bad) is fails and not unjudged
+
+
+def move(to, frm):
+    return 0, "pile", {"targetSlot": 0, "instance": 5, "from": frm, "to": to}
+
+
+@pytest.mark.parametrize("source, signed", [("Hand", False), ("Discard", True)])
+def test_a_card_out_of_place_counts_its_fight_as_undone(source, signed):
+    events = seat_log(turn0(), blk(5), move("Hand", "Draw"), move("Play", source), (0, "fight1", {}))
+    facts = cp.log_facts(events, 0, solo=True)
+    assert facts["undone"] is signed
+    assert facts["gained"][0][3] is signed
+    assert facts["block"] == (0 if signed else 5)
+    assert facts["block_bounds"] == ((0, 5) if signed else (5, 5))
+
+
+def turn_with_redo(carried=0, redo=True):
+    """One turn: 8 block, taken back and 5 gained instead; the snapshot shows what stood."""
+    def snap(why, block):
+        return 0, "snap", {"why": why, "creatures": [{"you": True, "blk": block}]}
+
+    again = [turn0(), snap("turn0", carried), blk(5)] if redo else []
+    return seat_log(turn0(), snap("turn0", carried), blk(8), *again,
+                    snap("side1", carried + (5 if redo else 8)), (0, "fight1", {}))
+
+
+@pytest.mark.parametrize("carried", [0, 4])
+@pytest.mark.parametrize("total, fails", [(5, False), (10, True), (4, True)])
+def test_block_total_is_judged_by_the_snapshot_at_the_turns_end(carried, total, fails):
+    assert cp.block_bounds(turn_with_redo(carried)) == (5, 5 + carried)
+    events = turn_with_redo(carried)
+    events.insert(-1, {"q": 0.5, "f": 0, "t": 1, "k": "hp", "a": {}})
+    least, most = cp.block_bounds(events)
+    assert (least <= total <= most) is not fails
+
+
+def test_block_hits_took_and_a_turn_with_no_end_snapshot_widen_the_bounds():
+    events = turn_with_redo()
+    events.insert(-2, {"f": 0, "t": 1, "k": "hit", "a": {"t": "P", "blk": 2, "damageId": 1}})
+    assert cp.block_bounds(events) == (5, 7)
+    assert cp.block_bounds(seat_log(turn0(), blk(8), turn0(), blk(5))) == (0, 13)
 
 
 def test_a_record_or_total_left_out_of_a_run_with_an_undone_turn_is_listed():
@@ -649,8 +721,8 @@ def test_block_between_fights_counts_in_the_next_fights_first_turn(stamp):
 
 def test_a_turn_taken_back_is_left_out():
     ev = seat_log(turn0(), blk(40, playerTurn=1), turn0(2), blk(30, playerTurn=2), turn0(), blk(20, playerTurn=1),
-                  turn0(2), turn0(3), blk(6, playerTurn=3))
-    assert peak(cp.log_facts(ev, 0, solo=True), "block") == (6, {(0, 3)})
+                  (0, "fight1", {}), (1, "fight0", {"enc": "ENCOUNTER.TWO"}), turn0(f=1), blk(6, f=1))
+    assert peak(cp.log_facts(ev, 0, solo=True), "block") == (6, {(1, 1)})
 
 
 def test_a_card_paid_twice_without_a_play_counts_twice():
