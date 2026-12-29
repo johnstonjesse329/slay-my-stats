@@ -195,7 +195,7 @@ SHARED = (
 SKIP_VARS = {"overflow": "OVERFLOW", "popups": "POPUPS", "partners": "PARTNERS"}
 # Files no browser check reaches. Scripts here still get the bundle smoke check (any js/ or site/ script does).
 NO_UI = (
-    "site/feedback.js", "site/whats-new.js", "site/upload.js",
+    "site/feedback.js", "site/speed.js", "site/whats-new.js", "site/upload.js",
     "site/pages/*.html", "site/whats-new/*.html",
     "tools/power_curve/*.html", "tools/render_spine_bosses.html",
 )
