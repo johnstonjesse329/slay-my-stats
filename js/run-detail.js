@@ -731,6 +731,7 @@ function afterFrame(fn) {
 function startRunQueue(steps, done) {
   const queue = runQueue = { steps, done, token: detailRenderToken, note: loadingNote() };
   queue.note.classList.add("run-queue-note");
+  queue.note.removeAttribute("role");   // holdRunArea's spinner already announced it
   document.getElementById("detail-content").append(queue.note);
   const next = () => afterFrame(() => {
     if (runQueue !== queue || queue.token !== detailRenderToken) return;
@@ -743,7 +744,6 @@ function startRunQueue(steps, done) {
 
 function drawRunStep(queue) {
   queue.note.remove();   // taken out and put back, so it is never a box that moved
-  queue.note.removeAttribute("role");   // announced when the run was opened, not after every section
   let step;
   try {
     // A section the run does not have takes no frame of its own: the next one is drawn with it.
@@ -797,11 +797,18 @@ function cancelRunQueue() {
 
 // A run picked in the list: marked at once, drawn a frame later (openDraw in js/page-nav.js). The open run
 // picked again is drawn at once. `after` runs when the draw has.
+// The header's portrait, asked for ahead of the header that shows it. The <img> takes this request over.
+function askPortrait(run) {
+  const src = (DATA.charIcons || {})[run?.char]?.select;
+  if (src) Object.assign(new Image(), { fetchPriority: "high", src });
+}
+
 function openRun(run, after) {
   if (run.ts === detailDrawnTs && !waitingDraw) { renderDetailRun(run); after?.(); return; }
   detailRenderToken++;   // an older draw or partner reply must not land on this run
   if (DATA.profile) window.SmsSpeed?.begin("run", "run:" + run.ts);
   holdRunArea();
+  askPortrait(run);
   openDraw("detail", () => { renderDetailRun(run); after?.(); });
 }
 
@@ -825,7 +832,7 @@ function drawDetailRun(run, token, drawn, fresh) {
   // The run's build data first (js/game-builds.js); by the time it loads, another run may be the selected one.
   if (!withRunGameData(run, () => {
     // A reply after the reader left Runs draws and works out nothing: the other tabs' game data is in place.
-    if (currentPage !== "detail") { pageDirty.detail = true; drawn(); return; }
+    if (currentPage !== "detail") { if (token === detailRenderToken) pageDirty.detail = true; drawn(); return; }
     if (token === detailRenderToken && run.ts === detailSelectedTs) renderDetailRun(run); else drawn();
   })) return;
   renderDetailRunLine(run);   // with the details under it, never ahead of them
@@ -847,7 +854,7 @@ function drawDetailRun(run, token, drawn, fresh) {
     showRunCopy(run, run, "", null, ok => {
       if (!ok || !fetched) { drawn(); return; }
       fetched.then(copies => {
-        if (currentPage !== "detail") { pageDirty.detail = true; return; }
+        if (currentPage !== "detail") { if (token === detailRenderToken) pageDirty.detail = true; return; }
         if (token !== detailRenderToken || !copies.some(copy => copy?.measured?.length)) return;
         detailDamageRuns = copies;
         renderDetailKeepCharts(run);
@@ -861,7 +868,7 @@ function drawDetailRun(run, token, drawn, fresh) {
   content.classList.toggle("party-loading", !fresh);   // another run keeps the spinner instead
   const wanted = who === "all" ? partners : partners.filter(p => p.slug === who);
   Promise.all(wanted.map(p => loadPartnerCopy(p.slug, p.ts))).then(copies => {
-    if (currentPage !== "detail") { pageDirty.detail = true; drawn(); return; }
+    if (currentPage !== "detail") { if (token === detailRenderToken) pageDirty.detail = true; drawn(); return; }
     if (token !== detailRenderToken) { drawn(); return; }
     content.classList.remove("party-loading");
     if (who === "all") {

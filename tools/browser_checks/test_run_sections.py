@@ -425,6 +425,67 @@ def check_head_start(browser, base, errors):
     context.close()
 
 
+def check_portrait(browser, base, errors):
+    """The header's portrait is asked for before the header is drawn (a tap, a dirty tab, a link), once."""
+    listing = open_page(browser, base, errors)
+    # One run per character, none in the newest month, and none of the character the Runs tab opens on.
+    found = listing.evaluate("""() => { const month = ts => new Date(ts * 1000).toISOString().slice(0, 7);
+      const newest = DATA.runsData.map(r => month(r.ts)).sort().at(-1), runs = {};
+      for (const r of DATA.runsData) if (month(r.ts) !== newest && r.char !== detailShownRun.char &&
+          DATA.charIcons[r.char]?.select) runs[r.char] = [r.ts, DATA.charIcons[r.char].select];
+      return { newest, runs: Object.values(runs) }; }""")
+    listing.context.close()
+    assert len(found["runs"]) >= 2, found
+
+    def watch(page, src):
+        pattern = re.compile(re.escape(src.split("/")[-1]) + "$")
+        asked, held = [], []
+        page.on("request", lambda r: asked.append(r.url) if pattern.search(r.url) else None)
+        page.route(pattern, lambda route: held.append(route))
+        return pattern, asked, held
+
+    def let_image_go(page, pattern, held):
+        page.route(pattern, lambda route: route.continue_())
+        while held:
+            held.pop().continue_()
+
+    for way, (ts, src) in zip(("tap", "tab"), found["runs"]):
+        page = open_page(browser, base, errors)
+        if way == "tab":
+            page.click("#tab-cards")
+            page.wait_for_selector("#page-cards[data-ready]", state="attached")
+        pattern, asked, held = watch(page, src)
+        page.evaluate("() => { window.__hold = true; }")
+        with page.expect_request(pattern, timeout=5000):
+            if way == "tap":
+                page.evaluate("ts => { detailSelectedTs = ts; openRun(DATA.runsData.find(r => r.ts === ts)); }", ts)
+            else:
+                page.evaluate("ts => { detailSelectedTs = ts; pageDirty.detail = true; showPage('detail'); }", ts)
+        assert page.evaluate("detailShownRun.ts") != ts, way
+        let_image_go(page, pattern, held)
+        finish(page)
+        assert len(asked) == 1, (way, asked)
+        page.context.close()
+
+    ts, src = found["runs"][0]
+    context = browser.new_context(viewport={"width": 1440, "height": 1000})
+    page = context.new_page()
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    pattern, asked, held = watch(page, src)
+    month, months = re.compile(rf"/users/{SLUG}/{found['newest']}\.json\.gz"), []
+    page.route(month, lambda route: months.append(route))
+    with page.expect_request(pattern, timeout=20000):
+        page.goto(f"{base}/u/{SLUG}#detail/{ts}")
+    assert not page.evaluate("!!window.DATA"), "the newest month was not held"
+    let_image_go(page, pattern, held)
+    page.route(month, lambda route: route.continue_())
+    while months:
+        months.pop().continue_()
+    page.wait_for_selector("#page-detail[data-ready]", state="attached", timeout=60000)
+    assert len(asked) == 1, asked
+    context.close()
+
+
 def check_party(browser, base, errors):
     page = open_page(browser, base, errors)
     ts = page.evaluate("DATA.runsData.find(r => r.coop && r.coop.with.length).ts")
@@ -510,6 +571,7 @@ def main():
             browser = pw.chromium.launch()
             checks = (check_order, check_bar, check_taps, check_leave, check_reopen, check_jump, check_breakpoint, check_hidden, check_throw,
                       check_chart_throw, check_away, check_default, check_head_start,
+                      check_portrait,
                       check_party, check_first_load, check_catalog)
             for check in [c for c in checks if len(sys.argv) < 2 or c.__name__ in sys.argv[1:]]:
                 check(browser, base, errors)

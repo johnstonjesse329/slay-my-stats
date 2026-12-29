@@ -1741,14 +1741,20 @@
   // end catalogChoice
 
   // A link to a run asks for that run's catalog as soon as the month holding it is in, not after the last one.
-  function catalogAsker(index, defaultBuild) {
+  function catalogAsker(index, loaded) {
     const linked = location.hash.match(/^#detail\/(\d+)(?:\/|$)/);
-    if (!linked || !index?.latest) return () => {};
+    if (!linked) return () => {};
+    let asked = false;
     // Only a head start: whatever goes wrong here, the months still load and the bundle asks again.
     return runs => { try {
-      const run = !window.earlyGameData && runs?.find(r => r.ts === +linked[1]);
+      const run = !asked && runs?.find(r => r.ts === +linked[1]);
       if (!run) return;
-      const want = window.catalogChoice(index, run.build, defaultBuild);
+      asked = true;
+      // The header's portrait, held so the <img> drawn after the last month takes this request over.
+      const src = loaded.charIcons?.[run.char]?.select;
+      if (src) window.earlyPortrait = Object.assign(new Image(), { fetchPriority: "high", src });
+      if (!index?.latest) return;
+      const want = window.catalogChoice(index, run.build, loaded.gameBuild);
       if (want.isDefault) return;
       const early = window.earlyGameData = { file: want.file, done: false, catalog: null };
       early.promise = fetch("/" + want.file).then(r => (r.ok ? r.json() : null)).catch(() => null)
@@ -1846,7 +1852,7 @@
     let runs, links, index;
     try {
       const [history, partners, players, benchmark] = await Promise.all([
-        loadRuns(slug, userDoc, catalogAsker(gameBuilds, catalog.gameBuild)).then(history => { window.SmsSpeed?.data(); return history; }), coopPromise, profileIndex, loadFightBenchmark(),
+        loadRuns(slug, userDoc, catalogAsker(gameBuilds, catalog)).then(history => { window.SmsSpeed?.data(); return history; }), coopPromise, profileIndex, loadFightBenchmark(),
       ]);
       [runs, links, index] = [history, partners, players];
       if (benchmark) catalog.fightDemand = benchmark;

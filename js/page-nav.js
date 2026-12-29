@@ -548,7 +548,10 @@ function showPage(page) {
     pageDirty[page] = false;
   } else {
     // A Runs tab being opened is drawn as a new run (header first), not redrawn in place (js/run-detail.js).
-    if (page === "detail" && opening) detailDrawnTs = null;
+    if (page === "detail" && opening) {
+      detailDrawnTs = null;
+      askPortrait(DATA.runsData.find(r => r.ts === detailSelectedTs));   // js/run-detail.js
+    }
     openDraw(page, () => {
       draw();
       // The draw picks the open run: the address and the view name it, as when it was drawn at once.
