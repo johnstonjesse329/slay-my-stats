@@ -2183,6 +2183,8 @@ class _Owners:
                 self._power(i, a)
             elif kind == "action0":
                 self._action(a)
+            elif kind == "play1" and self.repeats[a.get("action")] > 1:
+                self._replay(a)
             elif kind == "snap":
                 self._snapshot(a)
             elif kind == "hit":
@@ -2193,6 +2195,7 @@ class _Owners:
     def _index(self):
         """Where each thing the walk looks ahead or back for is, so it stays one pass."""
         self.plays, self.play_of, self.miseries = [], {}, []
+        self.repeats = Counter()  # play1s by action
         self.sides, self.turn_marks, self.demise_marks = [], [], []  # positions, in order
         self.hits, self.ticks, self.hps, self.resolved = (defaultdict(list) for _ in range(4))
         self.hit_ids = set()
@@ -2205,6 +2208,7 @@ class _Owners:
                 self.plays.append(i)
                 if a.get("action") is not None:
                     self.play_of[a["action"]] = a
+                    self.repeats[a["action"]] += 1
                 if a.get("card") == "CARD.MISERY":
                     self.miseries.append(i)
             if kind in ("side0", "side1"):
@@ -2257,8 +2261,9 @@ class _Owners:
         if power not in (POISON, DOOM, DEMISE):
             return
         stack = self.stacks.get((key, power), {})
-        if n == d and stack:
+        if n == d:
             stack = {}
+        missed = n != sum(stack.values()) + d  # the log missed something, so no share of it is known
         if d > 0:
             stack = dict(stack)
             for owner, amount in self._gained(i, a, key, power, d):
@@ -2266,10 +2271,10 @@ class _Owners:
         total = sum(stack.values())
         if n <= 0:
             stack = {}
+        elif missed:
+            stack = {UNSEEN: Fraction(n)}
         elif total > n:
             stack = {owner: amount * n / total for owner, amount in stack.items()}
-        elif total < n:
-            stack = {**stack, UNSEEN: stack.get(UNSEEN, 0) + n - total}
         self.stacks[key, power] = stack
 
     def _gained(self, i, a, key, power, d):
@@ -2301,7 +2306,16 @@ class _Owners:
         if self.play_of.get(action, {}).get("card") == "CARD.MISERY":
             key = _creature(a, None)
             self.frozen[action] = key, {p: dict(self.stacks.get((key, p), {})) for p in (POISON, DOOM, DEMISE)}
-        self.strangled[action] = {key: n for (key, who), n in self.strangle.items() if who == seat}
+        self.strangled[action] = [self._strangles(seat)]
+
+    def _replay(self, a):
+        """The game saves the Strangle amount once per repeat of a card, the log one action0 and a play1 per
+        repeat, with effects possibly ahead of their play1: each play1 passed is where a later repeat may start."""
+        if a["action"] in self.strangled:
+            self.strangled[a["action"]].append(self._strangles(self._seat(a.get("sourceSlot"))))
+
+    def _strangles(self, seat):
+        return {key: n for (key, who), n in self.strangle.items() if who == seat}
 
     def _snapshot(self, a):
         for c in a.get("creatures") or []:
@@ -2365,7 +2379,9 @@ class _Owners:
             play = self.play_of.get(action)
         elif not self.has_actions:
             k = bisect_left(self.plays, i)
-            near = [j for j in self.plays[max(0, k - 1):k + 1] if abs(j - i) <= FALLBACK_REACH]
+            turn = bisect_left(self.sides, i)
+            near = [j for j in self.plays[max(0, k - 1):k + 1]
+                    if abs(j - i) <= FALLBACK_REACH and bisect_left(self.sides, j) == turn]
             if near:
                 play, fallback = self.events[min(near, key=lambda j: abs(j - i))]["a"], True
         amounts = {}  # kind: (amount, shares)
@@ -2377,8 +2393,9 @@ class _Owners:
             if seat is not None:
                 if play.get("card") == "CARD.SOUL" and self.haunt.get(seat):
                     amounts["haunt"] = self.haunt[seat], {seat: 1}
-                held = (self.strangled[action].get(key) if action in self.strangled
-                        else self.strangle.get((key, seat)))
+                saved = ([s.get(key, 0) for s in self.strangled[action]] if action in self.strangled
+                         else [self.strangle.get((key, seat), 0)])
+                held = size if size in saved else max(saved)
                 if held:
                     amounts["strangle"] = held, {seat: 1}
             fits = [kind for kind in ("haunt", "strangle", "poison")

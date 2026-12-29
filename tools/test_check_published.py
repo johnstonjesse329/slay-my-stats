@@ -1818,6 +1818,28 @@ def test_owner_null_damage_id_does_not_use_up_a_resolved_loss():
     assert bad == [] and tally[cp.OWNER, "owned by other"] == 7
 
 
+def test_owner_replayed_strangle_hits_for_the_earlier_repeats_stack():
+    play = ("play1", {"card": "CARD.STRANGLE", "sourceSlot": 1, "targetId": 7, "action": 4})
+    events = [("action0", {"id": 4, "sourceSlot": 1, "targetId": 7}), play, pw("STRANGLE", 3, 3, 1, action=4),
+              play, *hit(3, 30, action=4), pw("STRANGLE", 6, 3, 1, action=4)]
+    bad, tally = owners(events, [0, 3], 3)
+    assert bad == [] and tally[cp.OWNER, "owned by strangle"] == 3
+
+
+def test_owner_stack_with_an_unlogged_change_is_nobodys():
+    events = [pw("POISON", 10, 10, 0), pw("POISON", 13, 5, 1), *hit(13, 30), pw("POISON", 12, -1)]
+    bad, tally = owners(events, [0, 0], 13)
+    assert bad == [] and tally[cp.OWNER, f"unowned, {cp.UNSEEN}"] == 13
+
+
+def test_owner_fallback_card_stays_in_its_turn():
+    events = [("pow", {"c": "P", "p": cp.HAUNT, "n": 7, "d": 7, "targetSlot": 0}),
+              ("play1", {"card": "CARD.SOUL", "sourceSlot": 0}), ("side1", {"side": "Player"}),
+              ("side0", {"side": "Enemy"}), pw("POISON", 7, 7, 1), *hit(7, 0)]
+    bad, tally = owners(events, [0, 7], 7)
+    assert bad == [] and tally[cp.OWNER, "owned by poison"] == 7
+
+
 def test_owner_unrecognised_hit_fails_naming_fight_kind_and_hp():
     bad, _ = owners([pw("WEAK", 1, 1, 0), *hit(7, 30)], [0, 0], 7)
     assert bad == [("measured floor 3 ENCOUNTER.MADE_UP_BOSS unowned no-dealer hit", 7, "a known reason")]
