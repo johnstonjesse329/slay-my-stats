@@ -122,6 +122,7 @@ LEDGER = "ledger"  # key of the informational counts of the energy ledger
 ROLLS_DROPPED = "relic chest dropped"  # keys of the informational counts of the logged multiplayer chests
 ROLLS_REPLAY = "relic rolls replayed from the seed"
 ROLLS_LOGGED = "runs with a chest log"
+QUIT_BEFORE_CHEST_SAVE = "the run was quit before the game saved the chest's relics"
 RECORDS = (("cards", "cardsInTurn"), ("energy", "energyInTurn"), ("block", "blockInTurn"))
 # (slug, start_time) of the one run whose log has neither the payment nor the play of some cards.
 UNLOGGED_CARDS = ("akura", 1797728723)
@@ -1206,7 +1207,7 @@ def rule_relic_rolls(run):
                  if r.get("was_picked")} if isinstance(ps, dict) else set()
                 for ps in node.get("player_stats") or []]
         if floor == len(run.nodes) and not any(took):
-            unjudged.append("the run was quit before the game saved the chest's relics")
+            unjudged.append(QUIT_BEFORE_CHEST_SAVE)
             continue
         shelf = {relic for c in chests for relic in c["relics"] if relic}
         logged = [(seat, relic) for c in chests for relic, seat in zip(c["relics"], c["got"]) if seat >= 0]
@@ -1538,6 +1539,8 @@ def check_player(data, account, slug, rule_names, since):
                 checked[LACKS_FIGHT, str((mod.get("version") if isinstance(mod, dict) else None) or "unknown")] += 1
             for why in unjudged:
                 note(rule.name, ts, pub.get("build"), rule.field, None, None, unjudged=why)
+            if rule.name == "relic_rolls" and not bad and set(unjudged) == {QUIT_BEFORE_CHEST_SAVE}:
+                checked[ROLLS_LOGGED, "quit before the save"] += 1
             if not bad and (unjudged or not n):
                 continue  # nothing for the rule, or only part of it could be judged: never a pass
             checked[rule.name] += 1
@@ -1627,6 +1630,15 @@ def failures(found):
     return [f for f in found if not f["exception"] and not f["unjudged"]]
 
 
+def unchecked(rule_names, checked):
+    """The rules among rule_names that checked nothing without an excuse. relic_rolls is excused while no
+    run has a chest log, or while every run that has one was quit before the game saved the chest."""
+    empty = [r.name for r in RULES if r.name in rule_names and not checked[r.name]]
+    if "relic_rolls" in empty and checked[ROLLS_LOGGED, "runs"] == checked[ROLLS_LOGGED, "quit before the save"]:
+        empty.remove("relic_rolls")
+    return empty
+
+
 def report(rule_names, checked, passed, found):
     lines = [f"{'rule':<15} {'checked':>8} {'passed':>8} {'excepted':>8} {'unjudged':>8} {'bad runs':>8} {'players':>7}"]
     unexplained = defaultdict(list)
@@ -1655,10 +1667,11 @@ def report(rule_names, checked, passed, found):
                                    if isinstance(k, tuple) and k[0] in (ROLLS_DROPPED, ROLLS_REPLAY))]
     lines += [f"{UNSIGNED_RISE}: {f['run']} {f['ts']} fight {at['fight']} turn {at['turn']} seat {at['seat']}"
               for f in found if f["unjudged"] == UNSIGNED_RISE for at in [f["expected"]]]
-    empty = [r.name for r in RULES if r.name in rule_names and not checked[r.name]]
-    if "relic_rolls" in empty and not checked[ROLLS_LOGGED, "runs"]:
-        empty.remove("relic_rolls")  # no run has a chest log yet
-        lines.append("nothing to check, no run has a chest log: relic_rolls")
+    empty = unchecked(rule_names, checked)
+    if "relic_rolls" in rule_names and not checked["relic_rolls"] and "relic_rolls" not in empty:
+        why = ("every run with a chest log was quit before the chest was saved" if checked[ROLLS_LOGGED, "runs"]
+               else "no run has a chest log")
+        lines.append(f"nothing to check, {why}: relic_rolls")
     lines += [f"FAILED, nothing checked: {name}" for name in empty]
     for rule in RULES:
         by_version = defaultdict(dict)

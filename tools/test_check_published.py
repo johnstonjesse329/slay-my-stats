@@ -187,6 +187,23 @@ def test_no_chest_log_anywhere_is_information_not_a_failure(tmp_path):
     assert "no run has a chest log: relic_rolls" in text
 
 
+@pytest.mark.parametrize("room, excused", [("treasure", True), ("monster", False)])
+def test_nothing_judged_is_excused_only_for_a_quit_before_the_chest_was_saved(tmp_path, room, excused):
+    raw = run_file()
+    raw["players"].append({**raw["players"][0], "id": "1002"})
+    last = node(room, 60, relic_choices=[{"choice": "RELIC.OTHER", "was_picked": False}])
+    last["player_stats"].append({"current_hp": 60})
+    raw["map_point_history"][-1].append(last)
+    chest = {**CHEST, "floor": sum(len(act) for act in raw["map_point_history"])}
+    raw["slay_my_stats_mod"] = {"chests": [chest]}
+    data = folder(tmp_path, raw=raw, pub={**page(), "relicRolls": [chest]})
+    checked, passed, found = cp.check(data, GAME, ["relic_rolls"])
+    text, failed_ = cp.report({"relic_rolls"}, checked, passed, found)
+    assert checked["relic_rolls"] == 0 and failed_ is not excused
+    assert cp.unchecked(["relic_rolls"], checked) == ([] if excused else ["relic_rolls"])
+    assert ("every run with a chest log was quit" in text) is excused
+
+
 def corrupt(path, value):
     def apply(pub):
         at = pub
