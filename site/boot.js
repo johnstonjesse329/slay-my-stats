@@ -770,7 +770,8 @@
   //
   // users/_hall.json.gz, built nightly by infra/lambda/ingest/hall.py. The headings and table heads
   // are drawn with or without it, in one go once it has answered, so nothing moves.
-  // "flawless" is not a record table; placeHallOfFame draws it itself, and the A10 list after the groups.
+  // "flawless" is not a record table; placeHallOfFame draws it itself, and the streaks and the A10 list
+  // after the groups.
   const HOF_GROUPS = [
     ["Decks", [["deck_big", "Biggest winning deck"], ["deck_small", "Smallest winning deck"]]],
     ["Wins", [["fastest", "Fastest win"], ["flawless", "Flawless final boss"]]],
@@ -783,6 +784,14 @@
   const HOF_UNITS = { deck_big: "Cards", deck_small: "Cards", fastest: "Time", damage: "Damage", hit: "Damage",
     block: "Block", cards: "Cards", energy: "Energy" };
   const HOF_PAGE = 10;  // flawless rows per view
+  // The page's two filters: [value, label] each, the values being the file's "views" keys.
+  const HOF_FILTERS = [
+    ["Players", [["all", "All runs"], ["solo", "Solo"], ["multi", "Multiplayer"]]],
+    ["Game mode", [["all", "All"], ["standard", "Standard"], ["dread", "Dread"]]],
+  ];
+  // [the file's "streaks" key (also the game mode that hides the other), heading]
+  const HOF_STREAKS = [["a10", "Longest A10 win streak"], ["dread", "Longest Dread win streak"]];
+  const HOF_STREAK_ROWS = 10;
 
   async function placeHallOfFame(host) {
     if (!host) return;
@@ -811,27 +820,69 @@
       body,
     ]);
 
+    // A file from before the filters and streaks has neither key: the page then shows its one view.
+    const filtered = !!(doc?.views && doc?.streaks);
+    let players = "all", mode = "all";
+    const draws = [];  // one per table: fills it for the filters as they stand
+    // A table and, once the file has filters, the line that stands in for it when a view has no rows.
+    const emptied = heads => {
+      const body = el("tbody", {});
+      const shown = table(heads, body);
+      const none = el("p", { className: "site-note", textContent: "No runs in this category.", hidden: true });
+      const fill = rows => {
+        body.replaceChildren(...rows);
+        shown.hidden = filtered && !rows.length;
+        none.hidden = !shown.hidden;
+      };
+      return { fill, kids: [shown, none] };
+    };
+    const playerCell = r => cell("showcase-player", [who(r), el("span", { className: "hof-meta" },
+      [...(r.mp ? [small("Multiplayer")] : []), small(whenLabel(r.ts, true), "hof-under")])]);
+
     const item = (cls, label, kids) => el("div", { className: `hof-item ${cls}` }, [el("h3", { textContent: label }), ...kids]);
     const feat = (key, label) => {
-      const rows = doc?.feats?.[key] || [];
-      const body = el("tbody", {}, rows.map(r => el("tr", {}, [
-        cell("showcase-player", [who(r), el("span", { className: "hof-meta" },
-          [...(r.mp ? [small("Multiplayer")] : []), small(whenLabel(r.ts, true), "hof-under")])]),
-        cell("showcase-char", charKids(r, true, "hof-word")),
-        cell("showcase-asc", [`A${r.asc}`]),
-        cell("showcase-figure", [key === "fastest" ? clock(r.n) : fmtInt(r.n),
-          ...(r.card ? [small(catalog.cardData?.[r.card]?.title || fmtCard(r.card))] : [])]),
-        cell("recent-meta", [whenLabel(r.ts, true)]),
-      ])));
-      return item("hof-feat", label, [table(["Player", "Character", "Ascension", HOF_UNITS[key], "When"], body)]);
+      const { fill, kids } = emptied(["Player", "Character", "Ascension", HOF_UNITS[key], "When"]);
+      draws.push(() => {
+        const set = players === "all" && mode === "all" ? doc?.feats : doc.views[players]?.[mode];
+        fill((set?.[key] || []).map(r => el("tr", {}, [
+          playerCell(r),
+          cell("showcase-char", charKids(r, true, "hof-word")),
+          cell("showcase-asc", [`A${r.asc}`]),
+          cell("showcase-figure", [key === "fastest" ? clock(r.n) : fmtInt(r.n),
+            ...(r.card ? [small(catalog.cardData?.[r.card]?.title || fmtCard(r.card))] : [])]),
+          cell("recent-meta", [whenLabel(r.ts, true)]),
+        ])));
+      });
+      return item("hof-feat", label, kids);
+    };
+    const streak = ([kind, label]) => {
+      const { fill, kids } = emptied(["Player", "Streak", "When"]);
+      const box = item("hof-feat hof-streak", label, kids);
+      draws.push(() => {
+        box.hidden = mode !== "all" && mode !== (kind === "dread" ? "dread" : "standard");
+        const by = doc.streaks[kind] || {};
+        // "All runs" is the solo and multiplayer lists merged, each already holding its own top rows.
+        const rows = (players === "all" ? [...(by.solo || []), ...(by.multi || [])] : by[players] || [])
+          .slice().sort((a, b) => b.n - a.n || a.ts - b.ts).slice(0, HOF_STREAK_ROWS);
+        fill(rows.map(r => el("tr", {}, [
+          playerCell(r),
+          cell("showcase-figure", [fmtInt(r.n)]),
+          cell("recent-meta", [whenLabel(r.ts, true)]),
+        ])));
+      });
+      return box;
     };
 
     const flawless = doc?.flawless || [];
     const body = el("tbody", {});
     const pager = el("div", { className: "showcase-pager" });
-    let mode = "all";
+    const flawlessNone = el("p", { className: "site-note", textContent: "No runs in this category.", hidden: true });
+    let flawlessTable;
     const paint = page => {
-      const rows = flawless.filter(r => mode === "all" || !!r.mp === (mode === "multiplayer"));
+      const rows = flawless.filter(r => (players === "all" || !!r.mp === (players === "multi"))
+        && (mode === "all" || (r.mode || "standard") === mode));
+      flawlessTable.hidden = filtered && !rows.length;
+      flawlessNone.hidden = !flawlessTable.hidden;
       body.replaceChildren(...rows.slice(page * HOF_PAGE, (page + 1) * HOF_PAGE).map(r => el("tr", {}, [
         cell("showcase-player", [who(r), el("span", { className: "hof-under showcase-char" }, charKids(r))]),
         cell("showcase-char", charKids(r)),
@@ -848,10 +899,18 @@
         el("span", { textContent: `${fmtInt(page * HOF_PAGE + 1)}–${fmtInt(Math.min(rows.length, (page + 1) * HOF_PAGE))} of ${fmtInt(rows.length)}` }),
         step("Next", page + 1));
     };
-    const seg = segmented([["all", ["All runs"]], ["solo", ["Solo"]], ["multiplayer", ["Multiplayer"]]], mode,
-      value => { mode = value; seg.mark(value); paint(0); });
-    seg.group.setAttribute("aria-label", "Mode");
-    paint(0);
+    draws.push(() => paint(0));
+    const drawAll = () => draws.forEach(draw => draw());
+    const control = ([name, options], pick) => {
+      const seg = segmented(options.map(([value, label]) => [value, [label]]), "all",
+        value => { pick(value); seg.mark(value); drawAll(); });
+      seg.group.setAttribute("aria-label", name);
+      return el("div", { className: "hof-control" }, [el("span", { textContent: name }), seg.group]);
+    };
+    const controls = !filtered ? [] : [el("div", { className: "hof-controls" }, [
+      control(HOF_FILTERS[0], value => { players = value; }),
+      control(HOF_FILTERS[1], value => { mode = value; }),
+    ])];
 
     const chips = (doc?.a10 || []).map(p => el("a", { className: "pill", href: href(p) }, [
       el("span", { textContent: p.name }),
@@ -859,11 +918,10 @@
     ]));
 
     const own = {
-      flawless: label => item("hof-flawless", label, [
-        el("div", { className: "showcase-mode-filter" }, [seg.group]),
-        table(["Player", "Character", "Ascension", "When"], body),
-        pager,
-      ]),
+      flawless: label => {
+        flawlessTable = table(["Player", "Character", "Ascension", "When"], body);
+        return item("hof-flawless", label, [flawlessTable, flawlessNone, pager]);
+      },
     };
     // The Jump to bar (setupJumpBar, js/jump-setup.js): a button per section below, in page order.
     const links = [];
@@ -875,12 +933,14 @@
     const sections = [
       ...HOF_GROUPS.map(([title, items]) => section(`hof-${title.toLowerCase()}`, title,
         el("div", { className: "hof-feats" }, items.map(([key, label]) => (own[key] ? own[key](label) : feat(key, label)))))),
+      ...(filtered ? [section("hof-streaks", "Win streaks", el("div", { className: "hof-feats" }, HOF_STREAKS.map(streak)))] : []),
       section("hof-a10", HOF_A10, el("div", { className: "hof-chips" }, chips)),
     ];
     const nav = el("nav", { className: "detail-section-nav" }, [
       el("span", { className: "detail-section-nav-label", textContent: "Jump to" }), ...links]);
     nav.setAttribute("aria-label", "Hall of Fame sections");
-    host.replaceChildren(nav, ...sections);
+    drawAll();
+    host.replaceChildren(nav, ...controls, ...sections);
     const { markSection, markEdges } = setupJumpBar(nav);
     markSection();
     markEdges();

@@ -269,7 +269,7 @@ def _restore_fight(fight, shared):
 
 def _restore(entry, shared):
     """A run's cache entry with its fights restored (_restore_fight)."""
-    fights = entry["fights"]
+    fights = entry.get("fights", [])  # a run kept only for its streak record has none
     for i, fight in enumerate(fights):
         fights[i] = _restore_fight(fight, shared)
     return entry
@@ -341,7 +341,8 @@ def upload_fights(store, key, showcase_since=0, shared=None):
     logged (`benchmark_skipped_run`) and left out; the rest of the upload is kept. Every run that passes the shape checks is
     here whether or not it is published. `facts` is the run's showcase facts, only for a win
     since `showcase_since`. `tile` is the OP runs page's facts (tile_facts) for every win that
-    is not Dread, `hall` the Hall of Fame's for every win it counts. The entries are passed through JSON and back, so a first read and a
+    is not Dread, `hall` the Hall of Fame's for every win it counts. `streak` (hall.streak_record)
+    is on every run with a start time; a run left out of everything else has no `fights`. The entries are passed through JSON and back, so a first read and a
     later read from the cache give the benchmark identical values. The fetch runs on the caller's
     thread; the parsing, one upload at a time (_PARSE_LOCK). `shared` is _restore_fight's pool."""
     body = store.get(key)
@@ -361,21 +362,31 @@ def _parse_upload(key, body, showcase_since, shared):
                 raw = json.loads(line)
             except (ValueError, RecursionError):
                 continue
-            if (isinstance(raw, dict) and isinstance(raw.get("start_time"), int)
-                    and raw.get("map_point_history") and raw.get("players")):
+            if not (isinstance(raw, dict) and isinstance(raw.get("start_time"), int)):
+                continue
+            # The Hall of Fame's streaks read every standard and Dread run, losses included, and
+            # one the gates below leave out, since the profile still counts it.
+            streak = hall.streak_record(raw)
+            if not (raw.get("map_point_history") and raw.get("players")):
+                entry = runs.setdefault(raw["start_time"], {})
+                entry["streak"] = streak
+                if run_module.is_assisted_upload(raw):
+                    entry["assisted"] = True
+            else:
                 # A game with an auto-play mod loaded feeds no benchmark, showcase, OP page or pick data.
                 # The entry stays, with no fights, so a newer assisted copy replaces an older clean one,
                 # and the mark stays whichever copy of the run comes later (refresh drops it everywhere).
                 if run_module.is_assisted_upload(raw) or runs.get(raw["start_time"], {}).get("assisted"):
                     runs[raw["start_time"]] = {"fights": [], "assisted": True}
                     continue
+                runs.setdefault(raw["start_time"], {})["streak"] = streak
                 try:
                     parsed = run_fights({(steam_id, raw["start_time"]): raw})
                 except Exception as e:  # noqa: BLE001 -- one odd run must not cost the whole refresh
                     print(json.dumps({"benchmark_skipped_run": key, "start_time": raw["start_time"],
                                       "error": f"{type(e).__name__}: {e}"}))
                     continue
-                entry = runs.setdefault(raw["start_time"], {})
+                entry = runs[raw["start_time"]]
                 entry.pop("hall", None)  # a later copy that no longer counts takes the earlier one's place
                 entry["fights"] = parsed[0] if parsed else []
                 if raw.get("build_id"):
@@ -575,7 +586,7 @@ def refresh(event, context):
                            f"expected {event.get('cached', 0)}")
     _log_memory("cache loaded", context, resume)
     keys = sorted(key for key in store.list("raw/") if RAW_KEY_RE.fullmatch(key))
-    by_run, facts, tiles, picks, fame = {}, {}, {}, {}, {}
+    by_run, facts, tiles, picks, fame, streaks = {}, {}, {}, {}, {}, {}
     assisted_runs = set()  # (steam id, start) of a run any copy of which had an auto-play mod
     skipped = 0
     showcase_since = time.time() - showcase.WINDOW_DAYS * 86400
@@ -613,7 +624,11 @@ def refresh(event, context):
             skipped += 1
             continue
         steam_id = RAW_KEY_RE.fullmatch(key)[1]
-        fights = {(steam_id, start): entry["fights"] for start, entry in runs.items() if start in published[steam_id]}
+        fights = {(steam_id, start): entry["fights"] for start, entry in runs.items()
+                  if start in published[steam_id] and "fights" in entry}
+        for start, entry in runs.items():
+            if start in published[steam_id] and "streak" in entry:
+                streaks[(steam_id, start)] = entry["streak"]  # None: a later copy's mode doesn't count
         upload_facts = {(steam_id, start): entry["facts"] for start, entry in runs.items()
                         if start in published[steam_id] and "facts" in entry}
         upload_tiles = {(steam_id, start): entry["tile"] for start, entry in runs.items()
@@ -637,7 +652,7 @@ def refresh(event, context):
             fame.pop(run_id, None)
         fame.update(upload_fame)
     for run_id in assisted_runs:  # sticky: a later copy without the mod list cannot bring the run back
-        for kept_by_run in (by_run, facts, tiles, picks, fame):
+        for kept_by_run in (by_run, facts, tiles, picks, fame, streaks):
             kept_by_run.pop(run_id, None)
     runs = [fights for fights in by_run.values() if fights]
     encounters = table(runs)
@@ -646,7 +661,7 @@ def refresh(event, context):
     store.put(BENCHMARK_KEY, _pack(benchmark), {}, previous[2] if previous else None)
     publish_showcase(store, by_run, facts, benchmark, time.time())
     publish_op_runs(store, by_run, tiles, benchmark, time.time(), names)
-    publish_hall(store, fame, time.time(), names)
+    publish_hall(store, fame, streaks, time.time(), names)
     publish_mod_pack(store, benchmark, time.time())
     publish_pick_screens(store, by_run, picks, benchmark, time.time())
     _log_memory("published", context, resume)
@@ -708,15 +723,17 @@ def publish_op_runs(store, by_run, tiles, benchmark, now, names=None):
         print(json.dumps({"op_runs_failed": f"{type(e).__name__}: {e}"}))
 
 
-def publish_hall(store, fame, now, names):
+def publish_hall(store, fame, streaks, now, names):
     """users/_hall.json.gz (hall.py), the Hall of Fame page's file, from every published run it
     counts. Best effort, like the OP runs file."""
     try:
-        names = profile_names(store, [steam_id for steam_id, _ in fame], names)
-        rows = [({"slug": names[steam_id][0], "name": names[steam_id][1], "ts": ts}, entry)
-                for (steam_id, ts), entry in fame.items() if names[steam_id]]
+        streaks = {run_id: record for run_id, record in streaks.items() if record}
+        names = profile_names(store, [steam_id for steam_id, _ in [*fame, *streaks]], names)
+        rows, runs = ([({"slug": names[steam_id][0], "name": names[steam_id][1], "ts": ts}, entry)
+                       for (steam_id, ts), entry in kept.items() if names[steam_id]]
+                      for kept in (fame, streaks))
         previous = store.get(HALL_KEY)
-        store.put(HALL_KEY, _pack(hall.build(rows, now)), {}, previous[2] if previous else None)
+        store.put(HALL_KEY, _pack(hall.build(rows, now, runs)), {}, previous[2] if previous else None)
         print(json.dumps({"hall_runs": len(rows)}))
     except Exception as e:  # noqa: BLE001
         print(json.dumps({"hall_failed": f"{type(e).__name__}: {e}"}))

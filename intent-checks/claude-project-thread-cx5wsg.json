@@ -1,31 +1,32 @@
 {
   "branch": "claude/project-thread-cx5wsg",
-  "summary": "Hall of Fame has a Jump to bar, and the A10 list is its own last section",
+  "summary": "Hall of Fame has Players and Game mode filters and a Win streaks section",
   "acceptance": [
-    "A Jump to bar with four links is on the Hall of Fame, on desktop and on a phone",
-    "The A10 list is a section of its own with its own heading"
+    "Players and Game mode controls are on the Hall of Fame, on desktop and on a phone, once the file carries the filtered views",
+    "A Win streaks section with its own Jump to link holds the A10 and Dread streak tables"
   ],
   "checks": [
     {
-      "name": "Hall of Fame jump bar and A10 section",
+      "name": "Hall of Fame filters and win streaks",
       "path": "/hall-of-fame",
       "ready_when": "#hall-of-fame .hof-feat",
       "expect": [
-        {"selector": "#hall-of-fame .detail-section-nav [data-section]:visible", "count": 4, "new": true},
-        {"selector": "#hall-of-fame #hof-a10 > h2", "visible": true, "new": true},
-        {"selector": "#hall-of-fame .hof-feat .showcase-runs:visible", "count": 8}
+        {"selector": "#hall-of-fame .hof-controls .roster-seg:visible", "count": 2, "new": true},
+        {"selector": "#hall-of-fame .detail-section-nav [data-section]:visible", "count": 5, "new": true},
+        {"selector": "#hall-of-fame #hof-streaks .hof-streak h3:visible", "count": 2, "new": true},
+        {"selector": "#hall-of-fame #hof-a10 > h2", "visible": true}
       ]
     },
     {
-      "name": "Hall of Fame jump bar and A10 section on a phone",
+      "name": "Hall of Fame filters and win streaks on a phone",
       "path": "/hall-of-fame",
       "viewport": [390, 844],
       "touch": true,
       "ready_when": "#hall-of-fame .hof-feat",
       "expect": [
-        {"selector": "#hall-of-fame .detail-section-nav [data-section]:visible", "count": 4, "new": true},
-        {"selector": "#hall-of-fame #hof-a10 > h2", "visible": true, "new": true},
-        {"selector": "#hall-of-fame .hof-feat .showcase-runs:visible", "count": 8}
+        {"selector": "#hall-of-fame .hof-controls .roster-seg:visible", "count": 2, "new": true},
+        {"selector": "#hall-of-fame .detail-section-nav [data-section]:visible", "count": 5, "new": true},
+        {"selector": "#hall-of-fame #hof-streaks .hof-streak h3:visible", "count": 2, "new": true}
       ]
     }
   ]
