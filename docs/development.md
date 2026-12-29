@@ -468,6 +468,38 @@ when the upload path changed, a passing upload check for
 that tip. `release.py waive <upload|aws|prod> --reason "..."` accepts a check that could not run. The one failure it
 accepts is a prod comparison whose new problems are all one-off events with every check read. It is for a person, not an agent. Nothing rolls prod back by itself: a new prod problem prints the two ways back.
 
+#### What to check by hand
+
+The release command does not do these. How many apply depends on the risk of the change.
+
+Every release:
+
+- Read the members in `output/releases/<release id>.md` and stop if one was not meant to ship. Do it again before
+  `--continue`.
+- Check that the ignored files a deploy borrows from the main checkout (game data, art) have not changed since the
+  release started. They are in no commit, so no diff shows them, and one that changes in between makes prod differ
+  from the gamma build that was tested. Content counts, except the `fetched` block in `fight_demand.json`, which
+  every deploy refreshes.
+- Look at every changed page, on gamma and then on prod, at desktop and phone width.
+- Note the commit prod serves before you continue. It is the rollback target.
+
+When server code or the stack should be unchanged, record each Lambda's `CodeSha256`, settings and last change, and
+the data bucket's event notifications (they start upload processing). Compare them after gamma and after prod.
+Nothing should differ.
+
+When uploads, sign-in, stored player data, deletions or the stack change:
+
+- Copy the data bucket first (gamma's before gamma, prod's right before prod), with each object's content type,
+  encoding, cache header and metadata, and a hash of every file. A redeploy brings back code, never stored data. List
+  `raw/` without copying it, and check afterwards that nothing in it changed or went missing.
+- Prove the way back on gamma: undo or redeploy, restore the copy, compare it with the bucket, then ship forward again.
+- After prod, watch for 30 minutes, or until a real upload arrives, and check its runs are in the player's stored
+  months. The upload check only proves gamma. If nothing arrives in that time, say so; that is not a pass.
+
+If `--continue` stops with "prod's health could not be read", nothing has shipped. Run `tools/prod_check.py` by
+itself. If all ten checks pass it was a one-off, so repeat the same `--continue` once: the suite and gamma results
+still count. If it fails again, find the cause first.
+
 #### Undoing a release
 
 `python tools/release.py undo <branch>...` makes a new release that reverts the branch's merges (and the rest of its
