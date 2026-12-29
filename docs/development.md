@@ -468,6 +468,17 @@ when the upload path changed, a passing upload check for
 that tip. `release.py waive <upload|aws|prod> --reason "..."` accepts a check that could not run. The one failure it
 accepts is a prod comparison whose new problems are all one-off events with every check read. It is for a person, not an agent. Nothing rolls prod back by itself: a new prod problem prints the two ways back.
 
+#### Reporting progress
+
+Whoever runs a release or a long test run watches it and posts its progress, then stops watching.
+
+- Start, in the background, from your own checkout: `python tools/work_status.py --watch --state
+  local_data/progress/<name>.json`. It exits with `UPDATE <id>` and a short status when something starts, finishes,
+  fails or stalls, and at least every 15 minutes while work runs.
+- Post what concerns your own work (it reports everything running on the machine), then start it again with
+  `--ack <id>` added.
+- Stop: when your work is done, end the watch and delete its state file.
+
 #### What to check by hand
 
 The release command does not do these. How many apply depends on the risk of the change.
@@ -478,14 +489,16 @@ Every release:
   `--continue`.
 - Check that the ignored game data a deploy borrows from the main checkout has not changed since the gamma deploy. It
   is in no commit, so no diff shows it, and a change makes prod differ from the gamma build that was tested. If it
-  changed, redeploy gamma and check again. `fight_demand.json` is the exception: every deploy replaces it with the
+  changed, run `python tools/ship_live.py gamma --redeploy <release tip>` and repeat the gamma checks yourself
+  (`python tools/release.py intent run gamma`, the changed pages, and the upload check if it applied): plain
+  `release.py run` sees the same commit on gamma and skips them. `fight_demand.json` is the exception: every deploy replaces it with the
   live cutoffs. Art needs no check by hand, because a deploy refuses art that does not match
   `tools/art_manifest.json`.
 - Look at every changed page, on gamma and then on prod, at desktop and phone width.
 - Note the commit prod serves before you continue. It is the rollback target.
 
-When no stack file, game data or Lambda input changed (`LAMBDA_INPUTS` in `tools/release_run.py`, which includes
-`run.py`), record each Lambda's `CodeSha256`, last change and a hash of its settings, and a hash of the data bucket's
+When nothing under `infra/` (its tests aside), no game data and none of `LAMBDA_INPUTS` in `tools/release_run.py`
+(which includes `run.py`) changed, record each Lambda's `CodeSha256`, last change and a hash of its settings, and a hash of the data bucket's
 event notifications (they start upload processing). Compare them after gamma and after prod: nothing should differ.
 Never print the settings, which hold account ids.
 
@@ -503,8 +516,9 @@ When uploads, sign-in, stored player data, deletions or the stack change:
 - After prod, watch for 30 minutes, or until a real upload arrives, and check its runs are in the player's stored
   months. The upload check only proves gamma. If nothing arrives in that time, say so; that is not a pass.
 
-If `--continue` stops with "prod's health could not be read", nothing has shipped to prod. Run `tools/prod_check.py`
-by itself and read its lines, not only the exit code (a SKIP still exits 0). If all ten checks ran and none SKIPs or
+If `--continue` stops with "prod's health could not be read", nothing has shipped to prod. Run
+`infra\.venv\Scripts\python.exe tools/prod_check.py` by itself and read its lines, not only the exit code (a SKIP
+still exits 0, and a crashed check shows as a FAIL reading "check raised ..."). If all ten checks ran and none SKIPs or
 crashes, it was a one-off, so repeat the same `--continue` once: the suite and gamma results still count. Look into
 any FAIL first. If it stops again, find the cause.
 
