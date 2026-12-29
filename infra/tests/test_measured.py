@@ -459,6 +459,27 @@ class TurnRecordsNameTheSeatsOwnTurn(unittest.TestCase):
                               (0, 1, "blk", {"c": "P", "n": 7, "sourceSlot": 0, "targetSlot": 1, "playerTurn": 3}))
         self.assertPeak(got["blockInTurn"], 7, 0, 1)
 
+    def test_energy_coming_back_on_a_gain_is_a_take_back(self):
+        got = self.records_of(*self.start(), *self.opening(0, 1),
+                              (0, 1, "eps", {"sourceSlot": 0, "n": 2, "energy": 1}),
+                              (0, 1, "blk", {"c": "P", "n": 40}),
+                              (0, 1, "energy+", {"targetSlot": 0, "n": 1, "energy": 4}), *self.ending(0, 1),
+                              *self.opening(0, 2), (0, 2, "blk", {"c": "P", "n": 6}))
+        self.assertPeak(got["blockInTurn"], 6, 0, 2)
+
+    def test_two_enemy_sides_before_a_reset_advance_the_turn_once(self):
+        items = [*self.start(), *self.opening(0, 1, seat=0), *self.opening(0, 1, seat=1), *self.ending(0, 1),
+                 *self.opening(0, 2, seat=0), *self.ending(0, 2),
+                 (0, 3, "blk", {"c": "P", "n": 9, "targetSlot": 1}), *self.opening(0, 3, turn=2, seat=1)]
+        self.assertPeak(self.records_of(*items, seat=1)["blockInTurn"], 9, 0, 2)
+
+    def test_a_copied_reset_is_no_take_back(self):
+        import records
+        items = [*self.start(), *self.opening(0, 1), (0, 1, "blk", {"c": "P", "n": 9})]
+        log = [{"q": q, "f": f, "t": t, "k": k, "a": a} for q, (f, t, k, a) in enumerate(items)]
+        log.append(dict(next(e for e in log if e["k"] == "erese")))
+        self.assertPeak(records.records({"v": 3, "log": log}, 0)["blockInTurn"], 9, 0, 1)
+
     def test_block_gained_between_fights_belongs_to_turn_one_of_the_next(self):
         for stamp in ({"playerTurn": 1}, {}):
             with self.subTest(stamp=stamp):
@@ -1050,7 +1071,7 @@ class DerivationVersionGuard(unittest.TestCase):
              "infra/lambda/ingest/records.py")
     # A run.PARSER_VERSION bump also rebuilds records and measured rows, from the raw uploads; 32 does that here,
     # so the version stays 5 (moving it would re-read every stored log).
-    PINNED_AT = (5, "fb06d45628e3a1c58d200ad8377067ff095e8c4c3a3fe16a76ce28ef9112ab2f")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
+    PINNED_AT = (5, "9cb6cc99d295a43cc33d6fdbacd3526e629b586ef34680164938ef37148a546e")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
 
     def digest(self):
         import hashlib

@@ -228,7 +228,9 @@ give the energy level the log shows, and in co-op that the seats add up to the p
 does not write are named: Void, Bread, Amnesia, a co-op death and a play with no payment. Any other gap fails and
 names the run, fight, turn and gap. `energy_gained` checks each fight row's figure the same way. A co-op log with
 no seat numbers is not judged. One written exception: a single run whose log has neither the payment nor the play
-of some cards is excused in `cards_in_turn` and `energy_balance`.
+of some cards is excused in `cards_in_turn` and `energy_balance`. A rise with nothing logged, in a fight with
+no other sign of an undo, is listed after the ledger lines without failing, and `energy_gained` does not judge a
+fight with a taken-back turn.
 
 **Daily data check.** `tools/daily_data_check.py` runs the check above on the live data once a day: read-only AWS,
 only the files the check reads, through the S3 cache. It waits for the daily test run and for a deploy to end. Its

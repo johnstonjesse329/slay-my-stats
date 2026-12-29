@@ -62,6 +62,7 @@ def seat_turns(events, slot):
     gains = any(e["k"] == "action0" for e in events)  # older logs record no energy gains
     view, back, held = [], set(), []
     turn, seen, reset = 1, 0, 0  # the turn now, the highest so far, the last energy reset's
+    reset_q = None               # the last reset's event number: a copy of that event is no second reset
     over = opened = False
     level = None                 # energy left, while it is known
     pending = 0                  # how far energy+ levels ran below level + gain: a payment not logged yet
@@ -72,6 +73,7 @@ def seat_turns(events, slot):
                 view[j] = (fight, 1, False)
             held.clear()
             turn, seen, reset, over, opened, level = 1, 0, 0, False, False, None
+            reset_q = None
         elif k == "fight1":
             over = True
         if over and k == "blk" and a.get("c") == "P" and a.get("playerTurn") in (None, 1):
@@ -79,6 +81,11 @@ def seat_turns(events, slot):
             view.append((fight, turn, False))
             continue
         mine = (a.get("targetSlot", 0) if k in _TARGETED else _slot(a)) == slot
+        if k == "erese" and mine and e.get("q") is not None:
+            if e["q"] == reset_q:
+                view.append((fight, turn, opened))
+                continue
+            reset_q = e["q"]
         number = None
         if k == "side1":
             if a.get("side") == "Player":
@@ -86,7 +93,9 @@ def seat_turns(events, slot):
                 if solo and opened and level is not None and (a.get("energy") or 0) > level:
                     back.add((fight, turn))
             else:
-                turn += 1  # the number when nothing below says
+                # The number when nothing below says. An ally's extra turn brings a second enemy side
+                # before this player's next reset, so it counts from the highest number seen.
+                turn = seen + 1 if seen else turn + 1
         elif not over:
             if k == "side0":
                 if solo and a.get("side") != "Enemy":
@@ -123,6 +132,9 @@ def seat_turns(events, slot):
                     # Some gains are logged before the payment that triggers them.
                     pending += now - (level + n)
                     level = now
+                    if pending > 0:  # energy came back with nothing logged
+                        back.add((fight, turn))
+                        pending = 0
                 else:
                     if now - (level - n) + min(pending, 0) > 0:  # energy came back with nothing logged
                         back.add((fight, turn))

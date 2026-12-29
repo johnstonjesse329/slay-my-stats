@@ -104,8 +104,9 @@ PARSER_SCOPES = {
     # 30: HP entering a floor, choose-a-card picks and the potions and relics held at a fight are read from the run's
     # map history, which every upload type carries.
     30: {"all": "HP entering a floor, choose-a-card picks and the potions and relics held at a fight can change in any run, from any upload type"},
-    # 31 belongs to the relic split. This branch declares it too, so every profile is rebuilt whichever ships first.
-    31: {"all": "number 31 belongs to the relic split; declared here so every profile is rebuilt either way"},
+    # 31 was never shipped; it is listed only so the range from 30 has no hole. The next parser change takes 33
+    # with its own entry.
+    31: {"all": "number 31 was never shipped; listed so the range from 30 has no hole"},
     # 32: records and measured rows are recomputed from the raw uploads' logs.
     32: {"all": "turn records and energy gained per fight are read from every run's mod log, so any profile can change"},
 }

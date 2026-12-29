@@ -437,6 +437,79 @@ def test_energy_rising_with_nothing_logged_and_no_other_sign_is_a_gap():
     assert facts["gaps"] == [((0, 0, 1), 2)] and facts["energy"] == 3
 
 
+def second_fight_with_a_sign():
+    """Fight 1 shows an undo by its turn number."""
+    return [(0, "fight1", {}), (1, "fight0", {"enc": "ENCOUNTER.TWO"}), turn0(2, f=1), turn0(1, f=1)]
+
+
+@pytest.mark.parametrize("items, gaps, unsigned", [
+    ([turn0(), eps(2, 1), eps(1, 2)], [((0, 0, 1), 2)], []),
+    ([turn0(), eps(2, 1), eps(1, 2), *second_fight_with_a_sign()], [], [(0, 1, 0)]),
+    ([turn0(2), turn0(1), eps(2, 1), turn0(3), eps(2, 1), eps(1, 2)], [], []),
+], ids=["no sign in the run", "sign in another fight", "sign in the same fight"])
+def test_a_rise_is_judged_by_the_signs_around_it(items, gaps, unsigned):
+    facts = cp.log_facts(seat_log(*items), 0, solo=True)
+    assert facts["gaps"] == gaps and facts["unsigned"] == unsigned
+
+
+def test_an_unsigned_rise_is_listed_without_failing(tmp_path):
+    events = log()
+    events[-1]["a"]["energy"] = 3
+    events.append({"f": 0, "t": 1, "k": "fight1", "a": {}})
+    events += [{"f": 1, "t": 1, "k": k, "a": a} for k, a in (
+        ("fight0", {"enc": "ENCOUNTER.TWO"}), ("turn0", {"turn": 2, "energy": 3}), ("turn0", {"turn": 1, "energy": 3}))]
+    checked, passed, found = cp.check(folder(tmp_path, events=numbered(events)), GAME, {"energy_balance"})
+    text, bad = cp.report({"energy_balance"}, checked, passed, found)
+    assert [(f["field"], f["unjudged"], f["expected"]) for f in found] == [
+        ("energy_balance", cp.UNSIGNED_RISE, {"fight": 0, "turn": 1, "seat": 0})]
+    assert not bad and f"{cp.UNSIGNED_RISE}: {SLUG} {TS} fight 0 turn 1 seat 0" in text
+    assert checked[cp.LEDGER, f"turns taken back, {cp.UNSIGNED_RISE}"] == 1
+
+
+def test_two_enemy_sides_before_a_reset_advance_the_turn_once():
+    enemy = [(0, "side1", {"side": "Player"}), (0, "side0", {"side": "Enemy"}), (0, "side1", {"side": "Enemy"})]
+    ev = seat_log(turn0(), turn0(seat=1), *enemy, turn0(2), *enemy, blk(9, targetSlot=1),
+                  (0, "erese", {"targetSlot": 1, "turn": 2}), turn0(2, seat=1))
+    assert peak(cp.log_facts(ev, 1, solo=False, party=2), "block") == (9, {(0, 2)})
+
+
+def test_a_copied_reset_is_no_take_back_and_a_reset_of_turn_zero_is_skipped():
+    reset = (0, "erese", {"targetSlot": 0, "turn": 1})
+    ev = seat_log((0, "erese", {"targetSlot": 0, "turn": 0}), reset, turn0(), blk(9), reset)
+    ev[-1]["q"] = ev[-4]["q"]
+    assert peak(cp.log_facts(ev, 0, solo=True), "block") == (9, {(0, 1)})
+
+
+def finished(tmp_path, **row):
+    """full page and log with the fight ended, the measured row replaced."""
+    events, pub = log(), page()
+    events.append({"f": 0, "t": 1, "k": "fight1", "a": {}})
+    pub["measured"] = [{"floor": 3, **row}]
+    return folder(tmp_path, pub, events=numbered(events))
+
+
+@pytest.mark.parametrize("row, fails", [({"gained": 4}, False), ({}, True)])
+def test_a_row_without_a_figure_the_log_gives_fails(tmp_path, row, fails):
+    assert bool(cp.failures(cp.check(finished(tmp_path, **row), GAME, {"energy_gained"})[2])) is fails
+
+
+@pytest.mark.parametrize("slots, fails", [([4, 3], False), ([4], True), ([], True)])
+def test_a_party_row_shorter_than_the_party_fails(slots, fails):
+    ev = seat_log(turn0(energy=4), turn0(seat=1), (0, "fight1", {}))
+    pub = {"measured": [{"floor": 3, "resourcesBySlot": [{"gained": n} for n in slots]}],
+           "timeline": [{"floor": 2, "turns": 1, "enc": "ENCOUNTER.ONE"}]}
+    run = cp.Run(pub, {"players": [{}, {}]}, 0, cp.log_facts(ev, 0, solo=False, party=2), GAME)
+    assert bool(cp.rule_energy_gained(run)[1]) is fails
+
+
+def test_a_fight_with_a_taken_back_turn_has_no_judged_gain(tmp_path):
+    events = log() + [{"f": 0, "t": 1, "k": "turn0", "a": {"turn": 2, "energy": 3}},
+                      {"f": 0, "t": 1, "k": "turn0", "a": {"turn": 1, "energy": 3}}]
+    checked, passed, found = cp.check(folder(tmp_path, events=numbered(events)), GAME, {"energy_gained"})
+    assert [f["unjudged"] for f in found] == ["a turn in the fight was taken back"]
+    assert not checked["energy_gained"] and not passed["energy_gained"]
+
+
 @pytest.mark.parametrize("total, gaps", [(6, []), (5, [((0, 0, 1), -1)])])
 def test_the_party_total_has_to_add_up(total, gaps):
     ev = seat_log(turn0(), turn0(seat=1), (0, "side1", {"side": "Player", "energy": total}))
