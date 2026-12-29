@@ -521,8 +521,9 @@ class ReadyC(ReadyBase):
         base = sh(self.work, "git", "rev-parse", "origin/main")
 
         def calls():
+            data = self.state()   # outside the patch: only foreign_commits' own git calls are counted
             with mock.patch.object(release, "git", wraps=release.git) as git:
-                release.foreign_commits(self.work, release.SITE, self.state(), "mine", sha, base, {sha}, set())
+                release.foreign_commits(self.work, release.SITE, data, "mine", sha, base, {sha}, set())
             return git.call_count
 
         before = calls()
