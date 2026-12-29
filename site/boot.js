@@ -525,7 +525,7 @@
     none.setAttribute("role", "status");
     const noneClear = clearButton(() => { input.value = ""; page = 0; render(); });
     // The same pager as the OP runs board (.opb-pager, dashboard.css), and its words.
-    const pager = el("nav", { className: "opb-pager", hidden: true });
+    const pager = el("nav", { className: "opb-pager list-pager", hidden: true });
     pager.setAttribute("aria-label", "Pages");
     const pagerHtml = (pages, total) => {
       const keep = new Set([0, pages - 1, page - 1, page, page + 1]);
@@ -828,7 +828,8 @@
 
     const flawless = doc?.flawless || [];
     const body = el("tbody", {});
-    const pager = el("div", { className: "showcase-pager" });
+    const pager = el("div", { className: "showcase-pager list-pager" });
+    const flawlessTable = table(["Player", "Character", "Ascension", "When"], body);
     let mode = "all";
     const paint = page => {
       const rows = flawless.filter(r => mode === "all" || !!r.mp === (mode === "multiplayer"));
@@ -838,15 +839,8 @@
         cell("showcase-asc", [`A${r.asc}`]),
         cell("recent-meta", [whenLabel(r.ts, true)]),
       ])));
-      const step = (text, to) => {
-        const b = el("button", { type: "button", textContent: text, disabled: to < 0 || to * HOF_PAGE >= rows.length });
-        b.addEventListener("click", () => paint(to));
-        return b;
-      };
       pager.hidden = !rows.length;
-      pager.replaceChildren(step("Prev", page - 1),
-        el("span", { textContent: `${fmtInt(page * HOF_PAGE + 1)}–${fmtInt(Math.min(rows.length, (page + 1) * HOF_PAGE))} of ${fmtInt(rows.length)}` }),
-        step("Next", page + 1));
+      paintTablePager(pager, page, HOF_PAGE, rows.length, paint, flawlessTable);
     };
     const seg = segmented([["all", ["All runs"]], ["solo", ["Solo"]], ["multiplayer", ["Multiplayer"]]], mode,
       value => { mode = value; seg.mark(value); paint(0); });
@@ -861,7 +855,7 @@
     const own = {
       flawless: label => item("hof-flawless", label, [
         el("div", { className: "showcase-mode-filter" }, [seg.group]),
-        table(["Player", "Character", "Ascension", "When"], body),
+        flawlessTable,
         pager,
       ]),
     };
@@ -1007,6 +1001,29 @@
     ]));
   }
 
+  // ---- The table pager (home page wins, Hall of Fame) --------------------------
+  //
+  // Prev, the range shown and Next. go(page) draws that page's rows and calls this again, which
+  // replaces the buttons, so focus goes to the new copy of the pressed one (the other one when
+  // that is now disabled). top is the list's first element, scrolled back to when it is above
+  // the screen or under a sticky bar.
+  function paintTablePager(pager, page, size, total, go, top) {
+    const step = (text, to, at) => {
+      const b = el("button", { type: "button", textContent: text, disabled: to < 0 || to * size >= total });
+      b.addEventListener("click", () => {
+        go(to);
+        const buttons = pager.querySelectorAll("button");
+        (buttons[at].disabled ? buttons[1 - at] : buttons[at]).focus({ preventScroll: true });
+        const clear = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+        if (top.getBoundingClientRect().top < clear) top.scrollIntoView({ block: "start" });
+      });
+      return b;
+    };
+    pager.replaceChildren(step("Prev", page - 1, 0),
+      el("span", { textContent: `${fmtInt(page * size + 1)}–${fmtInt(Math.min(total, (page + 1) * size))} of ${fmtInt(total)}` }),
+      step("Next", page + 1, 1));
+  }
+
   // ---- Showcase (the root page, under the hero) -------------------------------
   //
   // Two sections. "Newest OP runs" comes first: the newest OP runs as the OP runs page's tiles
@@ -1130,7 +1147,7 @@
       tr.append(cell("recent-meta", [whenLabel(r.ts, true)]));
       return tr;
     };
-    const pager = el("div", { className: "showcase-pager", hidden: true });
+    const pager = el("div", { className: "showcase-pager list-pager", hidden: true });
     let current = null;
     const select = (key, page = 0) => {
       current = key;
@@ -1151,14 +1168,7 @@
         .map(t => el("th", { scope: "col", textContent: t, className: t === "Deck synergies" ? "showcase-syn" : "" })));
       body.replaceChildren(...rows.slice(page * size, (page + 1) * size).map(r => runRow(r, label)));
       pager.hidden = pages < 2;
-      const step = (text, to) => {
-        const b = el("button", { type: "button", textContent: text, disabled: to < 0 || to >= pages });
-        b.addEventListener("click", () => select(key, to));
-        return b;
-      };
-      pager.replaceChildren(step("Prev", page - 1),
-        el("span", { textContent: `${page * size + 1}–${Math.min(rows.length, (page + 1) * size)} of ${rows.length}` }),
-        step("Next", page + 1));
+      paintTablePager(pager, page, size, rows.length, to => select(key, to), tablist);
     };
     for (const [key, title] of tabs) {
       const button = el("button", { type: "button", role: "tab", textContent: title });
