@@ -65,11 +65,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path[:0] = [str(Path(__file__).resolve().parent), str(ROOT / "tools" / "power_curve")]
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(ROOT / "tools" / "power_curve"), str(ROOT)]
 from cpu_affinity import avoid_cpu0  # noqa: E402
 from derive_telemetry import fight_hp, public_events  # noqa: E402
 from game_builds import build_key  # noqa: E402
 from game_data_resolver import Resolver  # noqa: E402
+import relic_rolls  # noqa: E402  (only for the reasons of dropped chests)
+import relic_rolls_replay  # noqa: E402
 
 MONTHS = "????-??.json.gz"
 KEY = ROOT / "tools" / "answer_key.json"  # runs of one public profile, read by hand from their run files
@@ -117,6 +119,8 @@ NO_KEY_PROFILE = "answer key profile not published"
 FIGHT_ROOMS = ("monster", "elite", "boss")  # an event's fight is a room of one of these too
 LACKS_FIGHT = "lacks a fight"  # key of the informational count, by mod version
 LEDGER = "ledger"  # key of the informational counts of the energy ledger
+ROLLS_DROPPED = "relic chest dropped"  # keys of the informational counts of the logged multiplayer chests
+ROLLS_REPLAY = "relic rolls replayed from the seed"
 RECORDS = (("cards", "cardsInTurn"), ("energy", "energyInTurn"), ("block", "blockInTurn"))
 # (slug, start_time) of the one run whose log has neither the payment nor the play of some cards.
 UNLOGGED_CARDS = ("akura", 1797728723)
@@ -665,6 +669,35 @@ def log_facts(log, seat, solo, flagged=(), party=1, bread=()):
 
 # -- One run ------------------------------------------------------------------
 
+def logged_chests(doc):
+    """(published form expected, the raw entries) of a multiplayer run file's logged chests; (None, []) when
+    the page should have none. The last entry of a floor and round counts, of the first 40, with only the
+    contract's keys. Worked out here, not with relic_rolls.py: an entry the site dropped shows as missing."""
+    mod = doc.get("slay_my_stats_mod")
+    raw = mod.get("chests") if isinstance(mod, dict) else None
+    if len(doc.get("players") or []) < 2 or not isinstance(raw, list):
+        return None, []
+    kept = {}
+    for c in raw[:40]:
+        if not isinstance(c, dict):
+            continue
+        entry = {k: c[k] for k in ("floor", "round", "blitz", "relics", "votes", "got") if k in c}
+        entry["rolls"] = [{k: r.get(k) for k in ("relic", "who", "rounds")} for r in c.get("rolls") or []
+                          if isinstance(r, dict)]
+        key = repr((c.get("floor"), c.get("round")))
+        kept.pop(key, None)
+        kept[key] = entry
+    return list(kept.values()), raw
+
+
+def chest_reasons(doc):
+    """Why the site drops entries of a run's chest log. Only the reasons are the site's; nothing published
+    is compared with them."""
+    raw = logged_chests(doc)[1]
+    dropped = relic_rolls.clean(raw, len(doc.get("players") or []))[1] if raw else []
+    return Counter(r for r in dropped if r != "replaced")
+
+
 class NotJudged(Exception):
     """The source cannot prove this figure either way."""
 
@@ -1148,6 +1181,40 @@ def abandoned_death(run, field, published, expected):
     return earlier(published) == earlier(expected)
 
 
+def rule_relic_rolls(run):
+    """The logged multiplayer chests: what was published is what was logged, each relic it says a seat got is
+    in that seat's run-file history on that floor, and every roll has one winner among its players."""
+    want = logged_chests(run.doc)[0]
+    got = run.pub.get("relicRolls")
+    bad = differs("relicRolls", got, want)
+    bad += [(f"relicRolls dropped: {why}", n, 0) for why, n in sorted(chest_reasons(run.doc).items())]
+    unjudged, wins, losses, rolls, players = [], 0, 0, 0, 0
+    for chest in got or []:
+        floor = chest["floor"]
+        node = run.nodes[floor - 1] if 0 < floor <= len(run.nodes) else {}
+        if not (node.get("map_point_type") == "treasure"
+                or any(r.get("room_type") == "treasure" for r in node.get("rooms") or [])):
+            unjudged.append("the chest's floor is not a treasure room in the run file")
+        else:
+            stats = node.get("player_stats") or []
+            for relic, seat in zip(chest["relics"], chest["got"]):
+                if seat < 0:
+                    continue
+                ps = stats[seat] if seat < len(stats) and isinstance(stats[seat], dict) else {}
+                took = {str(r.get("choice")).replace("RELIC.", "", 1) for r in ps.get("relic_choices") or []
+                        if r.get("was_picked")}
+                if relic not in took:
+                    bad.append((f"relicRolls floor {floor} seat {seat}", relic, sorted(took)))
+        for roll in chest["rolls"]:
+            rolls += 1
+            players += len(roll["who"])
+            winner = chest["got"][roll["relic"]]
+            wins += sum(s == winner for s in roll["who"])
+            losses += sum(s != winner for s in roll["who"])
+    bad += differs("relicRolls wins", wins, rolls) + differs("relicRolls losses", losses, players - rolls)
+    return 1, bad, unjudged
+
+
 @dataclass(frozen=True)
 class Rule:
     name: str
@@ -1180,6 +1247,7 @@ RULES = [
     Rule("energy_balance", "the energy the records count", "log energy levels", rule_energy_balance, UNLOGGED),
     Rule("energy_gained", "measured[].gained", "log turn0 and energy+ events", rule_energy_gained),
     Rule("log_coverage", "measured", "fights in the log vs fights in the run file", rule_log_coverage, SHORTER_COPY),
+    Rule("relic_rolls", "relicRolls", "slay_my_stats_mod.chests and player_stats.relic_choices", rule_relic_rolls),
     Rule("site_totals", "users/_stats.json.gz", "a count of the published runs"),
     Rule("answer_key", "the published run", "tools/answer_key.json, read by hand"),
 ]
@@ -1426,6 +1494,11 @@ def check_player(data, account, slug, rule_names, since):
             continue
         doc = published_copy(copies[ts])
         seat = seat_of(doc, account)
+        if "relic_rolls" in rule_names:
+            checked.update({(ROLLS_DROPPED, why): n for why, n in chest_reasons(doc).items()})
+            if run_chests := pub.get("relicRolls"):
+                checked.update({(ROLLS_REPLAY, how): n
+                                for how, n in relic_rolls_replay.replay(doc, run_chests).items()})
         run = None
         if seat is not None:
             facts, others = None, []
@@ -1572,6 +1645,9 @@ def report(rule_names, checked, passed, found):
                                        if isinstance(k, tuple) and k[0] == LACKS_FIGHT)]
     lines += [f"energy ledger, {key[1]}: {n}"
               for key, n in sorted((k, v) for k, v in checked.items() if isinstance(k, tuple) and k[0] == LEDGER)]
+    lines += [f"{key[0]}, {key[1]}: {n}"
+              for key, n in sorted((k, v) for k, v in checked.items()
+                                   if isinstance(k, tuple) and k[0] in (ROLLS_DROPPED, ROLLS_REPLAY))]
     lines += [f"{UNSIGNED_RISE}: {f['run']} {f['ts']} fight {at['fight']} turn {at['turn']} seat {at['seat']}"
               for f in found if f["unjudged"] == UNSIGNED_RISE for at in [f["expected"]]]
     empty = [r.name for r in RULES if r.name in rule_names and not checked[r.name]]

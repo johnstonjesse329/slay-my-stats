@@ -43,6 +43,8 @@ from collections import Counter
 from itertools import groupby
 from pathlib import Path             # a modern, cross-platform way to work with file paths
 
+import relic_rolls  # multiplayer chest awards the mod logged (beside this file, also in the Lambda bundle)
+
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -1543,6 +1545,20 @@ def _log_text(value):
     return _LOG_HEALTH_UNSAFE.sub("_", value)[:_LOG_HEALTH_MAX_TEXT]
 
 
+def _relic_rolls(data: dict) -> dict:
+    """{"relicRolls": kept chests} from "slay_my_stats_mod"."chests" of a multiplayer run (relic_rolls.py), else {}.
+    A logged list with nothing kept stays [], so "logged, nothing" is apart from "not logged"."""
+    reported = data.get("slay_my_stats_mod")
+    raw = reported.get("chests") if isinstance(reported, dict) else None
+    players = data.get("players") or []
+    if len(players) < 2 or not isinstance(raw, list):
+        return {}
+    kept, dropped = relic_rolls.clean(raw, len(players))
+    if dropped:
+        logging.getLogger("run").warning("run.relicRolls dropped: %s", dict(Counter(dropped)))
+    return {"relicRolls": kept}
+
+
 def _log_health(data):
     """The mod's account of its own event log ("slay_my_stats_mod"."logHealth", v 1), reduced to the known keys:
     the counts as whole numbers (0 to 10**9), "incompleteFights" (0-based fight indexes in log order, 50 at most),
@@ -2452,6 +2468,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
         **({"helpEvery": True} if help_used and _help_every(data) else {}),
         **({"botHealth": bot_health} if bot_health else {}),
         **({"logHealth": log_health} if log_health else {}),
+        **_relic_rolls(data),
     }
 
 

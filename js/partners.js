@@ -73,6 +73,9 @@ const PARTNERS_TEXT = {
   showAllFights: n => `Show all ${fmtInt(n)} fights`,   // draft: the Show all pill's wording for this table
   hype: "Hype runs",
   op: "OP runs",
+  rolls: "Rock paper scissors",
+  rollsNote: "won–lost",
+  rollsAria: (won, lost) => `${won} won, ${lost} lost`,
   record: {
     damageTurn: "Biggest damage turn",
     blockTurn: "Biggest block turn",
@@ -328,6 +331,39 @@ function partnersRecords(matched, players) {
     });
     return { key: def.key, mod: !!def.mod, sum: !!def.sum, totals: !!def.totals, of: matched.length, cells };
   });
+}
+
+// Rock paper scissors rolls on multiplayer chest relics (run.relicRolls, from the mod's log), one cell per
+// player: {won, lost} over every roll that player was in, against anyone in the party. Each chest of a run
+// is taken once (floor + round), from the owner's copy first, then the members'. A copy that cannot place
+// every team member's seat is left out. null = no matched run has a readable log.
+function partnersRolls(matched, count) {
+  const cells = Array.from({ length: count }, () => null);
+  matched.forEach(m => {
+    const seen = new Set();
+    m.players.forEach(p => {
+      if (!Array.isArray(p.run.relicRolls)) return;
+      const seats = m.players.map(x => x === p || x.slug === p.slug ? p.seat : (p.frame.get(x.slug) ?? null));
+      if (seats.some(s => s === null)) return;
+      seats.forEach((_, i) => { cells[i] = cells[i] || { won: 0, lost: 0 }; });
+      p.run.relicRolls.forEach(chest => {
+        const key = `${chest.floor}:${chest.round || 0}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        chest.rolls.forEach(roll => seats.forEach((s, i) => {
+          if (roll.who.includes(s)) cells[i][chest.got[roll.relic] === s ? "won" : "lost"]++;
+        }));
+      });
+    });
+  });
+  return cells;
+}
+
+// The row under Totals, or nothing when no player has a log. No player is marked as ahead.
+function partnersRollsRow(cells) {
+  if (cells.every(c => !c)) return "";
+  return partnersRowHtml(PARTNERS_TEXT.rolls, PARTNERS_TEXT.rollsNote, cells.map(c => c &&
+    { n: c.won, html: `<b role="img" aria-label="${PARTNERS_TEXT.rollsAria(c.won, c.lost)}">${fmtInt(c.won)}–${fmtInt(c.lost)}</b>` }));
 }
 
 // The lineups of the shared runs, from the owner's copy, most played first:
@@ -969,6 +1005,7 @@ async function renderPartnersTeam(box, slugs, token) {
       const html = partnersRowHtml(label, "", row.cells.map(c => partnersRecordCell(c)));
       if (row.totals) totals += html; else body += html;
     });
+    totals += partnersRollsRow(partnersRolls(matched, size));
     const caption = `<p class="chart-caption">${PARTNERS_TEXT.ratedCaption}${modShown ? ` ${PARTNERS_TEXT.modCaption}` : ""}</p>`;
     const records = partnersPanel(PARTNERS_TEXT.playerRecords, `<div class="partners-wrap pivot-wrap"><table class="pivot partners-table partners-records partners-${size}"><thead><tr><td class="partners-corner"></td>${th}</tr></thead><tbody>${body}` +
       `<tr class="partners-group"><th scope="rowgroup" colspan="${size + 1}">${PARTNERS_TEXT.totals}</th></tr>${totals}</tbody></table></div>${caption}`, true);

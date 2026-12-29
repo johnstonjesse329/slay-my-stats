@@ -114,6 +114,33 @@ def test_a_right_page_passes_every_rule(tmp_path):
     assert set(checked) == rules | ledger and passed == {rule: checked[rule] for rule in rules}
 
 
+CHEST = {"floor": 2, "relics": ["ANCHOR"], "votes": [0, 0], "got": [0],
+         "rolls": [{"relic": 0, "who": [0, 1], "rounds": ["PR"]}]}
+
+
+def chest_folder(tmp_path, logged, published):
+    """The made-up run with a second player, a treasure floor and its logged chests."""
+    raw = run_file()
+    raw["players"].append({**raw["players"][0], "id": "1002"})
+    second = node("treasure", 60, relic_choices=[{"choice": "RELIC.ANCHOR", "was_picked": True}])
+    second["player_stats"].append({"current_hp": 60})
+    raw["map_point_history"][0][1] = second
+    raw["slay_my_stats_mod"] = {"chests": logged}
+    return folder(tmp_path, pub={**page(), **({} if published is None else {"relicRolls": published})}, raw=raw)
+
+
+@pytest.mark.parametrize("logged, published, ok", [
+    ([CHEST], [CHEST], True),
+    ([CHEST], None, False),
+    ([CHEST], [], False),
+    ([{**CHEST, "got": [1]}], [], False),                                       # dropped by the site
+    ([{**CHEST, "relics": ["LANTERN"]}], [{**CHEST, "relics": ["LANTERN"]}], False),   # not what the run file gave
+])
+def test_logged_chests(tmp_path, logged, published, ok):
+    checked, passed, found = cp.check(chest_folder(tmp_path, logged, published), GAME, ["relic_rolls"])
+    assert (checked["relic_rolls"], passed["relic_rolls"], bool(cp.failures(found))) == (1, int(ok), not ok)
+
+
 def corrupt(path, value):
     def apply(pub):
         at = pub

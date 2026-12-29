@@ -124,6 +124,11 @@ class Validate(unittest.TestCase):
         self.has(add({"mod": "SpeedX", "which": "oldest"}), "patch_runs.which")
         self.has(add({"mod": "SpeedX"}), "patch_runs.which")
         self.has(add("SpeedX"), "patch_runs must be")
+        rolls = {"relic_rolls": [{"floor": 9}], "which": "linked", "with": "bob"}
+        self.has(add({**rolls, "relic_rolls": []}), "patch_runs.relic_rolls")
+        self.has(add({**rolls, "with": "b ob"}), "patch_runs.with")
+        self.has(add({**rolls, "which": "newest"}), "patch_runs.which")
+        self.has(add({**rolls, "mod": "SpeedX"}), "mod")
 
     def test_slug(self):
         self.assertEqual(ic.branch_slug("Feat/Both_View--2"), "feat-both-view-2")
@@ -754,6 +759,17 @@ class PatchedRuns(unittest.TestCase):
         for s in ({}, {"months": {}}, {"runs": []}):
             with self.assertRaises(ic.PatchError):
                 ic.newest_month(s)
+
+    def test_linked_run_is_the_newest_shared_with_only_that_player(self):
+        coop = {"runs": {"5": {"with": [{"slug": "bob"}]}, "9": {"with": [{"slug": "bob"}, {"slug": "cy"}]},
+                         "7": {"with": [{"slug": "bob"}]}, "8": {"with": [{"slug": "cy"}]}}}
+        self.assertEqual(ic.linked_ts(coop, "bob"), 7)
+        with self.assertRaises(ic.PatchError):
+            ic.linked_ts(coop, "dee")
+        out = ic.patch_rolls(self.DOC, 7, [{"floor": 9}])
+        self.assertEqual([r.get("relicRolls") for r in out["runs"]], [None, None, [{"floor": 9}]])
+        self.assertNotIn("relicRolls", self.DOC["runs"][2])
+        self.assertIsNone(ic.patch_rolls(self.DOC, 6, [{"floor": 9}]))
 
     def test_route_lets_head_through_and_patches_the_get(self):
         page = mock.Mock()

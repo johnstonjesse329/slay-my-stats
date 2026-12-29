@@ -1477,6 +1477,27 @@ class ModRunsTests(Uploads, unittest.TestCase):
         self.assertEqual(cm.exception.code, "bad_ticket")
 
 
+class RelicRollUploadTests(Uploads, unittest.TestCase):
+    """A mod upload is accepted the same with the chest log, without it and with a broken one."""
+    CHEST = {"floor": 1, "relics": ["ANCHOR"], "votes": [0, 0], "got": [1],
+             "rolls": [{"relic": 0, "who": [0, 1], "rounds": ["PS"]}]}
+
+    def mod_upload(self, n, mod):
+        run_data = multiplayer_run(1700000001 + n * 1000, round_ids=False)
+        run_data["slay_my_stats_mod"] = mod
+        key = handler.raw_key(STEAM_ID, "abcDEF123456abcd", NOW + n, mod=True)
+        self.store.put(key, body_of(run_data), {}, None)
+        return self.process(key, now=NOW + n)
+
+    def test_the_run_is_kept_and_garbage_is_dropped(self):
+        garbage = ["x y,z", None, {"floor": "a b", "relics": [{}]}, {**self.CHEST, "got": [0]}]
+        for n, mod in enumerate(({"chests": [self.CHEST]}, {}, {"chests": garbage}, {"chests": "a b"})):
+            res = self.mod_upload(n, mod)
+            self.assertEqual((res["status"], res["added"], res["rejected"]), ("done", 1, 0), mod)
+        stored = [r.get("relicRolls") for r in self.store.runs()]
+        self.assertEqual(stored, [[self.CHEST], None, [], None])
+
+
 class ProcessTests(Uploads, unittest.TestCase):
     def test_large_run_processed_from_either_door(self):
         # Size is capped by S3 at upload; a 12 MB run (real mod uploads reach
