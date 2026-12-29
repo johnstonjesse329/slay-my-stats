@@ -137,9 +137,10 @@ class UploadFights(unittest.TestCase):
 
     def test_long_run_is_read(self):
         # Prod's benchmark failed on 11-22 and 11-23 on mod runs over 4 MB.
-        big = json.dumps({**RUN, "pad": "x" * (12 * 1024 * 1024)}).encode()
+        run = {**RUN, "ascension": 7}
+        big = json.dumps({**run, "pad": "x" * (12 * 1024 * 1024)}).encode()
         self.assertEqual(self.fights(gz(big), KEY.replace(".ndjson", ".mod.ndjson")),
-                         {1: {"fights": [{"build": (0, 106)}], "streak": benchmark.hall.streak_record(RUN)}})
+                         {1: {"fights": [{"build": (0, 106)}], "streak": benchmark.hall.streak_record(run)}})
 
     def test_bad_upload_is_skipped_and_logged(self):
         out = io.StringIO()
