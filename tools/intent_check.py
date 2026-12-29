@@ -23,6 +23,8 @@ Rules the runner follows:
     if there is no match or it did not move. A {"swipe": selector} step (needs "touch": true) drags one finger 120 px up
     from the centre of the first match, and fails if there is no match or that point is off screen. A "topmost" expectation passes only when the first match is visible
     and every point sampled across its on-screen box hits it or a descendant (nothing is painted over it).
+  - A "chart_updates" expectation counts Chart.js updates of one canvas with the check's own hook (ChartUpdates),
+    read once the page is quiet. A count it cannot measure is a failure, and inconclusive on the baseline.
   - Screenshots go to output/intent/<release id or branch>/ on failure (--shots keeps the passes too).
   - Playwright missing is an error, never a silent skip.
 
@@ -42,6 +44,7 @@ import hmac
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -64,6 +67,8 @@ GOTO_TIMEOUT_MS = 30000
 STALL_PENDING_S = 5.0    # a data request still pending this long when the page gave up has stalled
 STALL_SLOW_S = 10.0      # as has a finished one that took longer than this
 STALL_OPTIONAL = ("/users/_fight-demand.json.gz",)   # the page works without these: never a stall
+QUIET_S = 0.5            # a chart_updates count is read after this long with no request in flight and no new update
+QUIET_CAP_S = 10.0       # a page still busy after this long is inconclusive
 
 # Site build/render inputs: a branch touching any of these changes what visitors see. Matched as a prefix
 # when the entry ends in "/", else as the exact path. Everything build_site.py / run.py read from the
@@ -107,6 +112,7 @@ STEP_KEYS = {"click", "tap", "select", "fill", "wait_for", "pick_files", "scroll
 EXPECT_OPS = {"count", "min", "max", "absent", "visible", "text", "attr", "topmost", "style"}
 EXPECT_KEYS = EXPECT_OPS | {"selector", "new"}
 REQUEST_KEYS = {"request", "min", "max", "new"}   # an expectation that counts requests instead of elements
+CHART_KEYS = {"chart_updates", "min", "max", "new"}   # an expectation that counts one chart's updates
 SLUG_RX = re.compile(r"^[A-Za-z0-9_.-]+$")
 CSS_PROP_RX = re.compile(r"^-{0,2}[a-z][a-z0-9-]*$")   # the CSS spelling (font-size), not the DOM one (fontSize)
 
@@ -180,11 +186,27 @@ def _validate_request(where: str, e: dict) -> list[str]:
     return out
 
 
+def _validate_chart_updates(where: str, e: dict) -> list[str]:
+    out = _unknown(where, e, CHART_KEYS)
+    if not _is_str(e["chart_updates"]):
+        out.append(f"{where}: chart_updates must be the css selector of a canvas")
+    ops = [k for k in ("min", "max") if k in e]
+    if len(ops) != 1:
+        out.append(f"{where}: a chart_updates expectation needs exactly one of min, max (got {len(ops)})")
+    elif not _is_nat(e[ops[0]]):
+        out.append(f"{where}: {ops[0]} must be a non-negative integer")
+    if "new" in e and not isinstance(e["new"], bool):
+        out.append(f"{where}: new must be true or false")
+    return out
+
+
 def _validate_expect(where: str, e) -> list[str]:
     if not isinstance(e, dict):
         return [f"{where}: an expectation is an object like {{\"selector\": \"...\", \"count\": 1}}"]
     if "request" in e:
         return _validate_request(where, e)
+    if "chart_updates" in e:
+        return _validate_chart_updates(where, e)
     out = _unknown(where, e, EXPECT_KEYS)
     if not _is_str(e.get("selector")):
         out.append(f"{where}: selector must be a non-empty string")
@@ -692,10 +714,118 @@ def _record_requests(page, url: str) -> list[str]:
     return seen
 
 
-def evaluate(page, e: dict, timeout_ms: int | None = None, requests: list[str] | None = None, player: str = DEFAULT_PLAYER):
+# Installed before any page script. It catches the page setting window.Chart (the UMD build assigns it), wraps
+# Chart.prototype.update (subclasses inherit it) and counts per canvas id, or per element without one. The counts
+# live in this closure; the one way to them is a read-only property under a name made up for this check.
+CHART_HOOK_JS = """(() => {
+  let Lib, hooked = false;
+  const wrapped = new WeakSet(), byId = new Map(), byElement = new WeakMap();
+  const bump = (map, k) => map.set(k, (map.get(k) || 0) + 1);
+  const hook = lib => {
+    const proto = lib && lib.prototype;
+    if (!proto || typeof proto.update !== 'function') return;
+    hooked = true;
+    if (wrapped.has(proto)) return;
+    wrapped.add(proto);
+    const update = proto.update;
+    proto.update = function (...args) {
+      const c = this.canvas;
+      if (c) c.id ? bump(byId, c.id) : bump(byElement, c);
+      return update.apply(this, args);
+    };
+  };
+  Object.defineProperty(window, 'Chart', {
+    configurable: true, enumerable: true, get: () => Lib, set: v => { Lib = v; hook(v); }});
+  Object.defineProperty(window, '__KEY__', {value: selector => {
+    const el = document.querySelector(selector);
+    const canvas = el instanceof HTMLCanvasElement;
+    return {found: !!el, canvas, hooked,
+            count: canvas ? (el.id ? byId.get(el.id) : byElement.get(el)) || 0 : 0,
+            chart: canvas && !!(Lib && Lib.getChart && Lib.getChart(el))};
+  }});
+})();"""
+
+
+class CountError(Exception):
+    """A chart_updates count that could not be measured: never a pass, and never a baseline's expected failure."""
+
+    def __init__(self, op: str, want: int, got: int, why: str, inconclusive: bool):
+        super().__init__(f"{op} expected {want!r}, observed {got!r}: {why}")
+        self.inconclusive = inconclusive
+
+
+class ChartUpdates:
+    """The Chart.js update counter of one check's page. Make it before the page loads."""
+
+    def __init__(self, page, url: str, ignore: re.Pattern | None = None):
+        self.page = page
+        self.key = "__intentCharts" + secrets.token_hex(8)
+        self.busy = set()                  # same-origin requests in flight
+        self.measured = {}                 # selector -> (what was read, quiet): one measurement per check
+        self.moved = time.monotonic()      # when one last started or ended
+        origin = urllib.parse.urlsplit(url)[:2]
+
+        def started(request):
+            if urllib.parse.urlsplit(request.url)[:2] == origin and not (ignore and ignore.search(request.url)):
+                self.busy.add(request)
+                self.moved = time.monotonic()
+
+        def ended(request):
+            if request in self.busy:
+                self.busy.discard(request)
+                self.moved = time.monotonic()
+        page.on("request", started)
+        page.on("requestfinished", ended)
+        page.on("requestfailed", ended)
+        page.add_init_script(CHART_HOOK_JS.replace("__KEY__", self.key))
+
+    def _read(self, selector: str) -> dict:
+        return self.page.evaluate("([key, s]) => window[key] ? window[key](s) : null", [self.key, selector]) or {
+            "found": True, "canvas": True, "hooked": False, "count": 0, "chart": False}
+
+    def _settle(self, selector: str) -> tuple[dict, bool]:
+        """(what was read, whether the page went quiet), waiting for the quiet or the cap."""
+        end = time.monotonic() + QUIET_CAP_S
+        got, since = None, time.monotonic()
+        while True:
+            now_got = self._read(selector)
+            now = time.monotonic()
+            if now_got != got:
+                got, since = now_got, now
+            quiet = not self.busy and now - max(since, self.moved) >= QUIET_S
+            if quiet or now >= end:
+                return got, quiet
+            self.page.wait_for_timeout(50)   # also lets Playwright deliver the request events that are waiting
+
+    def evaluate(self, e: dict):
+        """(ok, operator, limit, count), from the selector's one quiet read; CountError when there is no true count:
+        a count stands only while a live chart is on the canvas."""
+        op = "min" if "min" in e else "max"
+        selector = e["chart_updates"]
+        if selector not in self.measured:
+            self.measured[selector] = self._settle(selector)
+        got, quiet = self.measured[selector]
+        n = got["count"]
+        why = (f"the page was not quiet within {QUIET_CAP_S:g} s" if not quiet
+               else "the canvas is not on the page" if not got["found"]
+               else "the selector matches something that is not a canvas" if not got["canvas"]
+               else "the count hook did not install (the page never set window.Chart)" if not got["hooked"]
+               else "no chart was ever built on it" if not n and not got["chart"]
+               else "no live chart is on the canvas (it was destroyed and left blank)" if not got["chart"]
+               else "a chart is on it but no update was counted" if not n
+               else None)
+        if why:
+            raise CountError(op, e[op], n, why, not quiet)
+        return (n >= e[op] if op == "min" else n <= e[op]), op, e[op], n
+
+
+def evaluate(page, e: dict, timeout_ms: int | None = None, requests: list[str] | None = None, player: str = DEFAULT_PLAYER,
+             charts: ChartUpdates | None = None):
     """One expectation against the page: (ok, operator, expected, observed). Auto-waits up to timeout_ms.
-    `requests` is _record_requests' list, for a "request" expectation."""
+    `requests` is _record_requests' list, for a "request" expectation; `charts` for a "chart_updates" one."""
     timeout_ms = EXPECT_TIMEOUT_MS if timeout_ms is None else timeout_ms
+    if "chart_updates" in e:
+        return charts.evaluate(e)
     if "request" in e:
         rx = re.compile(_request_pattern(e["request"], player))
         op = "min" if "min" in e else "max"
@@ -1010,6 +1140,8 @@ def _run_check(page, chk: dict, url: str, label: str, baseline: bool, res: Resul
     folder = _stub_upload(page, chk["upload_stub"], url) if chk.get("upload_stub") else None
     patch = _patch_runs_route(page, url, player, chk["patch_runs"]) if chk.get("patch_runs") else None
     requests = _record_requests(page, url)
+    charts = (ChartUpdates(page, url, MONTH_RX if chk.get("hold_months") else None)
+              if any("chart_updates" in e for e in chk["expect"]) else None)
     try:
         page.goto(url, wait_until="domcontentloaded", timeout=GOTO_TIMEOUT_MS)
     except Exception as e:
@@ -1056,9 +1188,13 @@ def _run_check(page, chk: dict, url: str, label: str, baseline: bool, res: Resul
                      + (": the baseline could not show anything" if baseline else ""), baseline)
             return
     for e in chk["expect"]:
-        target = f"request {e['request']}" if "request" in e else e["selector"]
+        target = (f"request {e['request']}" if "request" in e
+                  else f"chart_updates {e['chart_updates']}" if "chart_updates" in e else e["selector"])
         try:
-            ok, op, want, got = evaluate(page, e, requests=requests, player=player)
+            ok, op, want, got = evaluate(page, e, requests=requests, player=player, charts=charts)
+        except CountError as ex:
+            res.fail(f"{label}: {url}: {target} {ex}", baseline or ex.inconclusive)
+            continue
         except Exception as ex:
             res.fail(f"{label}: {url}: {target} could not be evaluated ({str(ex).splitlines()[0][:160]})")
             continue

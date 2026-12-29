@@ -46,6 +46,7 @@ branch's own build and on the `origin/main` baseline; `ship.py` runs it again on
         {"selector": "...", "style": ["font-size", "24px"]},   style: ["css-property", "computed value"] of the first match
         {"selector": "...", "new": true, "visible": true},
         {"request": "regex", "min": 1},         in place of a selector: count requests, with min or max
+        {"chart_updates": "#canvas-id", "max": 5},   in place of a selector: count one chart's updates, with min or max
       ]
     }
   ]
@@ -66,6 +67,11 @@ branch's own build and on the `origin/main` baseline; `ship.py` runs it again on
   the start of the load. The regex is searched in each request's path and query (a `/auth/` path keeps no query), with
   `{player}` replaced. Cached answers count too. A failure shows the pattern and the count, never the addresses. It is
   for a change that shows only in what is requested; `ready_when` must name something drawn after those requests.
+- `{"chart_updates": "<css selector of a canvas>", "max": N}` (or `"min"`) counts the Chart.js updates of that canvas
+  since the page began loading, every chart built on its id together. The runner counts them itself and reads once the
+  page is quiet (500 ms with nothing in flight and no new update, inconclusive after 10 s), once per selector in a check.
+  No canvas, no live chart on it (a destroyed one counts as none), no hook or no update is a failure, and inconclusive on the baseline. It is for a change that shows only in how often a chart
+  redraws.
 - Write the user-visible delta: counts per mode, per-character cards for a named character, the legacy element gone,
   exact text. A positive loaded state always comes before a negative assertion.
 

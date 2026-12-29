@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -69,6 +70,19 @@ class Validate(unittest.TestCase):
         self.has(one(request="x", min=-1), "min must be a non-negative integer")
         self.has(one(request="x", count=1), "unknown key 'count'")
         self.has(one(request="x", min=1, selector="#a"), "unknown key 'selector'")
+
+    def test_a_chart_updates_expectation_needs_a_selector_and_one_of_min_max(self):
+        def one(**e):
+            return lambda s: s["checks"][0].__setitem__("expect", [{**e, "new": True}])
+        self.assertEqual(self.problems(one(chart_updates="#c", max=3)), [])
+        self.assertEqual(self.problems(one(chart_updates="#c", min=0)), [])
+        self.has(one(chart_updates="", min=1), "css selector of a canvas")
+        self.has(one(chart_updates="#c"), "exactly one of min, max")
+        self.has(one(chart_updates="#c", min=1, max=2), "exactly one of min, max")
+        self.has(one(chart_updates="#c", max=-1), "max must be a non-negative integer")
+        self.has(one(chart_updates="#c", max=True), "max must be a non-negative integer")
+        self.has(one(chart_updates="#c", count=1), "unknown key 'count'")
+        self.has(one(chart_updates="#c", max=1, selector="#a"), "unknown key 'selector'")
 
     def test_rederive_is_an_optional_boolean(self):
         self.assertEqual(self.problems(lambda o: o.update(rederive=True)), [])
@@ -705,8 +719,6 @@ class Rederive(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)  # a plain run never re-derives
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class PatchedRuns(unittest.TestCase):
@@ -875,6 +887,169 @@ class RequestsBrowser(PatchedRunsBrowser):
     test_exactly_one_run_gets_the_mod = test_no_run_to_patch_fails_loudly = None   # the parent's own tests
 
 
+CHART_PAGE = """<!doctype html><html><body><p id="r">ok</p>
+<canvas id="c" width="100" height="60"></canvas><canvas id="bare" width="10" height="10"></canvas><div id="div"></div>
+<script src="/chart.js"></script><script>
+const make = (C = Chart, id = 'c') => new C(document.getElementById(id), {type: 'line',
+  data: {labels: [1], datasets: [{data: [1]}]}, options: {responsive: false, animation: false}});
+BODY
+</script></body></html>"""
+# Each page's script, and what it leaves on #c.
+CHART_BODIES = {
+    # 1 (built) + 2 + destroyed, then a subclass: 1 (built) + 1 = 5. this, arguments and the return value pass through.
+    "counts": """let a = make(); a.update(); a.update('none'); a.destroy();
+        class Sub extends Chart { update(mode) { return super.update(mode); } }
+        const b = make(Sub); if (b.update('none') !== undefined || Chart.getChart(b.canvas) !== b)
+          document.getElementById('r').textContent = 'changed';""",
+    "late": """const a = make(); setTimeout(() => a.update('none'), 300);
+        setTimeout(() => { const i = new Image(); i.onload = i.onerror = () => a.update('none'); i.src = '/slow.png'; }, 100);""",
+    "tamper": """const a = make(); a.update();
+        for (const k of Object.getOwnPropertyNames(window).filter(k => k.startsWith('__intentCharts'))) {
+          try { window[k] = () => ({found: true, canvas: true, hooked: true, count: 0, chart: true}); } catch (e) {}
+          try { delete window[k]; } catch (e) {}
+          try { Object.defineProperty(window, k, {value: null}); } catch (e) {}
+        }
+        window.__chartUpdates = 0; window.chartUpdates = {c: 0};""",
+    "nochart": "",
+    "silent": """window.Chart = class { static getChart() { return {}; } update() {} };""",
+    "busy": "const a = make(); setInterval(() => a.update('none'), 100);",
+    "destroyed": "make().destroy();",
+    # 1 (built), then its box is widened: Chart.js resizes it with an update of its own.
+    "responsive": """const box = document.createElement('div'); box.style.cssText = 'width:200px;height:100px';
+        const cv = document.getElementById('c'); cv.before(box); box.append(cv);
+        new Chart(cv, {type: 'line', data: {labels: [1], datasets: [{data: [1]}]},
+          options: {responsive: true, maintainAspectRatio: false, animation: false}});
+        setTimeout(() => { box.style.width = '300px'; }, 200);""",
+}
+NO_GLOBAL = CHART_PAGE.replace('<script src="/chart.js"></script>', "").replace("BODY", "")
+
+
+class ChartServer(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        name, ctype = self.path.split("/")[-1], "text/html"
+        if name == "chart.js":
+            body, ctype = (Path(ic.__file__).resolve().parents[1] / "vendor" / "chart.umd.js").read_bytes(), "text/javascript"
+        elif name == "slow.png":
+            time.sleep(0.9)
+            body, ctype = b"", "image/png"
+        elif name == "noglobal":
+            body = NO_GLOBAL.encode()
+        else:
+            body = CHART_PAGE.replace("BODY", CHART_BODIES.get(name, "")).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+@unittest.skipUnless(HAVE_PW, "Playwright is not installed here (use infra\\.venv\\Scripts\\python.exe)")
+class ChartUpdatesBrowser(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ChartServer)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.url = f"http://127.0.0.1:{cls.srv.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def run_page(self, page, baseline=False, selector="#c", **e):
+        c = {"name": "t", "path": "/" + page, "ready_when": "#r", "expect": [{"chart_updates": selector, **e}]}
+        spec = {"branch": "feat/x", "summary": "s", "acceptance": ["a"], "player": "zed", "checks": [c]}
+        return ic.run_spec([spec], self.url, baseline=baseline)
+
+    def test_counts_every_chart_on_the_canvas_including_subclasses(self):
+        for e in ({"min": 5}, {"max": 5}):
+            self.assertEqual(self.run_page("counts", **e).failures, [])
+        for e, seen in (({"min": 6}, "#c min expected 6, observed 5"), ({"max": 4}, "#c max expected 4, observed 5")):
+            res = self.run_page("counts", **e)
+            self.assertEqual(len(res.failures), 1, res.failures)
+            self.assertIn(f"chart_updates {seen}", res.failures[0])
+            self.assertFalse(res.inconclusive)
+
+    def test_waits_for_late_updates_and_requests_in_flight(self):
+        self.assertEqual(self.run_page("late", min=3).failures, [])
+        self.assertEqual(self.run_page("late", max=3).failures, [])
+
+    def test_the_pages_own_script_cannot_change_the_count(self):
+        self.assertIn("observed 2", self.run_page("tamper", max=1).failures[0])
+        self.assertEqual(self.run_page("tamper", min=2).failures, [])
+
+    CASES = (
+        ("counts", "#gone", "the canvas is not on the page"),
+        ("counts", "#div", "not a canvas"),
+        ("counts", "#bare", "no chart was ever built on it"),
+        ("nochart", "#c", "no chart was ever built on it"),
+        ("noglobal", "#c", "the count hook did not install"),
+        ("silent", "#c", "a chart is on it but no update was counted"),
+    )
+
+    def test_a_count_that_cannot_be_measured_is_never_a_pass(self):
+        for page, selector, why in self.CASES:
+            for e in ({"max": 9}, {"min": 0}):
+                res = self.run_page(page, selector=selector, **e)
+                self.assertEqual(len(res.failures), 1, (page, res.failures))
+                self.assertIn(why, res.failures[0])
+                self.assertIn(f"expected {list(e.values())[0]}, observed 0", res.failures[0])
+                self.assertFalse(res.ok)
+
+    def test_on_the_baseline_those_are_inconclusive_not_an_expected_failure(self):
+        for page, selector, why in self.CASES:
+            res = self.run_page(page, baseline=True, selector=selector, max=9, new=True)
+            self.assertTrue(res.inconclusive and not res.ok, (page, res.failures))
+            self.assertIn(why, res.failures[0])
+
+    def test_a_destroyed_chart_has_no_count(self):
+        for baseline in (False, True):
+            for e in ({"max": 9}, {"min": 1}):
+                res = self.run_page("destroyed", baseline=baseline, **e, new=True)
+                self.assertEqual(len(res.failures), 1, res.failures)
+                self.assertIn("observed 1: no live chart is on the canvas (it was destroyed", res.failures[0])
+                self.assertEqual(res.inconclusive, baseline)
+
+    def test_a_selector_is_measured_once_per_check(self):
+        with ic._need_playwright()() as pw:
+            browser = pw.chromium.launch()
+            try:
+                for name, later in (("counts", "Chart.getChart(document.getElementById('c')).update('none')"),
+                                    ("nochart", "new Chart(document.getElementById('c'), {type: 'line', data: {datasets: []}})")):
+                    page = browser.new_page()
+                    charts = ic.ChartUpdates(page, self.url)
+                    page.goto(f"{self.url}/{name}")
+
+                    def judge(op):
+                        try:
+                            return charts.evaluate({"chart_updates": "#c", op: 5})[3]
+                        except ic.CountError as ex:
+                            return str(ex).split("observed ")[1]
+                    first = judge("max")
+                    page.evaluate(later)   # the page moves on between the two expectations
+                    self.assertEqual(judge("min"), first, name)
+                    page.close()
+            finally:
+                browser.close()
+
+    def test_a_responsive_chart_counts_its_own_resize(self):
+        for e in ({"min": 2}, {"max": 2}):
+            self.assertEqual(self.run_page("responsive", **e).failures, [])
+
+    def test_a_page_that_never_goes_quiet_is_inconclusive(self):
+        with mock.patch.object(ic, "QUIET_CAP_S", 1.5):
+            for baseline in (False, True):
+                res = self.run_page("busy", baseline=baseline, max=999, new=True)
+                self.assertTrue(res.inconclusive and not res.ok, res.failures)
+                self.assertIn("not quiet within", res.failures[0])
+
+    def test_baseline_semantics(self):
+        self.assertEqual(self.run_page("counts", baseline=True, max=2, new=True).failures, [])
+        self.assertIn("already passes", self.run_page("counts", baseline=True, max=5, new=True).failures[0])
+
+
 @unittest.skipUnless(HAVE_PW, "Playwright is not installed here (use infra\\.venv\\Scripts\\python.exe)")
 class HeldMonthsBrowser(unittest.TestCase):
     @classmethod
@@ -1039,3 +1214,7 @@ class StalledDownload(unittest.TestCase):
         StallServer.loads = 0
         res, lines = self.run_it(["hold"], html=other)   # opt.json.gz is a 404 here
         self.assertEqual((res.ok, res.retries, StallServer.loads, len(lines)), (True, 1, 2, 1), res.failures)
+
+
+if __name__ == "__main__":
+    unittest.main()
