@@ -877,6 +877,18 @@ def asset(rel_path: str) -> str:
     return "/" + HASHED.get(rel_path, rel_path)
 
 
+def site_code() -> str:
+    """The version of the site's own code, which page speed reports carry (site/speed.js). Code files only,
+    boot.js as written (before the data files' hashed names go into it), so new game data never changes it."""
+    h = hashlib.sha256((_HERE / "vendor" / "chart.umd.js").read_bytes())
+    files = [*(_HERE / "js" / n for n in SHARED_JS), _HERE / "dashboard.css", _SITE_BOOT_JS,
+             *(_HERE / "site" / n for n in ("speed.js", "upload.js", "upload.css", "players.css", "feedback.js",
+                                            "whats-new.js"))]
+    for text in (run.read_dashboard_js(skip=SHARED_JS), *(f.read_text(encoding="utf-8") for f in files)):
+        h.update(text.encode("utf-8"))
+    return h.hexdigest()[:8]
+
+
 def build_index_html() -> str:
     """
     dist/index.html — same head as run.py's HTML (meta, title, Chart.js)
@@ -944,6 +956,8 @@ def build_index_html() -> str:
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/png" href="/node_icons/elite.png">
   <script>{early}</script>
+  <meta name="site-code" content="{site_code()}">
+  <script defer src="{asset("speed.js")}"></script>
   <script defer src="{asset("chart.js")}"></script>
   <link rel="stylesheet" href="{asset("dashboard.css")}">
   <link rel="stylesheet" href="{asset("upload.css")}">
@@ -1040,6 +1054,7 @@ def main():
     # Order matters: a file that names another (boot.js names app.js and
     # catalog.json) is hashed after them, so its own hash covers those names.
     HASHED.clear()
+    write_hashed("speed.js", (_HERE / "site" / "speed.js").read_text(encoding="utf-8"))
     write_hashed("chart.js", (_HERE / "vendor" / "chart.umd.js").read_bytes())
     write_hashed("app.js", run.read_dashboard_js(skip=SHARED_JS))
     for name in SHARED_JS:
@@ -1068,6 +1083,8 @@ def main():
     # What site/boot.js requests for each page view, so CloudFront logs it (see
     # infra/lambda/ingest/views.py). Its content is never read.
     write("seen.txt", "ok\n")
+    # The same for site/speed.js's page speed reports.
+    write("perf.txt", "ok\n")
     for name, f, _ in site_pages():
         write(f"page-{name}.html", page_body(name, f))
 

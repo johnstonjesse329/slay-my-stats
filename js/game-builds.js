@@ -22,7 +22,7 @@ const GAME_DATA_FIELDS = ["cardData", "relicData", "potionData", "enchantmentDat
   "cardImageOverrides", "cardChar", "cardCoop", "cardFinal", "thumbRoots"];
 const gameDataDefault = Object.fromEntries(GAME_DATA_FIELDS.map(f => [f, DATA[f]]));
 const gameDataLoads = new Map();   // catalog file -> Promise of the catalog (null if it would not load)
-const gameDataLoaded = new Map();  // catalog file -> the catalog, once it has loaded
+const gameDataLoaded = new Map();  // catalog file -> the catalog, once it has loaded (null: it would not)
 let gameDataShown = null;          // {build, file, approximate} while a run's catalog is in DATA
 
 // The build filter's starting selection: every build, beta or not.
@@ -54,7 +54,7 @@ function buildHasGameData(build) {
 function loadGameData(file) {
   if (!gameDataLoads.has(file)) {
     gameDataLoads.set(file, fetch("/" + file).then(r => (r.ok ? r.json() : null)).catch(() => null)
-      .then(catalog => { if (catalog) gameDataLoaded.set(file, catalog); return catalog; }));
+      .then(catalog => { gameDataLoaded.set(file, catalog); return catalog; }));
   }
   return gameDataLoads.get(file);
 }
@@ -77,7 +77,8 @@ let gameDataWanted = null;
 function withRunGameData(run, draw) {
   const want = gameDataFor(run.build);
   gameDataWanted = run;
-  if (!want) { useDefaultGameData(); return true; }
+  // A catalog that would not load is not asked for again, or draw and this would call each other for ever.
+  if (!want || gameDataLoaded.get(want.file) === null) { useDefaultGameData(); return true; }
   if (gameDataShown && gameDataShown.file === want.file) { gameDataShown = want; return true; }
   loadGameData(want.file).then(catalog => {
     if (gameDataWanted !== run) return;

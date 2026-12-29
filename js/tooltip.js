@@ -75,6 +75,7 @@ function hideSharedTooltip() {
   if (tipTrigger?.classList.contains("party-support-example")) floatingTooltipEl?.replaceChildren();
   tipTrigger = null;
   tapTitleTrigger = null;
+  window.SmsSpeed?.tipHidden();   // site/speed.js counts a tapped box that shuts by itself
   if (!floatingTooltipEl) return;
   unwatchPopup(floatingTooltipEl);
   floatingTooltipEl.style.opacity = 0;
@@ -170,6 +171,7 @@ function showTableTooltip(target, clientX = null, clientY = null) {
   if (template) el.replaceChildren(template.content.cloneNode(true));
   else el.innerHTML = text.split("\n").map(line => `<div>${line}</div>`).join("");
   el.style.opacity = 1;
+  window.SmsSpeed?.tipShown(target);
 
   const rect = target.getBoundingClientRect();
   // Anchor next to the pointer when a mouse supplied one: data-tip targets can
@@ -237,6 +239,7 @@ function showFloatingHtmlTooltip(target, html, passive = false) {
   el.innerHTML = html;
   loadDeferredImages(el);
   el.style.opacity = 1;
+  window.SmsSpeed?.tipShown(target);
 
   const rect = target.getBoundingClientRect();
   const place = () => placePopup(el, rect, { sides: ["below", "above", "right", "left"], gap: 6, align: "start", avoid: [rect] });
@@ -457,6 +460,7 @@ function showTitleTip(target) {
     return row;
   }));
   el.style.opacity = 1;
+  window.SmsSpeed?.tipShown(owner);
   titleTipOpenedAt = performance.now();
   const rect = owner.getBoundingClientRect();
   placePopup(el, rect, { sides: ["below", "above", "right", "left"], gap: 6, avoid: [rect], scrollable: true });

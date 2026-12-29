@@ -41,6 +41,7 @@ slay-my-stats/
 │   │                        retaken by hand when the dashboard's look changes
 │   ├── fonts/               Kreon (headings), with its licence
 │   ├── players.css          site bar, finder, site stats, pages
+│   ├── speed.js             page speed reports (/perf.txt): time to show a page, slow taps, pop-ups that shut themselves, script errors
 │   ├── upload.js            Steam sign-in and the upload panel
 │   ├── upload.css
 │   ├── feedback.js          feedback panel on every page (talks to /auth/feedback)
@@ -80,6 +81,7 @@ slay-my-stats/
 │   ├── test_deploy_lock.py  the deploy lock and commit export, on a throwaway repo
 │   ├── browser_checks/      Playwright scripts to run by hand against a local preview (test_whatif.py, test_roster.py, ...); pytest does not collect them
 │   ├── check_month_stall.py browser check, by hand: a player page whose month downloads stall, reset or crawl
+│   ├── check_speed_reports.py browser check, by hand: what a local preview asks /perf.txt for (site/speed.js)
 │   ├── stall_server.mjs     the local HTTP/2 server that check puts in front of the preview
 │   ├── smoke_site.py        loads the deployed site as a visitor would (on gamma, also one /auth/upload); deploy.py runs it last
 │   ├── upload_check.py      gamma-only end-to-end check of the signed-in upload (minted test cookie, upload, replay, refusals)

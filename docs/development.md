@@ -188,6 +188,11 @@ daily run, and the daily run pauses for one that starts during it. Logs and `las
   a local profile over HTTP/2, stalls, resets or slows its month downloads, and fails if the page does not recover
   or show its error as it should. It also reloads in one browser to check that kept month files are asked about
   again (304 when unchanged, new contents when not); `--only warm` times a first load and a reload. It is run by hand and never touches a live site.
+- **Page speed reports.** `python tools/check_speed_reports.py` (after `python build_site.py`; about 40 s, `-v` lists
+  every report) drives a local preview and checks what `site/speed.js` asks `/perf.txt` for: load and switch times,
+  slow taps, pop-ups that shut themselves, script errors, and that no report names a player or run. It needs a local
+  profile with a solo run of an older game build and one made with mods, and at least two `game_builds/` snapshots.
+  It is run by hand and never touches a live site. An automated browser otherwise sends nothing.
 - **Other flags.** `--files` runs a subset, `--workers` sets parallelism, `--no-baseline` treats every failure
   as new, `--collect-check` compares the total with `pytest --collect-only`. `--clean-new` deletes new untracked
   tempfile folders in `tools/` or `infra/`; without it new entries are only reported.
