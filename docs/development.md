@@ -76,8 +76,10 @@ gone died without saying so. Files of jobs ended or dead for 7 days are removed.
 else. A `ready` record names its step and why the branch did not get into the queue.
 Deploys keep their own record (`::step` lines and `deploy-timings.jsonl`).
 
-A test run's usual time is its own estimate times the median of real over estimated time (waits left out) in the
-last 10 green test runs; with fewer than 3 such runs it is "not recorded" and no run is called stuck for being slow.
+A test run's usual time comes from the last 10 green test runs whose estimate was within a factor of 3 of this run's:
+their median preflight, plus this run's estimate times the median of their testing time over estimate. Waits for a
+turn are left out of every step's time. With fewer than 3 such runs it is "not recorded" and no run is called stuck for
+being slow.
 While a release is ready for prod, the status says what `release.py waiting` recorded, and the watch says it once
 when it is set or changed instead of repeating that the release is still waiting.
 
