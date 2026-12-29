@@ -1790,6 +1790,34 @@ def test_owner_strangle_uses_the_amount_before_the_card():
     assert bad == [] and tally[cp.OWNER, "owned by strangle"] == 3
 
 
+def test_owner_pet_hit_with_a_null_source_slot():
+    events = [*hit(2, 40, sourceSlot=0, by="P"), *hit(7, 30, sourceSlot=None, petOwnerSlot=1, by="Pet")]
+    bad, tally = owners(events, [2, 7], 9)
+    assert bad == [] and tally[cp.OWNER, "owned directly"] == 9
+
+
+def test_owner_capped_demise_hit_on_a_survivor_ignores_larger_poison():
+    events = [pw("POISON", 9, 9, 0), pw("DEMISE", 5, 5, 1), *hit(1, 30), ("side1", {"side": "Enemy"})]
+    bad, tally = owners(events, [0, 1], 1)
+    assert bad == [] and tally[cp.OWNER, "owned by demise"] == 1
+
+
+def test_owner_capped_strangle_hit_on_a_survivor_ignores_larger_poison():
+    events = [pw("POISON", 9, 9, 0), pw("STRANGLE", 3, 3, 1), ("action0", {"id": 4, "sourceSlot": 1, "targetId": 7}),
+              ("play1", {"card": "CARD.BONK", "sourceSlot": 1, "targetId": 7, "action": 4}),
+              *hit(1, 30, action=4), ("side1", {"side": "Player"})]  # the fight goes on
+    bad, tally = owners(events, [0, 1], 1)
+    assert bad == [] and tally[cp.OWNER, "owned by strangle"] == 1
+
+
+def test_owner_null_damage_id_does_not_use_up_a_resolved_loss():
+    events = [*hit(2, 40, sourceSlot=0, by="P", damageId=None), ("snap", {"creatures": []}),
+              ("damageResolved", {"t": "Dummy", "targetId": 7, "hpLost": 7, "sourceSlot": 1, "damageId": None}),
+              loss(7, 30), pw("WEAK", 1, 1, 0)]
+    bad, tally = owners(events, [2, 7], 9)
+    assert bad == [] and tally[cp.OWNER, "owned by other"] == 7
+
+
 def test_owner_unrecognised_hit_fails_naming_fight_kind_and_hp():
     bad, _ = owners([pw("WEAK", 1, 1, 0), *hit(7, 30)], [0, 0], 7)
     assert bad == [("measured floor 3 ENCOUNTER.MADE_UP_BOSS unowned no-dealer hit", 7, "a known reason")]

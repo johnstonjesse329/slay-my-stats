@@ -2215,7 +2215,8 @@ class _Owners:
                 self.demise_marks.append(i)
             if kind == "hit":
                 self.hits[_creature(a, a.get("t"))].append(i)
-                self.hit_ids.add(a.get("damageId"))
+                if a.get("damageId") is not None:
+                    self.hit_ids.add(a["damageId"])
             elif kind == "pow" and a.get("p") == POISON and a.get("d") == -1 and a.get("sourceSlot") is None:
                 self.ticks[_creature(a, a.get("c"))].append(i)
             elif kind == "hp":
@@ -2229,6 +2230,11 @@ class _Owners:
 
     def _seat(self, slot):
         return slot if type(slot) is int and 0 <= slot < self.party else None
+
+    def _dealer(self, a):
+        """The seat that dealt it, or whose pet did. The log writes a null sourceSlot beside petOwnerSlot."""
+        seat = self._seat(a.get("sourceSlot"))
+        return seat if seat is not None else self._seat(a.get("petOwnerSlot"))
 
     # -- stacks
 
@@ -2332,8 +2338,8 @@ class _Owners:
                 or not 0 < hp < fight_hp.HP_SENTINEL
                 or self.causes.get(fight_hp.ref(e), "hit") not in fight_hp.COUNTED):
             return
-        slot = a.get("sourceSlot", a.get("petOwnerSlot"))
-        if self._seat(slot) is not None:
+        slot = self._dealer(a)
+        if slot is not None:
             self.owned[slot] += hp
             self.direct += hp
         elif a.get("by"):
@@ -2363,7 +2369,7 @@ class _Owners:
             if near:
                 play, fallback = self.events[min(near, key=lambda j: abs(j - i))]["a"], True
         amounts = {}  # kind: (amount, shares)
-        if poison:
+        if poison and ending:  # on a survivor poison only loses 1 after its tick, which returned above
             amounts["poison"] = sum(poison.values()), poison
         fits = []
         if play is not None:
@@ -2376,7 +2382,7 @@ class _Owners:
                 if held:
                     amounts["strangle"] = held, {seat: 1}
             fits = [kind for kind in ("haunt", "strangle", "poison")
-                    if kind in amounts and amounts[kind][0] == size and (kind != "poison" or ending)]
+                    if kind in amounts and amounts[kind][0] == size]
         if play is None or (fallback and not fits):  # a guessed card must not hide a turn-phase hit
             demise = self.stacks.get((key, DEMISE), {})
             if demise:
@@ -2384,9 +2390,9 @@ class _Owners:
             equal = {kind for kind, (amount, _) in amounts.items() if amount == size}
             if "demise" in equal and self._enemy_turn_ended(i):
                 fits = ["demise"]
-            elif "poison" in equal and ending:
+            elif "poison" in equal:
                 fits = ["poison"]
-            elif "demise" in equal and "poison" not in equal:
+            elif "demise" in equal:
                 fits = ["demise"]
         if not fits:
             larger = [kind for kind, (amount, _) in amounts.items() if amount > size]
@@ -2442,8 +2448,7 @@ class _Owners:
                     self.unknown.append(("hp loss", hp))
                 return
             self.spent.add(found[-1])
-            seats = {self._seat(x.get("sourceSlot", x.get("petOwnerSlot")))
-                     for x in (self.events[j]["a"] for j in found)}
+            seats = {self._dealer(self.events[j]["a"]) for j in found}
             owner = next(iter(seats)) if len(seats) == 1 else TIE
             self._credit("other", hp, {NO_APPLIER if owner is None else owner: 1})
 
