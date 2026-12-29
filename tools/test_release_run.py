@@ -10,6 +10,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,7 @@ import prod_check  # noqa: E402
 import progress  # noqa: E402
 import release  # noqa: E402
 import release_run  # noqa: E402
+import local_game_data  # noqa: E402
 import worktree_setup  # noqa: E402
 from test_release import Env, sh  # noqa: E402
 
@@ -203,8 +205,10 @@ class World(Env):
     def setUp(self):
         super().setUp()
         # what the real repo ignores and a run writes
-        data = (*worktree_setup.REQUIRED, *worktree_setup.COPY_ONLY, "game_builds/v0.json")
-        (self.work / ".git" / "info" / "exclude").write_text("\n".join((*data, "game_builds/", "output/", "local_data/")))
+        logs = tuple(f"{d}/1/r.gz" for d in local_game_data.RUN_LOG_DIRS)
+        data = (*worktree_setup.REQUIRED, *worktree_setup.COPY_ONLY, "game_builds/v0.json", *logs)
+        ignored = (*data, *(f"{d}/" for d in local_game_data.RUN_LOG_DIRS), "game_builds/", "output/", "local_data/")
+        (self.work / ".git" / "info" / "exclude").write_text("\n".join(ignored))
         for name in data:
             self.write(name, "{}")
         self.fake = Fake(self)
@@ -597,6 +601,8 @@ class Suite(World):
         self.assertTrue((wt / "game_builds" / "v1.json").is_file())
         for name in (*worktree_setup.REQUIRED, *worktree_setup.COPY_ONLY):
             self.assertTrue((wt / name).is_file(), name)
+        for folder in local_game_data.RUN_LOG_DIRS:
+            self.assertEqual((wt / folder / "1" / "r.gz").read_text(), "{}", folder)
 
     def test_game_data_missing_in_the_main_checkout_is_unchecked(self):
         self.add()
@@ -604,6 +610,42 @@ class Suite(World):
         self.assertEqual(self.go("a"), 2, self.out())
         self.assertIn("card_data.json", self.out())
         self.assertNotIn("tests start", self.fake.calls)
+
+    def test_a_run_log_gone_from_the_main_checkout_leaves_the_release_worktree(self):
+        self.add()
+        gone = f"{local_game_data.RUN_LOG_DIRS[0]}/2/old.gz"
+        self.write(gone, "{}")
+        self.fake.tests_rc = 1
+        self.assertEqual(self.go("a"), 1, self.out())
+        wt = Path(self.fake.tests_cmds[0][1]).parent.parent
+        self.assertTrue((wt / gone).is_file())
+        (self.work / gone).unlink()
+        self.assertEqual(self.go(), 1, self.out())
+        self.assertFalse((wt / gone).exists())
+
+    def test_missing_or_empty_run_logs_in_the_main_checkout_are_unchecked(self):
+        self.add()
+        for folder in local_game_data.RUN_LOG_DIRS:
+            log = self.work / folder / "1" / "r.gz"
+            log.unlink()
+            self.assertEqual(self.go("a"), 2, self.out())   # empty
+            shutil.rmtree(self.work / folder)
+            self.assertEqual(self.go("a"), 2, self.out())   # missing
+            self.assertIn(folder, self.out())
+            self.assertIn("tools/power_curve/README.md", self.out())
+            self.write(f"{folder}/1/r.gz", "{}")
+        with mock.patch.object(local_game_data, "RUN_LOG_LIMIT", 1):
+            self.assertEqual(self.go("a"), 2, self.out())
+        self.assertNotIn("tests start", self.fake.calls)
+
+    def test_skipped_real_run_tests_stop_the_release(self):
+        self.add()
+        self.fake.tests_out = "TOTAL collected=1\nNO RUN LOGS: 4 test(s) skipped\nRESULT: green\n"
+        self.assertEqual(self.go("a"), 2, self.out())
+        self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "unchecked")
+        self.assertIn("NO RUN LOGS: 4", self.out())
+        self.assertIn("logs are missing", self.out())
+        self.assertNotIn("approval", self.rel())
 
     def test_failed_stops_before_approval_and_runs_again(self):
         self.add()

@@ -705,6 +705,25 @@ def test_present_data_runs_them_and_no_skip_for_lack_of_data(tree):
     assert rc == 0 and "Data state: full-data" in out
 
 
+def test_skips_for_missing_run_logs_are_counted_on_one_line_and_stay_green(tree):
+    add(tree, "test_logs.py", "import pytest\n" + "".join(
+        f"class Test{c}:\n" + "".join(
+            f"    def test_{i}(self):\n        pytest.skip('no stored run logs here')\n" for i in range(3))
+        for c in "AB"))
+    add(tree, "test_other.py", "import pytest\ndef test_n():\n    pytest.skip('other')\n")
+    timings = tree / "timings.json"
+    timings.write_text(json.dumps({"infra/tests/test_logs.py": 40}))
+    line = "NO RUN LOGS: 6 test(s) skipped (infra/tests/test_logs.py: 6):"
+    for args in (("--timings", str(tree / "none.json")), ("--timings", str(timings), "--shard-target", "20")):
+        rc, out = run(tree, *args)
+        assert rc == 0 and line in out, out
+        assert out.index(line) < out.index("RESULT: green"), out
+    assert "(2 shards)" in out, out
+    (tree / "infra" / "tests" / "test_logs.py").write_text(PASS)
+    rc, out = run(tree)
+    assert rc == 0 and "NO RUN LOGS" not in out, out
+
+
 def test_baseline_records_its_state_and_warns_on_another(tree):
     data_tree(tree)
     add(tree, "test_b.py", FAIL)

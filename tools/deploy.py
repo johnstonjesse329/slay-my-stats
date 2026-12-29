@@ -2304,7 +2304,7 @@ TEST_MODULE = TEST_MODULES[0]  # the run that must show the help-invariants scan
 # Tests the gate lets skip, by test name, each with the reason. A skipped test did not check anything, so
 # any other skip fails the deploy. The local-runs help scan must never be listed here.
 _NO_LOCAL_LOGS = ("resolves its inputs from its own checkout's ignored event-log folders, which the deploy "
-                  "export does not carry (reason: no local event logs with their runs)")
+                  "export does not carry (reason: no stored run logs with their runs here)")
 ALLOWED_SKIPS: dict[str, str] = {
     "test_snapshot_matches_helplog_cs": "reads the mod repo's HelpLog.cs, which the deploy export does not have; "
                                         "tools/helplog_fields.json is checked against run.py by tests that always run",

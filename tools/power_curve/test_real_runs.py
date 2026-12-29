@@ -76,7 +76,7 @@ def setUpModule():
         if (sid, ts) in runs:
             LOADED.append(Run(sid, ts, runs[(sid, ts)], derived))
     if not LOADED:
-        raise unittest.SkipTest("no logged runs on this machine: sync telemetry_raw and gamma_raw")
+        raise unittest.SkipTest("no stored run logs on this machine: sync telemetry_raw and gamma_raw")
 
 
 def you(state):
