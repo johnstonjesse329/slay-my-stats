@@ -383,9 +383,11 @@ def read_rebuild_marker(stage: str, env=None) -> dict | None:
         sys.path.remove(str(REPO / "tools"))
 
 
-def rebuild_preview(stage: str, repo: Path, read_marker=None, scopes=None) -> str:
+def rebuild_preview(stage: str, repo: Path, read_marker=None, scopes=None, rollback: bool = False) -> str:
     """The profile rebuild the deploy to `stage` will do, from the checkout's inputs and the stage's marker.
     Never raises: anything unreadable prints as unknown."""
+    if rollback:
+        return "  rebuild: none (rollback: profiles are not rebuilt)"
     try:
         for p in (REPO / "tools", REPO / "infra" / "lambda" / "ingest", REPO):  # the handler imports run.py at the root
             if str(p) not in sys.path:
@@ -407,6 +409,8 @@ def rebuild_preview(stage: str, repo: Path, read_marker=None, scopes=None) -> st
         marker = None
     if not isinstance(marker, dict):
         return "  rebuild: unknown (marker unreadable)"
+    if marker.get("rolled_back"):
+        return "  rebuild: all (first deploy after a rollback)"
     new_p, old_p = inputs["parser_version"], marker.get("parser_version")
     known_changed = marker.get("known_ids_sha256") != inputs["known_ids_sha256"]
     facts = [f"parser {old_p} -> {new_p}" if old_p != new_p else f"parser {new_p} (unchanged)",
@@ -502,7 +506,7 @@ def run_ship(stage: str, confirm: str | None = None, *, redeploy: str | None = N
         print(f"ship: refused. {e}", file=out)
         return 1
     print(plan.text(), file=out)
-    print(rebuild_preview(stage, repo, read_marker), file=out)
+    print(rebuild_preview(stage, repo, read_marker, rollback=plan.rollback), file=out)
     if dry_run:
         if not plan.redeploy:
             release_gate(stage, plan, plan.sha7, repo, env, out, dry_run=True)
