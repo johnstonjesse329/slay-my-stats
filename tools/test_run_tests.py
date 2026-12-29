@@ -708,7 +708,7 @@ def test_present_data_runs_them_and_no_skip_for_lack_of_data(tree):
 def test_skips_for_missing_run_logs_are_counted_on_one_line_and_stay_green(tree):
     add(tree, "test_logs.py", "import pytest\n" + "".join(
         f"class Test{c}:\n" + "".join(
-            f"    def test_{i}(self):\n        pytest.skip('no stored run logs here')\n" for i in range(3))
+            f"    def test_{i}(self):\n        pytest.skip('no logged runs here')\n" for i in range(3))
         for c in "AB"))
     add(tree, "test_other.py", "import pytest\ndef test_n():\n    pytest.skip('other')\n")
     timings = tree / "timings.json"

@@ -194,7 +194,7 @@ PATTERNS = ("infra/tests/test_*.py", "tools/test_*.py", "tools/power_curve/test_
 THREAD_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS")
 RUN_DIR_RE = re.compile(r"^run_tests_(\d+)_(\d+)$")
 NO_DATA_SKIP = "no local game data"  # the skip message tools/power_curve/conftest.py uses
-NO_LOGS_SKIP = "no stored run logs"  # in the skip message of every test that reads local_game_data.RUN_LOG_DIRS
+NO_LOGS_SKIP = "no logged runs"  # in the skip message of every test that reads local_game_data.RUN_LOG_DIRS
 GOOD_STATUS = ("OK", "FAILED", "COLLECT ERROR", "EMPTY (expected)", "NO DATA")
 NO_TIMING = ("COLLECT ERROR", "CRASH", "NOT RUN", "NO DATA")  # their seconds say nothing about the file
 # inherited settings that would change what a child runs (-x truncates a file) or which repo its git sees

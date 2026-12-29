@@ -842,7 +842,7 @@ class AbandonedAttemptsStayPrivate(unittest.TestCase):
         self.assertLessEqual(fights, {0, 1})
 
 
-@unittest.skipUnless(LOCAL, "no stored run logs with their runs here: sync telemetry_raw and gamma_raw")
+@unittest.skipUnless(LOCAL, "no logged runs with their runs here: sync telemetry_raw and gamma_raw")
 class ParityWithTheLocalExport(unittest.TestCase):
     def test_card_table_matches_the_report(self):
         import build_measured_cards
@@ -882,7 +882,7 @@ class ParityWithTheLocalExport(unittest.TestCase):
         self.assertEqual(parsed["measured"], measured.measured(handler.clean_event_log(log), parsed["timeline"], run=parsed))
 
 
-@unittest.skipUnless(LOCAL, "no stored run logs with their runs here: sync telemetry_raw and gamma_raw")
+@unittest.skipUnless(LOCAL, "no logged runs with their runs here: sync telemetry_raw and gamma_raw")
 class Backfill(unittest.TestCase):
     def test_a_stored_run_gets_numbers_from_its_stored_log(self):
         import tempfile

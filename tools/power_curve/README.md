@@ -50,9 +50,6 @@ python formula_curves.py          # after gamma_curves: strength score per floor
 python -m http.server 8765 --bind 127.0.0.1   # then open /power_curve.html
 ```
 
-A release and the daily test run mirror `telemetry_raw/` and `gamma_raw/` from the repo folder and stop or fail
-without them; other test runs skip the tests that read them and print `NO RUN LOGS`.
-
 `gamma_raw/`, `telemetry_raw/`, `pcs/` and `approaches/` are local only (gitignored), as is
 `local.json`: player names by Steam id, and `approaches.py`'s sample runs
 (`{"names": {id: name}, "picks": {character: [id, start_time]}}`). Pass the
