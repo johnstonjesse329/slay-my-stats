@@ -1,0 +1,40 @@
+{
+  "branch": "claude/project-thread-sabbiv",
+  "summary": "The home page's featured runs become two sections: Newest OP runs (six tiles, swiped sideways on a phone) and Standout wins from the last 30 days (both switches above the tabs, shorter rows and pages on a phone)",
+  "acceptance": [
+    "Newest OP runs shows six OP run tiles and has no switch",
+    "Standout wins from the last 30 days holds the mode switch above its tabs",
+    "On a phone the OP tiles sit in one sideways swipe row and the table shows at most 5 runs a page"
+  ],
+  "checks": [
+    {
+      "name": "Desktop: two sections, six tiles, switches in the second",
+      "path": "/",
+      "viewport": [1920, 1080],
+      "ready_when": ".showcase-op .opb-tile",
+      "expect": [
+        {"selector": ".showcase-newest h2", "text": "Newest OP runs", "new": true},
+        {"selector": ".showcase-newest .opb-tile", "count": 6, "new": true},
+        {"selector": ".showcase-newest .showcase-mode-filter", "count": 0},
+        {"selector": ".showcase-wins h2", "text": "Standout wins from the last 30 days", "new": true},
+        {"selector": ".showcase-wins .showcase-filters .showcase-mode-filter", "min": 1, "new": true},
+        {"selector": ".showcase-runs tbody tr:nth-child(6)", "min": 1}
+      ]
+    },
+    {
+      "name": "Phone: swipe row of six tiles, five runs a page",
+      "path": "/",
+      "viewport": [390, 844],
+      "touch": true,
+      "ready_when": ".showcase-op .opb-tile",
+      "expect": [
+        {"selector": ".showcase-newest .opb-tile", "count": 6, "new": true},
+        {"selector": ".showcase-newest .opb-grid", "style": ["scroll-snap-type", "x mandatory"], "new": true},
+        {"selector": ".showcase-newest .showcase-mode-filter", "count": 0},
+        {"selector": ".showcase-wins .showcase-filters .showcase-mode-filter", "min": 1, "new": true},
+        {"selector": ".showcase-runs tbody tr", "min": 1},
+        {"selector": ".showcase-runs tbody tr:nth-child(6)", "count": 0, "new": true}
+      ]
+    }
+  ]
+}
