@@ -367,9 +367,13 @@ def _parse_upload(key, body, showcase_since, shared):
             # The Hall of Fame's streaks read every standard and Dread run, losses included, and
             # one the gates below leave out, since the profile still counts it.
             streak = hall.streak_record(raw)
+            # Profile ingestion refuses a history without an integer ascension (run.RunRejected), so such
+            # a copy leaves the streak record of an earlier good copy alone.
+            refused = type(raw.get("ascension")) is not int
             if not (raw.get("map_point_history") and raw.get("players")):
                 entry = runs.setdefault(raw["start_time"], {})
-                entry["streak"] = streak
+                if not refused:
+                    entry["streak"] = streak
                 if run_module.is_assisted_upload(raw):
                     entry["assisted"] = True
             else:
@@ -379,7 +383,9 @@ def _parse_upload(key, body, showcase_since, shared):
                 if run_module.is_assisted_upload(raw) or runs.get(raw["start_time"], {}).get("assisted"):
                     runs[raw["start_time"]] = {"fights": [], "assisted": True}
                     continue
-                runs.setdefault(raw["start_time"], {})["streak"] = streak
+                entry = runs.setdefault(raw["start_time"], {})
+                if not refused:
+                    entry["streak"] = streak
                 try:
                     parsed = run_fights({(steam_id, raw["start_time"]): raw})
                 except Exception as e:  # noqa: BLE001 -- one odd run must not cost the whole refresh

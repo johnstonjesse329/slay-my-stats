@@ -25,6 +25,7 @@ branch's own build and on the `origin/main` baseline; `ship.py` runs it again on
       "ready_when": "css selector",      required; visible only once the page has loaded its data
       "patch_runs": {"mod": "SpeedX", "which": "newest"},   optional; see "Patched runs" below
       "hold_months": true,               optional boolean; see "Held month files" below
+      "hall_stub": {"feats": {}},                       optional; see "Stubbed Hall of Fame" below
       "upload_stub": {"files": [{"name": "1.run", "text": "{}"}], "result": {...}},   optional: for the /upload page, stands in for sign-in, the upload URL, S3 and the result poll, so a pick_files step can run on any stage
       "steps": [                         optional, run in order
         {"click": "selector"},
@@ -147,6 +148,15 @@ prod); it edits only the browser's in-flight copy, nothing is written to disk or
   "expect": [{"selector": ".example-run-row .example-mod-chip", "min": 1, "new": true}]
 }
 ```
+
+## Stubbed Hall of Fame
+
+A change that only shows on a Hall of Fame row no stored data has (a mod character with no head icon, say) can carry
+the whole `users/_hall.json.gz` document: `"hall_stub": {"v": 1, "feats": {...}}` (shape:
+`infra/lambda/ingest/hall.py`; `feats` is required, unknown top-level keys are errors). The runner answers the page's
+request for that file with it in the browser, the same on every build and stage; nothing is written to disk or S3. A
+check whose page never requests the file FAILS (inconclusive), never passes. Write expectations about what the page
+does with such rows, not about real records.
 
 ## Example (fictional selectors, for illustration only)
 

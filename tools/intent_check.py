@@ -106,7 +106,7 @@ def spec_path(branch: str) -> str:
 
 
 TOP_KEYS = {"branch", "summary", "acceptance", "player", "rederive", "reparse", "checks"}
-CHECK_KEYS = {"name", "path", "viewport", "ready_when", "steps", "expect", "upload_stub", "patch_runs", "touch", "hold_months"}
+CHECK_KEYS = {"name", "path", "viewport", "ready_when", "steps", "expect", "upload_stub", "patch_runs", "hall_stub", "touch", "hold_months"}
 UPLOAD_STAMP_RX = re.compile(r"\d{8}T\d{6}Z")  # never the whole name: its random suffix is a lookup token
 STEP_KEYS = {"click", "tap", "select", "fill", "wait_for", "pick_files", "scroll", "swipe"}
 EXPECT_OPS = {"count", "min", "max", "absent", "visible", "text", "attr", "topmost", "style"}
@@ -200,6 +200,15 @@ def _validate_chart_updates(where: str, e: dict) -> list[str]:
     return out
 
 
+HALL_KEYS = {"v", "built", "chars", "feats", "views", "flawless", "streaks", "a10", "a10_by"}   # infra/lambda/ingest/hall.py build()
+
+
+def _validate_hall_stub(where: str, v) -> list[str]:
+    if not (isinstance(v, dict) and isinstance(v.get("feats"), dict)):
+        return [f"{where}: hall_stub is the users/_hall.json.gz document: an object with a \"feats\" object"]
+    return _unknown(f"{where} hall_stub", v, HALL_KEYS)
+
+
 def _validate_expect(where: str, e) -> list[str]:
     if not isinstance(e, dict):
         return [f"{where}: an expectation is an object like {{\"selector\": \"...\", \"count\": 1}}"]
@@ -281,6 +290,8 @@ def validate_spec(obj, branch: str) -> list[str]:
             out.append(f"{where}: upload_stub needs {{\"files\": [{{\"name\", \"text\"}}], \"result\": {{...}}}}")
         if "patch_runs" in c:
             out += _validate_patch_runs(where, c["patch_runs"])
+        if "hall_stub" in c:
+            out += _validate_hall_stub(where, c["hall_stub"])
         if "touch" in c and not isinstance(c["touch"], bool):
             out.append(f"{where}: touch must be true or false")
         if "hold_months" in c and not isinstance(c["hold_months"], bool):
@@ -1062,6 +1073,18 @@ def _drop_held(held: list) -> None:
             route.abort()
 
 
+def _stub_hall(page, doc: dict) -> dict:
+    """Answer the Hall of Fame page's /users/_hall.json.gz request with `doc`, in the browser only. Returns a
+    state dict whose `served` counts the answers (the caller fails the check when there was none)."""
+    state = {"served": 0}
+
+    def answer(route):
+        state["served"] += 1
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(doc))
+    page.route(re.compile(r"/users/_hall\.json\.gz(\?.*)?$"), answer)
+    return state
+
+
 # ---- Patched runs ----
 #
 # `patch_runs` adds {"id": mod, "version": "1.0"} to the `mods` list of ONE run in the browser's in-flight copy of a
@@ -1142,6 +1165,7 @@ def _run_check(page, chk: dict, url: str, label: str, baseline: bool, res: Resul
     requests = _record_requests(page, url)
     charts = (ChartUpdates(page, url, MONTH_RX if chk.get("hold_months") else None)
               if any("chart_updates" in e for e in chk["expect"]) else None)
+    hall = _stub_hall(page, chk["hall_stub"]) if "hall_stub" in chk else None
     try:
         page.goto(url, wait_until="domcontentloaded", timeout=GOTO_TIMEOUT_MS)
     except Exception as e:
@@ -1187,6 +1211,10 @@ def _run_check(page, chk: dict, url: str, label: str, baseline: bool, res: Resul
             res.fail(f"{label}: {url}: step {json.dumps(s)} failed ({str(e).splitlines()[0][:160]})"
                      + (": the baseline could not show anything" if baseline else ""), baseline)
             return
+    if hall is not None and not hall["served"]:
+        res.fail(f"{label}: {url}: hall_stub: the page never requested /users/_hall.json.gz: inconclusive, "
+                 "nothing was asserted", True)
+        return
     for e in chk["expect"]:
         target = (f"request {e['request']}" if "request" in e
                   else f"chart_updates {e['chart_updates']}" if "chart_updates" in e else e["selector"])

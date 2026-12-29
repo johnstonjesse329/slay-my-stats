@@ -745,6 +745,7 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
 .hof-control { display: flex; align-items: center; gap: 10px; max-width: 100%; }
 .hof-control > span { flex: none; color: var(--text-dim); font-weight: 600; font-size: var(--fs-sm); }
 .hof-chips { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr)); gap: 8px; }
+.hof-chips[hidden] { display: none; }
 .hof-chips .pill { justify-content: space-between; gap: 0.75rem; }
 .hof-chips .pill span:last-child { display: inline-flex; flex: none; }
 .hof-under { display: none; }

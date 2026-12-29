@@ -244,6 +244,21 @@ class Refresh(tb.IncrementalRefresh):
         self.refresh()
         self.assertEqual(streak(), [])
 
+    def test_a_copy_the_profile_would_refuse_keeps_the_good_copys_streak_record(self):
+        def streak():
+            return [(r["slug"], r["n"]) for r in self.fame()["streaks"]["a10"]["solo"]]
+        docs = [{**tb.run_doc(start), "ascension": 10} for start in (self.a1, self.a2)]
+        self.store.add(tb.raw_key(tb.PLAYER_A, 9, "f"), tb.upload(*docs))
+        self.refresh()
+        self.assertEqual(streak(), [("slug1", 2)])
+        for day, history in ((10, docs[0]["map_point_history"]), (11, [])):
+            bad = {**tb.run_doc(self.a1, win=False), "map_point_history": history}
+            del bad["ascension"]
+            self.store.add(tb.raw_key(tb.PLAYER_A, day, "f"), tb.upload(bad))
+            for _ in range(2):
+                self.refresh()
+                self.assertEqual(streak(), [("slug1", 2)], history)
+
     def test_a_failed_hall_build_costs_nothing_else(self):
         self.store.fail_put.add(benchmark.HALL_KEY)
         self.refresh()
