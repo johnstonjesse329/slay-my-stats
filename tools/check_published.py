@@ -26,8 +26,8 @@ seat numbers as "no seats": neither passes nor fails its turn records.
 Known gaps:
 - Retried fights are removed from a log with derive_telemetry.public_events, the one piece shared
   with the site, so a mistake there is invisible here.
-- A copy the site refuses because a parsed string other than the seed is unsafe is not recognised,
-  so such a run is reported as missing.
+- A copy the site refuses for unsafe text is recognised only in the seed and in the props of the
+  uploader's final deck. Refused for any other parsed value, its run is reported as missing.
 - Site totals not compared: relic, potion and other non-card picks, events, the pick slots other
   than "picked" and "offers" (wins, shop, skip wins, handed over), cardsSince, the per-act picks
   (users/_stats_acts.json.gz) and the player list figures (users/_index.json.gz).
@@ -40,6 +40,7 @@ import argparse
 import datetime
 import gzip
 import json
+import math
 import os
 import re
 import sys
@@ -93,6 +94,10 @@ EVENT_ID = re.compile(r'"(EVENT\.[A-Z0-9_]+)"')  # as the site reads them
 # custom run's typed seed can have spaces), so such a run is rightly not published.
 SAFE_SEED = re.compile(r"^[A-Za-z0-9_.\-]{0,80}$")
 UNSAFE_SEED = "refused: seed has characters the upload check refuses"
+# Some mods save free text on an enchanted card, and the upload check holds card props to the same
+# rule (and ints to handler.MAX_ABS_INT).
+UNSAFE_CARD = "refused: a card holds text the upload check refuses"
+MAX_ABS_INT = 2 ** 53
 NO_KEY_PROFILE = "answer key profile not published"
 
 # -- Reading ------------------------------------------------------------------
@@ -211,6 +216,42 @@ def why_unpublishable(doc):
         return "refused: no ascension"
     if the_game().holds(doc):
         return "held: content the game data does not have"
+    return None
+
+
+def safe_value(v, depth):
+    """Mirrors handler.check_safe on one value of a parsed run, depth levels down in it."""
+    if depth > 12:
+        return False
+    if v is None or isinstance(v, bool):
+        return True
+    if isinstance(v, int):
+        return abs(v) <= MAX_ABS_INT
+    if isinstance(v, float):
+        return math.isfinite(v)
+    if isinstance(v, str):
+        return SAFE_SEED.match(v) is not None
+    if isinstance(v, list):
+        return all(safe_value(x, depth + 1) for x in v)
+    return all(safe_value(k, depth) and safe_value(x, depth + 1) for k, x in v.items())
+
+
+def stored_props(card):
+    """A saved card's typed prop lists as the site stores them: {name: value}, the last one winning."""
+    groups = card.get("props")
+    return {p["name"]: p.get("value") for g in (groups.values() if isinstance(groups, dict) else ())
+            if isinstance(g, list) for p in g if isinstance(p, dict) and "name" in p}
+
+
+def upload_refusal(doc, account):
+    """Why the upload check would refuse this copy's values, or None. A teammate's deck is not stored."""
+    if isinstance(doc.get("seed"), str) and not SAFE_SEED.match(doc["seed"]):
+        return UNSAFE_SEED
+    seat, players = seat_of(doc, account), doc.get("players") or []
+    deck = players[seat].get("deck") if seat is not None and seat < len(players) else None
+    # A stored props dict sits three levels down: run, finalDeck, card.
+    if any(c.get("id") and not safe_value(stored_props(c), 3) for c in deck or []):
+        return UNSAFE_CARD
     return None
 
 
@@ -872,9 +913,8 @@ def check_player(data, account, slug, rule_names, since):
             if max(len(nodes_of(d)) for d in docs) < 3:
                 continue  # under 3 floors: never published
             checked["completeness"] += 1
-            whys = [why_unpublishable(d) or (UNSAFE_SEED if isinstance(d.get("seed"), str)
-                                             and not SAFE_SEED.match(d["seed"]) else None) for d in docs]
-            if all(whys) and UNSAFE_SEED in whys:
+            whys = [why_unpublishable(d) or upload_refusal(d, account) for d in docs]
+            if all(whys) and {UNSAFE_SEED, UNSAFE_CARD} & set(whys):
                 passed["completeness"] += 1
             reason = "; ".join(sorted(set(whys))) if all(whys) else None
             note("completeness", ts, docs[-1].get("build_id"), "runs", "not published", "published", reason)
