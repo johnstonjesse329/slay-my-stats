@@ -433,8 +433,12 @@ def derive(log, moves, build=None, junk=None):
             close_turn()
             fight = _new_fight(e.get("f", 0), a)
             n = len(fights)
-            cause, is_ally, undone, _ = fight_hp.read(
-                events[starts[n]:starts[n + 1] if n + 1 < len(starts) else len(events)])
+            own = events[starts[n]:starts[n + 1] if n + 1 < len(starts) else len(events)]
+            reading = fight_hp.read(own)
+            cause, is_ally, undone, _ = reading
+            if fight["damageBySlot"] is not None:
+                # What no seat is named for, where the log shows whose it was; seated hits are added below.
+                fight["damageBySlot"], _ = fight_hp.owners(own, reading, len(fight["damageBySlot"]))
             fight["attempt"] = _attempt(a)
             fight["abandoned"] = False
             fights.append(fight)

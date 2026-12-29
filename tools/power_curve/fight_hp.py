@@ -7,6 +7,7 @@ set to a billion HP and still be hit, and the game can remove HP on its own.
 
     causes(events) -> {q: cause}     one fight's events, in order
     read(events)   -> Reading(causes, is_ally(key, name), undone, touched)
+    owners(events, reading, slots) -> (HP per seat, [(ref, HP, reason)])
 
 Every HP loss of a creature that isn't the player and every hit on one gets a cause.
 Those in COUNTED are damage the players dealt:
@@ -31,9 +32,15 @@ event moved it there, and it held exactly that value earlier in the fight. Its l
 time it held it are taken back. `undone` holds those events (for a player, the hit and receipt too) and
 `touched` the turn numbers from the oldest loss taken back to the turn where the undo is seen.
 
+owners() splits the co-op damage no seat is named for (poison, Demise, Haunt, Strangle, Doom,
+Judgement, a hit the log missed) where the log shows whose it was: by each player's share of the
+stack that dealt it, or by the card being played. What it can't prove is credited to nobody.
+
 Stdlib only: this ships in the Lambda beside derive_telemetry.py.
 """
 
+from bisect import bisect_left, bisect_right
+from fractions import Fraction
 from typing import NamedTuple
 
 PLAYER = "P"
@@ -437,3 +444,380 @@ def read(events):
 def causes(events):
     """{q: cause} for one fight's events in order: every non-player HP loss and every hit on one."""
     return read(events).causes
+
+
+# Who dealt what no seat is named for. A "stack" is {seat: share} of one enemy's power, the shares
+# adding up to the logged amount; the seat None holds what nobody can be named for.
+_STACKS = {"poison": "POWER.POISON_POWER", "doom": "POWER.DOOM_POWER", "demise": "POWER.DEMISE_POWER"}
+_STACK_OF = {power: kind for kind, power in _STACKS.items()}
+_STRANGLE, _HAUNT = "POWER.STRANGLE_POWER", "POWER.HAUNT_POWER"
+_MISERY, _JUDGEMENT, _SOUL = "CARD.MISERY", "CARD.JUDGEMENT", "CARD.SOUL"
+_NEAR, _RESOLVED = 40, 40  # how far a card without action ids, and an unlogged hit's receipt, are looked for
+
+
+def _args(e):
+    a = e.get("a")
+    return a if type(a) is dict else {}
+
+
+def _amount(value):
+    return value if type(value) is int and -HP_SENTINEL < value < HP_SENTINEL else 0
+
+
+def _id(value):
+    return value if type(value) is int or type(value) is str else None
+
+
+def _text(value):
+    return value if type(value) is str else ""
+
+
+def _creature(a, field):
+    name = a.get(field)
+    return _key(a, name if type(name) is str else None)
+
+
+def _seat(value, slots):
+    return value if type(value) is int and 0 <= value < slots else None
+
+
+def _dealer_seat(a, slots):
+    return _seat(a.get("sourceSlot", a.get("petOwnerSlot")), slots)
+
+
+def _after(indexes, i):
+    """The first of the sorted `indexes` past i, else None."""
+    n = bisect_right(indexes, i)
+    return indexes[n] if n < len(indexes) else None
+
+
+class _Ahead:
+    """What the rules look up beside or after an event, read once."""
+
+    def __init__(self, seq, slots):
+        self.plays = {}      # action -> (seat, card, index its effects began, target)
+        self.play1 = []      # indexes of every play1
+        self.sides = []      # indexes of side0 / side1
+        self.enders = []     # what shows the fight went on, and what ends it
+        self.turn_end = []   # an enemy side1, and what would come first if this were not the turn's end
+        self.hits = {}       # creature -> indexes of its hits
+        self.ticks = {}      # creature -> indexes of a poison stack losing 1 by itself
+        self.miseries = []   # (index, target) of each Misery play1
+        self.logged = set()  # damageIds a hit carries
+        self.resolved = {}   # (creature, HP) -> [(index, damageId, seat)]
+        self.actions = {}    # damageId -> action
+        began, played = {}, []
+        for i, e in enumerate(seq):
+            kind, a = e.get("k"), _args(e)
+            if kind == "action0":
+                action = _id(a.get("id"))
+                if action is not None:
+                    began[action] = i
+                self.enders.append(i)
+                self.turn_end.append(i)
+            elif kind == "play1":
+                played.append((i, a))
+                self.turn_end.append(i)
+            elif kind in ("side0", "side1"):
+                self.sides.append(i)
+                self.enders.append(i)
+                if kind == "side1" and a.get("side") == "Enemy":
+                    self.turn_end.append(i)
+            elif kind in ("turn0", "win", "fight1"):
+                self.enders.append(i)
+            elif kind == "hit":
+                self.enders.append(i)
+                self.turn_end.append(i)
+                self.hits.setdefault(_creature(a, "t"), []).append(i)
+                damage = _id(a.get("damageId"))
+                if damage is not None:
+                    self.logged.add(damage)
+            elif kind == "pow":
+                if a.get("p") == _STACKS["poison"] and a.get("d") == -1 and a.get("sourceSlot") is None:
+                    self.ticks.setdefault(_creature(a, "c"), []).append(i)
+            elif kind == "damageResolved":
+                damage, action = _id(a.get("damageId")), _id(a.get("action"))
+                if damage is not None and action is not None:
+                    self.actions[damage] = action
+                key = (_creature(a, "t"), _amount(a.get("hpLost")))
+                self.resolved.setdefault(key, []).append((i, damage, _dealer_seat(a, slots)))
+        for i, a in played:
+            n = len(self.play1)
+            start = self.play1[n - 1] + 1 if n else 0
+            self.play1.append(i)
+            card, action = _text(a.get("card")), _id(a.get("action"))
+            if action is not None:
+                start = began.get(action, start)
+                self.plays[action] = (_seat(a.get("sourceSlot"), slots), card, start, _id(a.get("targetId")))
+            if card == _MISERY:
+                self.miseries.append((i, _id(a.get("targetId"))))
+
+    def card(self, seq, i, a, slots):
+        """(seat, card, index its effects began) of the card the hit at i is part of, else None."""
+        if self.plays:
+            action = _id(a.get("action"))
+            if action is None:
+                action = self.actions.get(_id(a.get("damageId")))
+            play = self.plays.get(action) if action is not None else None
+            return play and play[:3]
+        # A log with no action ids: the nearest card, in the same side's turn.
+        n = bisect_left(self.play1, i)
+        near = [j for j in self.play1[max(0, n - 1):n + 1]
+                if abs(j - i) <= _NEAR
+                and bisect_left(self.sides, min(i, j)) == bisect_left(self.sides, max(i, j))]
+        if not near:
+            return None
+        j = min(near, key=lambda j: abs(j - i))
+        k = bisect_left(self.play1, j)
+        play = _args(seq[j])
+        return (_seat(play.get("sourceSlot"), slots), _text(play.get("card")),
+                self.play1[k - 1] + 1 if k else 0)
+
+
+def _restack(stack, d, n, gain):
+    """Move a stack to the logged amount n after a change of d; `gain` is {seat: share} of a rise."""
+    if d > 0 and n == d:
+        stack.clear()  # a fresh stack: the one held went with nothing logged
+    held = sum(stack.values())
+    if n <= 0:
+        stack.clear()
+    elif d > 0 and held + d == n:
+        for seat, share in gain.items():
+            stack[seat] = stack.get(seat, 0) + share
+    elif d < 0 and held >= n:
+        for seat in stack:
+            stack[seat] = stack[seat] * Fraction(n) / held
+    elif d or held != n:
+        stack.clear()  # a change went unlogged
+        stack[None] = Fraction(n)
+
+
+def _copied(source, d, applier):
+    """The shares of a Misery copy of size d, from the source's stack as it was."""
+    total = sum(source.values()) if source else 0
+    if total <= 0:
+        return {None: Fraction(d)}
+    if d < total:
+        return {seat: share * d / total for seat, share in source.items()}
+    out = dict(source)
+    if d > total:
+        out[applier] = out.get(applier, 0) + d - total
+    return out
+
+
+def owners(events, reading, slots):
+    """(whole HP per seat to add to damageBySlot, [(ref, HP, reason) credited to nobody]) for one
+    fight's events in order, up to its `fight1`: the counted HP losses no seat is named for."""
+    seq = []
+    for e in events:
+        seq.append(e)
+        if e.get("k") == "fight1":
+            break
+    ahead = _Ahead(seq, slots)
+    stacks = {}     # (creature, kind) -> stack
+    strangle = {}   # creature -> {seat: ([index], [amount])}
+    haunt = {}      # seat -> amount
+    frozen = {}     # action of a Misery -> (target, {kind: stack as it was})
+    hp_left = {}    # creature -> HP after its last hp event
+    spent = set()   # unlogged hits' receipts already used
+    side, play = None, -1  # the last side event (index, kind, side) and card event
+    total = [Fraction(0)] * slots
+    nobody = []
+
+    def credit(e, hp, shares, reason):
+        """Split `hp` by `shares` ({seat: weight}); with none, or the seat None, it is nobody's."""
+        whole = sum(shares.values()) if shares else 0
+        if whole <= 0:
+            nobody.append((ref(e), hp, reason))
+            return
+        for seat, share in shares.items():
+            if seat is None:
+                if share:
+                    nobody.append((ref(e), hp * share / whole, "unknown applier"))
+            else:
+                total[seat] += hp * share / whole
+
+    def before(key, seat, index):
+        indexes, amounts = strangle.get(key, {}).get(seat, ((), ()))
+        n = bisect_left(indexes, index)
+        return amounts[n - 1] if n else 0
+
+    def set_strangle(key, seat, i, n):
+        indexes, amounts = strangle.setdefault(key, {}).setdefault(seat, ([], []))
+        indexes.append(i)
+        amounts.append(n)
+
+    def hit(i, e, a):
+        key = _creature(a, "t")
+        took = _amount(a.get("unb"))
+        size = took + max(0, _amount(a.get("ovk")))
+        if a.get("by"):
+            return credit(e, took, None, "dealer without a seat")
+        poison, demise = stacks.get((key, "poison")), stacks.get((key, "demise"))
+        in_poison = sum(poison.values()) if poison else 0
+        tick = _after(ahead.ticks.get(key, []), i)
+        if tick is not None:
+            following = _after(ahead.hits.get(key, []), i)
+            if in_poison and (following is None or tick < following):
+                return credit(e, took, poison, "no poison stack")
+        in_demise = sum(demise.values()) if demise else 0
+        over = _after(ahead.enders, i)
+        dies = (_amount(a.get("ovk")) > 0 or hp_left.get(key) == 0
+                or over is not None and seq[over].get("k") in ("win", "fight1"))
+        card = ahead.card(seq, i, a, slots)
+        fits, larger = [], []  # {seat: share} of each source that equals the hit, or could be capped to it
+
+        def consider(amount, shares, exact=True):
+            if amount == size and exact:
+                fits.append(shares)
+            elif amount > size:
+                larger.append(shares)
+
+        if card:
+            seat, name, began = card
+            if seat is not None:
+                if name == _SOUL or name.startswith(_SOUL + "+"):
+                    consider(haunt.get(seat, 0), {seat: 1})
+                consider(before(key, seat, began), {seat: 1})
+            if dies:
+                consider(in_poison, poison)
+        else:
+            following = _after(ahead.turn_end, i)
+            ended = (side is not None and side[1:] == ("side1", "Enemy") and play < side[0]
+                     or following is not None and seq[following].get("k") == "side1")
+            if in_demise == size and ended:
+                return credit(e, took, demise, "no source fits")
+            if in_poison == size and dies:
+                return credit(e, took, poison, "no source fits")
+            if in_demise == size and in_poison != size:
+                return credit(e, took, demise, "no source fits")
+            if in_demise != size:
+                consider(in_demise, demise, exact=False)
+            if in_poison != size and dies:
+                consider(in_poison, poison, exact=False)
+            if size in (in_demise, in_poison):
+                return credit(e, took, None, "no source fits")
+        if fits:
+            only = {tuple(seat for seat, share in shares.items() if share) for shares in fits}
+            if len(fits) == 1:
+                return credit(e, took, fits[0], "no source fits")
+            if len(only) == 1:
+                seats = only.pop()
+                if len(seats) == 1 and seats[0] is not None:
+                    return credit(e, took, {seats[0]: 1}, "")
+            return credit(e, took, None, "more than one source fits")
+        if len(larger) == 1:
+            return credit(e, took, larger[0], "no source fits")
+        credit(e, took, None, "more than one source fits" if larger else "no source fits")
+
+    for i, e in enumerate(seq):
+        kind = e.get("k")
+        a = _args(e)
+        if kind == "pow":
+            power = a.get("p")
+            d, n = _amount(a.get("d")), _amount(a.get("n"))
+            seat = _seat(a.get("sourceSlot"), slots)
+            if a.get("c") == PLAYER:
+                target = _seat(a.get("targetSlot"), slots)
+                if power == _HAUNT and target is not None:
+                    haunt[target] = n
+                continue
+            key = _creature(a, "c")
+            if power == _STRANGLE:
+                if seat is not None:
+                    set_strangle(key, seat, i, n)
+                continue
+            power = _STACK_OF.get(_text(power))
+            if power is None:
+                continue
+            gain = {seat: Fraction(d)}
+            if d > 0 and a.get("card") == _MISERY:
+                action = _id(a.get("action"))
+                if action is not None:
+                    if action not in frozen:
+                        gain = {None: Fraction(d)}
+                    elif frozen[action][0] != key:
+                        gain = _copied(frozen[action][1][power], d, seat)
+                else:
+                    n_play = bisect_left(ahead.miseries, (i,))
+                    source = ahead.miseries[n_play][1] if n_play < len(ahead.miseries) else None
+                    if source is None:
+                        gain = {None: Fraction(d)}
+                    elif source != key:
+                        gain = _copied(stacks.get((source, power)), d, seat)
+            _restack(stacks.setdefault((key, power), {}), d, n, gain)
+        elif kind == "action0":
+            play = i
+            action, target = _id(a.get("id")), _id(a.get("targetId"))
+            if target is not None and ahead.plays.get(action, (None, None))[1] == _MISERY:
+                frozen[action] = (target, {k: dict(stacks.get((target, k), {})) for k in _STACKS})
+        elif kind == "play1":
+            play = i
+        elif kind in ("side0", "side1"):
+            side = (i, kind, a.get("side"))
+            if kind == "side1" and a.get("side") == "Enemy":
+                for key, seats in strangle.items():
+                    for seat in seats:
+                        set_strangle(key, seat, i, 0)
+        elif kind == "snap":
+            creatures = a.get("creatures")
+            for c in creatures if type(creatures) is list else ():
+                if type(c) is not dict or c.get("you") or type(c.get("pow")) is not dict:
+                    continue
+                key = _id(c.get("combatId"))
+                if key is None:
+                    key = _text(c.get("c"))
+                for name, power in _STACKS.items():
+                    shown = _amount(c["pow"].get(power))
+                    stack = stacks.get((key, name))
+                    if stack is None and not shown:
+                        continue
+                    stack = stacks.setdefault((key, name), {})
+                    if not shown:
+                        stack.clear()
+                    elif sum(stack.values()) != shown:
+                        stack.clear()
+                        stack[None] = Fraction(shown)
+                if not c["pow"].get(_STRANGLE):
+                    for seat in strangle.get(key, {}):
+                        set_strangle(key, seat, i, 0)
+        elif kind == "hit":
+            if (a.get("t") != PLAYER and _amount(a.get("unb")) > 0 and _dealer_seat(a, slots) is None
+                    and reading.causes.get(ref(e)) in COUNTED):
+                hit(i, e, a)
+        elif kind == "hp" and a.get("c") != PLAYER:
+            key = _creature(a, "c")
+            hp_left[key] = a.get("hp")
+            cause = reading.causes.get(ref(e))
+            lost = -_amount(a.get("d"))
+            if lost <= 0 or cause not in ("doom", "judgement", "unknown"):
+                continue
+            if cause == "doom":
+                credit(e, lost, stacks.get((key, "doom")), "no doom stack")
+            elif cause == "judgement":
+                played = ahead.plays.get(_id(a.get("action")))
+                if not played or played[1] != _JUDGEMENT:
+                    j = _after(ahead.play1, i)
+                    later = _args(seq[j]) if j is not None else {}
+                    played = ((_seat(later.get("sourceSlot"), slots),)
+                              if later.get("card") == _JUDGEMENT else (None,))
+                credit(e, lost, None if played[0] is None else {played[0]: 1}, "no Judgement play")
+            else:
+                found = ahead.resolved.get((key, lost), [])
+                near = []
+                for n in range(bisect_left(found, (i,)) - 1, -1, -1):
+                    j, damage, seat = found[n]
+                    if j < i - _RESOLVED:
+                        break
+                    if damage not in ahead.logged and j not in spent:
+                        near.append((j, seat))
+                seats = {seat for _, seat in near}
+                seat = seats.pop() if len(seats) == 1 else None
+                if seat is not None:
+                    spent.add(near[0][0])
+                credit(e, lost, None if seat is None else {seat: 1}, "no recorded cause")
+
+    out = [int(share) for share in total]
+    for seat in sorted(range(slots), key=lambda s: (out[s] - total[s], s))[:int(sum(total)) - sum(out)]:
+        out[seat] += 1
+    return out, nobody

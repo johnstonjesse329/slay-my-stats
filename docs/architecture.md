@@ -507,6 +507,9 @@ with `--bucket slay-my-stats-data` (needs AWS credentials). Each has `--dry-run`
   billion, minions leaving with their leader, a bomb blowing itself up and Fur Coat setting HP to 1 are left out. A loss
   nothing explains still counts. A multiplayer log with no player seats on its events gets no turn records.
   Only creatures with the Minion power (or Fabricator bots) count as leaving with their leader.
+- The co-op split (`damageBySlot`) also credits damage the game names no dealer for (poison, Demise, Haunt, Strangle,
+  Doom, Judgement, a hit the log missed) to the player whose stack or card dealt it, shared by each player's part of a
+  stack. What the log can't prove is credited to nobody.
 - Turns a player took back with an undo mod are left out of a solo run. The log holds both the undone plays and the
   replacement, so `tools/power_curve/kept.py` follows the player's energy, card piles, HP and turn numbers and, where an
   event contradicts them, searches for the history with the fewest undos that explains the rest of the fight. A rewrite
