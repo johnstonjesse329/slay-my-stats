@@ -455,7 +455,7 @@ It costs nothing beyond what was already running: the pings are cached at the ed
 The day's total views and visitors also go to CloudWatch as two metrics (eight of the free ten) and show on the
 dashboard's **Page views and visitors** graph; the per-page and per-tab counts stay in the files. The numbers are a day old, and standard logs are best-effort, so a few requests
 can be missing. `tools/visit_sources.py` reads the same logs by hand, for page-load sources over a longer span.
-Requests from crawlers and automated (headless) browsers are left out of all of it. A browser under automation (`navigator.webdriver`) sends no `/seen.txt`, though its page load is still counted.
+Requests from crawlers and automated (headless) browsers are left out of all of it. A browser under automation (`navigator.webdriver`) sends no `/seen.txt`. If its user agent looks ordinary (Playwright's WebKit), its page load is still counted.
 
 One day's read stops after 25 MB of gzipped log, 4,000 files or 60 seconds (`VIEWS_MAX_*` in `handler.py`),
 and the email then names that day as partial, and why, for as long as it is in a section's window. A file that
