@@ -314,6 +314,29 @@ class Owners(unittest.TestCase):
         got = owned(strangle(2), *play(3, "CARD.STRANGLE", 1, 1, strangle(4), *blow(1, 2)))
         self.assertEqual(got, ([0, 2], []))
 
+    def test_a_repeated_strangle_hits_for_the_stack_the_first_play_left(self):
+        def strangle(n):
+            return ("pow", {**power("A", 1, "STRANGLE", 2, n, 1)[1], "action": 3})
+        a = {"sourceSlot": 1, "targetId": 1}
+        again = ("play1", {"card": "CARD.STRANGLE", "action": 3, **a})
+        hits = [(k, {**x, "action": 3}) for k, x in blow(1, 2)]
+        for name, between, after in (("play1 logged between", [again, strangle(4)], [again]),
+                                     ("both gains first", [strangle(4)], [again, again])):
+            with self.subTest(name):
+                got = owned(("action0", {"id": 3, **a}), strangle(2), *between, *hits, *after)
+                self.assertEqual(got, ([0, 2], []))
+
+    def test_shares_stay_exact_through_the_rounding(self):
+        ticks = [x for n in (7, 6, 5, 4) for x in (*blow(1, n), power("A", 1, "POISON", -1, n - 1))]
+        got = owned(power("A", 1, "STRANGLE", 2, 2, 0), *play(3, "CARD.STRIKE", 0, 1, *blow(1, 2)),
+                    poison(5, 0, 5), poison(2, 1, 7), *ticks)
+        self.assertEqual(got, ([18, 6], []))
+
+    def test_poison_that_logged_no_loss_on_a_survivor_does_not_block_demise(self):
+        got = owned(poison(1, 0, 1), power("A", 1, "DEMISE", 9, 9, 1), side("side0", "Enemy"), *blow(1, 1),
+                    side("side0", "Player"))
+        self.assertEqual(got, ([0, 1], []))
+
     def test_misery_copies_the_shares_from_before_its_attack(self):
         copy = lambda p, d: power("B", 2, p, d, d, 1, card="CARD.MISERY")
         attack = power("A", 1, "DOOM", 5, 9, 1, card="CARD.MISERY")  # added on the attack: not copied

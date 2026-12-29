@@ -506,6 +506,7 @@ class _Ahead:
         self.logged = set()  # damageIds a hit carries
         self.resolved = {}   # (creature, HP) -> [(index, damageId, seat)]
         self.actions = {}    # damageId -> action
+        self.repeats = {}    # action -> indexes of its play1s, one for each time the card was played
         began, played = {}, []
         for i, e in enumerate(seq):
             kind, a = e.get("k"), _args(e)
@@ -547,19 +548,21 @@ class _Ahead:
             self.play1.append(i)
             card, action = _text(a.get("card")), _id(a.get("action"))
             if action is not None:
-                start = began.get(action, start)
+                earlier = self.plays.get(action)
+                start = began.get(action, earlier[2] if earlier else start)
+                self.repeats.setdefault(action, []).append(i)
                 self.plays[action] = (_seat(a.get("sourceSlot"), slots), card, start, _id(a.get("targetId")))
             if card == _MISERY:
                 self.miseries.append((i, _id(a.get("targetId"))))
 
     def card(self, seq, i, a, slots):
-        """(seat, card, index its effects began) of the card the hit at i is part of, else None."""
+        """(seat, card, index its effects began, action) of the card the hit at i is part of, else None."""
         if self.plays:
             action = _id(a.get("action"))
             if action is None:
                 action = self.actions.get(_id(a.get("damageId")))
             play = self.plays.get(action) if action is not None else None
-            return play and play[:3]
+            return play and (*play[:3], action)
         # A log with no action ids: the nearest card, in the same side's turn.
         n = bisect_left(self.play1, i)
         near = [j for j in self.play1[max(0, n - 1):n + 1]
@@ -571,7 +574,7 @@ class _Ahead:
         k = bisect_left(self.play1, j)
         play = _args(seq[j])
         return (_seat(play.get("sourceSlot"), slots), _text(play.get("card")),
-                self.play1[k - 1] + 1 if k else 0)
+                self.play1[k - 1] + 1 if k else 0, None)
 
 
 def _restack(stack, d, n, gain):
@@ -633,14 +636,26 @@ def owners(events, reading, slots):
         for seat, share in shares.items():
             if seat is None:
                 if share:
-                    nobody.append((ref(e), hp * share / whole, "unknown applier"))
+                    nobody.append((ref(e), Fraction(hp) * share / whole, "unknown applier"))
             else:
-                total[seat] += hp * share / whole
+                total[seat] += Fraction(hp) * share / whole
 
     def before(key, seat, index):
         indexes, amounts = strangle.get(key, {}).get(seat, ((), ()))
         n = bisect_left(indexes, index)
         return amounts[n - 1] if n else 0
+
+    def saved(key, seat, began, action, i):
+        """The amounts Strangle may have saved for the hit at i. The game saves one each time the card
+        is played, and a repeated card logs one action0, then a play1 per repeat, effects maybe first."""
+        out = [before(key, seat, began)]
+        repeats = ahead.repeats.get(action, ())
+        if len(repeats) > 1:
+            out += [before(key, seat, j) for j in repeats[:-1] if j < i]  # as the previous repeat ended
+            indexes, amounts = strangle.get(key, {}).get(seat, ((), ()))
+            gains = amounts[bisect_left(indexes, began):bisect_left(indexes, i)]
+            out += gains[:-1]  # as an earlier repeat's gain left it; the last may be this repeat's own
+        return out
 
     def set_strangle(key, seat, i, n):
         indexes, amounts = strangle.setdefault(key, {}).setdefault(seat, ([], []))
@@ -665,6 +680,8 @@ def owners(events, reading, slots):
         dies = (_amount(a.get("ovk")) > 0 or hp_left.get(key) == 0
                 or over is not None and seq[over].get("k") in ("win", "fight1"))
         card = ahead.card(seq, i, a, slots)
+        if not dies:
+            in_poison = 0  # a survivor's Poison tick loses 1: with none logged this hit is not one
         fits, larger = [], []  # {seat: share} of each source that equals the hit, or could be capped to it
 
         def consider(amount, shares, exact=True):
@@ -674,29 +691,25 @@ def owners(events, reading, slots):
                 larger.append(shares)
 
         if card:
-            seat, name, began = card
+            seat, name, began, action = card
             if seat is not None:
                 if name == _SOUL or name.startswith(_SOUL + "+"):
                     consider(haunt.get(seat, 0), {seat: 1})
-                consider(before(key, seat, began), {seat: 1})
-            if dies:
-                consider(in_poison, poison)
+                amounts = saved(key, seat, began, action, i)
+                consider(size if size in amounts else max(amounts), {seat: 1})
+            consider(in_poison, poison)
         else:
             following = _after(ahead.turn_end, i)
             ended = (side is not None and side[1:] == ("side1", "Enemy") and play < side[0]
                      or following is not None and seq[following].get("k") == "side1")
             if in_demise == size and ended:
                 return credit(e, took, demise, "no source fits")
-            if in_poison == size and dies:
+            if in_poison == size:
                 return credit(e, took, poison, "no source fits")
-            if in_demise == size and in_poison != size:
+            if in_demise == size:
                 return credit(e, took, demise, "no source fits")
-            if in_demise != size:
-                consider(in_demise, demise, exact=False)
-            if in_poison != size and dies:
-                consider(in_poison, poison, exact=False)
-            if size in (in_demise, in_poison):
-                return credit(e, took, None, "no source fits")
+            consider(in_demise, demise)
+            consider(in_poison, poison)
         if fits:
             only = {tuple(seat for seat, share in shares.items() if share) for shares in fits}
             if len(fits) == 1:
