@@ -133,22 +133,24 @@ class SinceRuleParity(unittest.TestCase):
         func = src[start:src.index("function renderCardsPage")]
         versions = [handler.SINCE_VERSION, handler.SINCE_VERSION + 1, None, 1]
         # A: never changed. B: changed, with runs since the change. C: changed, with none since.
-        a, b, b_since, c = [1, 1, 0, 0, 2, 0], [9, 4, 2, 1, 20, 5], [3, 2, 1, 1, 8, 2], [6, 3, 0, 0, 7, 1]
+        a, b, b_since, c = [1, 1, 0, 0, 2, 0], [9, 4, 0, 0, 20, 5], [3, 2, 0, 0, 8, 2], [6, 3, 0, 0, 7, 1]
         picks = {"X": {"cards": {"CARD.A": a, "CARD.B": b, "CARD.C": c}, "cardsSince": {"CARD.B": b_since}}}
         script = ("""const DATA = {cardLastChange: {"CARD.B": "v0.113.0", "CARD.C": "v0.113.0"}}, sharedActiveChar = "ALL";
 const actPending = () => false, activeAct = () => 0;
 const favTalliesAll = () => ({picks: %s});
-let siteStatsForFavs, cardsSinceChange;
+let siteStatsForFavs, cardsSinceChange, cardsView = "rewards";
 %s
 %s
 console.log(JSON.stringify([true, false].map(ticked => %s.map(v => {
   cardsSinceChange = ticked;
-  siteStatsForFavs = v === null ? {pickSlots: 7} : {pickSlots: 7, sinceVersion: v};
+  siteStatsForFavs = v === null ? {pickSlots: 7, shopVersion: 1} : {pickSlots: 7, shopVersion: 1, sinceVersion: v};
   return globalCardTallies();
 }))));""" % (json.dumps(picks), const[0], func, json.dumps(versions)))
         out = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
-        since = {"CARD.A": a, "CARD.B": b_since}
-        every = {"CARD.A": a, "CARD.B": b, "CARD.C": c}
+        def rewards(q):   # [offers, picks, wins picked, wins skipped]: no shop rows in these six-long lists
+            return [q[4], q[0], q[1], q[5]]
+        since = {"CARD.A": rewards(a), "CARD.B": rewards(b_since)}
+        every = {"CARD.A": rewards(a), "CARD.B": rewards(b), "CARD.C": rewards(c)}
         self.assertEqual(out, [[since, since, None, None], [every] * 4])
 
 
@@ -156,7 +158,7 @@ class StatsVersionChecks(unittest.TestCase):
     """Class guard: a page that compares a stats version with a value the server no longer writes silently
     hides what it guards. Every such check in the site's JS has to pass for what handler.py writes now.
     When handler.SINCE_VERSION's counting rule changes, raise CARDS_SINCE_MIN_VERSION (js/cards-page.js) too."""
-    FIELDS = "pickSlots|ascPickVersion|actPickVersion|eventsVersion|sinceVersion|offersVersion|givenVersion"
+    FIELDS = "pickSlots|ascPickVersion|actPickVersion|eventsVersion|sinceVersion|offersVersion|givenVersion|shopVersion"
     CHECK = re.compile(r"\b(%s)\s*(===|!==|>=)\s*(\d+|[A-Za-z_]\w*)" % FIELDS)
 
     @classmethod
@@ -190,7 +192,7 @@ class StatsVersionChecks(unittest.TestCase):
         # The known ones, so a scan that stops matching fails.
         self.assertLessEqual({("js/cards-page.js", "pickSlots"), ("js/cards-page.js", "sinceVersion"),
                               ("js/cards-page.js", "ascPickVersion"), ("js/relics-page.js", "pickSlots"),
-                              ("js/cards-page.js", "givenVersion"), ("js/events-page.js", "eventsVersion"), ("js/render-helpers.js", "actPickVersion")},
+                              ("js/cards-page.js", "givenVersion"), ("js/cards-page.js", "shopVersion"), ("js/events-page.js", "eventsVersion"), ("js/render-helpers.js", "actPickVersion")},
                              {(path, field) for path, _, field in found})
 
     def test_a_stale_check_is_named(self):

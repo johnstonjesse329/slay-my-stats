@@ -50,7 +50,7 @@ the run's header with links to the others.
 
 ![Runs tab showing a run's rating and Floor charts](../images/site-run-detail.png)
 
-**Cards:** each character's most-picked, best win rate and most-bought card of each rarity, yours beside every player's, then pick and win rates for every card. A shop card counts as offered only when you had the gold for it.
+**Cards:** each character's most-picked, best win rate and most-bought card of each rarity, yours beside every player's, then pick and win rates for every card. A Rewards / Shops switch picks which offers the table counts: card rewards from fights, events and Ancients, or shop cards you could afford, as buy rate and win rates bought and unbought. Sorting all players' rates puts cards with under 50 offers last. The favorites' Most picked counts rewards only.
 
 **Relics:** the same favorites for relics, then a table with your runs beside all players'. Obtained is every time you got a relic during a run. Offered and picked only count the ones you had a choice on. Phones and tablets show one of You / All players at a time.
 

@@ -3,7 +3,8 @@
     python tools/daily_data_check.py [--no-popup]
 
 Read only on AWS (list and get, profile AWS_PROFILE, default sms-claude). Only what check_published reads
-is fetched (users/<slug>/<month> files, the users/<slug> summaries, users/_stats.json.gz, ids/, raw/), through tools/s3_cache.py under
+is fetched (users/<slug>/<month> files, the users/<slug> summaries, users/_stats.json.gz,
+users/_stats_acts.json.gz, ids/, raw/), through tools/s3_cache.py under
 the S3 cache root, outside git, so unchanged files are not fetched again. users/ is listed again after the
 download until nothing changed in between. Runs uploaded after the start (and in the 15 minutes before it,
 which may still be processing) are set aside. site_totals is always judged, and judged again after a wait
@@ -149,9 +150,12 @@ def late_runs(path: Path) -> set:
     return out
 
 
+TOTALS_KEYS = ("users/_stats.json.gz", "users/_stats_acts.json.gz")
+
+
 def published(key: str) -> bool:
     """The users/ files check_published reads."""
-    return key == "users/_stats.json.gz" or bool(MONTH_KEY.fullmatch(key) or SUMMARY_KEY.fullmatch(key))
+    return key in TOTALS_KEYS or bool(MONTH_KEY.fullmatch(key) or SUMMARY_KEY.fullmatch(key))
 
 
 def etags(s3, prefix: str, want) -> dict:
@@ -290,7 +294,7 @@ def check(s3, work: Path, cache_root: Path, started: dt.datetime, say, workers: 
                 raise Failure("deploys kept interrupting the download")
             say("a deploy started during the download; fetching again")
             wait()
-        if not (data / "users" / "_stats.json.gz").is_file():
+        if not all((data / key).is_file() for key in TOTALS_KEYS):
             raise Failure("no published data was fetched")
         return data, aside
 

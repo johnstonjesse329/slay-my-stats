@@ -55,6 +55,19 @@ A figure or record left out of such a fight or run is listed each time, neither 
 A record published in such a run must also reach the highest as-logged value of every fight whose measured row
 leaves `gained` out: the site cannot say what stood there, so it may publish no record that fight could beat.
 
+card_source says where a card row came from: its type is "shop" exactly when the raw run file's node on that
+floor is a shop room, and "reward" (a reward screen's pick inside a shop) appears only there. Every
+cardsOffered row is judged, void ones too; Blitz runs are left out, as in the other card rules.
+
+site_totals recounts the pick tables of users/_stats.json.gz and, per act, of users/_stats_acts.json.gz. Of
+each entry's slots, shopOffers counts the shop rows (type "shop", not "reward", not granted, not void) and
+shopSkipWins those not picked in a won run. An offer belongs to the act of its floor in the published
+timeline, a boss reward to the next act, one past the last act to none. "cardsSince" counts the runs whose
+build is at or after the card's last change in card_versions.json and has game data (a snapshot in
+game_builds, an approved mapping to one, or a build older than the first). A file without its shopVersion,
+givenVersion, sinceVersion or actPickVersion has the figures that version vouches for listed as not judged. A
+folder with no per-act file fails.
+
 floor_cards holds the data behind the run page's floor box: the cards published as joining the deck on a
 floor are the ones the run file lists there as gained or as a transform's result (floor 1 may also hold the
 starting deck). The known differences are written exceptions.
@@ -104,9 +117,9 @@ Known gaps:
   with the site, so a mistake there is invisible here.
 - A copy the site refuses for unsafe text is recognised only in the seed and in the props of the
   uploader's final deck. Refused for any other parsed value, its run is reported as missing.
-- Site totals not compared: potion and other picks than cards and relics, events, cardsSince (its
-  wins-under-counts identities only), the per-act picks (users/_stats_acts.json.gz) and the player
-  list figures (users/_index.json.gz).
+- Site totals not compared: potion and other picks than cards and relics, events and the player list
+  figures (users/_index.json.gz). Acts and shop rows are read from the published run, so a wrong act or
+  type there passes here (card_source judges the type of cardsOffered rows only).
 - A figure the check reads wrong in the same way the site does is not caught.
 
 --diff compares two published folders (each a users/ folder or a folder holding one) and lists
@@ -220,7 +233,10 @@ DISCOUNTS = {"RELIC.MEMBERSHIP_CARD": 0.5, "RELIC.THE_COURIER": 0.8}
 PARASOL = "RELIC.LORDS_PARASOL"  # takes the whole shop for nothing
 # The pick slots of a total: [picked rows (granted included), their wins, bought, their wins, offers,
 # wins when skipped, granted, their wins].
-SLOTS = ("picked", "pickedWins", "bought", "boughtWins", "offers", "skipWins", "granted", "grantedWins")
+SLOTS = ("picked", "pickedWins", "bought", "boughtWins", "offers", "skipWins", "granted", "grantedWins",
+         "shopOffers", "shopSkipWins")
+SLOT_BITS = 32  # a counted pick entry is its slots packed into one integer, which keeps the recount small
+LAST_ACT = 3
 FIGHT_ROOMS = ("monster", "elite", "boss")  # an event's fight is a room of one of these too
 LACKS_FIGHT = "lacks a fight"  # key of the informational count, by mod version
 REPLAY = "shop replay"  # key of the price replay's counts: (REPLAY, build, what, matched)
@@ -2539,6 +2555,27 @@ def rule_card_verdict(run):
     return int(checked > 0), bad, unjudged
 
 
+def rule_card_source(run):
+    """A card row's type is "shop" exactly when the run file's node on that floor is a shop room, and only a row
+    there is marked "reward"."""
+    if run.doc.get("game_mode") == "blitz":
+        return 0, []
+    bad, rows = [], 0
+    for n, found in _floor_rows(run, "cardsOffered").items():
+        for card, row in found:
+            rows += 1
+            at = f"floor {n} {card}"
+            if type(n) is not int or not 0 <= n < len(run.nodes):
+                bad.append((f"{at} row", "on a floor the run does not have", "no row"))
+                continue
+            shop = _is_room(run.nodes[n], "shop")
+            if (row.get("type") == "shop") != shop:
+                bad.append((f"{at} row type", row.get("type"), "shop" if shop else "not shop"))
+            if row.get("reward") and not shop:
+                bad.append((f"{at} reward flag", True, "only at a shop"))
+    return int(rows > 0), bad
+
+
 def card_table_findings(game, path=None):
     """(cards compared, cards that agree, failures) of card_shop.json against the card facts used here;
     (0, 0, []) without one."""
@@ -2901,6 +2938,8 @@ RULES = [
          "card_choices, cards_gained and relics held", rule_card_rows),
     Rule("card_verdict", "cardsOffered skipped and void shop rows", "the card's price and the gold held",
          rule_card_verdict),
+    Rule("card_source", "cardsOffered rows' source", "the raw run file's room type and card_choices",
+         rule_card_source),
     Rule("card_table", "card_shop.json", "the card data and its older values"),
     Rule("relic_rolls", "relicRolls", "slay_my_stats_mod.chests and player_stats.relic_choices", rule_relic_rolls),
     Rule("site_totals", "users/_stats.json.gz", "a count of the published runs"),
@@ -2911,9 +2950,70 @@ BY_NAME = {r.name: r for r in RULES}
 
 # -- Site totals --------------------------------------------------------------
 
+def _version_of(build):
+    m = re.match(r"v?(\d+)\.(\d+)\.(\d+)", build) if isinstance(build, str) else None
+    return tuple(map(int, m.groups())) if m else None
+
+
+@functools.lru_cache(maxsize=None)
+def card_changes():
+    """{card id: build of its last change}."""
+    return json.loads((ROOT / "card_versions.json").read_text(encoding="utf-8"))
+
+
+@functools.lru_cache(maxsize=None)
+def data_builds():
+    """(builds with game data, the oldest of them as numbers), or None when there is no snapshot to say."""
+    snapshots = Resolver(ROOT)
+    if not snapshots.builds:
+        return None
+    builds = set(snapshots.builds)
+    builds |= {b for b, target in snapshots.policy["mappings"].items() if target in snapshots.builds}
+    return frozenset(builds), min(map(version_tuple, builds))
+
+
+def counts_since_change(build, changed):
+    """Whether a run of this build counts toward a card last changed in `changed`."""
+    mine, since = _version_of(build), _version_of(changed)
+    if mine is None or since is None or mine < since:
+        return False
+    known = data_builds()
+    return known is None or build in known[0] or version_tuple(build) < known[1]
+
+
+def act_of(timeline, floor):
+    """The act an offer on this floor counts toward, or None: a boss reward belongs to the next act."""
+    if type(floor) is not int or not 0 <= floor < len(timeline):
+        return None
+    node = timeline[floor]
+    act = node.get("act")
+    if type(act) is not int:
+        return None
+    act += node.get("type") == "boss"
+    return act if act <= LAST_ACT else None
+
+
+def pack(q):
+    return sum(int(n) << (SLOT_BITS * i) for i, n in enumerate(q))
+
+
+def unpack(v):
+    return [(v >> (SLOT_BITS * i)) & ((1 << SLOT_BITS) - 1) for i in range(len(SLOTS))]
+
+
+@functools.lru_cache(maxsize=None)
+def _row_slots(picked, granted, shop, reward, won):
+    """One counted offer row's addition to the slots, packed."""
+    bought = picked and shop and not granted and not reward
+    on_shelf = shop and not reward and not granted
+    return pack((picked, picked and won, bought, bought and won, not granted, won and not picked, granted,
+                 granted and won, on_shelf, on_shelf and won and not picked))
+
+
 def add_to_totals(t, pub, slug=None):
-    """One published run into a flat {path: number} count of what the site-wide stats hold. A won
-    run is also noted as a tuple key, a candidate for the fastest win."""
+    """One published run into a count of what the site-wide stats hold: {path: number}, and for the pick
+    tables {(table, character, kind, item): packed slots}. A won run is also noted as a tuple key, a
+    candidate for the fastest win."""
     mods = pub.get("mods") or []
     if pub.get("floor") in (0, 1, 2) or pub.get("assisted") is True \
             or any(str(m.get("id") or "").strip().lower() in ASSISTED_MODS for m in mods):
@@ -2935,6 +3035,11 @@ def add_to_totals(t, pub, slug=None):
     for key, win in pairs:
         t[f"{mode}.{key}.runs"] += 1
         t[f"{mode}.{key}.wins"] += win
+    timeline, build = pub.get("timeline") or [], pub.get("build")
+    tables = {act: (sys.intern(f"{mode}.{p}picks"), sys.intern(f"{mode}.{a}{cohort}{z}")) for act, p, a, z in
+              [(0, "", "ascPicks.", ".picks")]
+              + [(n, f"actPicks.{n}.", f"actPicks.{n}.asc.", "") for n in range(1, LAST_ACT + 1)]}
+    changes = card_changes()
     for kind in ("cards", "relics"):
         offered = pub.get(f"{kind[:-1]}sOffered") or {}
         # An Ancient offers at least three relics: a node listing one that was not handed over is an old
@@ -2943,43 +3048,48 @@ def add_to_totals(t, pub, slug=None):
         alone = Counter((o.get("floor"), o.get("enc")) for rows in offered.values() for o in rows
                         if kind == "relics" and o.get("type") == "ancient" and not o.get("granted"))
         for item, rows in offered.items():
-            q = dict.fromkeys(SLOTS, 0)
+            by_act = defaultdict(int)  # 0 is the whole run
             for o in rows:
                 partial = o.get("type") == "ancient" and alone[o.get("floor"), o.get("enc")] == 1
                 granted, picked = bool(o.get("granted")) or partial, bool(o.get("picked"))
                 if o.get("void") or (partial and not picked):
                     continue
-                q["offers"] += not granted
-                q["skipWins"] += won and not picked
-                q["picked"] += picked
-                q["pickedWins"] += picked and won
-                q["granted"] += granted
-                q["grantedWins"] += granted and won
-                bought = picked and not granted and o.get("type") == "shop" and not o.get("reward")
-                q["bought"] += bought
-                q["boughtWins"] += bought and won
-            for at in (f"{mode}.picks.{char}.{kind}.{item}", f"{mode}.ascPicks.{cohort}.picks.{char}.{kind}.{item}"):
-                for slot, n in q.items():
-                    t[f"{at}.{slot}"] += n
+                q = _row_slots(picked, granted, o.get("type") == "shop", bool(o.get("reward")), won)
+                by_act[0] += q
+                act = act_of(timeline, o.get("floor"))
+                if act:
+                    by_act[act] += q
+            since = kind == "cards" and item in changes and counts_since_change(build, changes[item])
+            for act, q in by_act.items():
+                for table in tables[act]:
+                    t[table, char, kind, item] += q
+                    if since:
+                        t[table, char, "cardsSince", item] += q
     fights = pub.get("fights") or []
     if not won and fights and fights[-1].get("won") is False and fights[-1].get("enc"):
         t[f"{mode}.killers.{fights[-1]['enc']}"] += 1
 
 
-def published_totals(stats):
-    """The same flat count, read from _stats.json.gz."""
+def pick_tables(stats, acts=None):
+    """(table name, {character: {kind: {item: slots}}}, the file it is in) of every pick table."""
+    for mode in ("solo", "multi"):
+        m = stats.get(mode) or {}
+        yield f"{mode}.picks", m.get("picks"), stats
+        for cohort, grouped in (m.get("ascPicks") or {}).items():
+            yield f"{mode}.ascPicks.{cohort}.picks", grouped.get("picks"), stats
+        for act, grouped in (((acts or {}).get(mode) or {}).get("actPicks") or {}).items():
+            yield f"{mode}.actPicks.{act}.picks", grouped.get("picks"), acts
+            for cohort, by_char in (grouped.get("asc") or {}).items():
+                yield f"{mode}.actPicks.{act}.asc.{cohort}", by_char, acts
+
+
+def published_totals(stats, acts=None):
+    """The same count, read from _stats.json.gz and the per-act file; a pick entry is its list of slots."""
     t = Counter(allRuns=stats.get("allRuns", 0))
 
     def pairs(prefix, table):
         for key, (runs, wins) in (table or {}).items():
             t[f"{prefix}.{key}.runs"], t[f"{prefix}.{key}.wins"] = runs, wins
-
-    def picks(prefix, by_char):
-        for char, kinds in (by_char or {}).items():
-            for kind in ("cards", "relics"):
-                for item, q in (kinds.get(kind) or {}).items():
-                    for slot, n in zip(SLOTS, q):
-                        t[f"{prefix}.{char}.{kind}.{item}.{slot}"] = n
 
     for mode in ("solo", "multi"):
         m = stats.get(mode) or {}
@@ -2989,37 +3099,93 @@ def published_totals(stats):
             pairs(f"{mode}.{kind}", m.get(kind))
         for enc, n in (m.get("killers") or {}).items():
             t[f"{mode}.killers.{enc}"] = n
-        picks(f"{mode}.picks", m.get("picks"))
         for cohort, grouped in (m.get("ascPicks") or {}).items():
             pairs(f"{mode}.ascPicks.{cohort}.chars", grouped.get("chars"))
-            picks(f"{mode}.ascPicks.{cohort}.picks", grouped.get("picks"))
+    for table, by_char, _ in pick_tables(stats, acts):
+        for char, kinds in (by_char or {}).items():
+            for kind in ("cards", "cardsSince", "relics"):
+                for item, q in (kinds.get(kind) or {}).items():
+                    t[table, char, kind, item] = q
     return t
 
 
-def slot_identities(stats):
+def compare_totals(stats, acts, counted):
+    """(figures, not-judged notes): figures yields (field, published, counted) of every total; a figure its
+    file cannot vouch for is left out and named in a note."""
+    site, notes = published_totals(stats, acts), []
+    hidden = {"_stats": set(), "_stats_acts": set()}  # slot names and "cardsSince" not judged, per file
+
+    def note(run, what, why):
+        notes.append({"rule": "site_totals", "run": run, "ts": None, "version": "all", "field": what,
+                      "published": None, "expected": None, "exception": None, "unjudged": why})
+
+    for name, doc in (("_stats", stats), ("_stats_acts", acts)):
+        if doc is None:
+            continue
+        if not doc.get("givenVersion"):
+            hidden[name].add("grantedWins")
+            note(name, "slot 7", "no givenVersion: the granted wins are not complete")
+        if not doc.get("shopVersion"):
+            hidden[name].update(("shopOffers", "shopSkipWins"))
+            note(name, "slots 8 and 9", "no shopVersion: the shop offers are not complete")
+    if not stats.get("sinceVersion"):
+        note("_stats", "cardsSince", "no sinceVersion: the runs since each card's change were not counted")
+    elif data_builds() is None:
+        note("_stats", "cardsSince", "no game data snapshot says which builds count since a card's change")
+    since_ok = bool(stats.get("sinceVersion")) and data_builds() is not None
+    acts_ok = bool(acts and acts.get("actPickVersion"))
+    if acts is not None and not acts_ok:
+        note("_stats_acts", "actPicks", "no actPickVersion: the per-act picks are not complete")
+
+    def figures():
+        if acts is None:  # one failure for the file, not one for every figure it should hold
+            yield "_stats_acts.json.gz", "missing", "present"
+        keys = set(site) | {k for k in counted if not (isinstance(k, tuple) and k[0] == "fastestWin")}
+        for key in sorted(keys, key=str):
+            if not isinstance(key, tuple):
+                yield key, site[key], counted[key]
+                continue
+            act = ".actPicks." in key[0]
+            if (key[2] == "cardsSince" and not since_ok) or (act and not acts_ok):
+                continue
+            got, want = list(site.get(key) or []), unpack(counted.get(key, 0))
+            got += [0] * (len(SLOTS) - len(got))
+            name, skip = ".".join(key), hidden["_stats_acts" if act else "_stats"]
+            for slot, a, b in zip(SLOTS, got, want):
+                if slot not in skip:
+                    yield f"{name}.{slot}", a, b
+
+    return figures(), notes
+
+
+def slot_identities(stats, acts=None):
     """(field, published, expected) of every pick table entry: obtained = picks + granted, offers =
-    picks + skips, and wins never above their counts."""
-    for mode in ("solo", "multi"):
-        m = stats.get(mode) or {}
-        tables = [(f"{mode}.picks", m.get("picks"))]
-        tables += [(f"{mode}.ascPicks.{c}.picks", g.get("picks")) for c, g in (m.get("ascPicks") or {}).items()]
-        for prefix, by_char in tables:
-            for char, kinds in (by_char or {}).items():
-                for kind in ("cards", "cardsSince", "relics"):
-                    for item, q in (kinds.get(kind) or {}).items():
-                        v = dict(zip(SLOTS, list(q) + [0] * len(SLOTS)))
-                        picks = v["picked"] - v["granted"]
-                        skips = v["offers"] - picks
-                        limits = [("granted", "picked"), ("pickedWins", "picked"), ("boughtWins", "bought"),
-                                  ("grantedWins", "granted"), ("grantedWins", "pickedWins")]
-                        broken = [f"{a} {v[a]} over {b} {v[b]}" for a, b in limits if v[a] > v[b]]
-                        broken += [f"bought {v['bought']} over picks {picks}"] if v["bought"] > picks else []
-                        broken += [f"picks {picks} over offers {v['offers']}"] if skips < 0 else []
-                        broken += [f"skipWins {v['skipWins']} over skips {skips}"] if v["skipWins"] > skips else []
-                        if stats.get("givenVersion"):  # slot 7 is complete only then
-                            wins = v["pickedWins"] - v["grantedWins"]
-                            broken += [f"wins of picks {wins} over picks {picks}"] if wins > picks else []
-                        yield f"{prefix}.{char}.{kind}.{item} identities", broken, []
+    picks + skips, and wins never above their counts; with shopVersion, shop offers lie between the buys and
+    the offers, and what is left for the reward screens is never negative."""
+    for prefix, by_char, doc in pick_tables(stats, acts):
+        for char, kinds in (by_char or {}).items():
+            for kind in ("cards", "cardsSince", "relics"):
+                for item, q in (kinds.get(kind) or {}).items():
+                    v = dict(zip(SLOTS, list(q) + [0] * len(SLOTS)))
+                    picks = v["picked"] - v["granted"]
+                    skips = v["offers"] - picks
+                    limits = [("granted", "picked"), ("pickedWins", "picked"), ("boughtWins", "bought"),
+                              ("grantedWins", "granted"), ("grantedWins", "pickedWins")]
+                    if doc.get("shopVersion"):
+                        limits += [("bought", "shopOffers"), ("shopOffers", "offers"), ("shopSkipWins", "skipWins")]
+                    broken = [f"{a} {v[a]} over {b} {v[b]}" for a, b in limits if v[a] > v[b]]
+                    broken += [f"bought {v['bought']} over picks {picks}"] if v["bought"] > picks else []
+                    broken += [f"picks {picks} over offers {v['offers']}"] if skips < 0 else []
+                    broken += [f"skipWins {v['skipWins']} over skips {skips}"] if v["skipWins"] > skips else []
+                    if doc.get("shopVersion") and v["shopSkipWins"] > v["shopOffers"] - v["bought"]:
+                        broken.append(f"shopSkipWins {v['shopSkipWins']} over shop skips "
+                                      f"{v['shopOffers'] - v['bought']}")
+                    if doc.get("givenVersion"):  # slot 7 is complete only then
+                        wins = v["pickedWins"] - v["grantedWins"]
+                        broken += [f"wins of picks {wins} over picks {picks}"] if wins > picks else []
+                        if doc.get("shopVersion") and wins < v["boughtWins"]:
+                            broken.append(f"boughtWins {v['boughtWins']} over wins of picks {wins}")
+                    yield f"{prefix}.{char}.{kind}.{item} identities", broken, []
 
 
 def fastest_wins(stats, candidates):
@@ -3322,17 +3488,13 @@ def check(data, game=None, rule_names=None, since=None, workers=0):
         found += f
     if "site_totals" in names and since is None:  # totals are all-time: not checkable for part of it
         stats = read_gz(data / "users" / "_stats.json.gz")
-        candidates = [k for k in totals if isinstance(k, tuple)]
-        for key in candidates:
-            del totals[key]
-        site = published_totals(stats)
-        compared = [(k, site[k], totals[k]) for k in sorted(set(site) | set(totals))]
-        if not stats.get("givenVersion"):
-            compared = [c for c in compared if not c[0].endswith(".grantedWins")]
-            found.append({"rule": "site_totals", "run": "_stats", "ts": None, "version": "all", "field": "slot 7",
-                          "published": None, "expected": None, "exception": None,
-                          "unjudged": "no givenVersion: the granted wins are not complete"})
-        for key, got, want in compared + list(slot_identities(stats)) + list(fastest_wins(stats, candidates)):
+        path = data / "users" / "_stats_acts.json.gz"
+        acts = read_gz(path) if path.is_file() else None  # missing is a failure
+        candidates = [k for k in totals if isinstance(k, tuple) and k[0] == "fastestWin"]
+        compared, notes = compare_totals(stats, acts, totals)
+        found += notes
+        for key, got, want in itertools.chain(compared, slot_identities(stats, acts),
+                                              fastest_wins(stats, candidates)):
             checked["site_totals"] += 1
             if got == want or (key.endswith("minutes") and abs(got - want) <= 0.5):
                 passed["site_totals"] += 1

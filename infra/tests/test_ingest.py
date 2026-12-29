@@ -1800,24 +1800,24 @@ class ProcessTests(Uploads, unittest.TestCase):
         ]
         total = handler.merge_stats(handler.tally(runs[:1], "a"), handler.tally(runs[1:], "b"))
         picks = total["solo"]["picks"]["IRONCLAD"]
-        # [obtained, wins, buys, wins when bought, offers, wins when skipped, granted, wins of granted]
-        self.assertEqual(picks["cards"], {bash: [3, 2, 2, 1, 3, 0, 0, 0], "CARD.ANGER": [0, 0, 0, 0, 1, 1, 0, 0]})
-        self.assertEqual(picks["relics"], {"RELIC.ANCHOR": [1, 1, 1, 1, 1, 0, 0, 0]})
+        # [obtained, wins, buys, wins when bought, offers, wins when skipped, granted, wins of granted, shop offers, wins not bought]
+        self.assertEqual(picks["cards"], {bash: [3, 2, 2, 1, 3, 0, 0, 0, 2, 0], "CARD.ANGER": [0, 0, 0, 0, 1, 1, 0, 0, 0, 0]})
+        self.assertEqual(picks["relics"], {"RELIC.ANCHOR": [1, 1, 1, 1, 1, 0, 0, 0, 1, 0]})
 
     def test_stats_merge_onto_totals_recounted_before_offers_were_kept(self):
         old = {"solo": {"picks": {"IRONCLAD": {"cards": {"CARD.BASH": [2, 1, 0, 0]}}}}}
         delta = handler.tally([{"char": "IRONCLAD", "won": True, "mins": 9,
                                 "cardsOffered": {"CARD.BASH": [{"type": "monster", "picked": True}]}}], "a")
         total = handler.merge_stats(old, delta)
-        self.assertEqual(total["solo"]["picks"]["IRONCLAD"]["cards"]["CARD.BASH"], [3, 2, 0, 0, 1, 0, 0, 0])
+        self.assertEqual(total["solo"]["picks"]["IRONCLAD"]["cards"]["CARD.BASH"], [3, 2, 0, 0, 1, 0, 0, 0, 0, 0])
 
     def test_handed_over_relics_are_picks_but_not_offers(self):
         run = {"char": "IRONCLAD", "won": True, "mins": 9, "relicsOffered": {
             "RELIC.BLACK_BLOOD": [{"type": "ancient", "picked": True, "granted": True}],
             "RELIC.PEARL": [{"type": "ancient", "picked": False}, {"type": "ancient", "picked": True}]}}
         relics = handler.tally([run], "a")["solo"]["picks"]["IRONCLAD"]["relics"]
-        self.assertEqual(relics["RELIC.BLACK_BLOOD"], [1, 1, 0, 0, 0, 0, 1, 1])
-        self.assertEqual(relics["RELIC.PEARL"], [1, 1, 0, 0, 2, 1, 0, 0])
+        self.assertEqual(relics["RELIC.BLACK_BLOOD"], [1, 1, 0, 0, 0, 0, 1, 1, 0, 0])
+        self.assertEqual(relics["RELIC.PEARL"], [1, 1, 0, 0, 2, 1, 0, 0, 0, 0])
 
     def test_seed_entry_is_compact_and_skips_seedless_runs(self):
         run = {"seed": "S1", "char": "IRONCLAD", "won": True, "ts": 5, "asc": 3, "build": "v1",
@@ -4715,8 +4715,8 @@ class EventChoiceTests(unittest.TestCase):
         whole = {"char": "IRONCLAD", "won": True, "relicsOffered": {
             "RELIC.PAELS_GROWTH": loc(False), "RELIC.PAELS_EYE": loc(True), "RELIC.PAELS_HORN": loc(False)}}
         relics = handler.tally([old, whole], "a")["solo"]["picks"]["IRONCLAD"]["relics"]
-        self.assertEqual(relics["RELIC.PAELS_GROWTH"], [1, 1, 0, 0, 1, 1, 1, 1])  # only the whole offer is one; the old pick is obtained
-        self.assertEqual(relics["RELIC.PAELS_EYE"], [1, 1, 0, 0, 1, 0, 0, 0])
+        self.assertEqual(relics["RELIC.PAELS_GROWTH"], [1, 1, 0, 0, 1, 1, 1, 1, 0, 0])  # only the whole offer is one; the old pick is obtained
+        self.assertEqual(relics["RELIC.PAELS_EYE"], [1, 1, 0, 0, 1, 0, 0, 0, 0, 0])
 
     def test_catalog_is_checked_in_and_names_byrdonis_nest_options(self):
         cat = json.loads(run._EVENT_CATALOG_FILE.read_text(encoding="utf-8"))
@@ -4745,9 +4745,9 @@ class ActPickTests(unittest.TestCase):
         acts = self.acts([self.run_doc()])
         self.assertEqual(sorted(acts), ["1", "2", "3"])
         cards = lambda act: acts[act]["picks"]["IRONCLAD"]["cards"]
-        self.assertEqual(cards("1"), {"CARD.A": [1, 1, 0, 0, 1, 0, 0, 0]})
-        self.assertEqual(cards("2"), {"CARD.A": [0, 0, 0, 0, 1, 1, 0, 0], "CARD.B": [1, 1, 0, 0, 1, 0, 0, 0]})
-        self.assertEqual(acts["3"]["picks"]["IRONCLAD"]["relics"], {"RELIC.X": [0, 0, 0, 0, 1, 1, 0, 0]})
+        self.assertEqual(cards("1"), {"CARD.A": [1, 1, 0, 0, 1, 0, 0, 0, 0, 0]})
+        self.assertEqual(cards("2"), {"CARD.A": [0, 0, 0, 0, 1, 1, 0, 0, 0, 0], "CARD.B": [1, 1, 0, 0, 1, 0, 0, 0, 0, 0]})
+        self.assertEqual(acts["3"]["picks"]["IRONCLAD"]["relics"], {"RELIC.X": [0, 0, 0, 0, 1, 1, 0, 0, 0, 0]})
         everything = [c for a in acts.values() for c in a["picks"]["IRONCLAD"]["cards"]]
         self.assertNotIn("CARD.C", everything)  # reward after the last boss
         self.assertNotIn("CARD.D", everything)  # floor not in the timeline
@@ -4756,8 +4756,8 @@ class ActPickTests(unittest.TestCase):
 
     def test_a_run_counts_once_per_act_and_by_cohort(self):
         acts = self.acts([self.run_doc(won=False), self.run_doc()])
-        self.assertEqual(acts["2"]["picks"]["IRONCLAD"]["cards"]["CARD.A"], [0, 0, 0, 0, 2, 1, 0, 0])
-        self.assertEqual(acts["1"]["asc"]["5"]["IRONCLAD"]["cards"]["CARD.A"], [2, 1, 0, 0, 2, 0, 0, 0])
+        self.assertEqual(acts["2"]["picks"]["IRONCLAD"]["cards"]["CARD.A"], [0, 0, 0, 0, 2, 1, 0, 0, 0, 0])
+        self.assertEqual(acts["1"]["asc"]["5"]["IRONCLAD"]["cards"]["CARD.A"], [2, 1, 0, 0, 2, 0, 0, 0, 0, 0])
         self.assertEqual(list(acts["1"]["asc"]), ["5"])
 
     def test_merge_adds_acts_and_needs_the_version(self):

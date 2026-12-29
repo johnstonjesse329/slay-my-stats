@@ -423,9 +423,12 @@ write. No one's history is ever reread, and a duplicate run is never counted twi
 counts for every card and relic, around 11 KB for 660 runs, so the page does the ranking and its thresholds
 can change without recounting. It also counts each character's card and relic picks, and how many were shop
 buys, for the All players favorites on the Cards and Relics pages, plus how often each was offered and how often a skipped
-offer went on to win, for the "All" columns of the card and relic pick rate tables. Each id is eight numbers: obtained,
-wins, bought, wins of bought, offers, wins when skipped, obtained without a recorded choice ("granted"), wins of granted
-(`handler.PICK_SLOTS`). Picks from an offer are obtained minus granted; a "void" row (a shop card or relic the player could not
+offer went on to win, for the "All" columns of the card and relic pick rate tables. Each id is ten numbers: obtained,
+wins, bought, wins of bought, offers, wins when skipped, obtained without a recorded choice ("granted"), wins of granted,
+shop offers, wins of shop offers not picked (`handler.PICK_SLOTS`). A shop row is a `shop` row that is neither `reward`
+nor `granted`; the Cards page's Rewards view is the total minus the shop, and its Shops view the shop's share
+(`shopVersion` says the last two numbers are complete, under the same rule as `givenVersion` below; relics carry them
+and nothing reads them). Picks from an offer are obtained minus granted; a "void" row (a shop card or relic the player could not
 afford or whose price is not known closely enough to tell, or a multiplayer chest vote for a relic not got) is counted nowhere. A shop card counts as
 offered only when the player could have bought it: `run.py` picks the shelf out of the shop's card list by the slot
 pattern (with `card_shop.json`, shipped beside it) and marks an unaffordable card, or one it cannot judge, "void" the

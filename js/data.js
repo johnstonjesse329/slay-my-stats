@@ -105,6 +105,9 @@ function countedCardRows(cardsOffered) {
   countedCardCache.set(cardsOffered, out);
   return out;
 }
+// A shop row: a shelf card or relic with a price to pay. A reward screen opened in a shop and a thing handed
+// over there are not. handler.py's _tally_picks splits slots 8 and 9 by the same rule.
+const isShopRow = loc => loc.type === "shop" && !loc.reward && !loc.granted;
 DATA.runsData.forEach(run => { if (run.relicsOffered) run.relicsOffered = ancientHandedOver(run.relicsOffered, run.char); });
 
 // The one character roster. Every chart, table and lane iterates DATA.characters, and a

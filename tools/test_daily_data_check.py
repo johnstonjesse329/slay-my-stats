@@ -144,7 +144,10 @@ def bucket(pub=None):
             f"ids/{made.ACCOUNT}.json.gz": packed({"slug": made.SLUG}),
             f"users/{made.SLUG}/2026-09.json.gz": packed({"runs": [pub or page()]}),
             f"users/{made.SLUG}.json.gz": packed({"parser": cp.CARD_VOID_PARSER}),
-            "users/_stats.json.gz": packed(totals())}
+            "users/_stats.json.gz": packed(totals()),
+            # the made-up run's offers sit on floors with no act, so no act holds any
+            "users/_stats_acts.json.gz": packed({"v": 1, "actPickVersion": 1, "solo": {"actPicks": {}},
+                                                 "multi": {"actPicks": {}}})}
 
 
 @pytest.fixture(autouse=True)
@@ -196,10 +199,10 @@ def test_a_clean_check_passes_silently_and_fetches_only_what_is_read_once(tmp_pa
     objects["users/_index.json.gz"] = packed({})
     rc, shown, last, s3 = run(tmp_path, objects)
     assert (rc, shown, last["verdict"]) == (0, [], "passed")
-    assert len(s3.got) == 5 and "users/_index.json.gz" not in s3.got
+    assert len(s3.got) == 6 and "users/_index.json.gz" not in s3.got
     assert not (tmp_path / "cache" / "data-check").exists()
     out = capsys.readouterr().out
-    assert "fetched 5 objects" in out and made.ACCOUNT not in out
+    assert "fetched 6 objects" in out and made.ACCOUNT not in out
     assert run(tmp_path, objects)[3].got == []
 
 
@@ -494,3 +497,11 @@ def test_a_key_deleted_during_the_ids_or_raw_download_is_retried(tmp_path, prefi
     s3.on_get = gone
     assert run(tmp_path, None, s3=s3)[0] == 0
     assert len([k for k in s3.got if k.startswith(prefix)]) == 2
+
+
+@pytest.mark.parametrize("key", ddc.TOTALS_KEYS)
+def test_a_missing_totals_file_stops_the_check(tmp_path, key):
+    objects = bucket()
+    del objects[key]
+    rc, shown, last, _ = run(tmp_path, objects)
+    assert (rc, last["verdict"]) == (1, "error") and shown
