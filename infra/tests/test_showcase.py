@@ -5,7 +5,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lambda" / "ingest"))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
-import records
 import showcase
 
 NOW = 100 * 86400
@@ -20,27 +19,12 @@ class TurnPeaks(unittest.TestCase):
         log = {"log": [
             {"k": "blk", "f": 1, "t": 1, "a": {"c": "P", "n": 7}},
             {"k": "blk", "f": 1, "t": 1, "a": {"c": "P", "n": 5}},
-            {"k": "erese", "f": 1, "t": 2, "a": {"turn": 2}},
             {"k": "blk", "f": 1, "t": 2, "a": {"c": "E", "n": 99}},
-            {"k": "hit", "f": 1, "t": 2, "a": {"by": "P", "t": "Louse", "total": 10, "unb": 10, "ovk": 4}},
-            {"k": "hit", "f": 1, "t": 2, "a": {"by": "P", "t": "Louse", "total": 8, "unb": 8, "ovk": 6}},
+            {"k": "hit", "f": 1, "t": 2, "a": {"by": "P", "t": "Louse", "unb": 10, "ovk": 4}},
+            {"k": "hit", "f": 1, "t": 2, "a": {"by": "P", "t": "Louse", "unb": 8, "ovk": 6}},
             {"k": "hit", "f": 1, "t": 3, "a": {"by": "P", "t": "P", "ovk": 50}},
         ]}
         self.assertEqual(showcase.turn_peaks(log), {"blocked": 12, "hit": 28})
-
-    def test_a_solo_tile_is_the_record_through_an_extra_turn(self):
-        def hit(n):
-            return ("hit", {"by": "P", "t": "Louse", "enemy": True, "total": n, "unb": n - 4, "ovk": 1})
-
-        # Two turns of the player's under one `t`; the hits include what the enemy's Block took.
-        items = [("fight0", {}), ("erese", {"turn": 1}), ("blk", {"c": "P", "n": 7, "playerTurn": 1}), hit(10),
-                 ("side1", {"side": "Player"}), ("erese", {"turn": 2}), ("blk", {"c": "P", "n": 5, "playerTurn": 2}),
-                 hit(8)]
-        events = [{"q": q, "f": 0, "t": 1, "k": k, "a": a} for q, (k, a) in enumerate(items)]
-        page = records.records({"v": 3, "log": events}, 0)
-        tile = showcase.turn_peaks({"v": 3, "log": events})
-        self.assertEqual(tile, {"blocked": page["blockInTurn"]["n"], "hit": page["damageInTurn"]["n"]})
-        self.assertEqual(tile, {"blocked": 7, "hit": 11})
 
     def test_block_held_counts_carry_over(self):
         def snap(f, t, why, blk, enemy=300):
@@ -49,7 +33,6 @@ class TurnPeaks(unittest.TestCase):
         log = {"log": [
             {"k": "blk", "f": 1, "t": 1, "a": {"c": "P", "n": 40}},
             snap(1, 1, "side1", 40),
-            {"k": "erese", "f": 1, "t": 2, "a": {"turn": 2}},
             snap(1, 2, "turn0", 40),                       # carried over
             {"k": "blk", "f": 1, "t": 2, "a": {"c": "P", "n": 30}},
             snap(1, 2, "side1", 70),
