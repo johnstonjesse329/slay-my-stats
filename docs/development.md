@@ -157,6 +157,9 @@ daily run, and the daily run pauses for one that starts during it. Logs and `las
 - **No data.** `tools/local_game_data.py` says whether the ignored game data is there. Without it the
   files it lists show NO DATA: counted, not run, not failures, with the missing inputs named. With only part of it
   the run stops with an error. With all of it, those tests run and none may skip for lack of data.
+- **No run logs.** The tests that read the synced event logs (`tools/power_curve/telemetry_raw` and `gamma_raw`) skip in a
+  checkout without them. A `NO RUN LOGS` line counts those skips per file and the result stays green. A release and the
+  daily run copy the logs from the repo folder and do not pass without them.
 - **Baseline.** `tools/test_baseline_failures.json` lists the tests known to fail in a checkout without local
   data, each with its normalized failure reason. A test fails the run unless both its id and its reason match
   an entry; a different reason is a new failure. Fixed tests are reported so their entries can be removed.
