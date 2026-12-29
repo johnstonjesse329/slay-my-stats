@@ -966,6 +966,7 @@ window.addEventListener("mousemove", () => document.body.classList.remove("suppr
   }
   if (runTs != null) openRunLink(runTs, view); else showPage(page);
 })();
+drawsDeferred = true;   // from here a tab or run is marked first and drawn a frame later (js/page-nav.js)
 
 // Card Stats is the heaviest page to render on first visit — one row per
 // card, with a portrait image for every row. If the user is landing on
@@ -985,8 +986,8 @@ window.addEventListener("mousemove", () => document.body.classList.remove("suppr
 // Marks pageDirty.cards clean afterward so showPage("cards") skips its
 // own render entirely instead of immediately redoing this same work.
 if (currentPage === "overview") {
-  // Six seconds after load, in idle time, or sooner when the pointer or focus reaches
-  // the Cards tab. Building ~10k nodes right after first paint delayed
+  // Six seconds after load, in idle time, or sooner when the mouse reaches
+  // the Cards tab (a touch or focus would draw it ahead of the tap's own frame). Building ~10k nodes right after first paint delayed
   // everything else on load.
   let cardsPrefetched = false;
   const prefetchCards = () => {
@@ -1001,8 +1002,12 @@ if (currentPage === "overview") {
     }
   };
   const tab = document.getElementById("tab-cards");
-  if (tab) ["pointerenter", "focus", "touchstart"].forEach(ev =>
-    tab.addEventListener(ev, prefetchCards, { once: true, passive: true }));
+  const hover = e => {
+    if (e.pointerType !== "mouse") return;
+    tab.removeEventListener("pointerenter", hover);
+    prefetchCards();
+  };
+  if (tab) tab.addEventListener("pointerenter", hover, { passive: true });
   setTimeout(() => (window.requestIdleCallback || setTimeout)(prefetchCards), 6000);
 }
 

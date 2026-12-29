@@ -35,16 +35,78 @@ function beginDraw(page) {
   return () => {
     if (drawGeneration[page] !== mine) return;
     drawInFlight[page] = false;
+    section.style.minHeight = "";   // held while opening (openDraw)
     section.setAttribute("data-ready", "");
     window.SmsSpeed?.shown(speedPage(page));
   };
 }
 function drawing(page, render) {
   return (...args) => {
+    // A direct draw (a filter, data that arrived) replaces a draw of this page still waiting.
+    const replaced = waitingDraw?.page === page;
+    if (replaced) endWaitingDraw();
     const drawn = beginDraw(page), out = render(...args);
+    if (replaced) pageDirty[page] = false;
+    if (replaced && page !== "detail") updateFilterSummary();   // the run count the waiting draw would have set
     if (out && typeof out.then === "function") out.then(drawn, drawn); else drawn();
     return out;
   };
+}
+
+// A tab or run is marked at once and shows a spinner, the browser gets a frame, and only then is it drawn, so a
+// heavy draw never holds up the answer to the tap. One draw waits at a time: a newer one, or a direct draw of
+// the same page, takes its place. The page stays dirty until its draw has run, so leaving first loses nothing.
+let waitingDraw = null;
+let drawsDeferred = false;   // the first page is drawn at once, inside this script (js/card-face.js sets it)
+
+function loadingNote() {
+  const note = document.createElement("p");
+  note.className = "loading-note";
+  note.setAttribute("role", "status");
+  note.innerHTML = `<i aria-hidden="true">◐</i><span>Loading…</span>`;
+  return note;
+}
+
+function clearOpening(section) {
+  section.classList.remove("is-opening");
+  section.querySelector(":scope > .loading-note")?.remove();
+}
+
+function endWaitingDraw() {
+  if (!waitingDraw) return;
+  const { page, section } = waitingDraw;
+  waitingDraw = null;
+  drawInFlight[page] = false;
+  if (section) { clearOpening(section); section.style.minHeight = ""; }
+}
+
+// `section` is put in the opening state until the draw; a run opened from the list holds its own area instead
+// (holdRunArea in js/run-detail.js). `scrolled` keeps a short opening section from moving the scroll position.
+function openDraw(page, draw, section = null, scrolled = 0) {
+  endWaitingDraw();
+  pageDirty[page] = true;
+  beginDraw(page);   // takes data-ready away and stops an older draw from marking the page finished
+  const mine = waitingDraw = { page, section };
+  if (section) {
+    section.style.minHeight = `${scrolled + window.innerHeight}px`;
+    section.classList.add("is-opening");
+    section.prepend(loadingNote());
+  }
+  const run = () => {
+    if (waitingDraw !== mine) return;
+    waitingDraw = null;
+    drawInFlight[page] = false;
+    if (section) clearOpening(section);
+    try {
+      draw();
+      pageDirty[page] = false;
+    } catch (error) {
+      if (section) section.style.minHeight = "";
+      throw error;
+    }
+  };
+  // A background tab gets no animation frames.
+  if (document.hidden) run(); else requestAnimationFrame(() => setTimeout(run, 0));
 }
 
 const PAGE_RENDERERS = {
@@ -69,12 +131,17 @@ const pageDirty = Object.fromEntries(PAGES.map(p => [p, true]));
 function rerenderCurrentPage() {
   (PAGE_RENDERERS[currentPage] || updateAll)();
   pageDirty[currentPage] = false;
+  filtersChanged();
+}
+
+// What follows a change of the shared filters, besides drawing the page on show.
+function filtersChanged(count) {
   PAGES.forEach(p => { if (p !== currentPage) pageDirty[p] = true; });
   // Defined further down (near the Save/Reset buttons); by the time any
   // filter control can actually trigger a rerender, the whole script has
   // already finished its initial top-to-bottom run, so this is safe.
   if (typeof updateUnsavedIndicator === "function") updateUnsavedIndicator();
-  updateFilterSummary();
+  updateFilterSummary(count);
   // Keep an opened/copied filter link accurate as its controls change.
   if (sharedFiltersLoaded && new URL(location.href).searchParams.has("filters")) {
     const url = new URL(location.href);
@@ -254,11 +321,14 @@ function fitFilterSummary(box, shownRuns, items) {
   draw();
 }
 
-function updateFilterSummary() {
+// `count`: the number of runs shown where the caller has it, null to leave the number for a draw still to come
+// (working it out filters and sorts the history). Anything else works it out here.
+function updateFilterSummary(count) {
   syncPageFilterRows();
   // Overview unlocks only mode, build and date; the rest sit at their defaults there.
   const locked = currentPage === "overview";
-  const visible = (currentPage === "detail" ? detailListRuns() : filterRuns()).length;
+  const visible = typeof count === "number" || count === null ? count
+    : (currentPage === "detail" ? detailListRuns() : filterRuns()).length;
   const pills = activeFilterPills();
   const bar = document.getElementById("shared-filter-bar");
   if (sharedFiltersLoaded) syncFilterPresetSelection();
@@ -271,21 +341,23 @@ function updateFilterSummary() {
     control.disabled = (locked && !control.closest("[data-overview='unlocked']")) || (control.id === "shared-filter-preset-delete"
       && !document.getElementById("shared-filter-presets").value.startsWith("preset:"));
   });
-  const shownRuns = visible === DATA.runsData.length ? runCount(visible) : `${fmtInt(visible)} of ${fmtInt(DATA.runsData.length)} runs`;
-  // The pick pages' default modes hide runs of their own, so those pages name the modes beside the count.
-  const modes = PICK_PAGES.includes(currentPage) ? ` · ${namedModes(sharedActiveModes).join(", ") || "No modes"}` : "";
-  const summaryText = document.querySelector("#shared-filter-summary .filter-summary-text");
-  summaryText.innerHTML = `<strong>${shownRuns}</strong>${escapeHtml(modes)}`;
-  summaryText.title = shownRuns + modes;
   // The count and clear button first: they narrow the text that is about to be fitted.
   setFiltersCount(document.querySelector("#shared-filter-bar .filters-ctl"), pills.length);
-  if (isPhone()) {
-    // Phones hide the pills while the bar is closed, so the text beside the button names them.
-    const named = pills.filter(p => !modes.includes(p.label)).map(p => ` · ${p.label}`);
-    const modeNames = modes ? modes.slice(3).split(", ").map((m, i) => (i ? ", " : " · ") + m) : [];
-    const text = document.querySelector("#shared-filter-bar .filters-text");
-    text.title = shownRuns + modes + named.join("");
-    fitFilterSummary(text, shownRuns, [...modeNames, ...named]);
+  if (visible !== null) {
+    const shownRuns = visible === DATA.runsData.length ? runCount(visible) : `${fmtInt(visible)} of ${fmtInt(DATA.runsData.length)} runs`;
+    // The pick pages' default modes hide runs of their own, so those pages name the modes beside the count.
+    const modes = PICK_PAGES.includes(currentPage) ? ` · ${namedModes(sharedActiveModes).join(", ") || "No modes"}` : "";
+    const summaryText = document.querySelector("#shared-filter-summary .filter-summary-text");
+    summaryText.innerHTML = `<strong>${shownRuns}</strong>${escapeHtml(modes)}`;
+    summaryText.title = shownRuns + modes;
+    if (isPhone()) {
+      // Phones hide the pills while the bar is closed, so the text beside the button names them.
+      const named = pills.filter(p => !modes.includes(p.label)).map(p => ` · ${p.label}`);
+      const modeNames = modes ? modes.slice(3).split(", ").map((m, i) => (i ? ", " : " · ") + m) : [];
+      const text = document.querySelector("#shared-filter-bar .filters-text");
+      text.title = shownRuns + modes + named.join("");
+      fitFilterSummary(text, shownRuns, [...modeNames, ...named]);
+    }
   }
 
   const row = document.getElementById("shared-filter-pills");
@@ -415,6 +487,8 @@ function syncOverviewFilters(page) {
 function showPage(page) {
   closeChartExpand();
   if (!PAGES.includes(page)) page = "overview";
+  const scrolled = drawsDeferred ? window.scrollY : 0;   // read before anything moves
+  endWaitingDraw();
   currentPage = page;
   // Player pages only: the OP runs and home pages load this bundle hidden.
   if (DATA.profile) window.SmsSpeed?.begin(speedPage(page), page !== "detail" ? page : detailSelectedTs == null ? null : "run:" + detailSelectedTs);
@@ -433,19 +507,23 @@ function showPage(page) {
   // Overview's charts and tables compare characters side by side, so a
   // single-character selection is disabled there. Landing on it with one
   // selected (e.g. arriving from Card Stats) snaps back to "All" rather than
-  // leaving the filter bar and page disagreeing. setSharedActiveChar() (not
-  // a direct assignment) so this goes through the same rerenderCurrentPage()
-  // chokepoint every other filter change does. isUserPick=false on both
-  // branches below: neither is the user choosing a character, so neither
-  // should overwrite lastUnlockedChar.
+  // leaving the filter bar and page disagreeing. Neither branch below is the
+  // user choosing a character, so neither overwrites lastUnlockedChar, and
+  // neither draws: the one draw below does.
+  let charChanged = false;
+  const forceChar = char => {
+    sharedActiveChar = char;
+    updateSharedCharBtns();
+    charChanged = true;
+  };
   if (page === "overview" && sharedActiveChar !== "ALL") {
-    setSharedActiveChar("ALL", false);
+    forceChar("ALL");
   }
   // Landing on an unlocked page restores whatever character was last
   // actually chosen — without this, a real "Defect" selection would turn
   // into "All" just by passing through Overview on the way somewhere else.
   if (!charIsLocked(page) && sharedActiveChar !== lastUnlockedChar) {
-    setSharedActiveChar(lastUnlockedChar, false);
+    forceChar(lastUnlockedChar);
   }
   sharedCharSel.querySelectorAll(".char-btn[data-char]").forEach(btn => {
     btn.disabled = page === "overview";
@@ -453,20 +531,35 @@ function showPage(page) {
       ? "Overview compares every character"
       : "";
   });
-  if (pageDirty[page]) {
-    (PAGE_RENDERERS[page] || updateAll)();
+  if (charChanged) {
+    pageDirty[page] = true;
+    filtersChanged(drawsDeferred ? null : undefined);
+  }
+  const draw = PAGE_RENDERERS[page] || updateAll;
+  if (!pageDirty[page]) {
+    if (!drawInFlight[page]) {
+      document.getElementById("page-" + page).setAttribute("data-ready", "");   // drawn earlier and still current
+      window.SmsSpeed?.shown(speedPage(page));
+    }
+  } else if (!drawsDeferred) {
+    draw();
     pageDirty[page] = false;
-  } else if (!drawInFlight[page]) {
-    document.getElementById("page-" + page).setAttribute("data-ready", "");   // drawn earlier and still current
-    window.SmsSpeed?.shown(speedPage(page));
+  } else {
+    openDraw(page, () => {
+      draw();
+      // The draw picks the open run: the address and the view name it, as when it was drawn at once.
+      // The Runs draw sets the run count itself, from the list it works out.
+      if (page === "detail") syncRunHash(); else updateFilterSummary();
+    }, document.getElementById("page-" + page), scrolled);
   }
   location.hash = pageHash(page);
-  updateFilterSummary();
+  updateFilterSummary(waitingDraw ? null : undefined);
   // The filter bar's sticky state and the tab row's scroll position follow the tab.
   if (typeof syncFilterBarOffset === "function") syncFilterBarOffset();
   syncPageTabsCue();
-  // Counted by the morning digest (site/boot.js); run.py's local file has no noteView.
-  if (window.noteView) noteView(page, page === "detail" ? detailSelectedTs : null);
+  // Counted by the morning digest (site/boot.js); run.py's local file has no noteView. A Runs draw still
+  // waiting notes the view itself, once it knows the run.
+  if (window.noteView && !(page === "detail" && waitingDraw)) noteView(page, page === "detail" ? detailSelectedTs : null);
 }
 
 // The profile tabs scroll sideways when they don't fit (a phone). syncPageTabsCue brings the active tab
@@ -506,6 +599,7 @@ syncPageTabsCue();
 // showing whatever run was already selected instead of the new one. Force
 // it dirty here so a jump always actually lands, regardless of prior state.
 function jumpToRun(ts) {
+  detailRenderToken++;   // a partner reply for the run on show must not land on this one, even before its draw
   detailSelectedTs = ts;
   pageDirty.detail = true;
   showPage("detail");
@@ -539,7 +633,6 @@ function openRunLink(ts, view = "") {
       // Other tabs need to reflect the widened filters when they're opened.
       PAGES.forEach(p => { pageDirty[p] = true; });
       updateUnsavedIndicator();
-      updateFilterSummary();
     }
   }
   detailView = { ts, who: view === "self" ? "" : view || defaultPartyView(run) };
@@ -593,18 +686,14 @@ DATA.characters.forEach(char => {
 });
 
 // Single setter for sharedActiveChar, mirroring setSharedPlayers() below —
-// every caller (these two click handlers, and showPage()'s Overview
-// character-filter lock) goes through here instead of
+// every caller (these two click handlers) goes through here instead of
 // mutating sharedActiveChar directly, so rerenderCurrentPage()'s dirty
 // tracking (see pageDirty) always sees the change without each call site
 // needing to remember to flag it by hand.
-// `isUserPick` is false only when showPage() calls this to force a
-// char-locked page's own required value, or to restore lastUnlockedChar
-// when landing on an unlocked page — neither represents the user actually
-// choosing a character, so neither should overwrite what they last chose.
-function setSharedActiveChar(char, isUserPick = true) {
+// showPage() sets the character itself, without drawing: it draws once.
+function setSharedActiveChar(char) {
   sharedActiveChar = char;
-  if (isUserPick) lastUnlockedChar = char;
+  lastUnlockedChar = char;
   updateSharedCharBtns();
   rerenderCurrentPage();
 }

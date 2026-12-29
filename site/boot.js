@@ -1494,7 +1494,7 @@
     glyph.setAttribute("aria-hidden", "true");
     // The span holds the longer text's width from the start (dashboard.css), so the change moves nothing.
     text.setAttribute("data-later", STILL_LOADING);
-    const note = el("p", { id: "profile-loading-note", className: "profile-loading-note" }, [glyph, text]);
+    const note = el("p", { id: "profile-loading-note", className: "loading-note profile-loading-note" }, [glyph, text]);
     note.setAttribute("role", "status");
     main.prepend(note);
     loadingNoteTimer = setTimeout(() => { if (note.isConnected) text.textContent = STILL_LOADING; }, 8000);
@@ -1503,6 +1503,21 @@
   function removeLoadingNote() {
     clearTimeout(loadingNoteTimer);
     document.getElementById("profile-loading-note")?.remove();
+  }
+
+  // The bundle has drawn the opened page once it has run. Only the Runs tab can still be all spinner then (a run
+  // waiting for game data or partner copies): the note stays until the run area is released or the tab is left.
+  function removeLoadingNoteWhenDrawn() {
+    const runs = document.getElementById("page-detail"), content = document.getElementById("detail-content");
+    const waiting = () => !!runs && runs.style.display !== "none" && !!content?.classList.contains("is-opening");
+    if (!waiting()) { removeLoadingNote(); return; }
+    const watch = new MutationObserver(() => {
+      if (waiting()) return;
+      watch.disconnect();
+      removeLoadingNote();
+    });
+    watch.observe(content, { attributes: true, attributeFilter: ["class"] });
+    watch.observe(runs, { attributes: true, attributeFilter: ["style"] });
   }
 
   // A profile's band takes its final place before any data arrives, the tab row joins the bar once the
@@ -1608,9 +1623,9 @@
   function loadAppScript() {
     const script = document.createElement("script");
     script.src = "/app.js";
-    // The bundle has drawn the first page once it has run. A link to another tab leaves
-    // profile-loading on until the Overview is drawn, so the class alone would keep the note.
-    script.onload = removeLoadingNote;
+    // A link to another tab leaves profile-loading on until the Overview is drawn, so the class alone
+    // would keep the note.
+    script.onload = removeLoadingNoteWhenDrawn;
     script.onerror = () => { removeLoadingNote(); window.SmsSpeed?.failed(); };
     document.body.appendChild(script);
   }

@@ -18,7 +18,8 @@ flowchart TB
 
 **The site is static.** Every page is the same `index.html` and `app.js`, stored in S3 and served by CloudFront
 from its edge locations worldwide. No server builds pages: visiting `/u/<name>` loads that player's runs (a small summary,
-`users/<slug>.json.gz`, then a file per month of runs), and the dashboard code computes every stat in the browser.
+`users/<slug>.json.gz`, then a file per month of runs), and the dashboard code computes every stat in the browser. The first page is drawn as the script runs. After that, a tapped tab or run is marked at once with a
+spinner and drawn a frame later (`openDraw` in `js/page-nav.js`), so a heavy page never holds up the answer to the tap.
 
 **Uploads appear on the next page load.** The browser sends new runs straight to S3, and a Lambda parses them with
 `run.py` and writes them into the player's month files; there's no build step. The profile summary is never cached by
