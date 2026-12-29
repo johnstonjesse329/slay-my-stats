@@ -70,6 +70,7 @@ slay-my-stats/
 │   ├── deploy.py            pre-push validation and the deploy ship.py runs (see "Deploying")
 │   ├── ship.py              the one way to deploy: plan, pin, push, watch (see "Deploying")
 │   ├── release.py           ready queue and one release per merge onto gamma; ship.py refuses anything else (see "Releases")
+│   ├── work_status.py       what the release and test runs are doing right now, in words for a phone (`--watch`)
 │   ├── intent_check.py      the intent-check runner: validates a spec, serves a worktree, asserts on the page (see "Releases")
 │   ├── test_intent_check.py intent_check.py's spec rules, UI classification and runner, on a tiny local page
 │   ├── whats_at.py          what origin/<branch> or the live site holds right now, from a fresh fetch or the served build.json

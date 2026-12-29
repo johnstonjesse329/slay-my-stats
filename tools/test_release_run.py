@@ -8,6 +8,7 @@ import ast
 import contextlib
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -18,6 +19,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import prod_check  # noqa: E402
+import progress  # noqa: E402
 import release  # noqa: E402
 import release_run  # noqa: E402
 import worktree_setup  # noqa: E402
@@ -57,6 +59,10 @@ def real_passes():
 
 def setUpModule():
     """No test may reach the real git folder: its pass files gate real deploys."""
+    scratch = tempfile.TemporaryDirectory()   # also under plain unittest, which loads no conftest
+    env = mock.patch.dict(os.environ, {progress.DIR_VAR: scratch.name})
+    env.start()
+    _PATCHES.extend([mock.Mock(stop=scratch.cleanup), env])
     _BEFORE.update(real_passes())
     common = release.common_dir
 
@@ -99,6 +105,7 @@ class Fake:
         fake = self
         self.calls.append("tests start")
         self.tests_cmds.append(cmd)
+        self.tests_env = env
 
         class Handle:
             pid = 999999999   # no such process
@@ -317,6 +324,67 @@ class Happy(World):
         self.assertEqual(self.cont(), 0, self.out())
         self.assertEqual(self.rel()["kind"], "undo")
         self.assertEqual(self.rel()["state"], "deployed")
+
+
+class Progress(World):
+    """The release run's own record (tools/progress.py)."""
+
+    def setUp(self):
+        super().setUp()
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        p = mock.patch.dict(os.environ, {progress.DIR_VAR: d.name})
+        p.start()
+        self.addCleanup(p.stop)
+        self.folder = Path(d.name)
+
+    def records(self, kind="release"):
+        found = [json.loads(p.read_text(encoding="utf-8")) for p in self.folder.glob(f"{kind}-*.json")]
+        return sorted(found, key=lambda r: r["started"])
+
+    def test_waits_for_go_ahead_with_steps_and_parent(self):
+        self.approve()
+        [r] = self.records()
+        self.assertEqual((r["name"], r["verdict"]), (self.rel()["id"], "waiting for go-ahead"))
+        for step in ("merge", "intent local", "tests start", "gamma", "tests", "approval"):
+            self.assertIn(step, r["steps"])
+        self.assertIsNone(r["waiting_on"])
+        self.assertEqual(self.fake.tests_env[progress.PARENT_VAR], self.rel()["id"])
+
+    def test_failed_and_done(self):
+        self.add()
+        self.fake.fail["ship gamma"] = 1
+        self.assertEqual(self.go("a"), 1, self.out())
+        self.assertEqual(self.records()[-1]["verdict"], "failed")
+        self.assertIn("gamma", self.records()[-1]["detail"])
+        del self.fake.fail["ship gamma"]
+        self.assertEqual(self.go("a"), 3, self.out())
+        (self.folder / "history.jsonl").unlink()
+        for f in self.folder.glob("release-*"):
+            f.unlink()   # two runs in one second and process share a file name
+        self.assertEqual(self.cont(), 0, self.out())
+        [r] = self.records()
+        self.assertEqual(r["verdict"], "done")
+        self.assertIn("prod check", r["steps"])
+
+    def test_a_dry_run_records_nothing(self):
+        self.add()
+        self.assertEqual(self.go(dry_run=True), 0, self.out())
+        self.assertEqual(self.records(), [])
+
+    def test_a_killed_suite_is_closed(self):
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        with mock.patch.object(progress.os, "getpid", return_value=proc.pid):
+            progress.start("tests", "suite", worktree=str(self.work))
+        self.add()
+        self.fake.fail["ship gamma"] = 1
+        self.assertEqual(self.go("a"), 1, self.out())
+        release_run.record(self.work, self.rel(), "tests", "running", "d", pid=proc.pid,
+                           started=release_run.proc_start(proc.pid), log="none", base="x")
+        release_run.end_suites(self.work, say=self.sayfn)
+        self.assertEqual(self.records("tests")[0]["verdict"], "replaced")
 
 
 class Failures(World):
