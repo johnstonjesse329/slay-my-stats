@@ -62,7 +62,7 @@ STEP_WORDS = {"merge": "merging", "intent local": "checking the change", "tests 
 SCRIPT_RE = re.compile(r'(?:^|[\\/\s"])(release|run_tests|ship|deploy|upload_check|export_check|intent_check|'
                        r'prod_check)\.py"?(?=\s|$)(.*)', re.S)
 # release.py commands that only read, or only change the queue file: over at once, so not work
-INSTANT = {"status", "drop", "hold", "waive", "check-ship", "mark-shipped"}
+INSTANT = {"status", "drop", "hold", "waive", "check-ship", "mark-shipped", "waiting"}
 PS = ("Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | ForEach-Object { [pscustomobject]@{"
       "pid=$_.ProcessId; ppid=$_.ParentProcessId; cmd=$_.CommandLine; "
       "created=[DateTimeOffset]::new($_.CreationDate).ToUnixTimeSeconds()} } | ConvertTo-Json -Compress")
@@ -339,7 +339,12 @@ def release_records(state: dict, jobs_done: list) -> dict:
                                            "first": cut(first, 160)}
         approval = c.get("approval") or {}
         approved = bool(tip) and approval.get("tip") == tip
-        return {"id": c.get("id"), "tip": tip, "state": c.get("state"), "reason": c.get("invalid_reason") or "",
+        note = c.get("waiting_for") or {}
+        # a new release, a new tip or going to prod makes the note stale by itself
+        stands = c.get("state") == "active" and note.get("tip") == tip != c.get("approved") \
+            and not c.get("deployed_at")
+        return {"waiting": note.get("text") if stands else None,
+                "id": c.get("id"), "tip": tip, "state": c.get("state"), "reason": c.get("invalid_reason") or "",
                 "built": epoch(c.get("built_at")), "gamma": epoch(c.get("gamma_deployed_at")),
                 "prod": epoch(c.get("deployed_at")), "checks": checks, "approval": approved,
                 "approval_at": epoch(approval.get("at")) if approved else None,
@@ -451,9 +456,24 @@ def history_median(history: list, kind: str, total: int | None) -> float | None:
 _ENDED: dict = {}  # a finished job's file does not change: read it once per process
 
 
+def test_ratio(history: list) -> float | None:
+    """How long test runs really work against what they planned: the median over the last 10 green ones."""
+    ratios = [(r["seconds"] - (r.get("waited_s") or 0)) / r["expected_s"] for r in history
+              if r.get("kind") == "tests" and r.get("verdict") == "green" and r.get("expected_s")][-10:]
+    return statistics.median(ratios) if len(ratios) >= 3 else None
+
+
+def usual_time(history: list, state: dict, ratio: float | None) -> float | None:
+    """A job's usual working time. A test run's own estimate is an ideal, so it only counts scaled by test_ratio."""
+    if state["kind"] == "tests" and state["expected_s"]:
+        return state["expected_s"] * ratio if ratio else None
+    return state["expected_s"] or history_median(history, state["kind"], state["total"])
+
+
 def read_records(folder: Path, now: float) -> tuple[list[dict], list[str]]:
     """Every job still open, or ended in the last day, and the names of records that could not be read."""
     history = tail_rows(folder / "history.jsonl")
+    ratio = test_ratio(history)
     jobs, bad = [], []
     for path in folder.glob("*-*-*.json"):
         try:
@@ -475,7 +495,7 @@ def read_records(folder: Path, now: float) -> tuple[list[dict], list[str]]:
                 "waited_s", "expected_s", "ended", "verdict", "detail")},
                 "key": path.stem, "mtime": mtime, "owned": False, "summary": state.get("summary"),
                 "gone": ended is None and progress.proc_start(state["pid"]) != state["proc_start"],
-                "usual_s": state["expected_s"] or history_median(history, state["kind"], state["total"]),
+                "usual_s": usual_time(history, state, ratio),
                 "step_usual_s": statistics.median(usual[-10:]) if usual else None,
                 "events": journal_of(path.with_suffix(".jsonl"))}
             if ended is not None:
@@ -913,10 +933,9 @@ def judge(s: dict) -> dict:
                              f"{span(now - since)}."))
     for t in s["tests"]:
         j = t.get("record")
-        if j and t not in waiting and j["expected_s"]:
-            busy = worked(s, j) - j["steps"].get("preflight", 0) \
-                - (now - j["step_started"] if j["step"] == "preflight" else 0)
-            if busy > STUCK_FACTOR * j["expected_s"] and busy - j["expected_s"] >= OVER_S:
+        if j and t not in waiting and j["usual_s"]:
+            busy = worked(s, j)  # preflight included, as in the past runs the usual time comes from
+            if busy > STUCK_FACTOR * j["usual_s"] and busy - j["usual_s"] >= OVER_S:
                 problems.append(("STUCK?", f"long:{j['key']}", f"{run_name(s, t)} has taken more than twice its "
                                  "estimate."))
     ours = {f"{kind}:{t['pid']}" for t in s["tests"] if t["release"] or t["owner"] for kind in ("tests", "wait")}
@@ -1014,10 +1033,16 @@ def recorded_events(prev: dict, cur: dict) -> list[tuple[float, str, bool]]:
     return sorted(out)
 
 
+def noted(s: dict | None) -> tuple | None:
+    """(id, tip, text) of what a release that is ready for prod was recorded as waiting for."""
+    r = (s or {}).get("release")
+    return (r["id"], r["tip"], r["waiting"]) if r and r["approval"] and r.get("waiting") else None
+
+
 def go_ahead_overdue(s: dict) -> str | None:
     """The release that has been ready for prod for longer than usual on this look."""
     r = s["release"]
-    late = r and r["approval_at"] and s["now"] - r["approval_at"] > LONG_GO_AHEAD_S and judge(s)["approval"]
+    late = r and not noted(s) and r["approval_at"] and s["now"] - r["approval_at"] > LONG_GO_AHEAD_S and judge(s)["approval"]
     return r["id"] if late else None
 
 
@@ -1091,6 +1116,8 @@ def events(prev: dict | None, cur: dict) -> tuple[list[str], list[tuple[float, s
               if kind == "STUCK?" and key not in new_keys and progressed(prev, cur, key)]
     if j["approval"] and not (pj and pj["approval"]):
         notes.append(ready_note(r, now))
+    if noted(cur) and noted(cur) != noted(prev):
+        posts.append(f"Waiting for: {cut(noted(cur)[2])}")
     late = go_ahead_overdue(cur)
     if late and not (prev and go_ahead_overdue(prev) == late):
         posts.append(f"Release {num(late)} has waited {span(now - r['approval_at'])} for the go-ahead, "
@@ -1283,12 +1310,17 @@ def render(s: dict) -> str:
             if held else "No test run is waiting.")
     if j["problems"]:
         add("Looks", " ".join(p[2] for p in j["problems"][:3]))
+    elif j["approval"] and noted(s):
+        add("Looks", f"Waiting for: {cut(noted(s)[2])}")
     elif j["approval"]:
         waited = now - r["approval_at"] if r["approval_at"] else 0
         add("Looks", f"It has waited {span(waited)} for the go-ahead, longer than usual." if waited > LONG_GO_AHEAD_S
-            else "Normal. The release session gives the go-ahead, nothing needed from you.")
+            else "Normal. The release session gives the go-ahead. It has not recorded what it is waiting for.")
     elif is_running(s):
-        add("Looks", "Taking longer than usual." if j["long"] else "No problem recorded.")
+        failed = sum(t["record"]["failed"] for t in s["tests"] if "record" in t)
+        said = ["Taking longer than usual."] if j["long"] else []
+        said += [f"{count_of(failed, 'new test failure')} so far."] if failed else []
+        add("Looks", " ".join(said) or "No problem recorded.")
     if any(x.startswith("release records") for x in s["unreadable"]):
         add("Looks", j["problems"][0][2])
         return "\n".join(lines)
@@ -1565,13 +1597,16 @@ def watch(state: Path, look, every_s: float, poll_s: float, ack: str | None, clo
             work["notes"] = work.get("notes", []) + [list(n) for n in notes]
             waiting = judge(cur)["approval"]
             beat = HEARTBEAT if running else STILL_WAITING
+            explained = waiting and noted(cur)  # a recorded wait is not repeated
             if unsent is not None:
                 due = bool(found) or now - pending["at"] >= REPRINT_S
                 found = list(dict.fromkeys(unsent + found)) or \
                     [beat if running or waiting else "The running work has finished."]
+                if explained and not running and found == [STILL_WAITING]:
+                    due = False
             else:
                 if not found and now - work.get("last_post_at", 0) >= every_s \
-                        and (running or (waiting and "last_post_at" in work)):
+                        and (running or (waiting and not explained and "last_post_at" in work)):
                     found = [beat]
                 due = bool(found)
             work["last"] = {**cur, "jobs": [{**j, "events": []} for j in cur["jobs"]]}

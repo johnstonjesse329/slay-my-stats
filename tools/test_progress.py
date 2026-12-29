@@ -58,7 +58,7 @@ def test_snapshot_journal_and_history(folder):
     assert [e["n"] for e in events] == list(range(1, 7))
     [row] = [json.loads(x) for x in (folder / "history.jsonl").read_text(encoding="utf-8").splitlines()]
     assert (row["kind"], row["name"], row["verdict"], row["total"]) == ("tests", "wt", "green", 3)
-    assert "tests" in row["steps"] and row["waited_s"] == s["waited_s"]
+    assert "tests" in row["steps"] and row["waited_s"] == s["waited_s"] and row["expected_s"] == 12.0
     assert list(folder.glob("*.tmp")) == []
 
 

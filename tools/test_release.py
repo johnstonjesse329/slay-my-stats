@@ -572,6 +572,29 @@ class Merge(Env):
         self.assertFalse((wt / "b.txt").exists())
         self.assertIn(first, [h["id"] for h in self.state()["history"]])
 
+    def test_waiting_is_recorded_cleared_and_needs_an_active_release(self):
+        wait = lambda what: release.cmd_waiting(self.work, what, say=self.sayfn)
+        with self.assertRaisesRegex(release.Refused, "no active release"):
+            wait("the upload window")
+        self.branch("a", {"a.txt": "a"})
+        self.ready("a")
+        self.merge()
+        with self.assertRaisesRegex(release.Refused, "say what"):
+            wait("  ")
+        wait("the upload window")
+        note = self.rel()["waiting_for"]
+        self.assertEqual((note["text"], note["tip"]), ("the upload window", self.rel()["tip"]))
+        self.assertTrue(note["at"])
+        wait(None)
+        self.assertNotIn("waiting_for", self.rel())
+        with release.queue(self.work) as data:
+            data["release"]["approved"] = data["release"]["tip"]
+        with self.assertRaisesRegex(release.Refused, "already started shipping"):
+            wait("too late")
+        release.cmd_set_state(self.work, "a", "dropped", "dropped", say=self.sayfn)
+        with self.assertRaisesRegex(release.Refused, "no active release"):
+            wait(None)
+
     def test_drop_of_a_member_invalidates(self):
         self.branch("a", {"a.txt": "a"})
         self.ready("a")
