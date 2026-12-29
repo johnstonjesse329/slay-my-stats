@@ -267,6 +267,12 @@ class Resolve(unittest.TestCase):
         self.assertEqual(gb.resolve(idx, "v0.114.0"), (None, True))
 
 
+def choice_js():
+    """site/boot.js catalogChoice, the rule js/game-builds.js calls, with a window to hang it on."""
+    boot = (Path(__file__).resolve().parent.parent / "site" / "boot.js").read_text(encoding="utf-8")
+    return "const window = {};\n" + boot[boot.index("window.catalogChoice = function"):boot.index("// end catalogChoice")]
+
+
 class JsMatchesPython(unittest.TestCase):
     """js/game-builds.js picks a run's catalog with the same rule as resolve()."""
 
@@ -283,7 +289,7 @@ class JsMatchesPython(unittest.TestCase):
                                      "v0.113.0": {"artFrom": "v0.114.0", "artApprox": False}})
         cases = ["v0.113.0", "v0.111.0", "v0.114.0", "v0.115.0", "v0.114.1", "v0.98.2", "v0.200.0", "UNKNOWN"]
         src = (Path(__file__).resolve().parent.parent / "js" / "game-builds.js").read_text(encoding="utf-8")
-        script = "\n".join([f"const DATA = {{gameBuilds: {json.dumps(index)}, builds: []}};", src,
+        script = "\n".join([f"const DATA = {{gameBuilds: {json.dumps(index)}, builds: []}};", choice_js(), src,
                             f"console.log(JSON.stringify({json.dumps(cases)}.map(b => gameDataFor(b))));"])
         out = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout
         got = json.loads(out)
@@ -291,6 +297,19 @@ class JsMatchesPython(unittest.TestCase):
             want, approximate = gb.resolve(index, build)
             self.assertEqual((g["build"], g["approximate"]), (want, approximate), build)
             self.assertEqual(g["file"], index["builds"][want]["catalog"], build)
+
+
+class DefaultCatalog(unittest.TestCase):
+    """build_site.py fails when catalog.json's game data is not that of the build it is stamped with."""
+
+    def test_stamped_catalog_must_match(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+        import build_site
+        versioned = {k: {k: 1} for k in gb.FIELDS}
+        build_site.check_default_catalog({**versioned, "gameBuild": "v1", "other": 2}, versioned)
+        for field in gb.FIELDS:
+            with self.assertRaises(SystemExit, msg=field):
+                build_site.check_default_catalog({**versioned, "gameBuild": "v1", field: {}}, versioned)
 
 
 class Guard(unittest.TestCase):

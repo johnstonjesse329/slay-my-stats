@@ -137,12 +137,16 @@ function recordsPanelHtml(entry, partial) {
     </div></section>`;
 }
 
+// The run's own, or (local preview) one exported from this machine's files.
+function recordsEntry(run) {
+  return (run.records || run.badges != null) ? { records: run.records || null, badges: run.badges ?? null }
+    : DATA.runRecords?.runs?.[run.ts];
+}
+
 function renderRunRecords(run) {
   const host = document.getElementById("detail-records");
   if (!host) return;
-  // The run's own, or (local preview) one exported from this machine's files.
-  const entry = (run.records || run.badges != null) ? { records: run.records || null, badges: run.badges ?? null }
-    : DATA.runRecords?.runs?.[run.ts];
+  const entry = recordsEntry(run);
   if (!entry) { host.innerHTML = ""; return; }
   if (!document.getElementById("run-records-style")) {
     const style = document.createElement("style");

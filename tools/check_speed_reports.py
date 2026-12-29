@@ -83,9 +83,12 @@ def read_profile(users, slug):
     builds = sorted((p.stem for p in (ROOT / "game_builds").glob("v*.json")), key=build_key)
     if len(builds) < 2:
         raise RuntimeError("game_builds/ needs at least two snapshots (copy them from the main checkout)")
+    # The latest released build's data comes with the page, so "old" is a build whose catalog is asked for.
+    beta = json.loads((ROOT / "tools" / "game_builds_policy.json").read_text(encoding="utf-8")).get("beta") or []
+    latest = [b for b in builds if b not in beta][-1]
     solo = [r for r in runs if not r.get("mp")]
     pick = {"new": next((r for r in solo if r["build"] == builds[-1]), None),
-            "old": next((r for r in solo if r["build"] in builds[:-1]), None),
+            "old": next((r for r in solo if r["build"] in builds[:-1] and r["build"] != latest), None),
             "modded": next((r for r in solo if r.get("mods")), None)}
     missing = [k for k, v in pick.items() if not v]
     if missing:
