@@ -2257,6 +2257,10 @@ class _Owners:
         if power == STRANGLE:
             seat = self._seat(a.get("sourceSlot"))
             if seat is not None:
+                action = a.get("action")
+                if d > 0 and self.repeats[action] > 1 and action in self.strangled:
+                    # a repeat's effects can all precede its play1, so each gain may follow a repeat's start
+                    self.strangled[action].append(self._strangles(seat))
                 self.strangle[key, seat] = n
         if power not in (POISON, DOOM, DEMISE):
             return

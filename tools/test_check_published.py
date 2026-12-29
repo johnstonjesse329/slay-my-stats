@@ -1826,6 +1826,16 @@ def test_owner_replayed_strangle_hits_for_the_earlier_repeats_stack():
     assert bad == [] and tally[cp.OWNER, "owned by strangle"] == 3
 
 
+@pytest.mark.parametrize("plays, shown", [(2, [0, 2]), (1, [0, 0])])
+def test_owner_replayed_strangle_with_effects_ahead_of_both_plays(plays, shown):
+    play = ("play1", {"card": "CARD.STRANGLE", "sourceSlot": 1, "targetId": 7, "action": 4})
+    events = [("action0", {"id": 4, "sourceSlot": 1, "targetId": 7}), pw("STRANGLE", 2, 2, 1, action=4),
+              pw("STRANGLE", 4, 2, 1, action=4), *hit(2, 30, action=4), *[play] * plays]
+    bad, tally = owners(events, shown, 2)
+    assert tally[cp.OWNER, "owned by strangle"] == shown[1]
+    assert bool(bad) == (plays == 1)  # one play saves the amount from before the card only
+
+
 def test_owner_stack_with_an_unlogged_change_is_nobodys():
     events = [pw("POISON", 10, 10, 0), pw("POISON", 13, 5, 1), *hit(13, 30), pw("POISON", 12, -1)]
     bad, tally = owners(events, [0, 0], 13)
