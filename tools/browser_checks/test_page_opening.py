@@ -58,7 +58,7 @@ RUN_AREA = """() => { const c = document.getElementById("detail-content");
   return { opening: c.classList.contains("is-opening"), note: !!c.querySelector(":scope > .loading-note"),
     oldSeen: [...c.children].some(e => !e.matches(".loading-note") && seen(e)),
     oldLive: [...c.children].some(e => !e.matches(".loading-note") && !e.inert),
-    height: c.offsetHeight, runs: [...window.__runs],
+    runs: [...window.__runs],
     active: +document.querySelector(".detail-run-item.active")?.dataset.ts }; }"""
 
 
@@ -88,9 +88,10 @@ def check_tabs(browser, base, errors):
     assert s == {"shown": True, "opening": True, "note": "Loading\u2026", "ready": False, "current": "page", "draws": []}, s
     assert page.evaluate("getComputedStyle(document.querySelector('#page-relics > .loading-note')).animationDelay") == "0.15s"
     page.wait_for_function("getComputedStyle(document.querySelector('#page-relics > .loading-note')).opacity === '1'")
-    before = page.evaluate("document.querySelector('#page-relics').getBoundingClientRect().top")
-    page.evaluate("document.querySelector('#page-relics > .loading-note').remove()")
-    assert page.evaluate("document.querySelector('#page-relics').getBoundingClientRect().top") == before
+    # Read, changed and read again in one evaluate: the page's own late changes cannot land in between.
+    before, after = page.evaluate("""() => { const s = document.getElementById("page-relics"), top = s.getBoundingClientRect().top;
+      s.querySelector(":scope > .loading-note").remove(); return [top, s.getBoundingClientRect().top]; }""")
+    assert after == before, (before, after)
     release(page, "relics")
     s = state(page, "relics")
     assert s["draws"] == ["relics"] and not s["opening"] and s["note"] is None and s["ready"], s
@@ -177,12 +178,13 @@ def check_history(browser, base, errors):
 def check_runs(browser, base, errors):
     page = open_page(browser, base, (1440, 1000), errors, "#detail", "detail")
     rows = page.eval_on_selector_all(".detail-run-item", "els => els.map(e => +e.dataset.ts)")
-    height = page.evaluate("document.getElementById('detail-content').offsetHeight")
     hold(page)
-    page.click(f".detail-run-item[data-ts='{rows[1]}']")
+    # Both heights in one evaluate: a line of the run can wrap shortly after its draw.
+    height, held_height = page.evaluate("""ts => { const c = document.getElementById("detail-content"), before = c.offsetHeight;
+      document.querySelector(`.detail-run-item[data-ts='${ts}']`).click(); return [before, c.offsetHeight]; }""", rows[1])
     a = page.evaluate(RUN_AREA)
     assert a["opening"] and a["note"] and not a["oldSeen"] and not a["oldLive"] and a["active"] == rows[1] and a["runs"] == [], a
-    assert abs(a["height"] - height) <= 1, (a["height"], height)
+    assert abs(held_height - height) <= 1, (held_height, height)
     assert not page.evaluate("document.querySelector('#page-detail').hasAttribute('data-ready')")
     page.click(f".detail-run-item[data-ts='{rows[2]}']")
     page.locator(f".detail-run-item[data-ts='{rows[3]}']").press("Enter")
@@ -419,15 +421,16 @@ def check_scrolled(browser, base, errors):
     page = open_page(browser, base, (1440, 800), errors, "#detail", "detail")
     rows = page.eval_on_selector_all(".detail-run-item", "els => els.map(e => +e.dataset.ts)")
     page.evaluate("window.scrollTo(0, 2500)")
-    y = page.evaluate("scrollY")
-    assert y > 1600, y
+    assert page.evaluate("scrollY") > 1600, page.evaluate("scrollY")
     hold(page)
-    row = page.locator(f".detail-run-item[data-ts='{rows[1]}']")
-    row.evaluate("e => e.focus({ preventScroll: true })")
-    page.keyboard.press("Enter")
-    box = page.evaluate("""() => { const r = document.querySelector('#detail-content > .loading-note i').getBoundingClientRect();
-      return [r.top, r.bottom, innerHeight, scrollY]; }""")
-    assert 0 < box[0] and box[1] < box[2] and box[3] == y, box
+    # Enter is sent inside the evaluate, between the two readings of the scroll position.
+    y, top, bottom, height, after = page.evaluate("""ts => { const row = document.querySelector(`.detail-run-item[data-ts='${ts}']`);
+      row.focus({ preventScroll: true });
+      const y = scrollY;
+      row.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      const r = document.querySelector('#detail-content > .loading-note i').getBoundingClientRect();
+      return [y, r.top, r.bottom, innerHeight, scrollY]; }""", rows[1])
+    assert 0 < top and bottom < height and after == y, (y, top, bottom, height, after)
     focused = "+document.activeElement.dataset.ts"
     assert page.evaluate(focused) == rows[1]
     release(page, "detail")
@@ -453,8 +456,8 @@ def check_scrolled_first_visit(browser, base, errors):
         page.evaluate("window.scrollTo(0, 2500)")
         assert page.evaluate("scrollY") > 2000, page.evaluate("scrollY")
         hold(page)
-        page.evaluate("t => { document.getElementById('tab-' + t).click(); }", tab)
-        y = page.evaluate("scrollY")   # the band and filter bar above differ by tab; from here nothing may move
+        # Read in the tap's own evaluate. The band and filter bar above differ by tab; from here nothing may move.
+        y = page.evaluate("t => { document.getElementById('tab-' + t).click(); return scrollY; }", tab)
         assert y > 2000, y
         assert in_view(page, f"#page-{tab}") == y
         if tab == "detail":
@@ -499,9 +502,8 @@ def check_phone(browser, base, errors):
     rows = page.eval_on_selector_all(".detail-run-item", "els => els.map(e => +e.dataset.ts)")
     hold(page)
     page.locator(f".detail-run-item[data-ts='{rows[1]}']").tap()
-    top = page.evaluate("document.getElementById('detail-content').getBoundingClientRect().top")
-    note = page.evaluate("document.querySelector('#detail-content > .loading-note').getBoundingClientRect().top")
-    glyph = page.evaluate("document.querySelector('#detail-content > .loading-note i').offsetTop")
+    top, note, glyph = page.evaluate("""() => { const c = document.getElementById("detail-content"), n = c.querySelector(":scope > .loading-note");
+      return [c.getBoundingClientRect().top, n.getBoundingClientRect().top, n.querySelector("i").offsetTop]; }""")
     assert -1 <= top < 200 and abs(note - top) <= 1 and 30 <= glyph <= 36, (top, note, glyph)
     release(page, "detail")
     head = page.evaluate("document.getElementById('detail-run-header').getBoundingClientRect().top")

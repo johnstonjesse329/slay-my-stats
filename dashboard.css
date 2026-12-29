@@ -4583,7 +4583,7 @@ html.profile-loading:not(.profile-elsewhere) #page-overview > * { display: none;
    out, unseen, so the page keeps its height (js/run-detail.js holdRunArea). */
 .is-opening { position: relative; }
 /* The spinner stays under the filter bar however far down the reader is. No height, so it moves nothing. */
-.is-opening > .loading-note { position: sticky; top: var(--filter-bar-h, 0px); height: 0; width: 100%; grid-column: 1 / -1; align-items: flex-start; }
+.is-opening > .loading-note { position: sticky; top: var(--filter-bar-h, 0px); z-index: 10; height: 0; width: 100%; grid-column: 1 / -1; align-items: flex-start; }
 .is-opening > .loading-note > * { position: relative; top: 48px; }
 .is-opening:not(#detail-content) > :not(.loading-note) { display: none !important; }
 #detail-content.is-opening { scroll-margin-top: var(--filter-bar-h, 0px); }
