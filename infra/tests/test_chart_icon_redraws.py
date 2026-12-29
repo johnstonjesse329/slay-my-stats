@@ -22,7 +22,7 @@ console.error = e => errors.push(e.message);
 class Image {
   constructor() { this.complete = false; this.on = {}; images.push(this); }
   addEventListener(type, fn) { (this.on[type] ||= []).push(fn); }
-  fire(type) { this.complete = true; const fns = this.on[type] || []; this.on = {}; fns.forEach(fn => fn()); }
+  fire(type) { this.complete = true; const fns = this.on[type] || []; delete this.on[type]; fns.forEach(fn => fn()); }
 }
 const DATA = { nodeIcons: {} };
 const isPhone = () => true, CHART_POINT_HOVER = 3, FIGHT_POINT = 20, nodePointImages = new Map();
@@ -106,6 +106,21 @@ settle("error");
 report({ error, kept: imgs.filter(img => iconWaits.has(img)).length, calls: a.calls });
 """)
         self.assertEqual(out, {"error": 8, "kept": 0, "calls": {"update": [], "draw": []}})
+
+    def test_load_and_error_empty_the_map_the_other_listener_holds(self):
+        out = run(r"""
+const left = ["load", "error"].map(type => {
+  const img = new Image();
+  redrawOnLoad(img, chart());
+  const waiting = iconWaits.get(img), before = waiting.size;
+  img.fire(type);
+  const other = type === "load" ? "error" : "load";
+  return [before, waiting.size, listeners([img], other)];
+});
+report(left);
+""")
+        # [charts waiting before, after, listeners of the other kind still attached]
+        self.assertEqual(out, [[1, 0, 1], [1, 0, 1]])
 
     def test_a_chart_passed_as_itself_is_drawn(self):
         # The deck and relic marks' path (makeMarkPlugin).

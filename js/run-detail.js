@@ -2460,10 +2460,11 @@ function redrawOnLoad(img, target, how = "draw") {
     img.addEventListener("load", () => {
       if (!iconRedraws.size) requestAnimationFrame(redrawIconCharts);
       for (const [t, h] of waiting) iconRedraws.set(t, h);
+      waiting.clear();  // the error listener still holds the map
       iconWaits.delete(img);
     }, { once: true });
     // A broken image never fires load: let go of the charts waiting on it.
-    img.addEventListener("error", () => iconWaits.delete(img), { once: true });
+    img.addEventListener("error", () => { waiting.clear(); iconWaits.delete(img); }, { once: true });
   }
   waiting.set(target, how);
 }
