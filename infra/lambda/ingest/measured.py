@@ -442,10 +442,21 @@ def party_numbers(events, costs, junk=frozenset()):
     }
 
 
+def turn_edge(kind, a):
+    """What an event does to the players' open turns: (opens, seat), seat None for everybody, or None
+    for nothing. A turn is open from the player's turn0 until it ends. Energy gained outside it is
+    already in the next turn0's figure or wiped by the reset, so it must not be added again."""
+    if kind in ("turn0", "erese"):
+        return kind == "turn0", a.get("targetSlot", 0)
+    if kind in ("side1", "fight1") or kind == "side0" and a.get("side") == "Enemy":
+        return False, None
+    return None
+
+
 def resource_numbers(events, run, solo_turns, energy_recorded):
     """Gross gains in a complete fight, with the observed turns for each recipient.
 
-    Energy is what each turn started with plus what was granted during it: the log
+    Energy is what each turn started with plus what was granted during it (turn_edge): the log
     has no event for the base income, so a run that only took its three a turn would
     otherwise read as gaining none.
     """
@@ -454,13 +465,25 @@ def resource_numbers(events, run, solo_turns, energy_recorded):
     if not run.get("mp"):
         gains = {}
         if energy_recorded:
-            starts = [(e.get("a") or {}).get("energy") for e in events if e.get("k") == "turn0"]
-            bonus = [(e.get("a") or {}).get("n") for e in events if e.get("k") == "energy+"]
-            # All-or-nothing: a turn recording no energy leaves the fight without a
+            total, opened, whole = 0, False, True
+            for e in events:
+                kind, a = e.get("k"), e.get("a") or {}
+                edge = turn_edge(kind, a)
+                if edge:
+                    opened = edge[0]
+                if kind == "turn0":
+                    n = a.get("energy")
+                    total += n if type(n) is int and n > 0 else 0
+                elif kind == "energy+":
+                    n = a.get("n")
+                    if type(n) is not int:
+                        whole = False
+                    elif opened and n > 0:
+                        total += n
+            # All-or-nothing: a gain with no amount leaves the fight without a
             # figure rather than one that quietly ignores it.
-            if all(type(n) is int for n in bonus):
-                gains["gained"] = (sum(n for n in starts if type(n) is int and n > 0)
-                                   + sum(n for n in bonus if n > 0))
+            if whole:
+                gains["gained"] = total
         if run.get("char") == "REGENT":
             amounts = [(e.get("a") or {}).get("n") for e in events if e.get("k") == "star"]
             if all(type(n) is int for n in amounts):
@@ -472,13 +495,23 @@ def resource_numbers(events, run, solo_turns, energy_recorded):
         return {}
     turns = [set() for _ in range(size)]
     energy = [0] * size
+    opened = set()
     for e in events:
         kind, a = e.get("k"), e.get("a") or {}
         slot = a.get("targetSlot")
         seated = type(slot) is int and 0 <= slot < size
+        edge = turn_edge(kind, a)
+        if edge:
+            if edge[1] is None:
+                opened.clear()
+            elif edge[0]:
+                opened.add(edge[1])
+            else:
+                opened.discard(edge[1])
         if kind == "turn0" and seated and type(a.get("turn")) is int and a["turn"] > 0:
             seq = e.get("q")
-            # Extra turns can repeat a turn number, but each has its own event ID.
+            # A turn number only repeats after a take-back; each turn0 has its own event ID,
+            # so only a copy of the same event is skipped.
             if type(seq) is int and seq >= 0 and seq not in turns[slot]:
                 turns[slot].add(seq)
                 start = a.get("energy")
@@ -488,7 +521,8 @@ def resource_numbers(events, run, solo_turns, energy_recorded):
             n = a.get("n")
             if not seated or type(n) is not int or n < 0:
                 return {}
-            energy[slot] += n
+            if slot in opened:
+                energy[slot] += n
     return {"resourcesBySlot": [{"gained": n, "resourceTurns": len(t)} if t else None
                                 for n, t in zip(energy, turns)]} if any(turns) else {}
 

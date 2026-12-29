@@ -5,12 +5,19 @@ Worked out once, when a run is ingested, from the mod's event log and the game's
 second file. tools/export_run_records.py reads the owner's local files with the same
 functions for the local preview.
 
+The log's own turn number `t` is one number for the whole table, so turn records are grouped by each
+player's own turn (seat_turns): extra turns, an opening block logged before turn 1 and energy logged
+between turns would otherwise land in the wrong one.
+
 Nothing is guessed: a number the log cannot give stays None and the page says "not recorded".
 Badges are never worked out from stats; a run whose file carries none has none.
 """
 from collections import defaultdict
 
-from measured import dt, read_fights  # derive_telemetry, loaded the way measured.py loads it
+from measured import dt, read_fights, turn_edge  # derive_telemetry, loaded the way measured.py loads it
+
+# Events about the player in `targetSlot` (the rest name their player first in `sourceSlot`).
+_TARGETED = frozenset(("erese", "turn0", "extra", "energy+", "draw1"))
 
 
 def _slot(a):
@@ -31,6 +38,116 @@ def _seatless_party(events):
         if not party and e["k"] == "snap":
             party = sum(1 for c in a.get("creatures") or [] if c.get("you")) > 1
     return party
+
+
+def _solo(events):
+    """One player at the table: no second seat on any event or snapshot."""
+    for e in events:
+        a = e.get("a") or {}
+        if a.get("sourceSlot") or a.get("targetSlot"):
+            return False
+        if e["k"] == "snap" and sum(1 for c in a.get("creatures") or [] if c.get("you")) > 1:
+            return False
+    return True
+
+
+def seat_turns(events, slot):
+    """One walk of the log for one player: (view, back).
+
+    view[i] is (fight, turn, open) for events[i]: the player's own turn number, and whether that turn is
+    open (turn_edge), which is when gained energy can be used. A block gained between two fights belongs
+    to turn 1 of the next one. back is the set of (fight, turn) a player took back, as far as the turn
+    numbers and energy levels show it (fight_hp.py reads the rest from HP)."""
+    solo = _solo(events)
+    gains = any(e["k"] == "action0" for e in events)  # older logs record no energy gains
+    view, back, held = [], set(), []
+    turn, seen, reset = 1, 0, 0  # the turn now, the highest so far, the last energy reset's
+    reset_q = None               # the last reset's event number: a copy of that event is no second reset
+    over = opened = False
+    level = None                 # energy left, while it is known
+    pending = 0                  # how far energy+ levels ran below level + gain: a payment not logged yet
+    for i, e in enumerate(events):
+        a, k, fight = e["a"], e["k"], e["f"]
+        if k == "fight0":
+            for j in held:
+                view[j] = (fight, 1, False)
+            held.clear()
+            turn, seen, reset, over, opened, level = 1, 0, 0, False, False, None
+            reset_q = None
+        elif k == "fight1":
+            over = True
+        if over and k == "blk" and a.get("c") == "P" and a.get("playerTurn") in (None, 1):
+            held.append(i)  # stays in this fight if no other one starts
+            view.append((fight, turn, False))
+            continue
+        mine = (a.get("targetSlot", 0) if k in _TARGETED else _slot(a)) == slot
+        if k == "erese" and mine and e.get("q") is not None:
+            if e["q"] == reset_q:
+                view.append((fight, turn, opened))
+                continue
+            reset_q = e["q"]
+        number = None
+        if k == "side1":
+            if a.get("side") == "Player":
+                # Solo only: in a party this event carries everybody's energy added up.
+                if solo and opened and level is not None and (a.get("energy") or 0) > level:
+                    back.add((fight, turn))
+            else:
+                # The number when nothing below says. An ally's extra turn brings a second enemy side
+                # before this player's next reset, so it counts from the highest number seen.
+                turn = seen + 1 if seen else turn + 1
+        elif not over:
+            if k == "side0":
+                if solo and a.get("side") != "Enemy":
+                    number = a.get("turn") or e["t"]
+            elif mine:
+                if k in ("erese", "turn0", "extra"):
+                    number = a.get("turn")
+                elif k in ("play1", "energy+", "draw1") \
+                        or k == "blk" and a.get("c") == "P" and a.get("targetSlot") in (None, slot):
+                    # A block's playerTurn is the receiver's turn number, not the giver's.
+                    number = a.get("playerTurn")
+        if number:
+            # Extra turns count up too, so a lower number or a second reset of a turn is a take-back.
+            if number < seen or (k == "erese" and number <= reset):
+                back.update((fight, t) for t in range(number, seen + 1))
+                seen = number
+            turn, seen = number, max(seen, number)
+            if k == "erese":
+                reset = number
+        edge = turn_edge(k, a)
+        if edge and edge[1] in (None, slot):
+            opened = edge[0] and not over
+        if k == "erese" and mine:
+            level = None
+        elif opened and mine:
+            now = a.get("energy")
+            if k == "turn0":
+                level, pending = now if gains else None, 0
+            elif level is not None and k in ("eps", "energy+"):
+                n = a.get("n") or 0
+                if now is None:
+                    level = None
+                elif k == "energy+":
+                    # Some gains are logged before the payment that triggers them.
+                    pending += now - (level + n)
+                    level = now
+                    if pending > 0:  # energy came back with nothing logged
+                        back.add((fight, turn))
+                        pending = 0
+                else:
+                    if now - (level - n) + min(pending, 0) > 0:  # energy came back with nothing logged
+                        back.add((fight, turn))
+                    level, pending = now, 0
+        view.append((fight, turn, opened))
+    return view, back
+
+
+def _own_turns(events, view, touched):
+    """fight_hp's taken-back turns, keyed by the logged (fight, turn), as the player's own turns."""
+    windows = any(opened for _, _, opened in view)  # a log with no turn0 has none: map every event
+    return {(f, t) for e, (f, t, opened) in zip(events, view)
+            if (opened or not windows) and (e["f"], e["t"]) in touched}
 
 
 def records(log, slot):
@@ -56,6 +173,9 @@ def records(log, slot):
     cause, touched = read_fights(ev)
 
     plays = defaultdict(set)      # (fight, turn) -> cards played by hand
+    played = set()                # ((fight, turn), card instance) of every play logged
+    paid = []                     # (((fight, turn), card instance), event) of every payment for a card
+    indexed = False               # whether this log's plays carry playIndex
     dmg = defaultdict(int)        # (fight, turn) -> dealt + overkill
     dealt = defaultdict(int)
     ovk = defaultdict(int)
@@ -68,10 +188,19 @@ def records(log, slot):
     blk_total = 0
     # With no way to tell the seats apart, no seat gets turn records.
     seatless = _seatless_party(ev)
-    for e in () if seatless else ev:
+    view = ()
+    if not seatless:
+        view, back = seat_turns(ev, slot)
+        touched = back | _own_turns(ev, view, touched)
+    for e, (fight, turn, opened) in zip(ev, view):
         a, k = e["a"], e["k"]
-        key = (e["f"], e["t"])
-        if k == "play1" and a.get("auto") is False and _slot(a) == slot:
+        key = (fight, turn)
+        if k == "play1" and _slot(a) == slot:
+            indexed = indexed or "playIndex" in a
+            if a.get("instance") is not None:
+                played.add((key, a["instance"]))
+            if a.get("auto") is not False:
+                continue
             # `playIndex` 0 is the play made by hand, so one card played twice counts twice.
             # Older logs have no index: each card instance counts once.
             if "playIndex" not in a:
@@ -79,6 +208,8 @@ def records(log, slot):
                           else ("q", dt.fight_hp.ref(e)))
             elif a["playIndex"] == 0:
                 plays[key].add(("q", dt.fight_hp.ref(e)))
+        elif k == "eps" and a.get("card") and a.get("instance") is not None and _slot(a) == slot:
+            paid.append(((key, a["instance"]), e))
         elif k == "hit" and a.get("by") == "P" and a.get("t") != "P" \
                 and cause.get(dt.fight_hp.ref(e), "hit") in dt.COUNTED and _slot(a) == slot:
             n = a.get("total") or 0
@@ -96,19 +227,25 @@ def records(log, slot):
             # what the card swung for, overkill included; `dealt` is what it actually took off.
             if a.get("card") and (best_hit is None or n + over > best_hit["n"]):
                 best_hit = {"n": n + over, "dealt": n, "overkill": over, "card": a.get("card") or None,
-                            "enemy": a.get("t"), "fight": e["f"], "turn": e["t"], "enc": encounters.get(e["f"])}
+                            "enemy": a.get("t"), "fight": fight, "turn": turn, "enc": encounters.get(fight)}
             over_total += over     # every hit of ours counts toward the run total, card or not
             if a.get("card") and over > (best_over["n"] if best_over else 0):
                 best_over = {"n": over, "dealt": n, "card": a.get("card") or None, "enemy": a.get("t"),
-                             "fight": e["f"], "turn": e["t"], "enc": encounters.get(e["f"])}
+                             "fight": fight, "turn": turn, "enc": encounters.get(fight)}
         elif k == "blk" and a.get("c") == "P" and _slot(a) == slot:
             blk[key] += a.get("n") or 0
             blk_total += a.get("n") or 0
         elif k == "turn0" and a.get("targetSlot", 0) == slot:
             start[key] = a.get("energy")
             cards.pop(key, None)   # energy gained before this is already in `energy`
-        elif k == "energy+" and a.get("targetSlot", 0) == slot:
+        elif k == "energy+" and opened and a.get("targetSlot", 0) == slot:
             cards[key] += a.get("n") or 0
+
+    if indexed:
+        # A card paid for whose play never reached the log was still played by hand.
+        for card, e in paid:
+            if card not in played:
+                plays[card[0]].add(("q", dt.fight_hp.ref(e)))
 
     def top(table, extra=None):
         table = {k: v for k, v in table.items() if k not in touched}
