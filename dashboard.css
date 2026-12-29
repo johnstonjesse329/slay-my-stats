@@ -3581,7 +3581,8 @@ body.suppress-hover-tooltips .run-boon-wrap:is(.boon-reopened, .tip-open) .relic
 .card-tile-face .tile-enchant { min-width: 0; max-width: 100%; }
 .card-tile-face .tile-enchant-name { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .card-tile-face .tile-enchant-icon { flex: none; }
-.card-tile-face .tile-count {
+.card-tile-face .tile-count,
+.nt-cardface .tile-count {
   background: rgba(0,0,0,0.78);
   border: 1px solid #6a6a80;
   border-radius: 4px;
@@ -3677,6 +3678,11 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 /* Beside its node (fitNodeTooltip sets left/top): no centring transform. */
 .node-tooltip.nt-anchored { transform: none; }
 .nt-cardface { margin: 0; }
+/* A floor tooltip's copy count, on the card's bottom-right corner (the face has a
+   transparent margin, see .card-tile-face .tile-badges). Anchored on the right,
+   so a long number grows leftward. */
+.nt-cardface:has(> .tile-count) { position: relative; }
+.nt-cardface > .tile-count { position: absolute; right: 6.5%; bottom: 4.8%; white-space: nowrap; }
 /* The shared enlarged card (cardPopShow, js/item-tips.js): full card_final face
    beside any small card image. Above every tooltip (node tooltip 100, shared
    box 1000); ignores the pointer so a trigger inside a tooltip keeps it open. */
