@@ -128,7 +128,7 @@ def test_a_right_page_passes_every_rule(tmp_path):
     assert set(checked) == rules | ledger and passed == {rule: checked[rule] for rule in rules}
 
 
-CHEST = {"floor": 2, "relics": ["ANCHOR"], "votes": [0, 0], "got": [0],
+LOGGED_CHEST = {"floor": 2, "relics": ["ANCHOR"], "votes": [0, 0], "got": [0],
          "rolls": [{"relic": 0, "who": [0, 1], "rounds": ["PR"]}]}
 
 
@@ -144,17 +144,17 @@ def chest_folder(tmp_path, logged, published):
 
 
 @pytest.mark.parametrize("logged, published, ok", [
-    ([CHEST], [CHEST], True),
-    ([CHEST], None, False),
-    ([CHEST], [], False),
-    ([{**CHEST, "got": [1]}], None, False),                                     # dropped by the site
+    ([LOGGED_CHEST], [LOGGED_CHEST], True),
+    ([LOGGED_CHEST], None, False),
+    ([LOGGED_CHEST], [], False),
+    ([{**LOGGED_CHEST, "got": [1]}], None, False),                                     # dropped by the site
     ([1], None, False),
-    ([{**CHEST, "rolls": 1}], None, False),
-    ([{**CHEST, "rolls": [1]}], None, False),
-    ([{**CHEST, "rolls": "PR"}], None, False),
-    ([{**CHEST, "got": [-1], "votes": [-1, -1], "rolls": []}],
-     [{**CHEST, "got": [-1], "votes": [-1, -1], "rolls": []}], False),           # the run file gave it to seat 0
-    ([{**CHEST, "relics": ["LANTERN"]}], [{**CHEST, "relics": ["LANTERN"]}], False),   # not what the run file gave
+    ([{**LOGGED_CHEST, "rolls": 1}], None, False),
+    ([{**LOGGED_CHEST, "rolls": [1]}], None, False),
+    ([{**LOGGED_CHEST, "rolls": "PR"}], None, False),
+    ([{**LOGGED_CHEST, "got": [-1], "votes": [-1, -1], "rolls": []}],
+     [{**LOGGED_CHEST, "got": [-1], "votes": [-1, -1], "rolls": []}], False),           # the run file gave it to seat 0
+    ([{**LOGGED_CHEST, "relics": ["LANTERN"]}], [{**LOGGED_CHEST, "relics": ["LANTERN"]}], False),   # not what the run file gave
 ])
 def test_logged_chests(tmp_path, logged, published, ok):
     checked, passed, found = cp.check(chest_folder(tmp_path, logged, published), GAME, ["relic_rolls"])
@@ -163,7 +163,7 @@ def test_logged_chests(tmp_path, logged, published, ok):
 
 def test_a_dropped_chest_is_reported_by_reason(tmp_path):
     for n, rolls in enumerate((1, [1], "PR")):
-        found = cp.check(chest_folder(tmp_path / str(n), [{**CHEST, "rolls": rolls}], None), GAME, ["relic_rolls"])[2]
+        found = cp.check(chest_folder(tmp_path / str(n), [{**LOGGED_CHEST, "rolls": rolls}], None), GAME, ["relic_rolls"])[2]
         assert any(f["field"].startswith("relicRolls dropped: ") for f in cp.failures(found))
 
 
@@ -177,15 +177,15 @@ def test_a_last_floor_chest_the_game_never_saved_is_not_judged(last, picked, unj
         raw["map_point_history"] = [[raw["map_point_history"][0][0], second]]
     else:
         raw["map_point_history"][0][1] = second
-    raw["slay_my_stats_mod"] = {"chests": [CHEST]}
-    run = cp.Run({"relicRolls": [CHEST]}, raw, 0, None, GAME)
+    raw["slay_my_stats_mod"] = {"chests": [LOGGED_CHEST]}
+    run = cp.Run({"relicRolls": [LOGGED_CHEST]}, raw, 0, None, GAME)
     _, bad, why = cp.rule_relic_rolls(run)
     assert (bool(why), bool(bad)) == (unjudged, not unjudged)
 
 
 def test_blitz_awards_of_a_floor_are_judged_together():
-    first = {**CHEST, "blitz": True, "relics": ["ANCHOR", None], "got": [0, -1]}
-    second = {**CHEST, "blitz": True, "round": 1, "relics": ["LANTERN"], "got": [1]}
+    first = {**LOGGED_CHEST, "blitz": True, "relics": ["ANCHOR", None], "got": [0, -1]}
+    second = {**LOGGED_CHEST, "blitz": True, "round": 1, "relics": ["LANTERN"], "got": [1]}
     picks = [{"relic_choices": [{"choice": f"RELIC.{r}", "was_picked": True}]} for r in ("ANCHOR", "LANTERN")]
     raw = {"players": [{}, {}], "slay_my_stats_mod": {"chests": [first, second]},
            "map_point_history": [[{}, {"map_point_type": "treasure", "player_stats": picks}, {}]]}
@@ -208,7 +208,7 @@ def test_nothing_judged_is_excused_only_for_a_quit_before_the_chest_was_saved(tm
     last = node(room, 60, relic_choices=[{"choice": "RELIC.OTHER", "was_picked": False}])
     last["player_stats"].append({"current_hp": 60})
     raw["map_point_history"][-1].append(last)
-    chest = {**CHEST, "floor": sum(len(act) for act in raw["map_point_history"])}
+    chest = {**LOGGED_CHEST, "floor": sum(len(act) for act in raw["map_point_history"])}
     raw["slay_my_stats_mod"] = {"chests": [chest]}
     data = folder(tmp_path, raw=raw, pub={**page(), "relicRolls": [chest]})
     checked, passed, found = cp.check(data, GAME, ["relic_rolls"])
