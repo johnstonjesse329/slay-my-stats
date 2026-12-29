@@ -1567,12 +1567,13 @@ def reindex_players(store, report=None) -> int:
 
 MODES = ("solo", "multi")
 PAIR_KEYS = ("chars", "cards", "relics")
-# picks[char][kind][id] = [picks, wins when picked, buys, wins when bought,
-# offers, wins when skipped, picks that were handed over rather than offered]: every time the character took that card or relic,
-# the share of those that were shop buys, how often it was offered at all and
-# the wins of the runs that turned it down, for the Cards page's "all players"
-# favourites and offer/pick-rate columns. Totals recounted before the last two
-# were added carry four numbers; the page reads the missing two as unknown.
+# picks[char][kind][id] = [obtained, wins of obtained, bought, wins of bought, offers,
+# wins when skipped, granted, wins of granted], for the Cards and Relics pages' "all players"
+# favourites and columns. "Obtained" is every time the character got the card or relic;
+# "granted" the ones that were no recorded choice (run.py's "granted" rows), so picks from an
+# offer are obtained - granted. "Bought" leaves granted ones out. A row with "void" (on the shop
+# shelf but not affordable, or lost in a multiplayer roll) counts nowhere. Totals recounted before
+# offers were kept carry four numbers, older ones seven; the page reads the missing as unknown.
 # picks[char]["events"][event id] = {"v": visits, "o": {option: [taken, wins, {grant: n}]}}:
 # each mystery event visit (the run's "events"), the option taken, the wins of those runs
 # and what the node recorded the option handing over, for the Events page's "all players".
@@ -1580,7 +1581,11 @@ PAIR_KEYS = ("chars", "cards", "relics")
 # no events) restricted to the offers made in that act; see _act_offers.
 # "h" counts visits with ordered history. "s" counts picks and wins by decision
 # stage, with visit-wide grant counts attached to the first decision only.
-PICK_SLOTS = 7
+PICK_SLOTS = 8
+# The published "pickSlots" stays at the layout pages opened before slot 7 check for; givenVersion
+# says slot 7 is complete, which only a total counted from empty has.
+PUBLISHED_PICK_SLOTS = 7
+GIVEN_VERSION = 1
 ASC_PICK_VERSION = 1
 # actPicks (the same pick tallies split by act) exist only in a total counted from empty.
 ACT_PICK_VERSION = 1
@@ -1597,7 +1602,9 @@ EVENTS_VERSION = 1
 # (run.ancient_handed_over), so its offer, pick and skip counts change.
 # 3: runs from a game with an auto-play mod loaded (run.ASSISTED_MOD_IDS) are left out of every site-wide figure, seed
 # list and player-list count; the recount (stats, seeds and the player list) is the whole change: no parser bump.
-OFFERS_VERSION = 3
+# 4: relic picks count real choices apart from relics merely obtained (slot 7, "void" rows left out, bought
+# without granted ones, a partial Ancient node's relic counts as granted), and seed files mark "void" rows.
+OFFERS_VERSION = 4
 PICK_KINDS = (("cards", "cardsOffered"), ("relics", "relicsOffered"))
 # picks[char]["cardsSince"][id]: the same slots as picks[char]["cards"][id], counting only the runs of a build at
 # or after the card's last change (card_versions.json, tools/build_card_versions.py), beta builds included, for
@@ -1667,7 +1674,8 @@ def _partial_ancient_offers(offered: dict) -> set:
     """The (floor, encounter) of every Ancient node whose offer was recorded as only the relic taken.
     An Ancient always offers at least three, and profiles from before the parser kept every option
     (before v8) list just the one picked: counted as an offer they would read as a pick every time
-    and as a skip never, so these nodes are left out of the offer, pick and skip tallies."""
+    and as a skip never, so these nodes are left out of the offer and skip tallies, and the relic
+    taken counts only as obtained (granted)."""
     seen: dict = {}
     for locs in offered.values():
         for loc in locs:
@@ -1689,13 +1697,18 @@ def _tally_picks(picks: dict, r: dict, won: bool) -> None:
             since = by_kind.setdefault("cardsSince", {}) if (
                 item_id in versions and counts_since(r.get("build"), versions[item_id])) else None
             for loc in locs:
-                if loc.get("type") == "ancient" and (loc.get("floor"), loc.get("enc")) in partial:
+                if loc.get("void"):   # no choice was to be had: neither offered nor skipped
                     continue
+                if loc.get("type") == "ancient" and (loc.get("floor"), loc.get("enc")) in partial:
+                    if not loc.get("picked"):
+                        continue
+                    loc = {**loc, "granted": True}
                 for q in ([by_id.setdefault(item_id, [0] * PICK_SLOTS)]
                           + ([since.setdefault(item_id, [0] * PICK_SLOTS)] if since is not None else [])):
                     if loc.get("granted"):
-                        # handed over, never offered: a pick, but no offer or skip
+                        # obtained without a recorded choice: no offer or skip
                         q[6] += 1
+                        q[7] += won
                     else:
                         q[4] += 1
                     if not loc.get("picked"):
@@ -1703,7 +1716,7 @@ def _tally_picks(picks: dict, r: dict, won: bool) -> None:
                         continue
                     q[0] += 1
                     q[1] += won
-                    if loc.get("type") == "shop":
+                    if loc.get("type") == "shop" and not loc.get("granted"):
                         q[2] += 1
                         q[3] += won
     for event_id, opt, grants, *history in r.get("events") or []:
@@ -1767,7 +1780,8 @@ def empty_stats() -> dict:
     # pickSlots says the picks carry offers too: only a total counted from empty
     # has it, so one recounted before offers were kept never reads as complete.
     # eventsVersion likewise: events are only complete in a total counted from empty.
-    return {"v": 1, "pickSlots": PICK_SLOTS, "ascPickVersion": ASC_PICK_VERSION,
+    return {"v": 1, "pickSlots": PUBLISHED_PICK_SLOTS, "givenVersion": GIVEN_VERSION,
+            "ascPickVersion": ASC_PICK_VERSION,
             "actPickVersion": ACT_PICK_VERSION, "eventsVersion": EVENTS_VERSION,
             "sinceVersion": SINCE_VERSION, "allRuns": 0, **{m: _empty_mode() for m in MODES}}
 
@@ -1855,7 +1869,7 @@ def _merge_picks(total: dict, delta: dict) -> None:
                 continue
             for item_id, q in by_id.items():
                 have = into.setdefault(item_id, [0] * PICK_SLOTS)
-                have.extend([0] * (PICK_SLOTS - len(have)))  # a total from before offers were kept
+                have.extend([0] * (PICK_SLOTS - len(have)))  # a total from before offers or slot 7
                 for i, n in enumerate(q):
                     have[i] += n
 
@@ -1872,12 +1886,15 @@ def split_acts(stats: dict) -> dict:
     """Take the per-act picks out of a tally or total (what is stored as users/_stats.json.gz
     keeps the layout it had before them) and return them as the users/_stats_acts.json.gz document."""
     version = stats.pop("actPickVersion", None)
-    return {"v": 1, "actPickVersion": version, **{m: {"actPicks": stats.get(m, {}).pop("actPicks", {})}
-                                                  for m in MODES}}
+    # givenVersion goes to both files: a total that lacks it gives the acts none either.
+    given = {k: stats[k] for k in ("givenVersion",) if k in stats}
+    return {"v": 1, "actPickVersion": version, **given,
+            **{m: {"actPicks": stats.get(m, {}).pop("actPicks", {})} for m in MODES}}
 
 
 def empty_acts() -> dict:
-    return {"v": 1, "actPickVersion": ACT_PICK_VERSION, **{m: {"actPicks": {}} for m in MODES}}
+    return {"v": 1, "actPickVersion": ACT_PICK_VERSION, "givenVersion": GIVEN_VERSION,
+            **{m: {"actPicks": {}} for m in MODES}}
 
 
 def merge_acts(total: dict, delta: dict) -> dict:
@@ -1967,8 +1984,9 @@ def _update_stats(store, delta: dict) -> None:
 # only when the toggle is switched on, so searching everyone's seeds costs one
 # small file per player, not their whole history. It is a copy of what the
 # month files already hold: tools/rebuild_stats.py rewrites it from them.
-# A location is [floor, node type, encounter, picked 0/1], plus a 1 when the relic was handed over by a
-# pick (Capsule contents, Touch of Orobas' upgrade; run.ancient_handed_over). Direct event card
+# A location is [floor, node type, encounter, picked 0/1], plus a 1 when the relic was obtained without
+# a recorded choice ("granted": elite or chest relics, Capsule contents, Touch of Orobas' upgrade;
+# run.ancient_handed_over). A "void" row (no choice to be had) is [floor, type, enc, 0, 0, 1]. Direct event card
 # pickups use the same shape under "g", separate from the "o" offer data.
 
 def seeds_key(slug: str) -> str:
@@ -1977,7 +1995,7 @@ def seeds_key(slug: str) -> str:
 
 def _seed_locs(offered: dict | None) -> dict:
     return {item_id: [[l.get("floor"), l.get("type"), l.get("enc"), int(bool(l.get("picked")))]
-                      + ([1] if l.get("granted") else []) for l in locs]
+                      + ([1] if l.get("granted") else [0, 1] if l.get("void") else []) for l in locs]
             for item_id, locs in (offered or {}).items()}
 
 

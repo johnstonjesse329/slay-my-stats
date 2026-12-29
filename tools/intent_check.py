@@ -70,6 +70,7 @@ STALL_OPTIONAL = ("/users/_fight-demand.json.gz",)   # the page works without th
 UI_PATHS = (
     "build_site.py", "run.py", "dashboard.css", "js/", "site/", "vendor/",
     "badge_catalog.json", "card_versions.json", "encounter_slots.json", "event_catalog.json", "shop_prices.json",
+    "relic_prices.json",
     "encounter_art/",
     "tools/game_builds.py", "tools/game_builds_policy.json", "tools/game_data_resolver.py",
     "tools/synergy_precision.py", "tools/power_curve/",

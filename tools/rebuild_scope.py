@@ -104,6 +104,8 @@ PARSER_SCOPES = {
     # 30: HP entering a floor, choose-a-card picks and the potions and relics held at a fight are read from the run's
     # map history, which every upload type carries.
     30: {"all": "HP entering a floor, choose-a-card picks and the potions and relics held at a fight can change in any run, from any upload type"},
+    # 31: shop, event and chest rows of relicsOffered are read differently (void and granted rows, more events).
+    31: {"all": "shop, event and chest relic rows can change in any run, from any upload type"},
 }
 
 SIDECAR_KEY = "analytics/deploy/profile-rebuild-known-ids.json.gz"

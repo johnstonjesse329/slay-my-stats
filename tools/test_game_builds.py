@@ -156,7 +156,7 @@ class StatsVersionChecks(unittest.TestCase):
     """Class guard: a page that compares a stats version with a value the server no longer writes silently
     hides what it guards. Every such check in the site's JS has to pass for what handler.py writes now.
     When handler.SINCE_VERSION's counting rule changes, raise CARDS_SINCE_MIN_VERSION (js/cards-page.js) too."""
-    FIELDS = "pickSlots|ascPickVersion|actPickVersion|eventsVersion|sinceVersion|offersVersion"
+    FIELDS = "pickSlots|ascPickVersion|actPickVersion|eventsVersion|sinceVersion|offersVersion|givenVersion"
     CHECK = re.compile(r"\b(%s)\s*(===|!==|>=)\s*(\d+|[A-Za-z_]\w*)" % FIELDS)
 
     @classmethod
@@ -190,7 +190,7 @@ class StatsVersionChecks(unittest.TestCase):
         # The known ones, so a scan that stops matching fails.
         self.assertLessEqual({("js/cards-page.js", "pickSlots"), ("js/cards-page.js", "sinceVersion"),
                               ("js/cards-page.js", "ascPickVersion"), ("js/relics-page.js", "pickSlots"),
-                              ("js/events-page.js", "eventsVersion"), ("js/render-helpers.js", "actPickVersion")},
+                              ("js/cards-page.js", "givenVersion"), ("js/events-page.js", "eventsVersion"), ("js/render-helpers.js", "actPickVersion")},
                              {(path, field) for path, _, field in found})
 
     def test_a_stale_check_is_named(self):

@@ -90,6 +90,8 @@ slay-my-stats/
 │   ├── build_event_catalog.py  event_catalog.json (event options, which acts each event belongs to, and its illustration)
 │   ├── derive_shop_prices.py  shop_prices.json: the game's card shop price rule (base by rarity, colorless
 │   │                          multiplier) and the shop-discount relics; checks the file against the source
+│   ├── derive_relic_prices.py relic_prices.json: each relic's shop list price (run.py uses it to tell whether a
+│   │                          shelf relic was affordable); checks the file against the source
 │   ├── build_mod_pack.py    builds the mod's snapshot locally, or publishes gamma's
 │   ├── rebuild_stats.py     recount users/_stats.json.gz and each player's _seeds.json.gz
 │   ├── check_published.py   published numbers against the run files and event logs (see "Checking published numbers")

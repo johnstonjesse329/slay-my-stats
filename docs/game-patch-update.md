@@ -114,6 +114,9 @@ commit than its snapshot is flagged as a collision for the owner.
 
 - [ ] `python tools/refresh_game_data.py` (GDRE recovery, data extraction, game-rendered cards,
       art bake). It now resumes after an interruption and bakes thumbnails incrementally.
+- [ ] `python tools/derive_relic_prices.py --write` (shop list prices from the new decompile). A changed
+      `relic_prices.json` needs a `PARSER_VERSION` bump, since stored runs are only re-read then
+      (`tools/test_derive_relic_prices.py` fails until both are done).
 - [ ] Read `local_data/game_data/changes_<old>_to_<new>.txt` (`tools/diff_game_data.py`) for
       reworked cards: card stats count only runs since a card's last change.
 - [ ] Redeploy so the Lambda's `known_ids.json` is rebuilt, or new IDs are held as unknown (lesson

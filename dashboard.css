@@ -401,12 +401,17 @@ html { -webkit-tap-highlight-color: transparent; }
    opaque base with the row's tint laid over it, and shadow dividers: a collapsed border stays behind
    when a cell sticks. */
 @media (max-width: 900px) {
-  #relics-table { min-width: 520px; }
-  #relics-table:has(.cards-groups) { min-width: 780px; }
-  #relics-table th.cards-num, #relics-table td.relics-num { padding-inline: 0.2rem; }
-  #relics-table col:nth-child(1) { width: 10.5rem !important; }
-  #relics-table col:nth-child(2) { width: 4.5rem !important; }
-  #relics-table col:nth-child(n+3) { width: auto !important; }
+  /* One block of seven figure columns at a time: yours, or (the switch) all players' in its place. */
+  #relics-table-who:not([hidden]) { display: flex; }
+  #relics-table:not(.show-all) .cards-all, #relics-table:not(.show-all) .cards-all-col,
+  #relics-table.show-all .cards-you, #relics-thead .cards-groups { display: none; }
+  #relics-thead .cards-groups + tr th::before { top: -4px; }
+  /* Fixed column widths: each figure column holds its heading's longest word and a five-digit count, and
+     the table is as wide as their sum, scrolling sideways in its own box. */
+  #relics-table th.cards-num, #relics-table td.relics-num { padding-inline: 0.4rem; }
+  #relics-table col.relics-col-name { width: 10.5rem !important; }
+  #relics-table col.relics-col-rarity { width: 5.5rem !important; }
+  #relics-table col.relics-col-figure { width: 5rem !important; }
   #relics-table thead tr:last-child th:first-child,
   #relics-table tbody tr:not(.table-more) td:first-child,
   .party-support-table :is(th, td):first-child {
@@ -435,24 +440,20 @@ html { -webkit-tap-highlight-color: transparent; }
 /* The name column has to hold the longest word of any relic name (tools/check_overflow.py tries every one). Phones
    narrow it, and narrow the figure columns to match, so two still show beside it. */
 @media (max-width: 409px) {
-  #relics-table:has(.cards-groups) { min-width: 760px; }
-  #relics-table col:nth-child(1) { width: 9.5rem !important; }
+  #relics-table col.relics-col-name { width: 9.5rem !important; }
   #relics-table .relics-name { gap: 0.35rem; }
   #relics-table .relics-name .fav-pic { width: 26px; height: 26px; }
 }
 /* Narrow phones: a smaller name column, so two figure columns still show beside it. */
 @media (max-width: 380px) {
-  #relics-table:has(.cards-groups) { min-width: 740px; }
-  #relics-table col:nth-child(1) { width: 8.75rem !important; }
-  #relics-table col:nth-child(2) { width: 4rem !important; }
+  #relics-table col.relics-col-name { width: 8.75rem !important; }
   #relics-table .relics-name { gap: 0.35rem; font-size: var(--fs-sm); }
   #relics-table .relics-name .fav-pic { width: 22px; height: 22px; }
 }
 /* The narrowest phones: the art sits above the name, so two figure columns show before any scrolling. */
 @media (max-width: 340px) {
-  #relics-table:has(.cards-groups) { min-width: 680px; }
-  #relics-table col:nth-child(1) { width: 5.875rem !important; }
-  #relics-table th, #relics-table td { padding-inline: 0.2rem; }
+  #relics-table col.relics-col-name { width: 5.875rem !important; }
+  #relics-table th:first-child, #relics-table td:first-child { padding-inline: 0.2rem; }
   #relics-table tbody td:first-child { padding-inline: 0.1rem; }
   #relics-table .relics-name { flex-direction: column; align-items: flex-start; gap: 0.15rem; font-size: var(--fs-xs); }
 }
@@ -559,7 +560,7 @@ html { -webkit-tap-highlight-color: transparent; }
 .cards-since { font-size: var(--fs-xs); font-weight: 400; color: var(--text-faint); }
 .cards-coop-tag { display: inline-block; margin-left: 0.4rem; padding: 0 0.35rem; border: 1px solid rgba(157, 184, 240, 0.45); border-radius: 4px; color: #9db8f0; font-size: var(--fs-xs); line-height: 1.4; vertical-align: 1px; }
 /* You / All players: phones only (the desktop table shows both). */
-#cards-who { display: none; margin-bottom: 0.6rem; }
+#cards-who, #relics-table-who { display: none; margin-bottom: 0.6rem; }
 /* Seed Data, same idea: a snug list, and the picked seed's deck and relics
    beside it (previewSeed) instead of under its row. */
 .seeds-list { flex: 1 1 auto; min-width: 0; }
@@ -607,6 +608,26 @@ html { -webkit-tap-highlight-color: transparent; }
   #cards-table-main thead, #relics-table thead { top: var(--filter-bar-h, 0px); }
 }
 #cards-table-main thead th, #seeds-table thead th, #relics-table thead th { background: none; border-bottom: 0; box-shadow: inset 0 -1px 0 var(--hairline); }
+/* The relic table has fourteen figure columns: its headings wrap at every width, and between the phone layout
+   and 1280px it scrolls sideways with the name pinned, since the words do not fit side by side. */
+#relics-table th { white-space: normal; vertical-align: bottom; }
+/* Phones have no room for the Rarity column beside two figures (the Cards table drops it too). */
+@media (max-width: 700px) {
+  #relics-table .relics-rarity { display: none; }
+}
+@media (min-width: 1280px) and (max-width: 1500px) {
+  #relics-table th.cards-num, #relics-table td.relics-num { padding-inline: 0.1rem; }
+}
+@media (min-width: 901px) and (max-width: 1279px) {
+  .pivot-wrap.relics-list { max-height: min(70vh, 720px); overflow: auto; }
+  #relics-table { min-width: 1460px; }
+  #relics-table th.cards-num, #relics-table td.relics-num { padding-inline: 0.4rem; }
+  #relics-table thead { top: 0; }
+  #relics-table thead tr:last-child th:first-child, #relics-table tbody tr:not(.table-more) td:first-child {
+    position: sticky; left: 0; z-index: 1; background-color: var(--panel);
+    box-shadow: inset -1px 0 0 var(--hairline), inset 0 -1px 0 var(--hairline);
+  }
+}
 .cards-thumb-wrap { --cards-thumb-w: var(--card-m); display: inline-block; vertical-align: middle; margin-right: 10px; line-height: 0; }
 .cards-thumb-wrap .cardface { width: var(--cards-thumb-w); display: block; border-radius: 3px; box-shadow: 0 1px 4px rgba(0,0,0,0.45); }
 .cards-thumb { width: var(--cards-thumb-w); height: calc(var(--cards-thumb-w) * 0.75); object-fit: contain; border-radius: 4px; vertical-align: middle; }

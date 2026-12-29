@@ -16,6 +16,63 @@ import test_check_published as made
 from test_check_published import made_up_key  # noqa: F401  (autouse)
 
 RAW = f"raw/{made.ACCOUNT}/20200101T000000Z-a.ndjson.gz"
+# The relic rules need what the shared made-up run lacks: a shop with gold and priced relics, and a
+# multiplayer chest with a logged vote. Both floors follow its boss.
+GAME = cp.Game(made.GAME.card_types,
+               made.GAME.known | {"RELIC.BOUGHT", "RELIC.LEFT", "RELIC.VOTED", "RELIC.PASSED"},
+               relic_rarity={"RELIC.BOUGHT": "Uncommon", "RELIC.LEFT": "Common"})
+NEW_RELICS = ("RELIC.BOUGHT", "RELIC.VOTED")
+
+
+def run_file():
+    doc = made.run_file()
+    doc["players"].append({"id": "1002", "character": "CHARACTER.TESTER"})
+    doc["players"][0]["relics"] += [{"id": relic} for relic in NEW_RELICS]
+    floors = doc["map_point_history"][0]
+    floors[-1]["player_stats"][0]["current_gold"] = 300  # held on entering the shop
+    shop = made.node("shop", 50, current_gold=85, gold_spent=225, bought_relics=["RELIC.BOUGHT"],
+                     relic_choices=[{"choice": "RELIC.BOUGHT", "was_picked": True},
+                                    {"choice": "RELIC.LEFT", "was_picked": False}])
+    chest = made.node("treasure", 50, relic_choices=[{"choice": "RELIC.VOTED", "was_picked": True}])
+    shop["rooms"][0]["room_type"], chest["rooms"][0]["room_type"] = "shop", "treasure"
+    floors += [shop, chest]
+    doc["slay_my_stats_mod"] = {"help": [{"kind": "treasure", "floor": len(floors), "taken": "VOTED",
+                                          "options": ["VOTED", "PASSED"]}]}
+    return doc
+
+
+def log():
+    events = made.log()
+    for e in events:  # a co-op log names its seats
+        e["a"].update(sourceSlot=0, targetSlot=0)
+    return events
+
+
+def page():
+    pub = made.page()
+    pub.update(mp=True, floor=5, goldGained=50)
+    pub["timeline"] += [{"type": "shop", "hpBefore": 50}, {"type": "treasure", "hpBefore": 50}]
+    pub["finalRelics"] += [{"id": relic} for relic in NEW_RELICS]
+    for relic, floor, kind, picked in [("RELIC.BOUGHT", 3, "shop", True), ("RELIC.LEFT", 3, "shop", False),
+                                       ("RELIC.VOTED", 4, "treasure", True),
+                                       ("RELIC.PASSED", 4, "treasure", False)]:
+        pub["relicsOffered"][relic] = [{"floor": floor, "type": kind, "picked": picked}]
+    return pub
+
+
+def totals():
+    stats = made.totals()
+    stats["multi"], stats["solo"] = stats["solo"], {}
+    turned_down, taken = [0, 0, 0, 0, 1, 1, 0, 0], [1, 1, 0, 0, 1, 0, 0, 0]
+    for picks in (stats["multi"]["picks"], stats["multi"]["ascPicks"]["3"]["picks"]):
+        picks["TESTER"]["relics"].update({"RELIC.BOUGHT": [1, 1, 1, 1, 1, 0, 0, 0], "RELIC.LEFT": turned_down,
+                                          "RELIC.VOTED": taken, "RELIC.PASSED": turned_down})
+    stats["multi"]["relics"].update({relic: [1, 1] for relic in NEW_RELICS})
+    return stats
+
+
+def key():
+    return made.key(floors=5, final_relic_count=4, gold_gained_total=50)
 
 
 class FakeS3:
@@ -48,15 +105,17 @@ def packed(doc):
 
 
 def bucket(pub=None):
-    return {RAW: packed({**made.run_file(), "telemetry": {"log": made.log()}}),
+    return {RAW: packed({**run_file(), "telemetry": {"log": log()}}),
             f"ids/{made.ACCOUNT}.json.gz": packed({"slug": made.SLUG}),
-            f"users/{made.SLUG}/2026-09.json.gz": packed({"runs": [pub or made.page()]}),
-            "users/_stats.json.gz": packed(made.totals())}
+            f"users/{made.SLUG}/2026-09.json.gz": packed({"runs": [pub or page()]}),
+            f"users/{made.SLUG}.json.gz": packed({"parser": cp.VOID_PARSER}),
+            "users/_stats.json.gz": packed(totals())}
 
 
 @pytest.fixture(autouse=True)
-def quiet(monkeypatch, tmp_path):
-    monkeypatch.setattr(cp.Game, "load", classmethod(lambda cls, root=None: made.GAME))
+def quiet(monkeypatch, tmp_path, made_up_key):
+    made_up_key.write_text(json.dumps(key()), encoding="utf-8")
+    monkeypatch.setattr(cp.Game, "load", classmethod(lambda cls, root=None: GAME))
     monkeypatch.setattr(cp, "_GAME", None)
     rules = [r for r in cp.RULES if r.name != "choice_gain"]  # the made-up run has no such screen
     monkeypatch.setattr(cp, "RULES", rules)
@@ -92,7 +151,7 @@ def run(tmp_path, objects, clock=None, s3=None):
 
 
 def wrong_page():
-    pub = made.page()
+    pub = page()
     pub["timeline"][2]["hpBefore"] = 61
     return pub
 
@@ -102,10 +161,10 @@ def test_a_clean_check_passes_silently_and_fetches_only_what_is_read_once(tmp_pa
     objects["users/_index.json.gz"] = packed({})
     rc, shown, last, s3 = run(tmp_path, objects)
     assert (rc, shown, last["verdict"]) == (0, [], "passed")
-    assert len(s3.got) == 4 and "users/_index.json.gz" not in s3.got
+    assert len(s3.got) == 5 and "users/_index.json.gz" not in s3.got
     assert not (tmp_path / "cache" / "data-check").exists()
     out = capsys.readouterr().out
-    assert "fetched 4 objects" in out and made.ACCOUNT not in out
+    assert "fetched 5 objects" in out and made.ACCOUNT not in out
     assert run(tmp_path, objects)[3].got == []
 
 
@@ -143,11 +202,11 @@ def test_the_committed_accepted_list_loads(monkeypatch):
 
 def test_a_rule_that_checked_nothing_is_never_excused(tmp_path, monkeypatch, quiet):
     monkeypatch.undo()
-    monkeypatch.setattr(cp.Game, "load", classmethod(lambda cls, root=None: made.GAME))
+    monkeypatch.setattr(cp.Game, "load", classmethod(lambda cls, root=None: GAME))
     monkeypatch.setattr(cp, "_GAME", None)
     monkeypatch.setattr(ddc, "ACCEPTED", quiet)
     monkeypatch.setattr(cp, "KEY", tmp_path / "key.json")
-    (tmp_path / "key.json").write_text(json.dumps(made.key()), encoding="utf-8")
+    (tmp_path / "key.json").write_text(json.dumps(key()), encoding="utf-8")
     quiet.write_text(json.dumps({"accepted": [
         {"rule": "choice_gain", "version": "v1", "field": "x", "reason": "known"}]}), encoding="utf-8")
     rc, shown, last, _ = run(tmp_path, bucket())
@@ -162,7 +221,7 @@ def test_a_change_during_the_download_is_fetched_again(tmp_path):
     def publish(key):
         if key == month:
             s3.on_get = None
-            s3.objects[month] = packed({"runs": [made.page()]})
+            s3.objects[month] = packed({"runs": [page()]})
 
     s3.on_get = publish
     rc, _, last, _ = run(tmp_path, None, s3=s3)
@@ -173,7 +232,7 @@ def test_a_change_during_the_download_is_fetched_again(tmp_path):
 def test_data_that_keeps_changing_fails(tmp_path):
     s3 = FakeS3(bucket())
     s3.on_get = lambda key: s3.objects.__setitem__("users/_stats.json.gz",
-                                                   packed({**made.totals(), "n": len(s3.got)}))
+                                                   packed({**totals(), "n": len(s3.got)}))
     rc, _, last, _ = run(tmp_path, None, s3=s3)
     assert (rc, last["reason"]) == (1, "could not finish: published data kept changing")
     assert s3.got.count("users/_stats.json.gz") == ddc.ROUNDS
@@ -181,19 +240,19 @@ def test_data_that_keeps_changing_fails(tmp_path):
 
 def late(objects):
     stamp = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=1)).strftime("%Y%m%dT%H%M%SZ")
-    objects[f"raw/{made.ACCOUNT}/{stamp}-b.ndjson.gz"] = packed({**made.run_file(), "start_time": made.TS + 1})
+    objects[f"raw/{made.ACCOUNT}/{stamp}-b.ndjson.gz"] = packed({**run_file(), "start_time": made.TS + 1})
     return objects
 
 
 @pytest.mark.parametrize("settles", [True, False])
 def test_site_totals_are_judged_again_while_a_run_is_set_aside(tmp_path, settles):
     objects = late(bucket())
-    objects["users/_stats.json.gz"] = packed({**made.totals(), "allRuns": 2})
+    objects["users/_stats.json.gz"] = packed({**totals(), "allRuns": 2})
     s3 = FakeS3(objects)
 
     def catch_up():
         if settles and clock.slept[-1] == ddc.TOTALS_WAIT_S:
-            s3.objects["users/_stats.json.gz"] = packed(made.totals())
+            s3.objects["users/_stats.json.gz"] = packed(totals())
 
     clock = Clock(catch_up)
     rc, _, last, _ = run(tmp_path, None, clock, s3)
@@ -303,7 +362,7 @@ def test_no_published_data_is_not_a_pass(tmp_path):
 
 def test_a_run_uploaded_after_the_start_is_set_aside(tmp_path, capsys):
     objects = bucket()
-    later = {**made.run_file(), "start_time": made.TS + 1}
+    later = {**run_file(), "start_time": made.TS + 1}
     stamp = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=1)).strftime("%Y%m%dT%H%M%SZ")
     objects[f"raw/{made.ACCOUNT}/{stamp}-b.ndjson.gz"] = packed(later)
     rc, shown, last, _ = run(tmp_path, objects)
@@ -348,7 +407,7 @@ def test_a_failed_player_check_keeps_its_text_and_line_numbers_count(tmp_path, m
 @pytest.mark.parametrize("deploys, rc", [(3, 0), (4, 1)])
 def test_every_fetch_is_repeated_after_a_deploy_a_few_times(tmp_path, monkeypatch, fetch, deploys, rc):
     objects = late(bucket())
-    objects["users/_stats.json.gz"] = packed({**made.totals(), "allRuns": 2})
+    objects["users/_stats.json.gz"] = packed({**totals(), "allRuns": 2})
     s3, lock, fetched, real = FakeS3(objects), tmp_path / "deploy.lock", [], ddc.download
 
     def download(client, cache_root, data, started):
@@ -358,12 +417,12 @@ def test_every_fetch_is_repeated_after_a_deploy_a_few_times(tmp_path, monkeypatc
             if len(fetched) <= deploys:
                 lock.write_text("{}", encoding="utf-8")
         if data.name.startswith("totals-"):
-            s3.objects["users/_stats.json.gz"] = packed(made.totals())
+            s3.objects["users/_stats.json.gz"] = packed(totals())
         return aside
 
     monkeypatch.setattr(ddc, "download", download)
     if fetch == "first":
-        s3.objects["users/_stats.json.gz"] = packed(made.totals())
+        s3.objects["users/_stats.json.gz"] = packed(totals())
     got, _, last, _ = run(tmp_path, None, Clock(lambda: lock.unlink(missing_ok=True)), s3)
     assert got == rc and len(fetched) == 4
     if rc:

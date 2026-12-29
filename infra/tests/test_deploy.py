@@ -1539,7 +1539,8 @@ class ArtDeploy(unittest.TestCase):
                 with self.assertRaisesRegex(deploy.DeployError, "v0.115.0"):
                     self.real_check_game_builds()
 
-    def ingest_root(self, tmp, cards=True, policy=True, copies=("CARD_VERSIONS", "BUILDS_POLICY")):
+    def ingest_root(self, tmp, cards=True, policy=True, prices=True,
+                    copies=("CARD_VERSIONS", "BUILDS_POLICY", "RELIC_PRICES")):
         root = Path(tmp)
         (root / "tools").mkdir()
         (root / "infra" / "slay_my_stats").mkdir(parents=True)
@@ -1547,6 +1548,8 @@ class ArtDeploy(unittest.TestCase):
             (root / "card_versions.json").write_text("{}")
         if policy:
             (root / "tools" / "game_builds_policy.json").write_text('{"beta": []}')
+        if prices:
+            (root / "relic_prices.json").write_text('{"prices": {}}')
         body = "".join(f"        shutil.copy({c}, output_dir)\n" for c in copies)
         (root / "infra" / "slay_my_stats" / "slay_my_stats_stack.py").write_text(
             "class _CopyIngestSources:\n    def try_bundle(self, output_dir):\n" + body + "        return True\n")
@@ -1560,7 +1563,7 @@ class ArtDeploy(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = self.ingest_root(tmp, copies=())
             (root / "infra" / "slay_my_stats" / "slay_my_stats_stack.py").write_text(
-                "INGEST_COPIED_REQUIRED = (RUN_PY, BUILDS_POLICY)\nINGEST_COPIED_OPTIONAL = (CARD_VERSIONS, X)\n\n"
+                "INGEST_COPIED_REQUIRED = (RUN_PY, BUILDS_POLICY, RELIC_PRICES)\nINGEST_COPIED_OPTIONAL = (CARD_VERSIONS, X)\n\n"
                 "class _CopyIngestSources:\n    def try_bundle(self, output_dir):\n"
                 "        for src in INGEST_COPIED_REQUIRED:\n            shutil.copy(src, output_dir)\n")
             with mock.patch.object(deploy, "SRC", root):
@@ -1569,8 +1572,10 @@ class ArtDeploy(unittest.TestCase):
     def test_ingest_bundle_missing_unparsable_or_uncopied_files_stop_the_deploy(self):
         for kwargs, text in (({"cards": False}, "card_versions.json is not in the commit"),
                              ({"policy": False}, "game_builds_policy.json is not in the commit"),
-                             ({"copies": ("CARD_VERSIONS",)}, "does not copy BUILDS_POLICY"),
-                             ({"copies": ("BUILDS_POLICY",)}, "does not copy CARD_VERSIONS")):
+                             ({"prices": False}, "relic_prices.json is not in the commit"),
+                             ({"copies": ("CARD_VERSIONS", "RELIC_PRICES")}, "does not copy BUILDS_POLICY"),
+                             ({"copies": ("BUILDS_POLICY", "RELIC_PRICES")}, "does not copy CARD_VERSIONS"),
+                             ({"copies": ("CARD_VERSIONS", "BUILDS_POLICY")}, "does not copy RELIC_PRICES")):
             with self.subTest(text), tempfile.TemporaryDirectory() as tmp:
                 with mock.patch.object(deploy, "SRC", self.ingest_root(tmp, **kwargs)):
                     with self.assertRaisesRegex(deploy.DeployError, text):

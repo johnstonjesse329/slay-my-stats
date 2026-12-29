@@ -33,8 +33,12 @@ actPicks is picks split by act ("1" to "3"): only the offers made in that act, a
 counting toward the next act and one after the last boss left out. A total counted before the
 split has none, and the lane then carries an empty actPicks.
 
-A pick here is one taken from an offer, so picks / offers is the pick rate; a relic handed
-over unasked is left out of it. Wins picked still counts the runs that were handed one.
+A pick here is one taken from an offer, so picks / offers is the pick rate and wins picked /
+picks its win rate; a relic obtained without a recorded choice (handler's "granted") is left
+out of both. A total without givenVersion (not yet recounted) can't say which wins were
+granted ones: picks and offers are still right and are published, and wins picked keeps the
+granted wins until the recount (installed mods read picks and offers). The same holds for
+actPicks and the acts file's own givenVersion.
 
 A line is {"turns", "taken", "n"} of the runs that won, with "coop" the same for a party,
 or {} when too few have won. Synergies are suggestions only: no win rate is kept for a
@@ -65,6 +69,8 @@ SIZE_BUDGET = 400 * 1024  # gzipped pack; over it is logged
 LINE_FIELDS = ("turns", "taken", "n")
 PICK_FIELDS = (0, 1, 4, 5)  # of handler's pick slots: picks, wins picked, offers, wins skipped
 HANDED_OVER = 6  # of the same slots: picks that were never offered
+HANDED_WINS = 7  # and the wins of those
+GIVEN_VERSION = 1  # handler.GIVEN_VERSION (a test pins them): the total's HANDED_WINS slot is complete
 
 _STATIC_FILE = Path(__file__).with_name("mod_synergy.json")
 _ADVICE_FILE = Path(__file__).with_name("mod_advice.json")  # copied from the repo root at bundling
@@ -124,20 +130,26 @@ def ruler(benchmark: dict) -> dict:
             "cuts": benchmark["cuts"]}
 
 
-def _pick(q: list) -> list:
-    picks, *rest = (q[s] for s in PICK_FIELDS)
-    return [picks - sum(q[HANDED_OVER:HANDED_OVER + 1]), *rest]
+def _pick(q: list, given: bool) -> list | None:
+    """[picks, wins picked, offers, wins skipped] of one id's slots, or None when offers weren't counted.
+    Without a complete HANDED_WINS slot (given), wins picked includes the granted wins."""
+    if len(q) <= max(PICK_FIELDS):  # shorter totals never counted offers
+        return None
+    picks, wins, offers, skip_wins = (q[s] for s in PICK_FIELDS)
+    handed = sum(q[HANDED_OVER:HANDED_OVER + 1])
+    if given and len(q) > HANDED_WINS:
+        wins -= q[HANDED_WINS]
+    return [picks - handed, wins, offers, skip_wins]
 
 
-def _picks(picks: dict) -> dict:
-    return {char: {kind: {i: _pick(q) for i, q in kinds.get(kind, {}).items()
-                          if len(q) > max(PICK_FIELDS)}  # shorter totals never counted offers
+def _picks(picks: dict, given: bool) -> dict:
+    return {char: {kind: {i: p for i, q in kinds.get(kind, {}).items() if (p := _pick(q, given))}
                    for kind in ("cards", "relics")}
             for char, kinds in picks.items()}
 
 
-def _act_picks(acts: dict) -> dict:
-    return {act: _picks(grouped.get("picks", {})) for act, grouped in acts.items()}
+def _act_picks(acts: dict, given: bool) -> dict:
+    return {act: _picks(grouped.get("picks", {}), given) for act, grouped in acts.items()}
 
 
 def _events(picks: dict, fixed: set) -> dict:
@@ -165,12 +177,14 @@ def _events(picks: dict, fixed: set) -> dict:
 
 def lanes(stats: dict, fixed_events: set = frozenset(), acts: dict | None = None) -> dict:
     """acts: users/_stats_acts.json.gz, where the per-act picks are kept apart from the totals."""
+    given = stats.get("givenVersion") == GIVEN_VERSION
+    acts_given = (acts or {}).get("givenVersion") == GIVEN_VERSION
     out = {}
     for lane in ("solo", "multi"):
         totals = stats.get(lane, {})
         out[lane] = {**{k: totals.get(k, {}) for k in ("chars", "cards", "relics")},
-                     "picks": _picks(totals.get("picks", {})),
-                     "actPicks": _act_picks((acts or {}).get(lane, {}).get("actPicks", {})),
+                     "picks": _picks(totals.get("picks", {}), given),
+                     "actPicks": _act_picks((acts or {}).get(lane, {}).get("actPicks", {}), acts_given),
                      "events": _events(totals.get("picks", {}), fixed_events)}
     return out
 

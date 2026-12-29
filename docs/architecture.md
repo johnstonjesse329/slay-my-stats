@@ -419,16 +419,24 @@ write. No one's history is ever reread, and a duplicate run is never counted twi
 counts for every card and relic, around 11 KB for 660 runs, so the page does the ranking and its thresholds
 can change without recounting. It also counts each character's card and relic picks, and how many were shop
 buys, for the All players favorites on the Cards and Relics pages, plus how often each was offered and how often a skipped
-offer went on to win, for the "All" columns of the card and relic pick rate tables (the file's `pickSlots` says which layout
-it has; a file counted before offers were kept has none, and the page then leaves those columns out until
-`tools/rebuild_stats.py` recounts it). The same file holds each event's visits and options taken (`picks[char].events`, with
+offer went on to win, for the "All" columns of the card and relic pick rate tables. Each id is eight numbers: obtained,
+wins, bought, wins of bought, offers, wins when skipped, obtained without a recorded choice ("granted"), wins of granted
+(`handler.PICK_SLOTS`). Picks from an offer are obtained minus granted; a "void" row (a shop relic the player could not
+afford, or a lost multiplayer roll) is counted nowhere. The file's `pickSlots` stays 7, the layout open tabs check for (a
+file counted before offers were kept has none, and the page then leaves those columns out until
+`tools/rebuild_stats.py` recounts it), and `givenVersion` says the eighth number is complete: only a total counted from
+empty has it, and without it the Relics page reads a dash for All players' Win % picked. `_stats_acts.json.gz` carries its
+own `givenVersion` under the same rule, which the page reads with an act picked. The mod's snapshot counts picks and wins
+picked from offers only; while its total has no `givenVersion`, wins picked still includes granted wins. The same file holds each event's visits and options taken (`picks[char].events`, with
 `eventsVersion`), for the Events page's All players column, hidden until a recount.
 An Ancient node a profile lists as only the relic taken (profiles from before parser v8, whose runs have no raw copy) is
-left out of those offer, pick and skip counts, on the site and in the player's own table: counted, it would read as a pick every time
-and a skip never. Changing that rule bumps `OFFERS_VERSION`, which makes the next deploy recount.
-A relic an Ancient's pick hands over (a Capsule's contents, and Touch of Orobas' upgraded starter relic) is a pick
-with no offer: marked `granted`, counted as obtained but never as offered or skipped (`run.ancient_handed_over` is the one rule, with
-`ancientHandedOver` in `js/data.js` as its page twin for profiles parsed before parser v19; the seed files carry the flag).
+left out of those offer, pick and skip counts, on the site and in the player's own table (the relic still counts as obtained,
+as granted): counted as an offer, it would read as a pick every time and a skip never. Changing that rule bumps `OFFERS_VERSION`, which makes the next deploy recount.
+A relic obtained without a recorded choice (an elite or solo chest relic, a Capsule's contents, Touch of Orobas' upgraded
+starter relic) is marked `granted`, counted as obtained but never as offered or skipped (for Touch's upgrade
+`run.ancient_handed_over` is the one rule, with `ancientHandedOver` in `js/data.js` as its page twin for profiles parsed
+before parser v19; `countedRelicRows` there is the page twin of the tallies' row rules). The seed files carry the granted and
+void flags.
 
 The Seeds page's All players toggle searches every player's seeds. Each player's `_seeds.json.gz` (about 480 bytes
 a run) is added to by their uploads and fetched only when the toggle is switched on; opening another player's

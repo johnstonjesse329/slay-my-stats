@@ -856,8 +856,10 @@ function fillTableProgressively(tbody, rows, rowHtml, onChunk, chunk = TABLE_CHU
   more.className = "table-more";
   more.addEventListener("click", e => { if (e.target.closest("button")) step(); });
 
-  const colCount = () =>
-    tbody.closest("table")?.querySelector("thead tr:last-child")?.children.length || 1;
+  // Only the columns on show: a colspan reaching past them adds empty columns to a fixed-layout table.
+  // Counted for every chunk: a resize across a breakpoint changes them during a fill.
+  const colCount = () => [...(tbody.closest("table")?.querySelector("thead tr:last-child")?.children || [])]
+    .filter(th => getComputedStyle(th).display !== "none").length || 1;
 
   function step() {
     if (tbody._fillToken !== token) return;

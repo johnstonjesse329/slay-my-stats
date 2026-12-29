@@ -123,7 +123,11 @@ Tables (all keyed by run_id; idx is list order, 0-based):
                    offers). The record has no upgrade level for offers.
   relics           finalRelics + relicsAdded + relicsLost: relic, obtained_floor (+1
                    convention), lost_floor, kept
-  relic_choices    relicsOffered: floor, source, encounter, relic, picked, granted. At an ancient (Neow, Orobas...)
+  relic_choices    relicsOffered: floor, source, encounter, relic, picked, granted, void. void (parser v31) marks a
+                   row that was never a choice: 'gold' (on a shelf, could not afford it) or 'roll' (voted for it at a
+                   multiplayer chest and lost). A void row has picked = false and was NOT skipped: never count it as
+                   skipped or offered. Skipped is: NOT picked AND void IS NULL. granted rows (picked) are relics
+                   obtained with no recorded choice: leave them out of pick rates. At an ancient (Neow, Orobas...)
                    it also lists what the pick handed over (Large / Small Capsule's relics, Touch of Orobas'
                    upgraded starter relic) as picked rows (granted = 1 for them from parser v19 on): never count
                    ancient picks from it, use ancient_choices.
@@ -397,7 +401,7 @@ SCHEMA = {
         picked BOOLEAN, reward_skipped BOOLEAN""",
     "relics": """run_id VARCHAR, relic VARCHAR, obtained_floor INTEGER, lost_floor INTEGER, kept BOOLEAN""",
     "relic_choices": """run_id VARCHAR, floor INTEGER, source VARCHAR, encounter VARCHAR, relic VARCHAR,
-        picked BOOLEAN, granted BOOLEAN""",
+        picked BOOLEAN, granted BOOLEAN, void VARCHAR""",
     "ancient_choices": """run_id VARCHAR, floor INTEGER, act INTEGER, encounter VARCHAR, relic VARCHAR,
         chosen BOOLEAN, source_field VARCHAR""",
     "floor_items": "run_id VARCHAR, floor INTEGER, kind VARCHAR, item VARCHAR",
@@ -786,7 +790,7 @@ def parse_run(profile, r):
     for card, lst in (r.get("relicsOffered") or {}).items():
         for o in lst:
             out["relic_choices"].append((run_id, o.get("floor"), o.get("type"), o.get("enc"), card,
-                                         bool(o.get("picked")), o.get("granted")))
+                                         bool(o.get("picked")), o.get("granted"), o.get("void")))
     out["ancient_choices"].extend(ancient_screens(run_id, r, tl))
     # relics: the final set plus those lost, with the floor they were added
     added = list(r.get("relicsAdded") or [])

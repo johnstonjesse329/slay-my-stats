@@ -204,7 +204,21 @@ every failure is in `local_data/check_published.json`. `--diff OLD NEW` lists ea
 two published copies. The `answer_key` rule compares 22 runs of one public profile, read by hand
 (`tools/answer_key.json`), with what is published for them. A rule that checked nothing also exits 1. For game data it reads, from the checkout it
 runs in, the game-build snapshots in `game_builds/` (required) with `tools/game_builds_policy.json`,
-`tools/retired_ids.json` and `event_catalog.json`.
+`tools/retired_ids.json` and `event_catalog.json`. It reads relic rarities for shop prices from
+`relic_data.json`; without that file shop prices are not judged.
+
+The relic rules judge only profiles parsed by version 31 or later:
+
+- `relics_obtained`: every relic the run file says was obtained on a floor is exactly one picked row.
+- `relics_afford`: a shop relic counted as bought was paid for, and one the player could not pay for is not
+  offered. A relic obtained in a shop but missing from a non-empty `bought_relics` was handed over, not bought.
+  Each relic the run file leaves unpicked on a shop shelf is exactly one unpicked row, and there are no others.
+  A game relic on a shelf with no known price fails; another mod's relic is not judged.
+  A purchase under the lowest price on a build before v0.100.0 is a known exception.
+- `relics_vote`: a multiplayer chest offers a choice only when the mod logged the vote.
+
+The `site_totals` count treats an Ancient with a single relic on record as the site does: the relic counts as
+obtained, with no offer.
 
 **Daily data check.** `tools/daily_data_check.py` runs the check above on the live data once a day: read-only AWS,
 only the files the check reads, through the S3 cache. It waits for the daily test run and for a deploy to end. Its

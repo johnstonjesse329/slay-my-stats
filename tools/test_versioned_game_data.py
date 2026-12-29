@@ -228,6 +228,8 @@ ALLOWED = {
     "bake_finished_cards.py": "art bake over the current top level",
     "build_watch.py": "doc line: says it never writes the top-level data; reads only release_info.json and the snapshots",
     "build_card_versions.py": "patch-note table keyed by the current names",
+    "check_published.py": "shop price rarity from the current relics: snapshots start at v0.111.0, so per-run "
+                          "rarity would leave older shops unjudged",
     "build_known_ids.py": "known-id table cut from the newest stable data",
     "build_measured_cards.py": "Lambda bundle input: the current data, not per run",
     "deploy.py": "checks the top level equals the newest stable snapshot",
@@ -252,6 +254,7 @@ ALLOWED = {
     "test_preview.py": "test",
     "test_synergy.py": "test",
     "test_derive_shop_prices.py": "test",
+    "test_derive_relic_prices.py": "test: checks relic_prices.json against the current relics' rarity",
     "test_release_run.py": "test",
     "test_daily_tests.py": "test",
     "test_release_inputs.py": "test",

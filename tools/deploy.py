@@ -2435,11 +2435,12 @@ def check_tests(commit: str | None, st: Step | None = None) -> None:
         _tests_ok_file().write_text(commit, encoding="utf-8")
 
 
-INGEST_BUNDLE_FILES = (("card_versions.json", "CARD_VERSIONS"), ("tools/game_builds_policy.json", "BUILDS_POLICY"))
+INGEST_BUNDLE_FILES = (("card_versions.json", "CARD_VERSIONS"), ("tools/game_builds_policy.json", "BUILDS_POLICY"),
+                       ("relic_prices.json", "RELIC_PRICES"))
 
 
 def check_ingest_bundle() -> None:
-    """Stop unless the ingest Lambda's bundle will hold the files handler.since_rules() reads from next to
+    """Stop unless the ingest Lambda's bundle will hold the files handler.since_rules() and run.py read from next to
     handler.py: each source file exists at its exact (case-sensitive) tracked path and parses, and the
     bundler (`_CopyIngestSources`) copies it. A missing file in Lambda raises on every upload (2026-12-12)."""
     problems = []
@@ -2461,7 +2462,7 @@ def check_ingest_bundle() -> None:
             problems.append(f"the ingest bundler does not copy {const} ({rel}) next to handler.py")
     if problems:
         raise DeployError("the ingest Lambda bundle is incomplete:" + chr(10) + "  " + (chr(10) + "  ").join(problems))
-    print("Site: the ingest bundle holds card_versions.json and game_builds_policy.json.", flush=True)
+    print("Site: the ingest bundle holds card_versions.json, game_builds_policy.json and relic_prices.json.", flush=True)
 
 
 def check_data_inputs() -> None:
