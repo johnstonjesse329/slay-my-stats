@@ -15,7 +15,8 @@
       "steps": [
         {"tap": "#detail-run-header .run-modded-tag"},
         {"wait_for": ".chart-tooltip.tip-live"},
-        {"swipe": "#detail-run-header .rh-date"},
+        {"swipe": "#detail-run-header .rh-portrait"},
+        {"wait_for": "body:not(:has(.chart-tooltip.tip-live))"},
         {"tap": "#detail-run-header .run-modded-tag"}
       ],
       "expect": [

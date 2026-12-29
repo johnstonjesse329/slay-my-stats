@@ -1031,7 +1031,10 @@ def _run_check(page, chk: dict, url: str, label: str, baseline: bool, res: Resul
             if "click" in s:
                 page.locator(s["click"]).first.click(timeout=EXPECT_TIMEOUT_MS)
             elif "tap" in s:
-                page.locator(s["tap"]).first.tap(timeout=EXPECT_TIMEOUT_MS)
+                target = page.locator(s["tap"]).first
+                target.scroll_into_view_if_needed(timeout=EXPECT_TIMEOUT_MS)
+                page.wait_for_timeout(150)  # a press right after a scroll counts as stopping it (js/tooltip.js)
+                target.tap(timeout=EXPECT_TIMEOUT_MS)
             elif "swipe" in s:
                 swipe(page, s["swipe"])
             elif "select" in s:

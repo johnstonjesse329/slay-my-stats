@@ -438,7 +438,16 @@ const TAP_CONTROLS = "a[href], button:not(:disabled), input, select, textarea, l
 const TAP_TITLE_SKIP = `${TAP_CONTROLS}, [data-tip], [data-encounter-tip], ` +
   `.party-support-example, ${TOUCH_TIP_TRIGGERS}, ${TIP_FOCUS_TRIGGERS}, ${TIP_BOXES}`;
 const TAP_SLOP = 10;
-let lastTap = null, titleTipOpenedAt = 0;
+let lastTap = null, tappedTipOpenedAt = 0;
+
+// A touch that only stops a flinging page sends a press and a release with no movement, like a tap. So a
+// press on something that scrolled this recently (the page, or a list it sits in) opens nothing.
+const SCROLL_SETTLE_MS = 100;
+const scrolledAt = new WeakMap();   // what scrolled (the document or an element) -> when it last did
+function stillScrolling(el) {
+  for (; el; el = el.parentNode) if (performance.now() - scrolledAt.get(el) < SCROLL_SETTLE_MS) return true;
+  return false;
+}
 
 // zoom-in: an Act map opens large on a tap, so its titles open on the large one.
 const hasTapCursor = el => ["pointer", "zoom-in"].includes(getComputedStyle(el).cursor);
@@ -451,6 +460,7 @@ function showTappedDataTip(tip, { target, x, y }) {
   // other keeps the mouseover's place beside the finger.
   if (tip.matches("[tabindex]")) showTableTooltip(tip);
   else showTableTooltip(tip, x, y);
+  tappedTipOpenedAt = performance.now();
 }
 
 function titleTextOf(el) {
@@ -480,7 +490,7 @@ function showTitleTip(target) {
     return row;
   }));
   el.style.opacity = 1;
-  titleTipOpenedAt = performance.now();
+  tappedTipOpenedAt = performance.now();
   const rect = owner.getBoundingClientRect();
   placePopup(el, rect, { sides: ["below", "above", "right", "left"], gap: 6, avoid: [rect], scrollable: true });
 }
@@ -488,7 +498,7 @@ function showTitleTip(target) {
 const movedTooFar = e => Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) >= TAP_SLOP;
 document.addEventListener("pointerdown", e => {
   // A second finger (not primary) makes the gesture a pinch or a two-finger scroll: no tap.
-  lastTap = e.isPrimary && e.pointerType !== "mouse"
+  lastTap = e.isPrimary && e.pointerType !== "mouse" && !stillScrolling(e.target)
     ? { id: e.pointerId, x: e.clientX, y: e.clientY, target: e.target } : null;
 }, { passive: true });
 document.addEventListener("pointermove", e => {
@@ -504,9 +514,11 @@ document.addEventListener("pointerup", e => {
   if (tip) showTappedDataTip(tip, tap);
   else showTitleTip(tap.target);
 });
+// A tapped box is fixed on screen, so a scroll outside it closes it (not the one the tap's own focus causes).
 document.addEventListener("scroll", e => {
-  if (tipTrigger && tipTrigger === tapTitleTrigger && e.target !== floatingTooltipEl
-      && performance.now() - titleTipOpenedAt > 400) hideSharedTooltip();
+  scrolledAt.set(e.target, performance.now());
+  if (tipTrigger && (tipTrigger === tapTitleTrigger || tipTrigger === tapDataTrigger)
+      && !floatingTooltipEl.contains(e.target) && performance.now() - tappedTipOpenedAt > 400) hideSharedTooltip();
 }, { capture: true, passive: true });
 
 // "IRONCLAD" -> "Ironclad", for legends, labels, and tooltips

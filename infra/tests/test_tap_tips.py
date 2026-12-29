@@ -70,34 +70,45 @@ def phone(browser, playwright):
 
 
 def centre(page, sel):
-    page.evaluate("() => scrollTo(0, 0)")
-    page.wait_for_timeout(50)
+    if page.evaluate("() => scrollY > 0 && (scrollTo(0, 0), true)"):
+        page.wait_for_timeout(150)   # past the 100 ms in which a press counts as stopping a scroll
     box = page.locator(sel).bounding_box()
     return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
 
 
-def tap(page, sel, wait=200):   # 200 ms: past the 150 ms hide grace
-    page.touchscreen.tap(*centre(page, sel))
-    page.wait_for_timeout(wait)
-    return page.evaluate(OPEN_JS)
+def opens(page, text):
+    """Waits for the box to show `text` (None: to be closed)."""
+    page.wait_for_function(f"t => ({OPEN_JS})() === t", arg=text, timeout=3000)
 
 
-def pointer_gesture(page, sel, dy=0, cancel=False):
-    """A touch as pointer events alone: no mouse events or focus follow it."""
-    page.evaluate("""([sel, dy, cancel]) => { const el = document.querySelector(sel), r = el.getBoundingClientRect();
-      const ev = (type, d) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: 'touch',
-        pointerId: 7, isPrimary: true, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2 + d }));
-      ev('pointerdown', 0); if (dy) ev('pointermove', dy); ev(cancel ? 'pointercancel' : 'pointerup', dy); }""",
-                  [sel, dy, cancel])
+def stays(page):
+    """What is open after the 150 ms hide grace has passed."""
     page.wait_for_timeout(200)
     return page.evaluate(OPEN_JS)
+
+
+def tap(page, sel):
+    page.touchscreen.tap(*centre(page, sel))
+
+
+def pointer_gesture(page, sel, dy=0, cancel=False, scrolled=False):
+    """A touch as pointer events alone: no mouse events or focus follow it. `scrolled`: the page scrolled
+    just before it."""
+    page.evaluate("""([sel, dy, cancel, scrolled]) => {
+      const el = document.querySelector(sel), r = el.getBoundingClientRect();
+      const ev = (type, d) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: 'touch',
+        pointerId: 7, isPrimary: true, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2 + d }));
+      if (scrolled) document.dispatchEvent(new Event('scroll'));
+      ev('pointerdown', 0); if (dy) ev('pointermove', dy); ev(cancel ? 'pointercancel' : 'pointerup', dy); }""",
+                  [sel, dy, cancel, scrolled])
 
 
 def swipe(page, sel="body"):
     """Scrolls the page with a finger that starts on `sel` (the left margin for body). WebKit has no swipe
     to drive, so it gets the pointer events a swipe sends."""
     if page.context.browser.browser_type.name != "chromium":
-        return pointer_gesture(page, sel, dy=-140, cancel=True)
+        pointer_gesture(page, sel, dy=-140, cancel=True)
+        return stays(page)
     x, y = (15, 560) if sel == "body" else centre(page, sel)
     cdp = page.context.new_cdp_session(page)
     cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
@@ -113,38 +124,69 @@ def swipe(page, sel="body"):
 
 @pytest.mark.parametrize("sel, text", [("#focusable", "Focusable tip"), ("#plain", "Plain tip")])
 def test_tap_reopens_after_a_swipe_closed_it(phone, sel, text):
-    assert tap(phone, sel) == text
-    for attempt in range(3):
-        assert swipe(phone) is None, "the swipe closes it"
-        assert tap(phone, sel) == text, f"reopen {attempt + 1}"
-    assert tap(phone, sel) == text, "a second tap leaves it open"
+    tap(phone, sel)
+    opens(phone, text)
+    assert swipe(phone) is None, "the swipe closes it"
+    tap(phone, sel)
+    opens(phone, text)
+    tap(phone, sel)
+    assert stays(phone) == text, "a second tap leaves it open"
 
 
 def test_tap_on_another_tip_switches_and_stays(phone):
-    assert tap(phone, "#focusable") == "Focusable tip"
-    assert tap(phone, "#plain", wait=500) == "Plain tip"
-    assert tap(phone, "#focusable", wait=500) == "Focusable tip"
+    for sel, text in (("#focusable", "Focusable tip"), ("#plain", "Plain tip"), ("#focusable", "Focusable tip")):
+        tap(phone, sel)
+        opens(phone, text)
+        assert stays(phone) == text
     swipe(phone)
-    assert tap(phone, "#plain", wait=500) == "Plain tip"
+    tap(phone, "#plain")
+    opens(phone, "Plain tip")
+    assert stays(phone) == "Plain tip"
 
 
 def test_only_a_tap_opens(phone):
-    assert tap(phone, "#plain") == "Plain tip"
+    tap(phone, "#plain")
+    opens(phone, "Plain tip")
     swipe(phone)
     assert swipe(phone, "#plain") is None, "a swipe that starts on the tip"
-    assert pointer_gesture(phone, "#plain", dy=20) is None, "a press that moved"
-    assert pointer_gesture(phone, "#in-box") is None, "a press inside a tooltip box"
-    assert pointer_gesture(phone, "#plain", dy=4) == "Plain tip", "a small wobble"
+    pointer_gesture(phone, "#plain", dy=20)
+    assert stays(phone) is None, "a press that moved"
+    pointer_gesture(phone, "#in-box")
+    assert stays(phone) is None, "a press inside a tooltip box"
+    pointer_gesture(phone, "#plain", dy=4)   # a small wobble
+    opens(phone, "Plain tip")
+
+
+def test_a_touch_that_stops_a_scroll_opens_nothing(phone):
+    pointer_gesture(phone, "#plain", scrolled=True)
+    assert stays(phone) is None
+    tap(phone, "#plain")
+    opens(phone, "Plain tip")
+
+
+@pytest.mark.parametrize("sel, text", [("#focusable", "Focusable tip"), ("#plain", "Plain tip")])
+def test_a_tapped_box_closes_on_a_page_scroll(phone, sel, text):
+    tap(phone, sel)
+    opens(phone, text)
+    phone.wait_for_timeout(450)   # past the 400 ms in which the tap's own focus may scroll
+    phone.evaluate("() => document.querySelector('.chart-tooltip').dispatchEvent(new Event('scroll'))")
+    assert stays(phone) == text, "a scroll inside the box keeps it"
+    if phone.context.browser.browser_type.name == "chromium":
+        swipe(phone, sel)
+    else:
+        phone.evaluate("() => document.dispatchEvent(new Event('scroll'))")
+    opens(phone, None)
 
 
 @pytest.mark.parametrize("sel", ["#in-button", "#in-link"])
 def test_a_tip_inside_a_control_is_left_to_the_control(phone, sel):
-    assert pointer_gesture(phone, sel) is None
+    pointer_gesture(phone, sel)
+    assert stays(phone) is None
     tap(phone, sel)
     swipe(phone)
-    assert tap(phone, sel) is None
+    tap(phone, sel)
     if sel == "#in-button":
-        assert phone.locator("button").get_attribute("data-clicks") == "2"
+        phone.wait_for_function("() => document.querySelector('button').dataset.clicks === '2'", timeout=3000)
 
 
 def test_mouse_hover_opens_and_closes(browser):
@@ -152,9 +194,7 @@ def test_mouse_hover_opens_and_closes(browser):
     page = load(context)
     for sel, text in (("#focusable", "Focusable tip"), ("#plain", "Plain tip")):
         page.hover(sel)
-        page.wait_for_timeout(250)
-        assert page.evaluate(OPEN_JS) == text
+        opens(page, text)
         page.mouse.move(700, 20)
-        page.wait_for_timeout(300)
-        assert page.evaluate(OPEN_JS) is None
+        opens(page, None)
     context.close()

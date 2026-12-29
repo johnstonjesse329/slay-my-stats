@@ -432,6 +432,19 @@ class Runner(unittest.TestCase):
                 self.assertFalse(r.ok, sel)
                 self.assertIn(why, r.failures[0])
 
+    def test_tap_on_a_target_below_the_fold_opens_its_box(self):
+        # The site's own tooltip script: a title opens only on the tap it sees, and not right after a scroll.
+        js = "".join((ROOT / "js" / f).read_text(encoding="utf-8") for f in ("popup-place.js", "tooltip.js"))
+        page = PAGE.replace("</body>", '<style>.chart-tooltip { position: fixed }</style>'
+                            '<div id="far" style="margin-top:2000px" title="Far words">far</div>'
+                            '<script>window.Chart = { defaults: { plugins: { tooltip: {} } }, instances: {} };</script>'
+                            f"<script>{js}</script></body>")
+        spec = self.spec([{"selector": ".chart-tooltip.tip-live", "text": "Far words"}], steps=[{"tap": "#far"}])
+        spec["checks"][0].update(touch=True, viewport=[390, 600])
+        with mock.patch(__name__ + ".PAGE", page):
+            r = ic.run_spec([spec], self.url)
+        self.assertTrue(r.ok, r.failures)
+
     def test_failure_line_carries_url_selector_operator_expected_observed(self):
         r = self.run_it([{"selector": ".card", "count": 3}])
         line = r.failures[0]
