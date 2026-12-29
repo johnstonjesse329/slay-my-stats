@@ -27,6 +27,7 @@ function pageHash(page) {
 // the page finished: a render that ends later (a promise) calls it then, and a newer render of the same
 // page makes an older one's call do nothing.
 const drawGeneration = {}, drawInFlight = {};
+const speedPage = page => (page === "detail" ? "run" : page);   // the tab's name in page speed reports (site/speed.js)
 function beginDraw(page) {
   const section = document.getElementById("page-" + page), mine = (drawGeneration[page] = (drawGeneration[page] || 0) + 1);
   section.removeAttribute("data-ready");
@@ -35,6 +36,7 @@ function beginDraw(page) {
     if (drawGeneration[page] !== mine) return;
     drawInFlight[page] = false;
     section.setAttribute("data-ready", "");
+    window.SmsSpeed?.shown(speedPage(page));
   };
 }
 function drawing(page, render) {
@@ -414,6 +416,8 @@ function showPage(page) {
   closeChartExpand();
   if (!PAGES.includes(page)) page = "overview";
   currentPage = page;
+  // Player pages only: the OP runs and home pages load this bundle hidden.
+  if (DATA.profile) window.SmsSpeed?.begin(speedPage(page), page !== "detail" ? page : detailSelectedTs == null ? null : "run:" + detailSelectedTs);
   if (page === "detail") reapplyRunGameData(); else useDefaultGameData();   // js/game-builds.js
   document.documentElement.removeAttribute("data-tab");   // the first-paint mark from the link (build_site.py) is replaced by the tabs' own
   // The profile's band shows the Overview's totals on that tab only (players.css).
@@ -454,6 +458,7 @@ function showPage(page) {
     pageDirty[page] = false;
   } else if (!drawInFlight[page]) {
     document.getElementById("page-" + page).setAttribute("data-ready", "");   // drawn earlier and still current
+    window.SmsSpeed?.shown(speedPage(page));
   }
   location.hash = pageHash(page);
   updateFilterSummary();

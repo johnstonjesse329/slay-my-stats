@@ -1085,6 +1085,7 @@
     const mine=++loadId;
     for(const [id,value] of [['scope-site','site'],['scope-page','page'],['scope-mine','mine']]) $(id)?.setAttribute('aria-pressed',String(scope===value));
     loading=true;
+    let broke=false;
     $('load-more').disabled=true;
     if(reset){
       notes=[];nextCursor=null;replyCache.clear();$('summary').textContent='Loading…';say('','inbox');
@@ -1124,8 +1125,11 @@
       if(reset) $('summary').textContent='';
       say(e.message);
       if(board&&signedOut){$('board-body').hidden=true;$('board-signed-out').hidden=false;}
+      broke=!signedOut;
     } finally {
       if(mine===loadId) $('load-more').disabled=false;
+      // The Feedback page's first list is in, or could not be had (site/speed.js records only the first).
+      if(board&&mine===loadId) window.SmsSpeed?.[broke?'failed':'shown']('feedback');
     }
   }
   // Clipboard with a visible fallback: the text is shown in the list to select by hand.

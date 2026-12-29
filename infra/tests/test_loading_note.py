@@ -30,6 +30,7 @@ MEASURE = r"""() => {
 
 HARNESS = r"""
 const { src, steps } = JSON.parse(require("fs").readFileSync(0, "utf8"));
+const window = {};
 let note = null, timer = null, script = null;
 const main = { prepend: n => { note = n; n.isConnected = true; } };
 const el = (tag, props, children) => ({ ...props, children, setAttribute() {},

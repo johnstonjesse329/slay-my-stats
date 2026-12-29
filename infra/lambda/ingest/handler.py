@@ -130,6 +130,7 @@ import health
 import measured
 import records as run_records
 import snapshots
+import speed
 import views
 import workshop
 import builds as game_builds
@@ -3115,6 +3116,16 @@ class S3Store:
         pages = self._s3.get_paginator("list_objects_v2").paginate(Bucket=self._bucket, Prefix=prefix)
         return [(o["Key"], o["LastModified"].timestamp()) for page in pages for o in page.get("Contents", [])]
 
+    def list_sizes(self, prefix, limit):
+        """[(key, size in bytes)] under the prefix in key order, at most `limit`: no further
+        listing pages are asked for once that many are known."""
+        found = []
+        for page in self._s3.get_paginator("list_objects_v2").paginate(Bucket=self._bucket, Prefix=prefix):
+            found += [(o["Key"], o["Size"]) for o in page.get("Contents", [])]
+            if len(found) >= limit:
+                break
+        return found[:limit]
+
     def presign_post(self, key, max_bytes, expires):
         """A form POST straight to S3 for exactly this key. The size cap is
         part of the signed policy, so S3 itself refuses anything bigger."""
@@ -3190,6 +3201,10 @@ class DirStore:
             return []
         files = ((f.relative_to(self._root).as_posix(), f) for f in folder.rglob("*") if f.is_file())
         return [(k, f.stat().st_mtime) for k, f in files if k.startswith(prefix) and not k.endswith(".meta.json")]
+
+    def list_sizes(self, prefix, limit):
+        keys = sorted(self.list(prefix))[:limit]
+        return [(k, self._path(k).stat().st_size) for k in keys]
 
 
 # ---------------------------------------------------------------------------
@@ -3849,39 +3864,104 @@ def record_adoption(tally: dict, at: float, table: str | None = None, put_item=N
 VIEWS_KEY = "analytics/views/{day}.json.gz"
 
 
+# The most of one day's access log that views_section reads before it stops and says so.
+VIEWS_MAX_BYTES = 25 * 1024 * 1024  # gzipped
+VIEWS_MAX_FILES = 4000
+VIEWS_MAX_SECONDS = 60
+
+
 def views_section(store, day: str, logs=None, log_prefix: str | None = None,
-                  tally: dict | None = None, counted: list | None = None) -> tuple[str, str]:
+                  tally: dict | None = None, counted: list | None = None,
+                  clock=time.monotonic) -> tuple[str, str]:
     """The morning email's page views: the view pings and page loads in the access logs for
     `day` (UTC, YYYY-MM-DD), counted (views.py) and kept as analytics/views/<day>.json.gz,
-    then shown next to the six days before it that were kept. `logs` is a store over the
+    then shown next to the six days before it that were kept. The page speed reports
+    (speed.py) come from the same pass over the rows, are kept in the same file and
+    follow as their own section, compared over two weeks. `logs` is a store over the
     access-log bucket; CloudFront names each file <prefix><distribution>.<day>-<hour>...,
-    so one listing finds the day's. The day's totals go into `tally` as PageViews and
-    Visitors, for the adoption row and the dashboard; `counted` gets the day's counts and the
-    earlier days', for digest_html."""
+    so one listing finds the day's. Reading stops at the VIEWS_MAX_* limits, and the
+    sections then name the day as partial, for as long as it is in their window. The day's totals go into `tally` as PageViews and
+    Visitors, for the adoption row and the dashboard; `counted` gets the day's counts, the
+    earlier days' and the page speed figures (None if they failed), for digest_html."""
     if logs is None:
         logs = S3Store(os.environ["ACCESS_LOG_BUCKET"])
     prefix = (log_prefix if log_prefix is not None else os.environ.get("ACCESS_LOG_PREFIX", "")) + day
+    started = clock()
+    reports = speed.Collector(day)
+    partial = []
 
     def rows():
-        for key in logs.list(prefix):
+        # One past the file limit is enough to know there are more.
+        files = logs.list_sizes(prefix, VIEWS_MAX_FILES + 1)
+        known = f"at least {len(files):,}" if len(files) > VIEWS_MAX_FILES else f"{len(files):,}"
+        size = 0
+
+        def stop(limit, read):
+            partial.append(f"partial: stopped at {limit} ({read:,} of {known} log files read)")
+
+        def late():
+            return clock() - started >= VIEWS_MAX_SECONDS
+
+        for n, (key, listed) in enumerate(files):
+            if n >= VIEWS_MAX_FILES:
+                return stop(f"{VIEWS_MAX_FILES:,} files", n)
+            if late():
+                return stop(f"{VIEWS_MAX_SECONDS} s", n)
+            size += listed
+            if size > VIEWS_MAX_BYTES:
+                return stop(f"{VIEWS_MAX_BYTES / (1024 * 1024):g} MB of gzipped log", n)
             got = logs.get(key)
-            if got:
-                yield from views.read_log(got[0])
+            if not got:
+                continue
+            for i, row in enumerate(views.read_log(got[0])):
+                if i % 10_000 == 9_999 and late():
+                    return stop(f"{VIEWS_MAX_SECONDS} s", n)
+                reports.add(row)
+                yield row
 
     today = views.count_views(rows(), day)
+    note = partial[0] if partial else None
+    if note:
+        today["partial"] = note
     if tally is not None:
         tally.update(PageViews=today["views"], Visitors=today["visitors"])
+
+    def speed_failed(kind):
+        print(json.dumps({"speed_failed": kind}))
+
+    speed_ok = not reports.failed
+    if speed_ok:
+        today["speed"] = reports.result()
+        if reports.rejected:
+            print(json.dumps({"speed_rejected": reports.rejected}))
+    else:
+        speed_failed(reports.failed)
     _put_over(store, VIEWS_KEY.format(day=day), _pack(today))
-    earlier = []
+    earlier, older = [], []
     start = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
-    for back in range(1, 7):
+    for back in range(1, speed.DAYS_READ):
         d = datetime.fromtimestamp(start - back * DIGEST_WINDOW_S, timezone.utc).strftime("%Y-%m-%d")
-        got = store.get(VIEWS_KEY.format(day=d))
-        if got:
-            earlier.append(_unpack(got[0]))
+        try:
+            got = store.get(VIEWS_KEY.format(day=d))
+            if got:
+                (earlier if back < 7 else older).append(_unpack(got[0]))
+        except Exception as e:  # noqa: BLE001
+            if back < 7:
+                raise
+            speed_ok = False  # only page speed reads this far back
+            speed_failed(type(e).__name__)
+    headline, text = views.format_views(today, earlier, SITE_DOMAIN)
+    figures = None
+    if speed_ok:
+        try:
+            figures = speed.summary([today] + earlier + older, day)
+            text += f"\n\nPage speed\n----------\n{speed.format_text(figures)}"
+        except Exception as e:  # noqa: BLE001
+            figures = None
+            speed_failed(type(e).__name__)
     if counted is not None:
-        counted[:] = [today, earlier]
-    return views.format_views(today, earlier, SITE_DOMAIN)
+        counted[:] = [today, earlier, figures]
+    return headline, text
 
 
 # The nightly rating-cutoff file benchmark.refresh writes (benchmark.BENCHMARK_KEY; a test keeps the

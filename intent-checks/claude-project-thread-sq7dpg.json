@@ -1,0 +1,28 @@
+{
+  "branch": "claude/project-thread-sq7dpg",
+  "summary": "Pages report how long they take to show, how taps respond and script errors; nothing on screen changes",
+  "acceptance": [
+    "Every page loads the speed script ahead of the others",
+    "The home page and a run page load as before"
+  ],
+  "checks": [
+    {
+      "name": "The home page loads the speed script",
+      "path": "/",
+      "ready_when": ".site-stats .card",
+      "expect": [
+        {"selector": "head script[src^=\"/speed.\"]", "count": 1, "new": true},
+        {"selector": ".site-stats .card", "min": 1}
+      ]
+    },
+    {
+      "name": "A run page still draws",
+      "path": "/u/{player}#detail",
+      "ready_when": "#detail-content .detail-run-header-bar",
+      "expect": [
+        {"selector": "#page-detail[data-ready]", "count": 1},
+        {"selector": "#detail-run-list .detail-run-item", "min": 1}
+      ]
+    }
+  ]
+}

@@ -194,6 +194,11 @@ daily run, and the daily run pauses for one that starts during it. Logs and `las
   changed. If WebKit drops its cache on all three tries, it says so and judges WebKit on the page's requests
   (one HEAD per month, `?v=<ETag>` download addresses, new contents shown). `tools/ui_checks.py` runs it with the
   other browser checks.
+- **Page speed reports.** `python tools/check_speed_reports.py` (after `python build_site.py`; about 40 s, `-v` lists
+  every report) drives a local preview and checks what `site/speed.js` asks `/perf.txt` for: load and switch times,
+  slow taps, pop-ups that shut themselves, script errors, and that no report names a player or run. It needs a local
+  profile with a solo run of an older game build and one made with mods, and at least two `game_builds/` snapshots.
+  It is run by hand and never touches a live site. An automated browser otherwise sends nothing.
 - **Other flags.** `--files` runs a subset, `--workers` sets parallelism, `--no-baseline` treats every failure
   as new, `--collect-check` compares the total with `pytest --collect-only`. `--clean-new` deletes new untracked
   tempfile folders in `tools/` or `infra/`; without it new entries are only reported.

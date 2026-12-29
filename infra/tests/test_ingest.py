@@ -96,6 +96,9 @@ class MemStore:
     def list(self, prefix):
         return [k for k in self.objects if k.startswith(prefix)]
 
+    def list_sizes(self, prefix, limit):
+        return [(k, len(self.objects[k][0])) for k in sorted(self.list(prefix))[:limit]]
+
     def list_modified(self, prefix):
         return [(k, self.objects[k][1]) for k in self.objects if k.startswith(prefix)]
 

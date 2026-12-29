@@ -553,6 +553,7 @@ function renderDetailRunList(pageStep = 0) {
     container.innerHTML = `<div style="color:var(--text-dim);padding:1rem;font-size:var(--fs-sm)">No runs match the current filters. ${emptyClearButtonHtml("detail")}</div>`;
     // The open run is one the filters hide: put it and its Jump to bar away until the list has runs again.
     detailRenderToken++;
+    beginDraw("detail")();   // the empty list is all there is to draw, whatever run was still loading
     document.getElementById("detail-content").style.display = "none";
     document.getElementById("detail-placeholder").style.display = "none";
     return;
@@ -670,8 +671,10 @@ const { markSection: markDetailSection, markEdges: markDetailNavEdges } = setupJ
 let detailRenderToken = 0;
 function renderDetailRun(run) {
   if (detailListEmpty) return;
+  if (DATA.profile && currentPage === "detail") window.SmsSpeed?.begin("run", "run:" + run.ts);
+  const drawn = beginDraw("detail");   // ready once the run, and any party copies below, have drawn
   // The run's build data first (js/game-builds.js); by the time it loads, another run may be the selected one.
-  if (!withRunGameData(run, () => { if (run.ts === detailSelectedTs) renderDetailRun(run); })) return;
+  if (!withRunGameData(run, () => { if (run.ts === detailSelectedTs) renderDetailRun(run); else drawn(); })) return;
   renderDetailRunLine(run);   // with the details under it, never ahead of them
   document.getElementById("detail-placeholder").style.display = "none";
   const content = document.getElementById("detail-content");
@@ -683,7 +686,6 @@ function renderDetailRun(run) {
   if (who === "all" ? !defaultView : who && !partners.some(p => p.slug === who)) detailView.who = "";
   syncRunHash();
   const token = ++detailRenderToken;
-  const drawn = beginDraw("detail");   // the tab is ready once the party copies below have drawn too
   detailDamageRuns = [];
   content.classList.remove("party-loading");
   if (!detailView.who) {

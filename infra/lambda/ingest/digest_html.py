@@ -1,6 +1,7 @@
 """
 The morning digest as an HTML email: the same numbers the plain-text part carries
-(handler.build_digest, feedback.report_data, views.format_views), laid out as tables.
+(handler.build_digest, feedback.report_data, views.format_views, speed.summary), laid
+out as tables.
 
 Mail clients ignore <style> blocks and most CSS, so everything is inline styles on
 nested tables, which every client draws the same. Only the site owner gets it.
@@ -8,6 +9,8 @@ nested tables, which every client draws the same. Only the site owner gets it.
 import json
 from html import escape
 from datetime import datetime, timezone
+
+import views
 
 INK, MUTED, LINK, RULE, SOFT_RULE = "#222", "#888", "#1a5fb4", "#ddd", "#eee"
 WARN = "#b35c00"
@@ -211,10 +214,33 @@ def _views(today: dict, earlier: list[dict], domain: str) -> str:
              for k, n in runs], right=(1,), size=12)
     sub = (f"{_n(today['views'])} yesterday · {_n(total('views'))} in {span} · "
            f"{_n(today['visitors'])} visitors · {_n(today['loads'])} page loads")
+    sub += "".join(f" · {note}" for note in views.partial_notes(days))
     return (_section("Page views", escape(sub)) + _block(
         '<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>'
         f'<td width="50%" style="vertical-align:top;padding-right:12px">{left}</td>'
         f'<td width="50%" style="vertical-align:top;padding-left:12px">{right}</td></tr></table>'))
+
+
+def speed_section(report: dict | None) -> str:
+    """The Page speed section (speed.summary), every value escaped: they come from the
+    access logs. A failure drops only this section."""
+    if not report:
+        return ""
+    try:
+        import speed
+        if not report["received"]:
+            return _section("Page speed", escape(" · ".join(["No reports yet."] + report["partial"])))
+        sub = " · ".join([f"Last 7 days. {speed.footer(report)}"] + report["partial"])
+        out = [_section("Page speed", escape(sub))]
+        for title, head, rows in speed.tables(report):
+            if title:
+                out.append(f'<tr><td style="padding:14px 24px 4px;font-size:13px;font-weight:600">'
+                           f'{escape(title)}</td></tr>')
+            out.append(_block(_table(list(head), [[escape(str(c)) for c in r] for r in rows], size=12)))
+        return "".join(out)
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"speed_failed": type(e).__name__}))
+        return ""
 
 
 def _snapshots(data: dict, domain: str) -> str:
@@ -311,7 +337,7 @@ def render(up: dict, feedback: list[dict], views: tuple | None, domain: str,
            snapshots: dict | None = None, alerts: list[str] | None = None,
            health: dict | None = None, workshop: dict | None = None) -> str:
     """The whole email. `up` is build_digest's data, `feedback` each site's report_data,
-    `views` (today, earlier) as views_section counted them, or None when that failed,
+    `views` (today, earlier[, page speed figures]) as views_section counted them, or None when that failed,
     `snapshots` snapshots.report_data's counts (or None), `health` health.summary's rows (or None), `workshop` handler.workshop_report's
     data (or None), `alerts` further owner-only lines (each in the
     same red banner as the snapshot one). Stale, bad or override runs get a banner above the
@@ -344,7 +370,9 @@ def render(up: dict, feedback: list[dict], views: tuple | None, domain: str,
             f'{escape(title)}</div></td></tr>' + _block(_tiles(tiles)) + news
             + _uploads(up, domain) + (_snapshots(snapshots, domain) if snapshots else "")
             + (_health(health) if health else "") + quiet
-            + _feedback(feedback) + (_views(*views, domain) if views else "")
+            + _feedback(feedback)
+            + (_views(views[0], views[1], domain) + speed_section(views[2] if len(views) > 2 else None)
+               if views else "")
             + '<tr><td style="height:24px"></td></tr>')
     return ('<!doctype html><html><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width"></head>'
