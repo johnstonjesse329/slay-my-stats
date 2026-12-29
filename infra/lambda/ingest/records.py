@@ -14,7 +14,7 @@ Badges are never worked out from stats; a run whose file carries none has none.
 """
 from collections import defaultdict
 
-from measured import dt, read_fights, turn_edge  # derive_telemetry, loaded the way measured.py loads it
+from measured import dt, final_log, read_fights, turn_edge  # derive_telemetry, loaded the way measured.py loads it
 
 # Events about the player in `targetSlot` (the rest name their player first in `sourceSlot`).
 _TARGETED = frozenset(("erese", "turn0", "extra", "energy+", "draw1"))
@@ -150,14 +150,33 @@ def _own_turns(events, view, touched):
             if (opened or not windows) and (e["f"], e["t"]) in touched}
 
 
-def records(log, slot):
+def records(log, slot, timeline=None):
     """Largest-of-the-run numbers for one player's slot, from one run's event log (None when
-    the log has no event that may be public)."""
+    the log has no event that may be public). In a solo run, turns a player took back are left out
+    of the log first (measured.final_log, which `timeline`'s turn counts settle ties for), so the
+    turns that replaced them count like any other. A fight that can't be settled keeps its
+    taken-back turns out of the turn records, and the run totals it could overstate are None."""
     # Attempts the player quit and replayed are for private study: never part of a record.
     ev = dt.public_events(log.get("log") or [])
     if not ev:
         return None  # nothing public to read (a log of only abandoned attempts): no records, like no log
     kinds = {e["k"] for e in ev}
+    count = len(ev)
+    solved, unsure = set(), []   # fight numbers with an undo left out; events of fights not settled
+    if _solo(ev):
+        before = defaultdict(int)
+        for e in ev:
+            before[e["f"]] += 1
+        final, whys = final_log(ev, timeline)
+        if whys:
+            starts = [i for i, e in enumerate(ev) if e["k"] == "fight0"]
+            for i in whys:
+                unsure += ev[starts[i]:starts[i + 1] if i + 1 < len(starts) else len(ev)]
+        if final is not ev:
+            for e in final:
+                before[e["f"]] -= 1
+            solved = {f for f, dropped in before.items() if dropped}
+            ev = final
     # What this log can say. `action0` and `damageCalc` arrived with the card-attributed hits,
     # `energy+` events and sourceSlot; a log without them cannot name the card or count gained energy.
     new_mod = "action0" in kinds
@@ -192,6 +211,8 @@ def records(log, slot):
     if not seatless:
         view, back = seat_turns(ev, slot)
         touched = back | _own_turns(ev, view, touched)
+        # A settled fight's log holds one version of every turn: none is left out.
+        touched = {key for key in touched if key[0] not in solved}
     for e, (fight, turn, opened) in zip(ev, view):
         a, k = e["a"], e["k"]
         key = (fight, turn)
@@ -266,17 +287,21 @@ def records(log, slot):
         by_cards = max(keys, key=lambda x: cards.get(x, 0))
         energy["mostFromCards"] = {"n": cards.get(by_cards, 0), "fight": by_cards[0], "turn": by_cards[1],
                                    "enc": encounters.get(by_cards[0])}
+    # A total over a fight that could not be settled might count block or overkill that was undone.
+    block_unsure = any(e["k"] == "blk" and e["a"].get("c") == "P" and _slot(e["a"]) == slot for e in unsure)
+    over_unsure = any(e["k"] == "hit" and e["a"].get("by") == "P" and e["a"].get("t") != "P"
+                      and e["a"].get("ovk") for e in unsure)
     return {
         "cardsInTurn": top({k: len(v) for k, v in plays.items()}),
         "damageInTurn": top(dmg, (lambda k: {"dealt": dealt[k], "overkill": ovk[k]}) if has_ovk else None),
         "blockInTurn": top(blk),
-        "blockTotal": blk_total if blk else None,
+        "blockTotal": blk_total if blk and not block_unsure else None,
         "largestHit": best_hit if has_card_hits else None,
         # Only logs from a mod that records `ovk` can say; an older one has no overkill to show.
         "mostOverkill": best_over,
-        "overkillTotal": over_total if has_ovk and not seatless else None,
+        "overkillTotal": over_total if has_ovk and not seatless and not over_unsure else None,
         "energyInTurn": energy,
-        "events": len(ev), "truncated": bool(log.get("truncated")),
+        "events": count, "truncated": bool(log.get("truncated")),
         "attributed": bool(new_mod and has_card_hits),
     }
 

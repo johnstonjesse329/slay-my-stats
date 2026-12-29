@@ -599,18 +599,19 @@ def _run_records(cleaned: dict, data: dict, steam_id: str) -> dict | None:
     """The uploader's largest-of-the-run numbers, or none: a summary-shaped log has no events
     to read, and one this can't read costs the run its records panel, not the run."""
     try:
-        return _slot_records(cleaned, run.local_player_index(data, steam_id))
+        slot = run.local_player_index(data, steam_id)
+        return _slot_records(cleaned, slot, timeline=run.extract_timeline(data, slot))
     except Exception:  # noqa: BLE001 -- derived from game-process input; never fail an upload over it
         return None
 
 
-def _slot_records(cleaned: dict, slot: int, *, strict: bool = False) -> dict | None:
+def _slot_records(cleaned: dict, slot: int, *, strict: bool = False, timeline: list | None = None) -> dict | None:
     """`records` of one player's seat, or none for a log with no events (a summary-shaped one).
     `strict` lets the exception through, as for _measured_rows."""
     if not isinstance(cleaned.get("log"), list):
         return None
     try:
-        return run_records.records(cleaned, slot)
+        return run_records.records(cleaned, slot, timeline)
     except Exception:  # noqa: BLE001 -- derived from game-process input
         if strict:
             raise
@@ -1587,7 +1588,7 @@ ASC_PICK_VERSION = 1
 ACT_PICK_VERSION = 1
 LAST_ACT = 3
 # Bump when the reading of an event log changes what a run publishes: tools/power_curve/
-# derive_telemetry.py, fight_hp.py, measured.py or records.py (a test pins their text and says when). The
+# derive_telemetry.py, fight_hp.py, kept.py, measured.py or records.py (a test pins their text and says when). The
 # deploy treats it as a rebuild input, re-deriving every run's per-floor numbers and records
 # from its stored log (tools/rebuild_profiles.py --measured), or a parser bump that rebuilds every
 # profile, which recomputes them from the raw uploads, so a published month never keeps what an

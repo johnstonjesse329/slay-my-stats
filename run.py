@@ -920,7 +920,9 @@ def parse_run(path: Path) -> dict:
 # v32: turn records name the player's own turn and count only usable energy, and the energy gained per fight
 # leaves out gains outside a turn (infra/lambda/ingest/records.py, measured.py).
 # v32 affects: any run with a mod log.
-PARSER_VERSION = 32
+# v33: turns a player took back are left out of a solo run's per-fight figures and records (tools/power_curve/kept.py).
+# v33 affects: a run whose mod log holds an undo.
+PARSER_VERSION = 33
 
 # What the ancient's pick upgrades the starter relic into (Touch of Orobas).
 TOUCH_UPGRADES = {

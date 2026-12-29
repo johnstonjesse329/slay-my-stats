@@ -279,7 +279,8 @@ def _read_log(cleaned: dict, r: dict):
     """(rows, records, logCut) that this log gives the run."""
     cut = {}
     rows = handler._measured_rows(cleaned, r, strict=True, cut=cut)
-    return rows, handler._slot_records(cleaned, r.get("partySlot") or 0, strict=True), cut
+    return rows, handler._slot_records(cleaned, r.get("partySlot") or 0, strict=True,
+                                        timeline=r.get("timeline")), cut
 
 
 def rederive_measured(store, steam_id: str, slug: str, dry_run: bool = False, redo: bool = False) -> dict:

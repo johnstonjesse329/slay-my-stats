@@ -27,6 +27,7 @@ try:
 except ImportError:  # the dev server and tests run from the repo
     sys.path.append(str(_REPO / "tools" / "power_curve"))
     import derive_telemetry as dt
+import kept as kept_log  # beside derive_telemetry.py, on the path by now
 
 _CARDS = Path(__file__).with_name("measured_cards.json")
 _cards = None
@@ -117,6 +118,10 @@ def throughput(fight, costs):
     }
 
 
+# Left out of a fight whose undone turns could not be settled: each could count plays that never happened.
+_UNSETTLED = ("gained", "resourceTurns", "stars", "spent", "played", "listPrice", "draw", "junk")
+
+
 def floor_numbers(fight, costs):
     """What one fight actually did, for the page's three charts."""
     turns = fight["turns"]
@@ -158,6 +163,35 @@ def read_fights(events):
         cause.update(read.causes)
         touched.update((fight_events[0].get("f"), turn) for turn in read.touched)
     return cause, touched
+
+
+def _segments(events):
+    """(events before the first fight0, [each fight0 and everything up to the next]), in log order."""
+    before, fights = [], []
+    for event in sorted(events, key=lambda event: event.get("q", 0)):
+        if event.get("k") == "fight0":
+            fights.append([event])
+        else:
+            (fights[-1] if fights else before).append(event)
+    return before, fights
+
+
+def final_log(events, timeline):
+    """(events, whys): a solo run's public events with each fight's undone turns left out (kept.py), and
+    {index of the fight in log order: why} for the fights that could not be settled. `events` itself is
+    returned when nothing was dropped. `timeline` gives the run file's turns_taken, which settles ties."""
+    before, fights = _segments(events)
+    pseudo = [{"enc": (f[0].get("a") or {}).get("enc"), "closed": any(e.get("k") == "fight1" for e in f),
+               "turns": True} for f in fights]
+    turns = {id(fight): node.get("turns") for fight, node in align(pseudo, timeline or [])}
+    out, whys, changed = list(before), {}, False
+    for i, (fight, stand_in) in enumerate(zip(fights, pseudo)):
+        final, why = kept_log.kept(fight, turns.get(id(stand_in)))
+        out += final
+        changed = changed or final is not fight
+        if why not in (None, "none"):
+            whys[i] = why
+    return (out if changed else events), whys
 
 
 def party_fights(events):
@@ -579,6 +613,10 @@ def measured(log, timeline, *, run=None, build=None, log_health=None, cut=None) 
     # fight (pets, debuffs, snapshots), so none is ever derived and filtered after.
     projected = dt.public_log(log)
     public = events = projected["log"]
+    unsettled = {}
+    if not (run or {}).get("mp"):
+        events, unsettled = final_log(public, timeline)
+        projected = {**projected, "log": events}
     # `{}` on purpose: published numbers never read the move table (it feeds `intent`, what an enemy was about to do).
     # A Waterfall Giant's explosion turn still gets intent, from the log itself; intent is never published either way.
     derived = dt.derive(projected, {}, junk=junk)
@@ -597,7 +635,7 @@ def measured(log, timeline, *, run=None, build=None, log_health=None, cut=None) 
     rows = []
     if log_health is None:
         log_health = (run or {}).get("logHealth")
-    public_fights = list(party_fights(events))
+    public_fights = list(party_fights(public))  # as logged: an error in an undone turn still counts
     aligned = align(dt.eligible_fights(derived["fights"]), timeline or [])
     combats = [n["floor"] for n in timeline or [] if n.get("turns") or str(n.get("enc") or "").startswith("ENCOUNTER.")]
     final = dt.eligible_fights(derived["fights"])[-1:]
@@ -608,6 +646,7 @@ def measured(log, timeline, *, run=None, build=None, log_health=None, cut=None) 
     withheld = withheld_fights(log["log"], public_fights, log_health, last_is_final)
     by_fight = {id(f): withheld.get(fe[0].get("q"))
                 for f, fe in zip(derived["fights"], public_fights) if not f["abandoned"]}
+    unsure = {id(derived["fights"][i]) for i in unsettled if i < len(derived["fights"])}
     # An attempt the player quit and replayed is never public, and goes before alignment so
     # it cannot take the floor the finished attempt belongs to.
     for fight, node in aligned:
@@ -623,5 +662,8 @@ def measured(log, timeline, *, run=None, build=None, log_health=None, cut=None) 
                     for k, v in floor_numbers(fight, costs).items()})
         row.update(fight.get("partyNumbers", {}))
         row.update(fight.get("resources", {}))
+        if id(fight) in unsure:
+            for key in _UNSETTLED:
+                row.pop(key, None)
         rows.append(row if table else _strip_unknown(row))
     return rows

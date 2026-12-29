@@ -2295,7 +2295,7 @@ def require_feedback_table(commit: str | None) -> None:
 # What the ingest test gate watches: run.py (the parser and its help text), the Lambda code and the tests.
 # A push that changes none of these (a site-only nit) skips the gate.
 TEST_FILES = ("run.py", "infra/lambda", "infra/tests", "tools/power_curve/derive_telemetry.py",
-              "tools/power_curve/fight_hp.py", "tools/deploy.py")   # this file holds the gate's module list and allowed skips
+              "tools/power_curve/fight_hp.py", "tools/power_curve/kept.py", "tools/deploy.py")   # this file holds the gate's module list and allowed skips
 # Each module runs in its own process: test_measured patches measured.measured at import, which must not
 # reach test_ingest. test_measured holds DerivationVersionGuard (pins what the stored-log reading publishes);
 # test_log_health holds the cut-off-log rule and the logHealth sanitizer.

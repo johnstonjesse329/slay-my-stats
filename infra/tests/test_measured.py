@@ -499,7 +499,8 @@ class TurnRecordsNameTheSeatsOwnTurn(unittest.TestCase):
                               *self.ending(0, 1), *self.opening(0, 2), *self.ending(0, 2),
                               *self.opening(0, 3), block(3, 6))
         self.assertPeak(got["blockInTurn"], 6, 0, 3)
-        self.assertEqual(got["blockTotal"], 96)
+        # No action marks where the player went back to, so the fight is not settled and no total is given.
+        self.assertIsNone(got["blockTotal"])
 
     def test_energy_coming_back_with_no_gain_logged_is_a_take_back(self):
         def pay(t, n, left, instance=1):
@@ -1067,11 +1068,12 @@ class DerivationVersionGuard(unittest.TestCase):
     reading wrote (an abandoned attempt's numbers, for one). That is the version in handler.py,
     and this fails loudly the moment the reading's text moves without it."""
 
-    FILES = ("tools/power_curve/derive_telemetry.py", "tools/power_curve/fight_hp.py", "infra/lambda/ingest/measured.py",
+    FILES = ("tools/power_curve/derive_telemetry.py", "tools/power_curve/fight_hp.py", "tools/power_curve/kept.py",
+             "infra/lambda/ingest/measured.py",
              "infra/lambda/ingest/records.py")
-    # A run.PARSER_VERSION bump also rebuilds records and measured rows, from the raw uploads; 32 does that here,
+    # A run.PARSER_VERSION bump also rebuilds records and measured rows, from the raw uploads; 33 does that here,
     # so the version stays 5 (moving it would re-read every stored log).
-    PINNED_AT = (5, "9cb6cc99d295a43cc33d6fdbacd3526e629b586ef34680164938ef37148a546e")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
+    PINNED_AT = (5, "5510b1827b494e97576905b40bc37732fcbf1f608ff63397cb8d6992664702db")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
 
     def digest(self):
         import hashlib
@@ -1083,7 +1085,7 @@ class DerivationVersionGuard(unittest.TestCase):
     def test_the_reading_and_its_version_move_together(self):
         self.assertEqual(
             (handler.DERIVATION_VERSION, self.digest()), self.PINNED_AT,
-            "The text of derive_telemetry.py, fight_hp.py, measured.py or records.py changed. If what a run publishes "
+            "The text of derive_telemetry.py, fight_hp.py, kept.py, measured.py or records.py changed. If what a run publishes "
             "can differ, bump DERIVATION_VERSION in handler.py (the deploy then re-derives every run's "
             "numbers and records from its stored log), unless the same change bumps run.PARSER_VERSION with an "
             "\"all\" scope, which rebuilds them from the raw uploads; either way put the new pair in PINNED_AT.")
