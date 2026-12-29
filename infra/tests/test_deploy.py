@@ -1785,7 +1785,7 @@ class IngestTestGate(unittest.TestCase):
             self.gate(["run.py"], out="Ran 0 tests in 0.0s\n\nOK\n")
 
     def test_the_change_list_watches_run_py_lambda_and_tests(self):
-        self.assertEqual(set(deploy.TEST_FILES), {"run.py", "infra/lambda", "infra/tests",
+        self.assertEqual(set(deploy.TEST_FILES), {"run.py", "relic_rolls.py", "infra/lambda", "infra/tests",
                                                   "tools/power_curve/derive_telemetry.py",
                                                   "tools/power_curve/fight_hp.py", "tools/deploy.py"})
 

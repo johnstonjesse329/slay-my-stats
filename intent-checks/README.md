@@ -158,6 +158,13 @@ request for that file with it in the browser, the same on every build and stage;
 check whose page never requests the file FAILS (inconclusive), never passes. Write expectations about what the page
 does with such rows, not about real records.
 
+### Made-up chest log
+
+No stored run has `relicRolls` (the mod's multiplayer chest log), so a check of the Partners page can add one:
+`"patch_runs": {"relic_rolls": [<chests>], "which": "linked", "with": "<partner slug>"}` sets that list on the
+player's newest run that `_coop.json.gz` links with that partner and nobody else, in whichever month file holds it.
+It is in the browser's copy only, like the mod patch, and the check fails when there is no such run.
+
 ## Example (fictional selectors, for illustration only)
 
 ```json

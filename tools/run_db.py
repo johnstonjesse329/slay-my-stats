@@ -277,7 +277,8 @@ are skipped when files are found and listed in meta as `excluded_profiles`.
 Not loaded: partySeats, maps, measured (beyond measured_removed), records, mods / modifiers detail (only the flags and
 counts), eventCardsGained (cards an event added with no offer on record; cardsOffered leaves
 them out, so they are not in card_choices or anywhere else here), per-floor timeline
-fields `cardPicked` / `relicPicked` beyond the card / relic id kept in timeline.
+fields `cardPicked` / `relicPicked` beyond the card / relic id kept in timeline. relicRolls (the mod's
+multiplayer chest log: votes and rock paper scissors throws) is only drawn on the Partners page.
 
 Example queries:
 

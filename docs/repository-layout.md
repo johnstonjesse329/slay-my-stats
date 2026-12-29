@@ -5,6 +5,7 @@ Part of the [README](../README.md) docs.
 ```text
 slay-my-stats/
 ├── run.py                   Reads .run files into dashboard data. The upload Lambdas parse with it.
+├── relic_rolls.py           Checks the mod's log of multiplayer relic chests and their rock paper scissors rolls (run.py and the upload Lambdas)
 ├── build_site.py            Builds dist/ for the site: index.html, app.js, catalog.json
 ├── dashboard.css            Dashboard styles
 ├── js/                      Dashboard code, one module per page or concern (shared)
@@ -97,6 +98,7 @@ slay-my-stats/
 │   │                          multiplier) and the shop-discount relics; checks the file against the source
 │   ├── build_mod_pack.py    builds the mod's snapshot locally, or publishes gamma's
 │   ├── rebuild_stats.py     recount users/_stats.json.gz and each player's _seeds.json.gz
+│   ├── relic_rolls_replay.py  the multiplayer relic rolls replayed from a run's seed, counted by check_published.py
 │   ├── check_published.py   published numbers against the run files and event logs (see "Checking published numbers")
 │   ├── build_measured_cards.py  card costs and junk per game build for the ingest Lambda, cut from game_builds/ at bundle time
 │   ├── build_known_ids.py   the game's characters, cards and relics for the ingest Lambda, cut at bundle time
