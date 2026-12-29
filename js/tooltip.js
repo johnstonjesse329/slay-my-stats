@@ -59,14 +59,19 @@ const TIP_GRACE_MS = 150;
 let tipTrigger = null;
 let tipHideTimer = null;
 let tapTitleTrigger = null;
+let tapDataTrigger = null;
 function cancelTipHide() {
   clearTimeout(tipHideTimer);
   tipHideTimer = null;
 }
-function scheduleTipHide() {
+// `from`: the element the pointer or focus left, when the caller knows it.
+function scheduleTipHide(from = null) {
   // A tapped title's box has no hover or focus to leave: the mouseout and blur a browser sends after
   // the tap must not close it. It closes on an outside press, Escape or a scroll.
   if (tipTrigger && tipTrigger === tapTitleTrigger) return;
+  // A tapped data-tip's box closes on leaving its own trigger only: the mouseout and blur that follow the
+  // tap come from the trigger pressed before it.
+  if (tipTrigger && tipTrigger === tapDataTrigger && !tipTrigger.contains(from)) return;
   cancelTipHide();
   tipHideTimer = setTimeout(hideSharedTooltip, TIP_GRACE_MS);
 }
@@ -75,6 +80,7 @@ function hideSharedTooltip() {
   if (tipTrigger?.classList.contains("party-support-example")) floatingTooltipEl?.replaceChildren();
   tipTrigger = null;
   tapTitleTrigger = null;
+  tapDataTrigger = null;
   if (!floatingTooltipEl) return;
   unwatchPopup(floatingTooltipEl);
   floatingTooltipEl.style.opacity = 0;
@@ -187,8 +193,8 @@ function showTableTooltip(target, clientX = null, clientY = null) {
   // its trigger and scrolls. Clamped whole into the window it covered the trigger, and the tap that opened
   // it then closed it: the press's mouse events left the trigger for the box now under the finger.
 }
-function hideTableTooltip() {
-  scheduleTipHide();
+function hideTableTooltip(from) {
+  scheduleTipHide(from);
 }
 document.addEventListener("mouseover", e => {
   const target = e.target.closest("[data-tip]");
@@ -197,7 +203,7 @@ document.addEventListener("mouseover", e => {
 document.addEventListener("mouseout", e => {
   const target = e.target.closest("[data-tip]");
   // Moving onto the box itself is not leaving: it is read (and scrolled) there.
-  if (target && !target.contains(e.relatedTarget) && !floatingTooltipEl?.contains(e.relatedTarget)) hideTableTooltip();
+  if (target && !target.contains(e.relatedTarget) && !floatingTooltipEl?.contains(e.relatedTarget)) hideTableTooltip(target);
 });
 // Keyboard parity: hover-only data-tip content is invisible to keyboard users.
 // When a data-tip-bearing control gains focus (e.g. the tabindexed Personal
@@ -209,11 +215,13 @@ document.addEventListener("focusin", e => {
 document.addEventListener("focusout", e => {
   const target = e.target.closest("[data-tip]");
   if (target && !target.contains(e.relatedTarget) &&
-      !(floatingTooltipEl?.previousElementSibling === target && floatingTooltipEl.contains(e.relatedTarget))) hideTableTooltip();
+      !(floatingTooltipEl?.previousElementSibling === target && floatingTooltipEl.contains(e.relatedTarget))) hideTableTooltip(target);
 });
+// These open on any touch release over them, controls included. Every other data-tip opens on a tap (below).
+const RELEASE_TIPS = "[data-encounter-tip], .event-share[data-tip], .party-support-example";
 document.addEventListener("pointerup", e => {
   if (e.pointerType === "touch" || e.pointerType === "pen") {
-    const target = e.target.closest("[data-encounter-tip], .event-share[data-tip], .party-support-example");
+    const target = e.target.closest(RELEASE_TIPS);
     if (target) showTableTooltip(target);
   }
 });
@@ -246,8 +254,8 @@ function showFloatingHtmlTooltip(target, html, passive = false) {
   // of the window runs off it.
   watchPopup(el, place);
 }
-function hideFloatingHtmlTooltip() {
-  scheduleTipHide();
+function hideFloatingHtmlTooltip(e) {
+  scheduleTipHide(e?.target);
 }
 
 // Entering the box keeps it; leaving it (with a mouse) starts the same grace
@@ -257,7 +265,7 @@ document.addEventListener("pointerenter", e => {
 }, true);
 document.addEventListener("pointerleave", e => {
   if (floatingTooltipEl && e.target === floatingTooltipEl && e.pointerType === "mouse"
-      && floatingTooltipEl.classList.contains("tip-live")) scheduleTipHide();
+      && floatingTooltipEl.classList.contains("tip-live")) scheduleTipHide(tipTrigger);
 }, true);
 
 // Card/relic/node tooltips (card-face.js, run-detail.js, render-helpers.js)
@@ -269,8 +277,8 @@ document.addEventListener("pointerleave", e => {
 // (data-tip text, rich card/relic, a chart's): no mouseout ever comes on a
 // touch screen. So any press outside a tooltip and its trigger closes it; a
 // press inside it (to read or scroll it) keeps it. A press on a different
-// trigger closes this one and the browser's own focus-follows-tap, or the
-// compat mouseover that follows, opens that one right after.
+// trigger closes this one and the browser's own focus-follows-tap, the
+// compat mouseover that follows, or the tap's own release opens that one right after.
 const TIP_FOCUS_TRIGGERS = ".card-tile, .relic-tile, .fav-item, .run-boon-wrap, .node-card, .site-tip, .event-art-thumbnail";
 function dismissTipsOutside(target) {
   const active = document.activeElement;
@@ -417,16 +425,33 @@ document.addEventListener("keydown", e => {
   if (e.key === "Escape") dismissTips();
 });
 
-// ---- Title text on a tap -----------------------------------------------------------------------
-// A touch screen has no hover, so what lives only in a title attribute or an SVG <title> opens in the
+// ---- What opens on a tap -----------------------------------------------------------------------
+// A tap opens a data-tip itself. The mouseover and focus a browser sends after a tap are not enough: a
+// swipe closes the box but sends no mouse events and moves no focus, so the next tap on the same trigger
+// still counts as hovered and focused, and neither event fires.
+// A touch screen also has no hover, so what lives only in a title attribute or an SVG <title> opens in the
 // shared box on a tap. A mouse keeps the browser's own title tooltip. Anything a tap already does
 // something with is left alone. The listeners are bubble-phase on purpose: the feedback element
 // picker (site/feedback.js) stops its presses in capture, so nothing here runs while it is active.
-const TAP_TITLE_SKIP = "a[href], button:not(:disabled), input, select, textarea, label, summary, " +
-  "[role=button], [role=option], [data-sort], [data-pick], [data-card-pop], [data-tip], [data-encounter-tip], " +
+const TAP_CONTROLS = "a[href], button:not(:disabled), input, select, textarea, label, summary, " +
+  "[role=button], [role=option], [data-sort], [data-pick], [data-card-pop]";
+const TAP_TITLE_SKIP = `${TAP_CONTROLS}, [data-tip], [data-encounter-tip], ` +
   `.party-support-example, ${TOUCH_TIP_TRIGGERS}, ${TIP_FOCUS_TRIGGERS}, ${TIP_BOXES}`;
 const TAP_SLOP = 10;
-let titleTap = null, titleTipOpenedAt = 0;
+let lastTap = null, titleTipOpenedAt = 0;
+
+// zoom-in: an Act map opens large on a tap, so its titles open on the large one.
+const hasTapCursor = el => ["pointer", "zoom-in"].includes(getComputedStyle(el).cursor);
+
+function showTappedDataTip(tip, { target, x, y }) {
+  if (!target.isConnected || target.closest(`${TAP_CONTROLS}, ${TIP_BOXES}, ${RELEASE_TIPS}`) ||
+      hasTapCursor(target)) return;
+  tapDataTrigger = tip;
+  // Placed where the first tap leaves it: a focusable trigger's focus centres the box under it, any
+  // other keeps the mouseover's place beside the finger.
+  if (tip.matches("[tabindex]")) showTableTooltip(tip);
+  else showTableTooltip(tip, x, y);
+}
 
 function titleTextOf(el) {
   const attr = el.getAttribute("title");
@@ -436,9 +461,7 @@ function titleTextOf(el) {
 }
 
 function showTitleTip(target) {
-  // zoom-in: an Act map opens large on a tap, so its titles open on the large one.
-  if (!target.isConnected || target.closest(TAP_TITLE_SKIP) ||
-      ["pointer", "zoom-in"].includes(getComputedStyle(target).cursor)) return;
+  if (!target.isConnected || target.closest(TAP_TITLE_SKIP) || hasTapCursor(target)) return;
   let owner = target;
   while (owner && !titleTextOf(owner)) owner = owner.parentElement;
   if (!owner) return;
@@ -462,21 +485,24 @@ function showTitleTip(target) {
   placePopup(el, rect, { sides: ["below", "above", "right", "left"], gap: 6, avoid: [rect], scrollable: true });
 }
 
-const movedTooFar = e => Math.hypot(e.clientX - titleTap.x, e.clientY - titleTap.y) >= TAP_SLOP;
+const movedTooFar = e => Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) >= TAP_SLOP;
 document.addEventListener("pointerdown", e => {
   // A second finger (not primary) makes the gesture a pinch or a two-finger scroll: no tap.
-  titleTap = e.isPrimary && e.pointerType !== "mouse"
+  lastTap = e.isPrimary && e.pointerType !== "mouse"
     ? { id: e.pointerId, x: e.clientX, y: e.clientY, target: e.target } : null;
 }, { passive: true });
 document.addEventListener("pointermove", e => {
-  if (titleTap && e.pointerId === titleTap.id && movedTooFar(e)) titleTap = null;
+  if (lastTap && e.pointerId === lastTap.id && movedTooFar(e)) lastTap = null;
 }, { capture: true, passive: true });
-document.addEventListener("pointercancel", () => { titleTap = null; }, { capture: true, passive: true });
+document.addEventListener("pointercancel", () => { lastTap = null; }, { capture: true, passive: true });
 document.addEventListener("pointerup", e => {
-  if (!titleTap || e.pointerId !== titleTap.id || e.pointerType === "mouse") return;
-  const tap = titleTap, far = movedTooFar(e);
-  titleTap = null;
-  if (!far) showTitleTip(tap.target);
+  if (!lastTap || e.pointerId !== lastTap.id || e.pointerType === "mouse") return;
+  const tap = lastTap, far = movedTooFar(e);
+  lastTap = null;
+  if (far) return;
+  const tip = tap.target.closest("[data-tip]");
+  if (tip) showTappedDataTip(tip, tap);
+  else showTitleTip(tap.target);
 });
 document.addEventListener("scroll", e => {
   if (tipTrigger && tipTrigger === tapTitleTrigger && e.target !== floatingTooltipEl

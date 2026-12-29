@@ -29,6 +29,7 @@ branch's own build and on the `origin/main` baseline; `ship.py` runs it again on
       "steps": [                         optional, run in order
         {"click": "selector"},
         {"tap": "selector"},                  a finger tap; needs "touch": true
+        {"swipe": "selector"},                a one-finger upward swipe (120 px) from the first match's centre; needs "touch": true; fails if missing or off screen
         {"select": ["selector", "value"]},
         {"fill": ["selector", "text"]},
         {"wait_for": "selector"},

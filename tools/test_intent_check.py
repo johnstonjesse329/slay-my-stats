@@ -158,6 +158,18 @@ class Validate(unittest.TestCase):
                     ["#list", "40"], ["", 40], [3, 40], ["#list", 40, 1]):
             self.has(add(bad), "scroll needs [selector, pixels]")
 
+    def test_swipe_step_rules(self):
+        def add(value, touch=True):
+            def mutate(o):
+                o["checks"][0]["steps"].append({"swipe": value})
+                if touch:
+                    o["checks"][0]["touch"] = True
+            return mutate
+        self.assertEqual(self.problems(add("#x")), [])
+        self.has(add(""), "swipe needs a selector string")
+        self.has(add(["#x", 120]), "swipe needs a selector string")
+        self.has(add("#x", touch=False), 'swipe needs "touch": true')
+
     def test_topmost_takes_only_literal_true(self):
         add = lambda v: (lambda o: o["checks"][0]["expect"].append({"selector": "a", "topmost": v}))
         self.assertEqual(self.problems(add(True)), [])
@@ -399,6 +411,26 @@ class Runner(unittest.TestCase):
             r = self.run_it([{"selector": "#cards", "visible": True}], steps=[{"scroll": [sel, 20]}])
             self.assertFalse(r.ok, sel)
             self.assertIn(why, r.failures[0])
+
+    def test_swipe_drags_a_finger_up_and_fails_off_screen_or_missing(self):
+        spec = self.spec([{"selector": "#cards", "visible": True}], steps=[{"swipe": "#go"}])
+        spec["checks"][0].update(touch=True, viewport=[390, 600])
+        seen = []
+        orig = ic.evaluate
+
+        def spy(page, e, **kw):
+            seen.append(page.evaluate("() => scrollY"))
+            return orig(page, e, **kw)
+        tall = PAGE.replace("</body>", '<div id="far" style="margin-top:2000px">far</div></body>')
+        with mock.patch.object(ic, "evaluate", spy), mock.patch(__name__ + ".PAGE", tall):
+            r = ic.run_spec([spec], self.url)
+            self.assertTrue(r.ok, r.failures)
+            self.assertGreater(seen[0], 0)   # the page scrolled under the finger
+            for sel, why in (("#far", "off screen"), ("#missing", "step")):
+                spec["checks"][0]["steps"] = [{"swipe": sel}]
+                r = ic.run_spec([spec], self.url)
+                self.assertFalse(r.ok, sel)
+                self.assertIn(why, r.failures[0])
 
     def test_failure_line_carries_url_selector_operator_expected_observed(self):
         r = self.run_it([{"selector": ".card", "count": 3}])
