@@ -1907,13 +1907,21 @@
   // it in the address, so the address changes exactly when the content does and
   // the browser may keep each one. Asking the browser to revalidate instead
   // ("no-cache") made iPhone Safari download the whole file on every visit.
-  // A HEAD that isn't ok is returned as the answer.
+  // A HEAD that isn't ok is returned as the answer. A file rewritten between the
+  // two would be kept under the old version's address, and an undone release can
+  // bring that version back, so a GET that answers with another ETag (from the
+  // server or the browser's copy) is dropped for a "reload" of the plain address.
   async function fetchMonth(url, { signal } = {}) {
     const head = await fetch(url, { method: "HEAD", cache: "no-store", signal });
     if (!head.ok) return head;
-    const etag = (head.headers.get("ETag") || "").replace(/^W\//, "").replace(/"/g, "");
+    const version = resp => (resp.headers.get("ETag") || "").replace(/^W\//, "").replace(/"/g, "");
+    const etag = version(head);
     if (!etag) return fetch(url, { cache: "no-cache", signal });
-    return fetch(`${url}?v=${encodeURIComponent(etag)}`, { signal });
+    const resp = await fetch(`${url}?v=${encodeURIComponent(etag)}`, { signal });
+    const got = version(resp);
+    if (!resp.ok || !got || got === etag) return resp;
+    resp.body?.cancel().catch(() => {});
+    return fetch(url, { cache: "reload", signal });
   }
 
   main();

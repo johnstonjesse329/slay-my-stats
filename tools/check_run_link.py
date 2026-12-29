@@ -7,7 +7,7 @@ tools/stall_server.mjs (TLS HTTP/2, as production serves the files) in front of 
     python tools/check_run_link.py --dist DIR --report   # measure another build, no pass/fail
 
 Needs dist/ (python build_site.py), node, cryptography, and Playwright with Chromium and WebKit (infra/.venv). The
-profiles are those of tools/check_month_stall.py. The run is the newest solo run of the profile's newest month.
+profiles are those of tools/check_month_stall.py. The run is the newest solo run of the newest month that has one.
 
 In Chromium and in WebKit (iPhone 14), each with a persistent context on a temp folder (WebKit keeps no HTTP cache
 in a normal one): visit 1 downloads each month once; visit 2 (the tab leaves to about:blank and opens the link again)
@@ -20,9 +20,10 @@ reload downloaded the catalog again (a file kept for good) in 12 of 12 runs, and
 idle and 3 s more. Opening the link again (same tab, new tab or restarted browser) did so in 0 of 39.
 
 Should an engine still download the catalog on a repeat visit, it starts over in a new folder, up to three times. If
-WebKit's third try does too, what its cache kept says nothing, so it is judged on what the page controls, and the
-output says so: one HEAD per month on each repeat visit, every month GET at the ?v=<ETag of the current file>
-address, unchanged months at the same address as on visit 1, and the new contents on visit 3. Both engines take the
+WebKit's third try does too, what its cache kept on a visit that did says nothing, so that visit's download counts
+and bytes are not judged, only what the page controls, and the output says so: one HEAD per month, every month GET at
+the ?v=<ETag of the current file> address, unchanged months at the same address as on visit 1, and on visit 3 the new
+contents. A repeat visit that did not download the catalog again is judged in full. Both engines take the
 throwaway certificate and keep what they fetch over it (WebKit with its certificate errors ignored).
 
 Chromium runs on a shaped link (10000 kbit/s, 100 ms latency) with the CPU slowed 4x and each visit is timed. The
@@ -78,13 +79,14 @@ def month_path(users, slug, month):
 
 
 def pick_run(users, profile):
-    """(month, run) of the newest solo run in the profile's newest month."""
-    month = max(profile["months"])
-    runs = json.load(gzip.open(month_path(users, profile["slug"], month)))["runs"]
-    solo = [r for r in runs if not r.get("mp") and r.get("seed") and r.get("timeline")]
-    if not solo:
-        raise RuntimeError(f"{profile['slug']} has no solo run in {month}")
-    return month, max(solo, key=lambda r: r["ts"])
+    """(month, run) of the newest solo run in the profile's newest month that has one."""
+    for month in sorted(profile["months"], reverse=True):
+        runs = json.load(gzip.open(month_path(users, profile["slug"], month)))["runs"]
+        solo = [r for r in runs if not r.get("mp") and r.get("seed") and r.get("timeline")]
+        if solo:
+            return month, max(solo, key=lambda r: r["ts"])
+    raise RuntimeError(f"{profile['slug']} has no solo run with a seed and timeline in any month; "
+                       "pick another with --profile")
 
 
 def copy_profile(users, slug, to):
@@ -179,13 +181,14 @@ def cache_dropped(visits):
 
 def judge(engine, visits, month, seed):
     """The failures of one engine's three visits."""
-    by_page = engine == "webkit" and cache_dropped(visits)   # see the module docstring
     first = dict(visits[0]["urls"])
     fails = []
     once = dict.fromkeys(sorted(visits[0]["sizes"]), 1)
     want_gets = (once, {}, {month: 1})
     for n, (v, gets) in enumerate(zip(visits, want_gets), 1):
         where = f"{engine} visit {n}"
+        # See the module docstring. A visit that lost its cache stored the files again, so the next is judged anew.
+        by_page = engine == "webkit" and n > 1 and v["catalog"] > 0
         if v["kind"] != "run":
             fails.append(f"{where}: the run was not drawn ({v['kind']})")
             continue
@@ -195,7 +198,7 @@ def judge(engine, visits, month, seed):
                     fails.append(f"{where}: {m} downloaded from {url}, not the ?v=<ETag> of the current file")
                 elif (n == 2 or m != month) and url != first.get(m):
                     fails.append(f"{where}: {m} is unchanged but its address differs from visit 1: {url}")
-        if n == 1 or not by_page:
+        if not by_page:
             if v["gets"] != gets:
                 fails.append(f"{where}: should download {gets or 'nothing'}, downloaded {v['gets'] or 'nothing'}")
             size = sum(v["sizes"][m] * count for m, count in gets.items())
@@ -282,7 +285,7 @@ def main():
                   + ", ".join(f"{k} x{c}" for k, c in sorted(v["answers"].items())))
         if not args.report and engine == "webkit" and cache_dropped(visits):
             print(f"check_run_link: FALLBACK for {engine}: its cache was dropped on every try, so it is judged on "
-                  "HEADs, download addresses and contents, not on what it downloaded again")
+                  "HEADs, download addresses and contents on those visits, not on what they downloaded again")
         for why in [] if args.report else judge(engine, visits, month, run["seed"]):
             failed += 1
             print(f"FAIL {why}")

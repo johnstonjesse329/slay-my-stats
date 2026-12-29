@@ -147,6 +147,7 @@ def test_a_rewritten_month_is_seen_and_an_unchanged_one_is_not_downloaded(engine
         """A new document in the same browser: what the reader got, and the month requests."""
         server.files[MONTH] = month_file(seed)
         server.log.clear()
+        page.goto("about:blank")  # WebKit drops its cache on repeated reloads (tools/check_run_link.py)
         page.goto(f"http://127.0.0.1:{server.server_port}/")
         page.add_script_tag(content=code)
         got = page.evaluate(call)

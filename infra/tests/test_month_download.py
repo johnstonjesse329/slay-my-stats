@@ -15,7 +15,8 @@ SRC = (Path(__file__).resolve().parents[2] / "site" / "boot.js").read_text(encod
 #   headReq: the HEAD: {silent, status, noEtag}; by default it answers at once with an ETag,
 #   head: ms until the GET's headers (none: never), status,
 #   at: ms of each body piece, stall: the body never ends, error: it breaks off,
-#   noBody: a browser without resp.body.
+#   noBody: a browser without resp.body,
+#   getTag: the GET's ETag header (by default the HEAD's version; null: none).
 HARNESS = r"""
 const { plans, src, seed, listed } = JSON.parse(require("fs").readFileSync(0, "utf8"));
 let now = 0, nextId = 0;
@@ -85,7 +86,9 @@ function fakeFetch(url, opts) {
   const whole = () => after(start + at[at.length - 1] - now, () => new TextDecoder().decode(bytes));
   const call = calls[calls.length - 1];
   const cancel = () => { call.cancelled = true; return Promise.reject(new Error("cancel")); };
+  const tag = plan.getTag === undefined ? `"tag-${month}"` : plan.getTag;
   return after(plan.silent ? undefined : plan.head || 0, () => ({
+    headers: { get: name => name === "ETag" ? tag : null },
     status, ok: status < 300, body: plan.noBody ? null : { getReader: () => reader, cancel }, text: whole,
   }));
 }
@@ -263,6 +266,16 @@ class MonthDownload(unittest.TestCase):
         out = self.check({"2026-01": [{}]}, ["2026-01"], {"2026-01": 1})
         self.assertEqual(out["heads"][0]["url"], "/users/a/2026-01.json.gz")
         self.assertEqual(out["calls"][0]["url"], "/users/a/2026-01.json.gz?v=tag-2026-01")
+
+    def test_a_get_of_another_version_is_replaced_by_a_reload_of_the_plain_address(self):
+        out = self.check({"2026-01": [{"getTag": '"newer"'}]}, ["2026-01"], {"2026-01": 2})
+        self.assertEqual([(c["url"], c["options"]) for c in out["calls"]],
+                         [("/users/a/2026-01.json.gz?v=tag-2026-01", PLAIN), ("/users/a/2026-01.json.gz", RELOAD)])
+        self.assertTrue(out["calls"][0].get("cancelled"), out)
+
+    def test_a_get_of_the_heads_version_or_without_an_etag_is_kept(self):
+        for tag in ('"tag-2026-01"', 'W/"tag-2026-01"', None):
+            self.check({"2026-01": [{"getTag": tag}]}, ["2026-01"], {"2026-01": 1})
 
     def test_a_head_without_an_etag_is_followed_by_a_revalidating_get(self):
         out = self.check({"2026-01": [{"headReq": {"noEtag": True}}]}, ["2026-01"], {"2026-01": 1})
