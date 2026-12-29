@@ -49,7 +49,8 @@ Known gaps:
 - A shop's shelf is not in the run file beyond relic_choices: it is all that is compared. Between the lowest and
   highest price a relic can be asked at, "skipped", void "gold" and void "price_unknown" cannot be disproven.
 - shop_replay measures the price replay (shop_prices_seed.py, whose generators and formula it shares) against
-  the raw runs, per build. It does not compare a published row with the replayed price.
+  the raw runs, per build. shop_verdict compares published rows with it only where the price is one number and
+  the gold is certain.
 - Retried fights are removed from a log with derive_telemetry.public_events, the one piece shared
   with the site, so a mistake there is invisible here.
 - A copy the site refuses for unsafe text is recognised only in the seed and in the props of the
@@ -144,6 +145,7 @@ REPLAY = "shop replay"  # key of the price replay's counts: (REPLAY, build, what
 REPLAY_KINDS = (("paid", "gold paid for relics"), ("shelf", "shelf rarities"),
                 ("within", "bought relics within the gold"))
 REPLAY_SHARE, REPLAY_SAMPLES = 0.90, 20
+VERDICT = "shop verdict"  # key of the counts of relics left on a shelf
 LEDGER = "ledger"  # key of the informational counts of the energy ledger
 RECORDS = (("cards", "cardsInTurn"), ("energy", "energyInTurn"), ("block", "blockInTurn"))
 # (slug, start_time) of the one run whose log has neither the payment nor the play of some cards.
@@ -1327,102 +1329,277 @@ def rule_relics_afford(run):
     return checked, bad, unjudged
 
 
-def rule_shop_replay(run):
-    """Whether shop_prices_seed's prices fit the run file, counted for every shop a replay is attempted on,
-    whatever run.py later keeps: the gold paid on visits that bought relics only, the rolled rarities of the
-    shelf, and that no bought relic cost more than the player had. With The Courier held the rarities are
-    compared when no relic was bought, and with two or more bought each may be a restock. Left out: seeds
-    starting "old" (a save converted mid-run), gameplay mods, multiplayer before v0.107.1, visits that
-    bought Membership Card, and Courier visits where a relic added cards. The counts are judged per build in
-    replay_findings; a run alone never fails."""
-    run.tally[REPLAY, "price_unknown"] += sum(
-        row.get("void") == "price_unknown" for rows in (run.pub.get("relicsOffered") or {}).values() for row in rows)
+def _shop_walk(run):
+    """Every shop of a run the price replay is attempted on, from raw records: the stream is walked here and
+    a dict is yielded per shop. Stops where the number of draws taken is unknown. Nothing is yielded for
+    Blitz, a gameplay mod, a build outside shop_prices_seed, a seed starting "old" (a save converted
+    mid-run), or multiplayer or a missing player id before v0.107.1."""
     doc, seed = run.doc, run.doc.get("seed")
-    build = doc.get("build_id")
-    version = shop_prices_seed.version_of(build)
-    shops = [n for n, node in enumerate(run.nodes) if _is_room(node, "shop")]
-    if not version or not shops or doc.get("game_mode") == "blitz" or gameplay_mod(doc):
-        return 0, []
-    if version[:2] > shop_prices_seed.NEWEST:
-        run.tally[REPLAY, build, "newer", False] += len(shops)
-        return 1, []
+    version = shop_prices_seed.version_of(doc.get("build_id"))
     era = shop_prices_seed.era_of(version)
     players = doc.get("players") or []
-    if (not era or not isinstance(seed, str) or not seed or seed.startswith("old") or run.seat >= len(players)
-            or (version < (0, 107, 1) and len(players) > 1)):
-        return 0, []
-    stream = shop_prices_seed.shop_stream(era, seed, run.seat, int(number(players[run.seat].get("id")) or 0))
-    bases = shop_prices_seed.OLD_BASES if version < shop_prices_seed.CHEAPER_FROM else shop_prices_seed.BASES
-    held, before, attempted = Counter(), None, 0
+    if (not era or doc.get("game_mode") == "blitz" or gameplay_mod(doc) or not any(_is_room(n, "shop") for n in run.nodes)
+            or not isinstance(seed, str) or not seed or seed.startswith("old") or run.seat >= len(players)):
+        return
+    try:
+        net_id = int(players[run.seat].get("id"))
+    except (TypeError, ValueError, OverflowError):
+        net_id = None
+    if version < (0, 107, 1):
+        if len(players) > 1 or net_id is None:
+            return
+    stream = shop_prices_seed.shop_stream(era, seed, run.seat, net_id or 0)
+    held, before, maw_spent = Counter(), None, False
     for n, (node, s) in enumerate(zip(run.nodes, run.stats)):
-        entering, gold_before = +held, before
+        entering, gold_before, maw = +held, before, maw_spent
         got = _obtained(run, n)
         held.update(got)
         held.subtract(s.get("relics_removed") or [])
         before = number(s.get("current_gold"))
+        spent = number(s.get("gold_spent")) or 0
         if any(r.get("model_id") == "EVENT.FAKE_MERCHANT" for r in node.get("rooms") or []):
             for _ in range(shop_prices_seed.FAKE_DRAWS):
                 next(stream)
         if not _is_room(node, "shop"):
             continue
+        maw_spent = maw_spent or (held["RELIC.MAW_BANK"] > 0 and spent > 0)
         rolls = [next(stream) for _ in range(era[3])]
-        spent = number(s.get("gold_spent")) or 0
-        others = any(s.get(k) for k in ("bought_potions", "bought_colorless", "cards_gained", "cards_removed"))
         courier = shop_prices_seed.COURIER in entering
-        listed = [x for x in s.get("bought_relics") or [] if isinstance(x, str)]
         count, per_relic, other_draws = shop_prices_seed.restock_draws(s, version) if courier else (0, 0, [])
-        extra = count * per_relic + sum(other_draws)
-        if extra > shop_prices_seed.MAX_RESTOCK_DRAWS:
-            break
-        rolls += [next(stream) for _ in range(extra)]
+        if courier:
+            if shop_prices_seed.courier_draws_unknown(doc, s, set(entering), set(got)):
+                run.tally[REPLAY, "courier_unknown"] += 1
+                return
+            extra = count * per_relic + sum(other_draws)
+            if extra > shop_prices_seed.MAX_RESTOCK_DRAWS:
+                return
+            rolls += [next(stream) for _ in range(extra)]
+        yield {"n": n, "s": s, "entering": entering, "got": got, "gold_before": gold_before, "spent": spent,
+               "maw": entering["RELIC.MAW_BANK"] > 0 and not maw, "courier": courier, "count": count,
+               "per_relic": per_relic, "other_draws": other_draws, "rolls": rolls, "era": era, "version": version}
         if courier and shop_prices_seed.cards_uncounted(s, entering, got):
-            break  # how many draws the restocks took is unknown, here and from here on
-        if shop_prices_seed.MEMBERSHIP in listed:
+            return  # how far the stream moved is unknown from here on
+
+
+def _bases(version):
+    return shop_prices_seed.OLD_BASES if version < shop_prices_seed.CHEAPER_FROM else shop_prices_seed.BASES
+
+
+def _listed(s):
+    return [x for x in s.get("bought_relics") or [] if isinstance(x, str)]
+
+
+def _shelf(run, shop):
+    """(rows, rarities) of the shelf: the relics left and, with The Courier held, the ones bought; None when
+    that is not three slots with a known price."""
+    listed = _listed(shop["s"])
+    rows = [c for c in shop["s"].get("relic_choices") or [] if c.get("choice")]
+    if shop["courier"]:
+        rows = [c for c in rows if not c.get("was_picked") or c["choice"] in listed]
+        fits = sum(not c.get("was_picked") for c in rows) == 3
+    else:
+        fits = len(rows) == 3
+    rarity = [_rarity(run, c["choice"]) for c in rows]
+    return (rows, rarity) if fits and all(r in _bases(shop["version"]) for r in rarity) else None
+
+
+def _rolled(shop):
+    """The rolled rarities of slots 1 and 2, or None before they were rolled."""
+    if shop["version"] < shop_prices_seed.ROLLED_RARITIES_FROM:
+        return None
+    return [shop_prices_seed.rarity_roll(u) for u in shop["rolls"][:2]]
+
+
+def _arranged(shop, rows, rarity):
+    """The price of each row under every way the three rows can sit in the three slots: unbought rows keep
+    shelf order, the third slot is the Shop relic, and a rolled slot holds its rarity, or one the game falls
+    back to from an empty pool when nothing fits strictly."""
+    rolled, order = _rolled(shop), ("Shop", "Common", "Uncommon", "Rare")
+
+    def holds(slot, r, fallen):
+        if slot == 2 or r == "Shop":
+            return slot == 2 and r == "Shop"
+        return not rolled or r == rolled[slot] or (fallen and order.index(r) > order.index(rolled[slot]))
+
+    discount = 0.5 if shop_prices_seed.MEMBERSHIP in shop["entering"] else 1.0
+    for fallen in (False, True):
+        found = []
+        for slots in itertools.permutations(range(3)):
+            unbought = [x for x, c in zip(slots, rows) if not c.get("was_picked")]
+            if unbought == sorted(unbought) and all(holds(x, r, fallen) for x, r in zip(slots, rarity)):
+                found.append([shop_prices_seed.price(_bases(shop["version"])[r],
+                                                     shop["rolls"][shop["era"][4] + x], discount)
+                              for x, r in zip(slots, rarity)])
+        if found:
+            return found
+    return []
+
+
+def _places(shop, wanted, restocks):
+    """{place: {rarity: price}} where a relic of a Courier visit can have come from: a first-shelf slot, or,
+    with restocks, a position in the stream where a restock can start (never a Shop relic)."""
+    rolls, era, rolled, bases = shop["rolls"], shop["era"], _rolled(shop), _bases(shop["version"])
+    discount = (0.5 if shop_prices_seed.MEMBERSHIP in shop["entering"] else 1.0) * 0.8
+    out = defaultdict(dict)
+    for r in wanted:
+        for slot in range(3):
+            if (r == "Shop") == (slot == 2) and (not rolled or slot == 2 or rolled[slot] == r):
+                out["slot", slot][r] = shop_prices_seed.price(bases[r], rolls[era[4] + slot], discount)
+    if restocks:
+        mixed = {0}
+        for size in shop["other_draws"]:
+            mixed |= {m + size for m in mixed}
+        for start in {era[3] + i * shop["per_relic"] + m for i in range(shop["count"]) for m in mixed}:
+            for r in set(wanted) - {"Shop"}:
+                if not rolled:
+                    out["start", start][r] = shop_prices_seed.price(bases[r], rolls[start], discount)
+                elif shop_prices_seed.rarity_roll(rolls[start]) == r:
+                    out["start", start][r] = shop_prices_seed.price(bases[r], rolls[start + 1], discount)
+    return out
+
+
+def _adds_up(places, wanted, spent):
+    """Whether the wanted relics (rarities), each from its own place, can have cost exactly spent. The totals
+    reachable with each set of relics still wanted are the bits of an int, so no product is built."""
+    kinds = sorted(set(wanted))
+    reach = {tuple(wanted.count(k) for k in kinds): 1}
+    limit = (1 << (int(spent) + 1)) - 1
+    for prices in places.values():
+        more = dict(reach)
+        for left, totals in reach.items():
+            for i, kind in enumerate(kinds):
+                if left[i] and kind in prices:
+                    after = left[:i] + (left[i] - 1,) + left[i + 1:]
+                    more[after] = more.get(after, 0) | (totals << prices[kind]) & limit
+        reach = more
+    return spent == int(spent) and bool(reach.get((0,) * len(kinds), 0) >> int(spent) & 1)
+
+
+def _relics_only(shop, rows):
+    """Whether the gold spent in a visit went on the bought relics and nothing else."""
+    s, listed = shop["s"], _listed(shop["s"])
+    return bool(listed and shop["spent"] > 0 and shop_prices_seed.MEMBERSHIP not in listed
+                and not any(s.get(k) for k in ("bought_potions", "bought_colorless", "cards_gained", "cards_removed"))
+                and Counter(listed) == Counter(c["choice"] for c in rows if c.get("was_picked")))
+
+
+def rule_shop_replay(run):
+    """Whether shop_prices_seed's prices fit the run file, counted for every shop a replay is attempted on,
+    whatever run.py later keeps: the gold paid on visits that bought relics only, the rolled rarities of the
+    shelf, and that no bought relic cost more than the player had. A purchase only uses a slot or restock
+    position its rarity fits, and each explains one purchase. With The Courier held the rarities are compared
+    when no relic was bought. Left out: what _shop_walk leaves out, visits that bought Membership Card, and
+    visits of unknown Courier draws. The counts are judged per build in replay_findings; a run alone never
+    fails."""
+    run.tally[REPLAY, "price_unknown"] += sum(
+        row.get("void") == "price_unknown" for rows in (run.pub.get("relicsOffered") or {}).values() for row in rows)
+    build = run.doc.get("build_id")
+    version = shop_prices_seed.version_of(build)
+    shops = [n for n, node in enumerate(run.nodes) if _is_room(node, "shop")]
+    if not version or not shops or run.doc.get("game_mode") == "blitz" or gameplay_mod(run.doc):
+        return 0, []
+    if version[:2] > shop_prices_seed.NEWEST:
+        run.tally[REPLAY, build, "newer", False] += len(shops)
+        return 1, []
+    attempted = 0
+    for shop in _shop_walk(run):
+        s, listed = shop["s"], _listed(shop["s"])
+        shelf = _shelf(run, shop)
+        if shop_prices_seed.MEMBERSHIP in listed or not shelf:
             continue
-        rows = [c for c in s.get("relic_choices") or [] if c.get("choice")]
-        if courier:  # the three left and the ones bought
-            rows = [c for c in rows if not c.get("was_picked") or c["choice"] in listed]
-        rarity = [_rarity(run, c["choice"]) for c in rows]
-        if len(rows) != 3 + (len(listed) if courier else 0) or any(r not in bases for r in rarity):
-            continue
+        rows, rarity = shelf
         attempted += 1
-        if version >= shop_prices_seed.ROLLED_RARITIES_FROM and not (courier and listed):
-            rolled = [shop_prices_seed.rarity_roll(u) for u in rolls[:2]] + ["Shop"]
-            run.tally[REPLAY, build, "shelf", Counter(rolled) == Counter(rarity)] += 1
-        if PARASOL in entering:
+        rolled = _rolled(shop)
+        if rolled and not (shop["courier"] and listed):
+            run.tally[REPLAY, build, "shelf", Counter(rolled + ["Shop"]) == Counter(rarity)] += 1
+        if PARASOL in shop["entering"]:
             continue
-        discount = (0.5 if shop_prices_seed.MEMBERSHIP in entering else 1.0) * (0.8 if courier else 1.0)
-        bought = [r for c, r in zip(rows, rarity) if c.get("was_picked") and c["choice"] in listed]
+        bought = [i for i, c in enumerate(rows) if c.get("was_picked") and c["choice"] in listed]
         if not bought:
             continue
-        # what each bought relic may have cost, as (first-shelf slot, or None for a restock; price)
-        starts = set()
-        if courier and len(listed) > 1:
-            mixed = {0}
-            for size in other_draws:
-                mixed |= {m + size for m in mixed}
-            starts = {era[3] + i * per_relic + m for i in range(count) for m in mixed}
-        asked = []
-        for r in bought:
-            at = [(slot, shop_prices_seed.price(bases[r], rolls[era[4] + slot], discount))
-                  for slot in range(3) if (r == "Shop") == (slot == 2)]
-            for start in starts if r != "Shop" else ():  # a restock is never a Shop relic
-                if version >= shop_prices_seed.ROLLED_RARITIES_FROM:
-                    if shop_prices_seed.rarity_roll(rolls[start]) != r:
-                        continue
-                    start += 1
-                at.append((None, shop_prices_seed.price(bases[r], rolls[start], discount)))
-            asked.append(at)
-        gold = None if gold_before is None else gold_before + (number(s.get("gold_gained")) or 0)
-        for at in asked:
-            if gold is not None and at:
-                run.tally[REPLAY, build, "within", min(c for _, c in at) <= gold] += 1
-        if spent > 0 and not others and len(listed) == len(bought):
-            fits = any(sum(c for _, c in pick) == spent
-                       and len({x for x, _ in pick if x is not None}) == sum(x is not None for x, _ in pick)
-                       for pick in itertools.product(*asked))
+        if shop["courier"]:
+            wanted = [rarity[i] for i in bought]
+            places = _places(shop, wanted, len(listed) > 1)
+            cheapest = [min((p[r] for p in places.values() if r in p), default=None) for r in wanted]
+        else:
+            found = _arranged(shop, rows, rarity)
+            cheapest = [min((f[i] for f in found), default=None) for i in bought]
+        gold = None if shop["gold_before"] is None else shop["gold_before"] + (number(s.get("gold_gained")) or 0)
+        for cost in cheapest:
+            if gold is not None and cost is not None:
+                run.tally[REPLAY, build, "within", cost <= gold] += 1
+        if _relics_only(shop, rows) and len(listed) == len(bought):
+            fits = (_adds_up(places, wanted, shop["spent"]) if shop["courier"]
+                    else any(sum(f[i] for i in bought) == shop["spent"] for f in found))
             run.tally[REPLAY, build, "paid", fits] += 1
     return int(attempted > 0), []
+
+
+def _arrival_gold(shop):
+    """(least, most) gold that was certainly, and at most, there to buy with; None without the record. A
+    Courier visit that obtained a relic is judged on the gold left too, as the restock came later."""
+    s, start = shop["s"], shop["gold_before"]
+    if start is None:
+        return None
+    gain = number(s.get("gold_gained")) or 0
+    later = 15 * len(s.get("cards_gained") or []) if "RELIC.LUCKY_FYSH" in shop["entering"] else 0
+    entry = min(12, gain) if shop["maw"] else 0  # Models/Relics/MawBank.cs pays on entering the room
+    low, high = start + entry, start + gain - min(later, gain - entry)
+    if shop["courier"] and shop["got"]:
+        left = number(s.get("current_gold"))
+        if left is None:
+            return None
+        low = min(low, left - later)
+    return low, high
+
+
+def rule_shop_verdict(run):
+    """A relic left on a shelf whose replayed price is one number, with the gold to judge it against certain,
+    is "skipped" when the gold covered it and void "gold" when it did not. Slots and gold are worked out here.
+    A relic-only payment that fits no arrangement ends the judging from that shop on."""
+    checked, bad, rows_of = 0, [], None
+    for shop in _shop_walk(run):
+        shelf = _shelf(run, shop)
+        if not shelf:
+            continue
+        rows, rarity = shelf
+        found = None
+        if not shop["courier"]:
+            found = _arranged(shop, rows, rarity)
+            if found and _relics_only(shop, rows) and PARASOL not in shop["entering"]:
+                found = [f for f in found
+                         if sum(x for x, c in zip(f, rows) if c.get("was_picked")) == shop["spent"]]
+                if not found:
+                    break
+        if PARASOL in shop["entering"]:
+            continue
+        left = [i for i, c in enumerate(rows) if not c.get("was_picked")]
+        if not left:
+            continue
+        if rows_of is None:
+            rows_of = _relic_rows(run)
+        gold = _arrival_gold(shop)
+        for slot, i in enumerate(left):
+            if found is not None:
+                prices = {f[i] for f in found}
+            else:  # the relic its own slot started with, or a restock
+                r = rarity[i]
+                prices = {p[r] for place, p in _places(shop, [r], True).items()
+                          if r in p and (place[0] == "start" or place[1] == slot)}
+            relic = rows[i]["choice"]
+            cost = next(iter(prices)) if len(prices) == 1 else None
+            if cost is None or gold is None or gold[0] < cost <= gold[1]:
+                run.tally[VERDICT, "unsure"] += 1
+                continue
+            checked += 1
+            run.tally[VERDICT, "rows"] += 1
+            want = "skipped" if gold[0] >= cost else "void gold"
+            states = [_row_state(row) for name, row in rows_of.get(shop["n"], [])
+                      if name == relic and not row.get("picked")]
+            if states != [want]:
+                run.tally[VERDICT, "failed"] += 1
+                bad.append((f"floor {shop['n']} shop {relic} verdict", states, [want, f"price {cost}", f"gold {gold}"]))
+    return int(checked > 0), bad
 
 
 def _replay_counts(checked):
@@ -1465,7 +1642,10 @@ def _replay_lines(checked):
         if "newer" in kinds:
             said.append(f"{kinds['newer'][1]} shop visits newer than shop_prices_seed.py covers")
         lines.append(f"shop replay, {build}: " + ", ".join(said))
-    return lines + [f"shop replay, published rows void price_unknown: {checked[REPLAY, 'price_unknown']}"]
+    return lines + [f"shop replay, published rows void price_unknown: {checked[REPLAY, 'price_unknown']}",
+                    f"shop replay, Courier visits left out (draws unknown): {checked[REPLAY, 'courier_unknown']}",
+                    f"shop verdict, relics left on a shelf: {checked[VERDICT, 'rows']} checked, "
+                    f"{checked[VERDICT, 'failed']} failed, {checked[VERDICT, 'unsure']} not certain"]
 
 
 def _votes(run):
@@ -1596,6 +1776,8 @@ RULES = [
     Rule("relics_vote", "relicsOffered multiplayer chest rows", "the mod's treasure votes", rule_relics_vote),
     Rule("shop_replay", "shop_prices_seed.py prices", "gold paid, shelf rarities and gold held, per build",
          rule_shop_replay),
+    Rule("shop_verdict", "relicsOffered skipped and void gold shop rows", "the replayed price and the gold held",
+         rule_shop_verdict),
     Rule("site_totals", "users/_stats.json.gz", "a count of the published runs"),
     Rule("answer_key", "the published run", "tools/answer_key.json, read by hand"),
 ]
@@ -1909,7 +2091,7 @@ def check_player(data, account, slug, rule_names, since):
                     for f, t, s in facts["unsigned"]:
                         note("energy_balance", ts, pub.get("build"), "energy_balance", None,
                              {"fight": f, "turn": t, "seat": s}, unjudged=UNSIGNED_RISE)
-            run = Run(pub, doc, seat, facts, the_game() if {"choice_pick", "choice_gain", "relics_afford", "shop_replay"} & set(per_run)
+            run = Run(pub, doc, seat, facts, the_game() if {"choice_pick", "choice_gain", "relics_afford", "shop_replay", "shop_verdict"} & set(per_run)
                       else None, others, name, parser)
         for rule in (BY_NAME[r] for r in per_run):
             if run is None:

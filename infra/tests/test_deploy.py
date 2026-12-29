@@ -845,6 +845,11 @@ class UiSelection(unittest.TestCase):
         self.assertIn("op-runs", pages)
         self.assertIn("daily_only", self.names("js/op-board.js"))     # visits only the Overview
 
+    def test_what_prices_shop_relics_is_in_the_gate_and_on_every_page(self):
+        for name in ("shop_prices_seed.py", "relic_prices.json"):
+            self.assertIn(name, deploy.TEST_FILES)
+            self.assertIn(name, self.uc.SHARED)
+
     def test_no_check_script_is_in_shared(self):
         bad = [p for p in self.uc.SHARED if p.startswith("tools/check_")]
         self.assertEqual(bad, [], "a check script in SHARED runs every check on every edit; rely on import tracking "
@@ -1798,7 +1803,8 @@ class IngestTestGate(unittest.TestCase):
             self.gate(["run.py"], out="Ran 0 tests in 0.0s\n\nOK\n")
 
     def test_the_change_list_watches_run_py_lambda_and_tests(self):
-        self.assertEqual(set(deploy.TEST_FILES), {"run.py", "infra/lambda", "infra/tests",
+        self.assertEqual(set(deploy.TEST_FILES), {"run.py", "shop_prices_seed.py", "relic_prices.json",
+                                                  "infra/lambda", "infra/tests",
                                                   "tools/power_curve/derive_telemetry.py",
                                                   "tools/power_curve/fight_hp.py", "tools/deploy.py"})
 

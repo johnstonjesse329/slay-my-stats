@@ -417,7 +417,7 @@ def screen_picks(node: dict, ps: dict, *, blitz_start: bool = False, hoarder: bo
     choices = ps.get("card_choices") or []
     if not any(not c.get("was_picked") for c in choices):
         return []
-    relics = [r.get("choice") for r in ps.get("relic_choices") or [] if r.get("was_picked")]
+    relics = [r["choice"] for r in shop_prices_seed.relic_rows(ps) if r.get("was_picked")]
     relics += [rid for rid in (_ancient_relic_id(a) for a in ps.get("ancient_choice") or []
                                if a.get("was_chosen")) if rid not in relics]
     screens = sum(1 for rid in relics if rid in SCREEN_RELICS)
@@ -671,10 +671,8 @@ def extract_timeline(data: dict, local_idx: int = 0, *, strict_seat: bool = Fals
             relics_bought   = []
             relics_rewarded = []
             relics_for_sale = []
-            for rc in ps.get("relic_choices", []):
-                rid = rc.get("choice", "") or None
-                if not rid:
-                    continue
+            for rc in shop_prices_seed.relic_rows(ps):
+                rid = rc["choice"]
                 if rc.get("was_picked"):
                     (relics_bought if ntype == "shop" else relics_rewarded).append(rid)
                 else:
@@ -780,8 +778,8 @@ def extract_deck_history(data: dict, player: dict, local_idx: int = 0) -> dict:
         for node in act:
             floor += 1
             ps = player_stats_at(node, local_idx)
-            for rc in ps.get("relic_choices", []):
-                if rc.get("was_picked") and rc.get("choice"):
+            for rc in shop_prices_seed.relic_rows(ps):
+                if rc.get("was_picked"):
                     picked_at[rc["choice"]] = floor
             lost = list(ps.get("cards_removed", []))
             lost += [t.get("original_card") or {} for t in ps.get("cards_transformed", [])]
@@ -984,9 +982,8 @@ def _relic_prices() -> dict:
 
 
 def _older_than(build, boundary: str) -> bool:
-    def version(v):
-        return tuple(int(n) for n in re.findall(r"\d+", v))
-    return bool(isinstance(build, str) and re.match(r"v?\d+\.\d+", build)) and version(build) < version(boundary)
+    version = shop_prices_seed.version_of(build)
+    return version is not None and version < shop_prices_seed.version_of(boundary)
 
 
 def _rarity_before(rid: str, build) -> str | None:
@@ -1158,7 +1155,7 @@ def event_visit(ps: dict, event_id: str = ""):
     event = event_id.removeprefix("EVENT.") if event_id else first[1]
     history = _event_choice_history(keys, event)
     tokens = {f"card-{c['id']}" for c in ps.get("cards_gained", []) if c.get("id")}
-    tokens |= {f"relic-{r['choice']}" for r in ps.get("relic_choices", []) if r.get("was_picked") and r.get("choice")}
+    tokens |= {f"relic-{r['choice']}" for r in shop_prices_seed.relic_rows(ps) if r.get("was_picked")}
     tokens |= {f"relic-{r}" for r in ps.get("bought_relics", []) if r}
     tokens |= {f"potion-{r['choice']}" for r in ps.get("potion_choices", []) if r.get("was_picked") and r.get("choice")}
     maxhp = (ps.get("max_hp_gained") or 0) - (ps.get("max_hp_lost") or 0)
@@ -1230,7 +1227,7 @@ def _node_relics(*, ps: dict, ntype: str, rtype: str, enc: str, held: set, gold_
     treasure room, vote the chest vote of this floor. quotes is shop_prices_seed's possible prices per
     relic row of this shop (None without a replay), entry_gold the gold relics pay on walking in and
     later_gold what they pay for things done inside the room."""
-    relic_rows = [rc for rc in ps.get("relic_choices", []) if rc.get("choice")]
+    relic_rows = shop_prices_seed.relic_rows(ps)      # the replay's quotes are indexed by these
     obtained = Counter(rc["choice"] for rc in relic_rows if rc.get("was_picked"))
     unpicked = [rc["choice"] for rc in relic_rows if not rc.get("was_picked")]
     rows: list = []
@@ -2594,8 +2591,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
                     entry_gold=12 if "RELIC.MAW_BANK" in held_relics and not maw_spent else 0,   # MawBank.cs
                     later_gold=15 * len(ps.get("cards_gained") or []) if "RELIC.LUCKY_FYSH" in held_relics else 0):
                 relics_offered.setdefault(rid, []).append({**loc, **flags})
-            held_relics.update(rc["choice"] for rc in ps.get("relic_choices", [])
-                               if rc.get("was_picked") and rc.get("choice"))
+            held_relics.update(rc["choice"] for rc in shop_prices_seed.relic_rows(ps) if rc.get("was_picked"))
             held_relics.difference_update(r for r in ps.get("relics_removed", []) if r)
             if "RELIC.MAW_BANK" in held_relics and _plain_number(ps.get("gold_spent")) > 0 and (
                     "shop" in (ntype, rtype) or enc == "EVENT.FAKE_MERCHANT"):

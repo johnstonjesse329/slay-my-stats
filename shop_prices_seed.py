@@ -42,6 +42,7 @@ MEMBERSHIP = "RELIC.MEMBERSHIP_CARD"
 COURIER = "RELIC.THE_COURIER"
 PARASOL = "RELIC.LORDS_PARASOL"
 BING_BONG = "RELIC.BING_BONG"      # copies every card added to the deck
+HOARDER = "MODIFIER.HOARDER"       # adds two copies of every card (Models/Modifiers/Hoarder.cs)
 # Shop relics that add cards to the deck when bought; with these the number of cards bought is not on record.
 CARD_GIVERS = ("RELIC.DOLLYS_MIRROR", "RELIC.ORRERY")
 # Draws to restock one purchase (before and from the newest era): (before, from ROLLED_RARITIES_FROM). A relic
@@ -269,6 +270,30 @@ def cards_uncounted(ps, held, got) -> bool:
                                                  or any(r in got for r in CARD_GIVERS))
 
 
+def courier_draws_unknown(data: dict, ps: dict, held, got):
+    """Why a visit with The Courier held took an unknown number of restock draws, or None. data is the run,
+    ps the player's stats at the visit, held the relics held on entering and got those obtained there."""
+    modifiers = data.get("modifiers")
+    if any(m.get("id") == HOARDER for m in _dicts(modifiers)):
+        return "the Hoarder modifier adds three cards per purchase"
+    listed = ps.get("bought_relics")
+    listed = [r for r in listed if isinstance(r, str)] if isinstance(listed, list) else []
+    if any(r not in listed for r in got):
+        return "a relic obtained in the shop is not listed as bought"
+    lost = ps.get("gold_lost")
+    if type(lost) in (int, float) and lost > 0:      # how a purchase the lists miss is booked
+        return "gold was lost in the shop"
+    if _spent(ps) and not any(_count(ps, k) for k in (
+            "bought_relics", "bought_potions", "bought_colorless", "cards_gained", "cards_removed")):
+        return "gold was spent and nothing says on what"
+    return None
+
+
+def relic_rows(ps) -> list:
+    """The relic_choices rows that name a relic. The replay's quotes are indexed by these."""
+    return [r for r in _dicts(ps.get("relic_choices")) if isinstance(r.get("choice"), str) and r["choice"]]
+
+
 def _spent(ps) -> int:
     v = ps.get("gold_spent")
     return v if type(v) is int and v > 0 else 0
@@ -286,8 +311,8 @@ def _room_values(node, key):
 
 def _net_id(player):
     try:
-        return int(player.get("id") or 0)
-    except (AttributeError, TypeError, ValueError, OverflowError):
+        return int(player["id"])
+    except (KeyError, TypeError, ValueError, OverflowError):
         return None
 
 
@@ -323,7 +348,7 @@ def replay_shops(data: dict, seat: int, rarity_of) -> dict:
     for index, node in enumerate(nodes):
         stats = node.get("player_stats") if isinstance(node, dict) else None
         ps = stats[seat] if isinstance(stats, list) and seat < len(stats) and isinstance(stats[seat], dict) else {}
-        relics = [r for r in _dicts(ps.get("relic_choices")) if isinstance(r.get("choice"), str) and r["choice"]]
+        relics = relic_rows(ps)
         got = {r["choice"] for r in relics if r.get("was_picked")}
         if "EVENT.FAKE_MERCHANT" in _room_values(node, "model_id"):
             for _ in range(FAKE_DRAWS):
@@ -331,6 +356,8 @@ def replay_shops(data: dict, seat: int, rarity_of) -> dict:
         if "shop" in _room_values(node, "room_type"):
             rolls = [next(stream) for _ in range(draws)]
             if COURIER in held:
+                if courier_draws_unknown(data, ps, held, got):
+                    break   # no quotes here, and how far the stream moved is unknown
                 bought, per_relic, others = restock_draws(ps, version)
                 extra = bought * per_relic + sum(others)
                 if extra > MAX_RESTOCK_DRAWS:

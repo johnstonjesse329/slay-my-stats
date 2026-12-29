@@ -3,6 +3,7 @@ prices. The expected figures were worked out with a separate implementation of t
 
 Run with: infra/.venv/Scripts/python -m unittest tools.test_shop_prices_seed  (from the repo root)
 """
+import hashlib
 import itertools
 import shutil
 import subprocess
@@ -18,6 +19,9 @@ import run  # noqa: E402
 import shop_prices_seed as sps  # noqa: E402
 
 SEED = "SYNTHETIC1"
+# Parser version -> digest of the replay's eras, newest build and constants it shipped with. Stored runs are only
+# re-read on a parser bump.
+REPLAY_DIGESTS = {33: "4da97531ef3c4921"}
 RARITY = {"C": "Common", "U": "Uncommon", "R": "Rare", "S": "Shop"}
 
 
@@ -261,6 +265,66 @@ class OldRarities(unittest.TestCase):
             [loc] = run.parse_run_data(raw)["relicsOffered"]["RELIC.BAG_OF_MARBLES"]
             with self.subTest(gold=gold):
                 self.assertEqual(loc.get("void") or "skipped", want)
+
+
+class Rows(unittest.TestCase):
+    def test_null_and_odd_rows_neither_raise_nor_shift_the_prices(self):
+        odd = [None, "x", {"choice": 7, "was_picked": False}, {"choice": None}, {}]
+        node = shop(["ANCHOR", "AKABEKO", "BREAD"])
+        node["player_stats"] = [{"current_gold": 500, "relic_choices": odd + node["player_stats"][0]["relic_choices"]}]
+        raw = {"start_time": 1, "ascension": 0, "seed": SEED, "build_id": "v0.114.0",
+               "players": [{"character": "CHARACTER.IRONCLAD"}], "map_point_history": [[node]]}
+        offered = run.parse_run_data(raw)["relicsOffered"]
+        self.assertEqual(sorted(offered), ["RELIC.AKABEKO", "RELIC.ANCHOR", "RELIC.BREAD"])
+        self.assertEqual([len(v) for v in offered.values()], [1, 1, 1])
+
+
+class CourierCounts(unittest.TestCase):
+    def reason(self, ps, got=(), **data):
+        return sps.courier_draws_unknown(data, ps, {sps.COURIER}, set(got))
+
+    def test_when_the_draws_cannot_be_counted(self):
+        self.assertIsNone(self.reason({}))
+        self.assertIsNone(self.reason({"gold_spent": 50, "bought_relics": ["RELIC.C9"]}, ["RELIC.C9"]))
+        self.assertTrue(self.reason({}, modifiers=[{"id": "MODIFIER.HOARDER"}]))
+        self.assertTrue(self.reason({}, ["RELIC.C9"]))
+        self.assertIsNone(self.reason({"gold_spent": 50, "cards_gained": [{"id": "CARD.A"}]}))
+        self.assertIsNone(self.reason({"gold_spent": 50, "cards_removed": [{"id": "CARD.A"}]}))
+        self.assertTrue(self.reason({"gold_spent": 50}))
+        self.assertTrue(self.reason({"gold_lost": 50}))
+        self.assertTrue(self.reason({"gold_lost": 50, "gold_spent": 0, "cards_gained": [{"id": "CARD.A"}]}))
+
+    def test_such_a_visit_has_no_prices_and_ends_the_replay(self):
+        data = a_run("v0.114.0", held("THE_COURIER"), shop(), shop(gold_spent=50), shop())
+        self.assertEqual(sorted(prices(data)), [1])
+        data = a_run("v0.114.0", held("THE_COURIER"), shop(), modifiers=[{"id": "MODIFIER.HOARDER"}])
+        self.assertEqual(prices(data), {})
+
+
+class PlayerId(unittest.TestCase):
+    def test_no_replay_without_a_numeric_id_where_it_seeds_the_shops(self):
+        for player in ({}, {"id": None}, {"id": "x"}):
+            with self.subTest(player=player):
+                self.assertEqual(prices(a_run("v0.99.1", shop(), players=1) | {"players": [player]}), {})
+                self.assertIn(0, prices(a_run("v0.107.1", shop()) | {"players": [player]}))
+
+
+class Versions(unittest.TestCase):
+    def test_a_missing_patch_number_is_zero(self):
+        self.assertFalse(run._older_than("v0.100", "v0.100.0"))
+        self.assertFalse(run._older_than("v0.100.0", "v0.100"))
+        self.assertTrue(run._older_than("v0.99.1", "v0.100"))
+        self.assertFalse(run._older_than(None, "v0.100.0"))
+
+
+class Digest(unittest.TestCase):
+    def test_a_changed_era_or_constant_comes_with_a_parser_bump(self):
+        constants = {k: sorted(v) if isinstance(v, set) else v for k, v in vars(sps).items() if k.lstrip("_").isupper()}
+        digest = hashlib.sha256(repr(sorted(constants.items())).encode()).hexdigest()[:16]
+        pinned = REPLAY_DIGESTS[max(v for v in REPLAY_DIGESTS if v <= run.PARSER_VERSION)]
+        self.assertEqual(digest, pinned, "shop_prices_seed.py's eras or constants changed. Stored runs are only re-read "
+                         "on a parser bump: raise run.PARSER_VERSION and add that version with this digest to "
+                         "REPLAY_DIGESTS")
 
 
 class Bundle(unittest.TestCase):

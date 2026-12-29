@@ -4,6 +4,7 @@ import gzip
 import json
 import pickle
 import re
+import time
 
 import pytest
 
@@ -122,7 +123,7 @@ def failed(data):
 def test_a_right_page_passes_every_rule(tmp_path):
     checked, passed, found = cp.check(folder(tmp_path), GAME)
     assert found == []
-    rules = set(cp.BY_NAME) - {"choice_gain", "relics_afford", "relics_vote", "shop_replay"}
+    rules = set(cp.BY_NAME) - {"choice_gain", "relics_afford", "relics_vote", "shop_replay", "shop_verdict"}
     ledger = {(cp.LEDGER, "turns balanced"), (cp.LEDGER, "spend missing")}
     assert set(checked) == rules | ledger and passed == {rule: checked[rule] for rule in rules}
 
@@ -1312,8 +1313,9 @@ def test_an_older_build_prices_a_relic_by_its_older_rarity(monkeypatch):
 
 # -- The price replay ----------------------------------------------------------
 
-def replay(build="v0.114.0", seed="ABC", players=1, held=(), bought=("RELIC.C",), spent=None, left=(), **stats):
+def replay(build="v0.114.0", seed=None, players=1, held=(), bought=("RELIC.C",), spent=None, left=(), **stats):
     """The tallies of one made-up shop whose bought relics cost what its stream asks."""
+    seed = seed or rolled_seed()
     stats = {"bought_relics": list(bought), **stats}
     shelf = ["RELIC.C", "RELIC.U", "RELIC.S", *left]
     choices = [{"choice": c, "was_picked": c in bought} for c in sorted(shelf, key=lambda c: c not in bought)]
@@ -1363,3 +1365,87 @@ def test_a_build_below_the_share_fails_once_there_are_samples(matched, seen, fai
                         (cp.REPLAY, "v0.114.0", "paid", False): seen - matched})
     assert bool(cp.replay_findings(tally)) is fails
     assert ("too few" in cp._replay_lines(tally)[0]) is (seen < 20)
+
+
+def rolls_of(seed, build="v0.114.0"):
+    version = cp.shop_prices_seed.version_of(build)
+    era = cp.shop_prices_seed.era_of(version)
+    stream = cp.shop_prices_seed.shop_stream(era, seed, 0, 0)
+    return era, [next(stream) for _ in range(400)]
+
+
+def rolled_seed():
+    """A seed whose first two slots roll Common then Uncommon."""
+    for i in range(200):
+        _, u = rolls_of(f"S{i}")
+        if [cp.shop_prices_seed.rarity_roll(x) for x in u[:2]] == ["Common", "Uncommon"]:
+            return f"S{i}"
+    raise AssertionError("no seed")
+
+
+def shelf_prices(seed):
+    era, u = rolls_of(seed)
+    bases = cp.shop_prices_seed.BASES
+    return [cp.shop_prices_seed.price(bases[r], u[era[4] + i])
+            for i, r in enumerate(("Common", "Uncommon", "Shop"))]
+
+
+def verdict(gold, states, seed=None):
+    """Failures of shop_verdict on an untouched shelf published as `states`."""
+    seed = seed or rolled_seed()
+    shelf = ["RELIC.C", "RELIC.U", "RELIC.S"]
+    floors = [floor("monster", gold), floor("shop", gold, gold_spent=0)]
+    floors[1]["player_stats"][0]["relic_choices"] = [{"choice": c, "was_picked": False} for c in shelf]
+    offered = rows(*[(1, relic, what) for relic, what in zip(shelf, states)])
+    return judged(cp.rule_shop_verdict, floors, offered, seed=seed)
+
+
+def right(gold, seed):
+    return ["skipped" if gold >= p else "gold" for p in shelf_prices(seed)]
+
+
+def test_a_shelf_relic_is_judged_at_its_replayed_price():
+    seed = rolled_seed()
+    for row, cost in enumerate(shelf_prices(seed)):
+        for gold in (cost - 1, cost):
+            states = right(gold, seed)
+            assert verdict(gold, states)[:2] == (1, [])
+            states[row] = "skipped" if states[row] == "gold" else "gold"  # one gold short, published as skipped
+            assert len(verdict(gold, states)[1]) == 1
+
+
+def test_a_verdict_read_from_the_wrong_row_fails():
+    seed = rolled_seed()
+    costs = shelf_prices(seed)
+    gold = sorted(costs)[1]
+    states = right(gold, seed)
+    swapped = states[1:] + states[:1]
+    assert swapped != states and verdict(gold, swapped)[1]
+
+
+def test_a_purchase_only_uses_a_slot_of_its_rolled_rarity():
+    seed = rolled_seed()
+    era, u = rolls_of(seed)
+    wrong = cp.shop_prices_seed.price(cp.shop_prices_seed.BASES["Common"], u[era[4] + 1])  # the Uncommon slot
+    assert wrong != shelf_prices(seed)[0]
+    assert replay(seed=seed, spent=wrong)[("paid", False)] == 1
+
+
+def test_one_restock_position_explains_one_purchase():
+    places = {("slot", 0): {"Common": 10}, ("start", 50): {"Common": 30}}
+    assert cp._adds_up(places, ["Common", "Common"], 40)
+    assert not cp._adds_up(places, ["Common", "Common"], 60)
+
+
+def test_ten_courier_purchases_are_searched_quickly():
+    places = {("start", i): {"Common": 100 + i % 7, "Uncommon": 150 + i % 11} for i in range(300)}
+    wanted = ["Common"] * 5 + ["Uncommon"] * 5
+    began = time.perf_counter()
+    assert cp._adds_up(places, wanted, 1265) and not cp._adds_up(places, wanted, 3000)
+    counts = replay(held=[cp.shop_prices_seed.COURIER], bought=["RELIC.C"] * 10, spent=1,
+                    left=("RELIC.C",) * 9 + ("RELIC.R",))
+    assert counts[("paid", False)] == 1 and time.perf_counter() - began < 5
+
+
+def test_a_missing_player_id_before_v0_107_1_is_not_replayed():
+    assert replay(build="v0.105.0", spent=1) == {}
