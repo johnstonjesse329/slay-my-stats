@@ -8,7 +8,9 @@
 
 Every step is "done" only from evidence read at the time (git, what the stage serves, the gamma pass file, results
 recorded for this exact tip), so a run can be interrupted anywhere and started again. The full test suite runs once
-per release tip, alongside the gamma deploy, and prod needs it passed (it cannot be waived).
+per release tip, alongside the gamma deploy, and prod needs it passed (it cannot be waived). The cdk diff for the
+approval file starts after gamma and the upload check, beside what is left of the suite. A failed gamma intent check
+stops the release only after the suite has finished and its verdict is recorded.
 
 Each run records its progress (tools/progress.py): the step, what it waits for and how it ended.
 
@@ -25,6 +27,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -78,21 +81,37 @@ class Stop(Exception):
         self.code, self.why, self.nxt = code, why, nxt
 
 
+class IntentStop(Stop):
+    """An intent check that did not pass; the deploy before it did."""
+
+
 class Runner:
     """Every program a run starts goes through here (tests replace it)."""
 
     def run(self, cmd: list, cwd, env=None, capture: bool = False, timeout: float | None = None) -> tuple[int, str]:
         """Output goes straight to the console unless `capture`, which returns stdout and stderr together.
         After `timeout` seconds the program and everything it started are ended: TIMED_OUT."""
+        p = self._popen(cmd, cwd, env, capture, timeout)
+        return (127, "") if p is None else self._collect(p, timeout)
+
+    def begin(self, cmd: list, cwd, env, timeout: float) -> "Captured":
+        """`run` with capture, in the background. The output is only ever held in memory. On Windows it and what it
+        starts run below normal priority, so what runs beside it is not slowed."""
+        low = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)   # 0 elsewhere
+        return Captured(self._popen(cmd, cwd, env, True, timeout, low), lambda p: self._collect(p, timeout))
+
+    def _popen(self, cmd, cwd, env, capture, timeout, flags: int = 0) -> subprocess.Popen | None:
         exe = shutil.which(cmd[0]) or cmd[0]
         sys.stdout.flush()
         try:
-            p = subprocess.Popen([exe, *cmd[1:]], cwd=cwd, env=env, stdin=subprocess.DEVNULL, text=True,
-                                 encoding="utf-8", errors="replace", stdout=subprocess.PIPE if capture else None,
-                                 stderr=subprocess.STDOUT if capture else None,
-                                 start_new_session=timeout is not None and os.name != "nt")
+            return subprocess.Popen([exe, *cmd[1:]], cwd=cwd, env=env, stdin=subprocess.DEVNULL, text=True,
+                                    encoding="utf-8", errors="replace", stdout=subprocess.PIPE if capture else None,
+                                    stderr=subprocess.STDOUT if capture else None,
+                                    start_new_session=timeout is not None and os.name != "nt", creationflags=flags)
         except OSError:
-            return 127, ""
+            return None
+
+    def _collect(self, p: subprocess.Popen, timeout: float | None) -> tuple[int, str]:
         with p:
             try:
                 out, _ = p.communicate(timeout=timeout)
@@ -126,6 +145,101 @@ class Background:
         if self.proc.poll() is None:
             from run_tests import kill_tree
             kill_tree(self.proc)
+
+
+class Captured:
+    """A captured program running in the background, read by a thread so its pipe never fills."""
+
+    def __init__(self, proc, collect):
+        self.proc, self.result, self.error = proc, (127, ""), None
+        self.started = self.ended = time.monotonic()
+        self.thread = None
+        if proc is not None:
+            try:
+                self.thread = threading.Thread(target=self._read, args=(collect,), daemon=True)
+                self.thread.start()
+            except BaseException:   # no reader, so nobody else could end it
+                from run_tests import kill_tree
+                kill_tree(proc)
+                raise
+
+    def _read(self, collect) -> None:
+        try:
+            self.result = collect(self.proc)
+        except BaseException as e:  # noqa: BLE001 -- raised again in wait()
+            self.error = e
+        self.ended = time.monotonic()
+
+    def wait(self) -> tuple[int, str]:
+        while self.thread and self.thread.is_alive():
+            self.thread.join(1)   # in slices, so Ctrl+C gets through
+        if self.error:
+            raise self.error
+        return self.result
+
+    def kill(self) -> None:
+        """End the program and everything it started, if it is still running."""
+        if self.proc is not None and self.proc.poll() is None:
+            from run_tests import kill_tree
+            kill_tree(self.proc)
+        if self.thread:
+            self.thread.join(END_WAIT_S)
+
+    def seconds(self) -> float:
+        return (time.monotonic() if self.thread and self.thread.is_alive() else self.ended) - self.started
+
+
+class Diff:
+    """One cdk diff on its own clean export. `key` is what it compares: (tip, base, what prod serves)."""
+
+    def __init__(self, run: "Run", c: dict, key: tuple | None):
+        self.run, self.key = run, key
+        self.export, self.out_dir, self.child, self.error = None, None, None, None
+        env = _env()
+        venv = run.main_dir / "infra" / ".venv" / ("Scripts" if os.name == "nt" else "bin")
+        env["PATH"] = f"{venv}{os.pathsep}{env.get('PATH', '')}"
+        env["SMS_PICK_LAYER_CACHE"] = str(run.main_dir / "local_data" / "layer-cache")
+        run.say("run: cdk diff on a clean export (a few minutes; only its resource lines are kept)...")
+        try:
+            export = run.export(c["tip"])
+            self.out_dir = export.__enter__()
+            self.export = export
+            self.child = run.runner.begin(["cdk", "diff", STACK, "--no-color"], self.out_dir / "infra", env,
+                                          timeout=CDK_TIMEOUT_S)
+        except (Exception, SystemExit) as e:  # noqa: BLE001 -- held for result(): a suite may be running
+            self.error = e
+        except BaseException:
+            self.close()
+            raise
+
+    def result(self) -> tuple[int | None, str, list[str]]:
+        """(exit code, output, masked error lines). Waits for the diff, then removes its export."""
+        try:
+            if self.error:
+                raise self.error
+            rc, out = self.child.wait()
+            errors = error_lines(out, context_values(self.out_dir / "infra" / "cdk.context.json"))
+            self.close(strict=True)
+            return rc, out, errors
+        except Exception as e:  # noqa: BLE001 -- no export, no verdict
+            self.run.say(f"run: the export for cdk diff failed: {type(e).__name__}")
+            return None, "", []
+        finally:
+            self.close()
+
+    def close(self, strict: bool = False) -> None:
+        """End the program if it still runs and remove the export. Safe to call again. A removal that raises is
+        only logged, unless `strict`."""
+        if self.child:
+            self.child.kill()
+        export, self.export = self.export, None
+        if export:
+            try:
+                export.__exit__(None, None, None)
+            except Exception as e:  # noqa: BLE001 -- a leftover export is swept by the next one
+                if strict:
+                    raise
+                self.run.say(f"run: the export for cdk diff was not removed: {type(e).__name__}")
 
 
 def alive(r: dict) -> bool:
@@ -605,6 +719,56 @@ class Run:
                                   f"(log: {log}).")
         raise Stop(UNCHECKED, f"the full test suite reached no verdict (exit {rc}, log: {log}).")
 
+    def moved_since(self, c: dict) -> str:
+        """What is no longer what the running suite was started for, or "". A failed fetch is not a move: the checks
+        go on with what was last fetched, and finish_tests() and settled() still guard the result."""
+        try:
+            release.fetch_all(self.repo)
+        except release.Refused as e:
+            self.say(f"run: could not fetch, so a newer gamma or base would not be seen: {e}")
+        try:
+            moved = self.moved or self.head_moved(c)
+            if moved:
+                return moved
+            cur = self.rel()
+            if not cur or cur["id"] != c["id"] or cur["tip"] != c["tip"] or cur["state"] != "active":
+                return "the release changed"
+            gamma = self.origin("GAMMA")
+            if gamma != c["tip"]:
+                return f"gamma moved to {gamma[:7]}"
+            base = self.origin("BASE")
+            if self.watching and base != self.suite_base:
+                return f"the base branch moved to {base[:7]}"
+            entries = release.read_state(self.repo)["entries"]
+            for n, sha in c["members"].items():
+                e = entries.get(n)
+                if e and e["state"] == "ready" and e["sha"] != sha:
+                    return f"branch {n} moved to {e['sha'][:7]}"
+        except release.Refused as e:
+            return f"the release could not be read ({e})"
+        return ""
+
+    def finish_after_intent(self, c: dict, tests: tuple | None, why: Stop) -> None:
+        """The gamma intent check failed: still take the suite's verdict, then raise `why`. It is ended instead when
+        something it was testing has moved."""
+        try:
+            moved = self.moved_since(c)
+            if moved:
+                if tests and tests[0]:
+                    self.say(f"run: ending the full test suite: {moved}.")
+                self.stop_tests(tests)
+            else:
+                if tests:
+                    self.say(f"run: {why.why} The full test suite is left to finish so its verdict is recorded.")
+                try:
+                    self.finish_tests(tests)
+                except (Stop, release.Refused) as other:
+                    self.say(f"run: {other}")
+        except BaseException:
+            self.stop_tests(tests)
+            raise
+        raise why
+
     def still_live(self, c: dict) -> None:
         """A deployed release is never deployed again: prod serving something else means someone changed it."""
         tip = c["tip"]
@@ -640,8 +804,8 @@ class Run:
             return
         r = ((c.get("intent") or {}).get("results") or {}).get(stage) or {}
         if r.get("tip") != c["tip"] or r.get("inconclusive"):
-            raise Stop(UNCHECKED, f"the intent check on {stage} reached no verdict (exit {rc}).")
-        raise Stop(FAILED, f"the intent check failed on {stage}.")
+            raise IntentStop(UNCHECKED, f"the intent check on {stage} reached no verdict (exit {rc}).")
+        raise IntentStop(FAILED, f"the intent check failed on {stage}.")
 
     def deploy(self, stage: str, confirm: str | None = None) -> None:
         """Push, deploy, record, verify: only the parts that are missing."""
@@ -712,27 +876,72 @@ class Run:
         with export_check.exported(deploy, self.main_dir, tip, pid_alive, self.say, APPROVAL_EXPORTS) as out:
             yield out
 
-    def aws_changes(self, c: dict, files: list) -> list[str] | None:
-        """The filtered cdk diff, or None when neither the stack, a Lambda input nor the set of site pages changed.
-        The raw output can hold secrets: it is never saved, and only masked error lines of a failure are printed."""
+    def aws_needed(self, c: dict, files: list) -> bool:
+        """Whether the stack, a Lambda input or the set of site pages changed."""
         pages = release.glines(self.repo, "diff", "--name-only", "--no-renames", "--diff-filter=AD",
                                f"{self.origin('BASE')}..{c['tip']}", "--", "site/pages/*.html")
-        if not pages and not any(n in LAMBDA_INPUTS or infra_change(n) for n in files):
+        return bool(pages) or any(n in LAMBDA_INPUTS or infra_change(n) for n in files)
+
+    def release_files(self, c: dict) -> list[str]:
+        return release.glines(self.repo, "diff", "--name-only", "--no-renames", f"{self.origin('BASE')}..{c['tip']}")
+
+    def aws_waived(self, c: dict) -> dict | None:
+        """The waiver that stands in for the diff, or None."""
+        w = (c.get("waivers") or {}).get("aws") or {}
+        return w if w.get("tip") == c["tip"] and settled(c, "aws") else None
+
+    def diff_key(self, c: dict) -> tuple | None:
+        """What a diff of this release compares, or None when prod cannot be read."""
+        try:
+            return c["tip"], self.origin("BASE"), self.served("prod")
+        except (Stop, release.Refused):
+            return None
+
+    def start_diff(self) -> Diff | None:
+        """Start the approval's diff beside the suite, or None when approval() will not need one or it has to wait.
+        Nothing but an interrupt gets out: the suite is running, and approval() meets the problem again."""
+        try:
+            c = self.rel()
+            if approval_written(c) or self.aws_waived(c) or not self.aws_needed(c, self.release_files(c)):
+                return None
+            key = self.diff_key(c)
+            if key is None:
+                return None
+            self.job.step("aws diff")
+            return Diff(self, c, key)
+        except (Exception, SystemExit) as e:  # noqa: BLE001
+            self.say(f"run: the cdk diff could not start beside the suite ({type(e).__name__}); it is left for later.")
+            return None
+
+    def end_diff(self, diff: Diff | None) -> None:
+        """Close a diff started beside the suite and note how long it ran."""
+        if not diff:
+            return
+        diff.close()
+        if diff.child and self.job.path:   # steps cannot overlap, so it gets an entry of its own
+            with self.job.lock:
+                self.job.state["steps"]["aws diff alongside"] = round(diff.child.seconds(), 3)
+
+    def aws_changes(self, c: dict, files: list, early: Diff | None = None) -> list[str] | None:
+        """The filtered cdk diff, or None when neither the stack, a Lambda input nor the set of site pages changed.
+        The raw output can hold secrets: it is never saved, and only masked error lines of a failure are printed."""
+        if not self.aws_needed(c, files):
             return None
         self.job.step("aws diff")
-        env = _env()
-        venv = self.main_dir / "infra" / ".venv" / ("Scripts" if os.name == "nt" else "bin")
-        env["PATH"] = f"{venv}{os.pathsep}{env.get('PATH', '')}"
-        env["SMS_PICK_LAYER_CACHE"] = str(self.main_dir / "local_data" / "layer-cache")
-        self.say("run: cdk diff on a clean export (a few minutes; only its resource lines are kept)...")
+        diff = early
+        if diff:
+            key = self.diff_key(c) or self.diff_key(c)   # one more try before a finished diff is thrown away
+            if key != diff.key:
+                why = ("prod could not be read, so what the earlier cdk diff compared cannot be confirmed"
+                       if key is None else "the cdk diff started earlier compared another tip or served base")
+                self.say(f"run: {why}; running it again.")
+                diff.close()
+                diff = None
+        diff = diff or Diff(self, c, None)
         try:
-            with self.export(c["tip"]) as out_dir:
-                rc, out = self.runner.run(["cdk", "diff", STACK, "--no-color"], out_dir / "infra", env, capture=True,
-                                          timeout=CDK_TIMEOUT_S)
-                errors = error_lines(out, context_values(out_dir / "infra" / "cdk.context.json"))
-        except Exception as e:  # noqa: BLE001 -- no export, no verdict
-            rc, out, errors = None, "", []
-            self.say(f"run: the export for cdk diff failed: {type(e).__name__}")
+            rc, out, errors = diff.result()
+        finally:
+            diff.close()
         if rc != 0 or "Number of stacks" not in out:
             for line in errors:
                 self.say(f"  {line}")
@@ -743,15 +952,14 @@ class Run:
         record(self.repo, c, "aws", "passed", "cdk diff read")
         return aws_lines(out)
 
-    def approval(self) -> None:
-        """Write the approval file once per tip, then stop."""
+    def approval(self, early: Diff | None = None) -> None:
+        """Write the approval file once per tip, then stop. `early` is a diff already started for it."""
         c = self.rel()
         if not approval_written(c):
             main = self.origin("BASE")
-            files = release.glines(self.repo, "diff", "--name-only", "--no-renames", f"{main}..{c['tip']}")
-            waived = (c.get("waivers") or {}).get("aws") or {}
-            waived = waived if waived.get("tip") == c["tip"] and settled(c, "aws") else None
-            aws = None if waived else self.aws_changes(c, files)
+            files = self.release_files(c)
+            waived = self.aws_waived(c)
+            aws = None if waived else self.aws_changes(c, files, early)
             self.job.step("approval")
             c = self.rel()
             entries = release.read_state(self.repo)["entries"]
@@ -937,6 +1145,11 @@ class Run:
         tests = self.start_tests()
         try:
             self.deploy("gamma")
+        except IntentStop as e:
+            if e.code != FAILED:
+                self.stop_tests(tests)
+                raise
+            self.finish_after_intent(c, tests, e)
         except BaseException:
             self.stop_tests(tests)
             raise
@@ -951,13 +1164,19 @@ class Run:
         except BaseException:
             self.stop_tests(tests)
             raise
+        early = None
         try:
-            self.finish_tests(tests)
-        except KeyboardInterrupt:
-            self.stop_tests(tests)
-            raise
-        if confirm is None:
-            self.approval()
+            try:
+                if confirm is None:
+                    early = self.start_diff()
+                self.finish_tests(tests)
+            except KeyboardInterrupt:
+                self.stop_tests(tests)
+                raise
+            if confirm is None:
+                self.approval(early)
+        finally:
+            self.end_diff(early)
         self.prod()
 
     def dry(self, names: list) -> None:

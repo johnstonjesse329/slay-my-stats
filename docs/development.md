@@ -154,6 +154,8 @@ daily run, and the daily run pauses for one that starts during it. Logs and `las
   the run (residue is reported and fails the run); a start-up sweep removes only folders whose runner is dead.
   After the run, any new top-level entry in `tools/` or `infra/` fails it (a new `__pycache__` written by a test that runs `python -I` is removed and mentioned). Tests that pass `dir=` to `tempfile` write
   where they say and must clean up after themselves.
+- **Shared within a run.** Processes reuse each other's compiled Python files, even if your shell sets `PYTHONDONTWRITEBYTECODE`.
+  The CDK test templates (`synth_templates` in `infra/tests/test_secrets_not_in_lambda_env.py`) are synthesized once per run; a test file run by hand synthesizes every time.
 - **No data.** `tools/local_game_data.py` says whether the ignored game data is there. Without it the
   files it lists show NO DATA: counted, not run, not failures, with the missing inputs named. With only part of it
   the run stops with an error. With all of it, those tests run and none may skip for lack of data.
@@ -479,6 +481,7 @@ upload check (only when the upload path changed; a change to `infra/tests/` alon
 checks, the full diff, and the resource lines of `cdk diff` when the stack, a Lambda input or the set of site pages
 changed) and stops. Under the suite's line the file names the test files the suite left out, and without a `cdk diff` it says none was needed. That `cdk diff` (ended after 10 minutes, unchecked) runs in a clean export of the tip under `local_data/deploy-build-approval/`,
 removed afterwards.
+The `cdk diff` for that file starts after gamma and the upload check, beside what is left of the suite. A failed gamma intent check stops the release only after the suite has finished and its result is recorded.
 `run --continue <sha7>` is the approval: it runs the prod check, ships prod, and compares the prod check with the one
 from before. After an interruption, plain `run` carries on from what is already done (an `undo` release too), and
 `run --dry-run` lists the steps. Exit codes: 0 done, 1 failed, 2 could not check, 3 waiting for approval.

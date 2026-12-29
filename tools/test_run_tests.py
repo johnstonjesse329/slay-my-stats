@@ -825,6 +825,34 @@ def test_child_env_drops_inherited_pytest_and_git_settings(tmp_path, monkeypatch
     assert env["PYTEST_PLUGINS"] == "x"
 
 
+def test_child_env_keeps_compiled_files_and_the_synth_in_the_run_folder(tmp_path, monkeypatch):
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
+    env = rt.child_env(tmp_path, 1)
+    assert "PYTHONDONTWRITEBYTECODE" not in env
+    assert Path(env["PYTHONPYCACHEPREFIX"]).parent == tmp_path
+    assert Path(env["SMST_SYNTH_CACHE"]).parent == tmp_path
+
+
+def test_a_second_child_reuses_the_compiled_file_from_the_run_folder(monkeypatch):
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
+    # not tmp_path: the compiled file's path holds the source's whole path under the run folder, and two long
+    # paths together pass Windows' 260 characters
+    with tempfile.TemporaryDirectory() as d:
+        src, run_dir = Path(d, "src"), Path(d, "run")
+        src.mkdir()
+        run_dir.mkdir()
+        (src / "small_mod.py").write_text("VALUE = 1\n", encoding="utf-8")
+        env = rt.child_env(run_dir, 1)
+        cmd = [sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import small_mod", str(src)]
+        written = []
+        for _ in range(2):
+            subprocess.run(cmd, env=env, check=True, timeout=60)
+            [pyc] = (run_dir / "pyc").rglob("small_mod.*.pyc")
+            written.append(pyc.stat().st_mtime_ns)
+        assert written[0] == written[1]
+        assert not list(src.rglob("*.pyc"))
+
+
 def test_child_env_keeps_the_run_db_pool_small_unless_the_caller_set_it(tmp_path, monkeypatch):
     monkeypatch.delenv("RUN_DB_PROCESSES", raising=False)
     assert rt.child_env(tmp_path, 1)["RUN_DB_PROCESSES"] == "2"

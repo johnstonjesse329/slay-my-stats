@@ -122,6 +122,28 @@ class Fake:
 
         return Handle()
 
+    def begin(self, cmd, cwd, env, timeout):
+        """A background program: it "runs" from here until wait() or kill()."""
+        fake = self
+        rc, out = self.run(cmd, cwd, env, True, timeout)
+
+        class Pending:
+            done = False
+
+            def wait(self):
+                self.done = True
+                return rc, out
+
+            def kill(self):
+                if not self.done:
+                    self.done = True
+                    fake.calls.append("cdk kill")
+
+            def seconds(self):
+                return 1.0
+
+        return Pending()
+
     def point(self, name):
         if name in self.crash:
             self.crash.discard(name)
@@ -228,12 +250,20 @@ class World(Env):
         exports = tempfile.TemporaryDirectory()
         self.addCleanup(exports.cleanup)
 
+        self.export_log, self.export_breaks = [], False
+
         @contextlib.contextmanager
         def export(run, tip):
             ctx = Path(exports.name) / "infra" / "cdk.context.json"
             ctx.parent.mkdir(exist_ok=True)
             ctx.write_text(json.dumps({"gammaSessionSecret": SECRET}), encoding="utf-8")
-            yield Path(exports.name)
+            self.export_log.append("enter")
+            try:
+                yield Path(exports.name)
+            finally:
+                self.export_log.append("exit")
+                if self.export_breaks:
+                    raise OSError("stuck")
 
         p = mock.patch.object(release_run.Run, "export", export)
         p.start()
@@ -579,7 +609,7 @@ class Suite(World):
     def test_runs_alongside_gamma_and_is_listed(self):
         self.add({"run.py": "x = 1\n"})
         self.assertEqual(self.go("a"), 3, self.out())
-        self.assertEqual(self.fake.calls[2:6], ["tests start", "ship gamma", "upload", "tests wait"])
+        self.assertEqual(self.fake.calls[2:7], ["tests start", "ship gamma", "upload", "cdk", "tests wait"])
         cmd = self.fake.tests_cmds[0]
         base = sh(self.work, "git", "rev-parse", "origin/main")
         self.assertEqual(cmd[2:], ["--workers", "6", "--deadline", "1500", "--base", base])
@@ -1114,6 +1144,180 @@ class Aws(World):
         self.assertEqual(self.fake.calls.count("cdk"), 1)
 
 
+class Beside(World):
+    """The cdk diff and a failed gamma intent check, with the suite still running."""
+
+    def during_the_suite(self, act):
+        start = self.fake.start
+
+        def started(*a):
+            handle = start(*a)
+            wait = handle.wait
+
+            def waiting():
+                act()
+                return wait()
+
+            handle.wait = waiting
+            return handle
+
+        self.fake.start = started
+
+    def test_diff_overlaps_the_suite(self):
+        self.add({"infra/a.txt": "a"})
+        seen = []
+        self.during_the_suite(lambda: seen.extend(self.fake.calls))
+        self.assertEqual(self.go("a"), 3, self.out())
+        self.assertIn("cdk", seen)
+        self.assertEqual(self.fake.calls.count("cdk"), 1)
+        self.assertNotIn("cdk kill", self.fake.calls)
+
+    def test_a_failed_diff_keeps_the_suites_verdict(self):
+        self.add({"infra/a.txt": "a"})
+        self.fake.fail["cdk"] = 1
+        self.assertEqual(self.go("a"), 2, self.out())
+        self.assertNotIn("tests kill", self.fake.calls)
+        checks = self.rel()["checks"]
+        self.assertEqual((checks["tests"]["verdict"], checks["aws"]["verdict"]), ("passed", "unchecked"))
+        self.assertNotIn("approval", self.rel())
+
+    def test_a_diff_against_an_old_served_base_runs_again(self):
+        self.add({"infra/a.txt": "a"})
+        self.during_the_suite(lambda: self.live.__setitem__("prod", "0" * 40))
+        self.assertEqual(self.go("a"), 3, self.out())
+        self.assertEqual(self.fake.calls.count("cdk"), 2)
+        self.assertIn("another tip or served base", self.out())
+        self.assertEqual(self.export_log, ["enter", "exit"] * 2)
+
+    def unreadable_after_the_suite(self, times):
+        """Prod cannot be read for the first `times` reads made once the suite is being waited for."""
+        left = [times]
+
+        def served(repo, stage):
+            if left[0]:
+                left[0] -= 1
+                raise release.Refused("no answer")
+            return self.live[stage]
+
+        def break_it():
+            p = mock.patch.object(release, "served_sha", served)
+            p.start()
+            self.addCleanup(p.stop)
+
+        self.during_the_suite(break_it)
+
+    def test_one_unreadable_prod_keeps_the_diff(self):
+        self.add({"infra/a.txt": "a"})
+        self.unreadable_after_the_suite(1)
+        self.assertEqual(self.go("a"), 3, self.out())
+        self.assertEqual(self.fake.calls.count("cdk"), 1)
+
+    def test_an_unreadable_prod_says_so_and_runs_the_diff_again(self):
+        self.add({"infra/a.txt": "a"})
+        self.unreadable_after_the_suite(2)
+        self.assertEqual(self.go("a"), 3, self.out())
+        self.assertEqual(self.fake.calls.count("cdk"), 2)
+        self.assertIn("prod could not be read", self.out())
+        self.assertNotIn("another tip or served base", self.out())
+
+    def test_an_export_that_cannot_be_removed_is_unchecked(self):
+        self.add({"infra/a.txt": "a"})
+        self.export_breaks = True
+        self.assertEqual(self.go("a"), 2, self.out())
+        self.assertIn("the export for cdk diff failed: OSError", self.out())
+        checks = self.rel()["checks"]
+        self.assertEqual((checks["tests"]["verdict"], checks["aws"]["verdict"]), ("passed", "unchecked"))
+
+    def test_an_error_starting_the_diff_leaves_the_suite(self):
+        self.add({"infra/a.txt": "a"})
+        with mock.patch.object(release_run.Run, "aws_needed", side_effect=[RuntimeError("git"), True]):
+            self.assertEqual(self.go("a"), 3, self.out())
+        self.assertNotIn("tests kill", self.fake.calls)
+        self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "passed")
+        self.assertEqual(self.fake.calls.count("cdk"), 1)
+
+    def test_a_failed_suite_ends_the_diff(self):
+        self.add({"infra/a.txt": "a"})
+        self.fake.tests_rc = 1
+        self.assertEqual(self.go("a"), 1, self.out())
+        self.assertEqual(self.fake.calls[-3:], ["cdk", "tests wait", "cdk kill"])
+        self.assertNotIn("aws", self.rel()["checks"])
+        self.assertEqual(self.export_log, ["enter", "exit"])
+
+    def test_an_interrupt_ends_the_diff_and_the_suite(self):
+        self.add({"infra/a.txt": "a"})
+
+        def interrupt():
+            raise KeyboardInterrupt
+
+        self.during_the_suite(interrupt)
+        with self.assertRaises(KeyboardInterrupt):
+            self.go("a")
+        self.assertIn("tests kill", self.fake.calls)
+        self.assertIn("cdk kill", self.fake.calls)
+        self.assertEqual(self.export_log, ["enter", "exit"])
+
+    def test_an_intent_failure_keeps_the_suites_green_verdict(self):
+        self.add({"infra/a.txt": "a"})
+        self.fake.fail["intent gamma"] = 1
+        self.assertEqual(self.go("a"), 1, self.out())
+        self.assertIn("the intent check failed on gamma", self.out().splitlines()[-1])
+        self.assertNotIn("tests kill", self.fake.calls)
+        self.assertNotIn("cdk", self.fake.calls)
+        self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "passed")
+        self.assertNotIn("approval", self.rel())
+        del self.fake.fail["intent gamma"]
+        self.assertEqual(self.go(), 3, self.out())
+        self.assertEqual(self.fake.calls.count("tests start"), 1)
+
+    def test_the_intent_failure_stays_the_reason_when_the_suite_fails_too(self):
+        self.add()
+        self.fake.fail["intent gamma"] = 1
+        self.fake.tests_rc = 1
+        self.assertEqual(self.go("a"), 1, self.out())
+        self.assertIn("the intent check failed on gamma", self.out().splitlines()[-1])
+        self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "failed")
+
+    def test_an_intent_failure_after_gamma_moved_ends_the_suite(self):
+        self.add()
+        self.fake.fail["intent gamma"] = 1
+        other = self.branch("z", {"z.txt": "z"})
+        intent, asked = self.fake.intent, []
+
+        def moving(stage, rc):
+            intent(stage, rc)
+            asked.append(stage)
+            if asked.count("gamma") == 2:   # after the deploy is verified: the run's own check of it
+                sh(self.work, "git", "push", "-q", "-f", "origin", f"{other}:refs/heads/gamma")
+
+        self.fake.intent = moving
+        self.assertNotEqual(self.go("a"), 0, self.out())
+        self.assertIn("tests kill", self.fake.calls)
+        self.assertNotIn("tests wait", self.fake.calls)
+        self.assertIn(f"ending the full test suite: gamma moved to {other[:7]}", self.out())
+
+    def test_a_failed_fetch_after_an_intent_failure_keeps_the_suite(self):
+        self.add()
+        self.fake.fail["intent gamma"] = 1
+        intent, asked, fetch = self.fake.intent, [], release.fetch_all
+
+        def noting(stage, rc):
+            intent(stage, rc)
+            asked.append(stage)
+
+        def flaky(repo):
+            if asked.count("gamma") == 2:
+                raise release.Refused("no network")
+            return fetch(repo)
+
+        self.fake.intent = noting
+        with mock.patch.object(release, "fetch_all", flaky):
+            self.assertEqual(self.go("a"), 1, self.out())
+        self.assertIn("could not fetch", self.out())
+        self.assertNotIn("tests kill", self.fake.calls)
+        self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "passed")
+
+
 class Upload(World):
     def test_missing_player_is_not_waited_on_and_leaves_the_suite_running(self):
         self.add({"run.py": "x = 1\n"})
@@ -1285,6 +1489,30 @@ class Timeout(unittest.TestCase):
         rc, _ = release_run.Runner().run([sys.executable, "-c", "import time; time.sleep(60)"], ROOT, capture=True,
                                          timeout=1)
         self.assertEqual(rc, release_run.TIMED_OUT)
+
+
+class Begun(unittest.TestCase):
+    """Runner.begin with real programs."""
+
+    def begin(self, code, *args):
+        child = release_run.Runner().begin([sys.executable, "-c", code, *args], ROOT, None, timeout=60)
+        self.addCleanup(child.kill)
+        return child
+
+    def test_kill_ends_the_program_and_its_reader(self):
+        child = self.begin("import time; time.sleep(60)")
+        child.kill()
+        self.assertIsNotNone(child.proc.poll())
+        self.assertFalse(child.thread.is_alive())
+
+    def test_returns_before_the_program_ends_and_wait_gives_its_result(self):
+        with tempfile.TemporaryDirectory() as d:
+            gate = Path(d) / "go"
+            child = self.begin("import os, sys, time\nwhile not os.path.exists(sys.argv[1]): time.sleep(0.05)\n"
+                               "print('done'); sys.exit(3)", str(gate))
+            self.assertIsNone(child.proc.poll())
+            gate.write_text("")
+            self.assertEqual(child.wait(), (3, "done\n"))
 
 
 if __name__ == "__main__":

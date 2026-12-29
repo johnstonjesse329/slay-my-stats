@@ -492,6 +492,44 @@ class ReadyC(ReadyBase):
         self.branch("a", {"fix.txt": "fix"}, frm="origin/a")
         self.ready("a")
 
+    def test_a_shared_commit_below_the_other_branchs_tip_is_refused(self):
+        self.branch("a", {"a.txt": "a", "a2.txt": "a2"})
+        shared = sh(self.work, "git", "rev-parse", "origin/a~1")
+        self.branch("b", {"b.txt": "b", "b2.txt": "b2"}, frm="origin/a~1")
+        want = rf"b contains 1 commit\(s\) that origin/a also holds \(first: {shared[:7]}\)"
+        with self.assertRaisesRegex(release.Refused, want):
+            self.ready("b")
+
+    def test_every_chunk_of_commits_is_asked_about(self):
+        # unrelated commits, one per branch: skipping any chunk loses that commit's branch, whatever the ids sort to
+        shas = {self.branch(name, {f"{name}.txt": name}) for name in ("x", "y", "z")}
+        with mock.patch.object(release, "CONTAINS_CHUNK", 1):
+            self.assertEqual(release.branches_holding(self.work, shas), ["x", "y", "z"])
+
+    def test_descendant_partner_and_gamma_branches_holding_our_commits_pass(self):
+        self.branch("a", {"a.txt": "a"})
+        self.branch("b", {"b.txt": "b"}, frm="origin/a")      # shares a's commit: a is named in --with
+        self.branch("c", {"c.txt": "c"}, frm="origin/b")      # c is a descendant of b
+        # gamma shares a's commit and has its own, so only its name exempts it: it is no descendant of b
+        self.branch("gamma", {"g.txt": "g"}, frm="origin/a")
+        self.ready("b", with_=["a"])
+        self.assertEqual(self.state()["entries"]["b"]["state"], "ready")
+
+    def test_git_calls_do_not_grow_with_unrelated_branches(self):
+        self.branch("mine", {"mine.txt": "m"})
+        sha = sh(self.work, "git", "rev-parse", "origin/mine")
+        base = sh(self.work, "git", "rev-parse", "origin/main")
+
+        def calls():
+            with mock.patch.object(release, "git", wraps=release.git) as git:
+                release.foreign_commits(self.work, release.SITE, self.state(), "mine", sha, base, {sha}, set())
+            return git.call_count
+
+        before = calls()
+        for i in range(5):
+            self.branch(f"unrelated{i}", {f"u{i}.txt": "u"})
+        self.assertEqual(calls(), before)
+
 
 class Merge(Env):
     def test_stale_entry_is_skipped_with_a_reason(self):

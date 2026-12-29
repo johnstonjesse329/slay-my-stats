@@ -354,10 +354,21 @@ def own_commits(repo, base: str, sha: str) -> set[str]:
     return set(glines(repo, "rev-list", f"{base}..{sha}"))
 
 
-def remote_branches(repo) -> list[str]:
-    pre = "refs/remotes/origin/"
-    return [r[len(pre):] for r in glines(repo, "for-each-ref", "--format=%(refname)", pre)
-            if r.startswith(pre) and r != pre + "HEAD"]
+CONTAINS_CHUNK = 400   # commits per git call: about 20,000 characters, under Windows' 32,767 command-line limit
+
+
+def branches_holding(repo, commits: set[str]) -> list[str]:
+    """The origin branches whose history holds at least one of `commits`, sorted."""
+    pre, commits, found = "refs/remotes/origin/", sorted(commits), set()
+    for i in range(0, len(commits), CONTAINS_CHUNK):
+        # repeated --contains means any of them; a git failure raises, so it never reads as "no branch"
+        any_of = [f"--contains={c}" for c in commits[i:i + CONTAINS_CHUNK]]
+        p = git(repo, "for-each-ref", "--format=%(refname)", *any_of, pre, check=False)
+        if p.returncode != 0:   # git()'s own message would list every commit id passed
+            raise Refused("git for-each-ref (finding the origin branches that share commits) failed: "
+                          + (p.stderr or p.stdout).strip()[:300])
+        found.update(r[len(pre):] for r in p.stdout.splitlines() if r.startswith(pre) and r != pre + "HEAD")
+    return sorted(found)
 
 
 def foreign_commits(repo, cfg, data, branch, sha, base, mine, with_) -> None:
@@ -365,7 +376,7 @@ def foreign_commits(repo, cfg, data, branch, sha, base, mine, with_) -> None:
     named in --with, nor a descendant of this branch (a descendant is built on top of us: fine for us)."""
     skip = {branch, cfg["GAMMA"], cfg["BASE"], *with_,
             *(o for o, e in data["entries"].items() if branch in e.get("with", []) and e["state"] != "dropped")}
-    for other in sorted(remote_branches(repo)):
+    for other in branches_holding(repo, mine):   # only these can share a commit; the rest need no git calls
         if other in skip:
             continue
         tip = rev(repo, f"refs/remotes/origin/{other}")

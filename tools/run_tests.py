@@ -197,8 +197,9 @@ NO_DATA_SKIP = "no local game data"  # the skip message tools/power_curve/confte
 NO_LOGS_SKIP = "no logged runs"  # in the skip message of every test that reads local_game_data.RUN_LOG_DIRS
 GOOD_STATUS = ("OK", "FAILED", "COLLECT ERROR", "EMPTY (expected)", "NO DATA")
 NO_TIMING = ("COLLECT ERROR", "CRASH", "NOT RUN", "NO DATA")  # their seconds say nothing about the file
-# inherited settings that would change what a child runs (-x truncates a file) or which repo its git sees
-DROPPED_ENV = ("PYTEST_ADDOPTS", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+# inherited settings that would change what a child runs (-x truncates a file) or which repo its git sees, or stop
+# the children sharing compiled files in the run folder (every process would recompile its libraries)
+DROPPED_ENV = ("PYTEST_ADDOPTS", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "PYTHONDONTWRITEBYTECODE")
 # every child started from the pool, so Ctrl-C can kill them and keep queued units from starting
 _LIVE: list[subprocess.Popen] = []
 _LIVE_LOCK = threading.Lock()
@@ -446,6 +447,8 @@ def child_env(tmp: Path, idx: int) -> dict:
     env.update(TMP=str(d), TEMP=str(d), TMPDIR=str(d), PYTHONPYCACHEPREFIX=str(tmp / "pyc"),
                RUN_TESTS_CHILD="1",
                RUN_TESTS_LOCK_HELD="1",  # run_lock.HELD_VAR
+               # one CDK synth per run (infra/tests/test_secrets_not_in_lambda_env.py), gone with the run folder
+               SMST_SYNTH_CACHE=str(tmp / "synth"),
                # git must not walk from a temp dir up into the repo that holds local_data/
                GIT_CEILING_DIRECTORIES=str(tmp.parent))
     env.update({v: "1" for v in THREAD_VARS})
