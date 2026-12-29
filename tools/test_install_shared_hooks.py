@@ -202,7 +202,8 @@ class SharedCases:
         repo.mkdir()
         run(repo, "git", "init", "-q")
         run(repo, "git", "config", "core.hooksPath", "githooks")
-        got = subprocess.run(["sh", str(REPO / "githooks" / "pre-push"), "origin", "x"], cwd=repo, env=env,
+        # git starts its own sh, as for a real hook: sh itself may not be on PATH (Windows, only Git\cmd).
+        got = subprocess.run(["git", "-c", "alias.raw=!sh", "raw", str(REPO / "githooks" / "pre-push"), "origin", "x"], cwd=repo, env=env,
                              capture_output=True, text=True, input="")
         self.assertEqual(got.returncode, 1, got.stderr)
         self.assertIn("SHARED HOOKS NOT ACTIVE: core.hooksPath is githooks", got.stderr)
