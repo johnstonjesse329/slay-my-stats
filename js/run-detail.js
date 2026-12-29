@@ -247,8 +247,8 @@ function runDetailHash(ts) {
 }
 
 // A partner's copy of a run, from their profile: their summary names the month it is in. A month
-// file can be rewritten while its run list stays the same, so the browser asks the server each time
-// ("no-cache") and keeps its own copy when nothing changed. Null when it can't be had; a failure
+// file can be rewritten while its run list stays the same, so it is read with fetchMonth (site/boot.js),
+// which downloads it only when it changed. Null when it can't be had; a failure
 // isn't kept, so the next click tries again.
 const partnerDocs = new Map(), partnerCopies = new Map();
 function loadPartnerCopy(slug, ts) {
@@ -261,7 +261,7 @@ function loadPartnerCopy(slug, ts) {
     if (!doc.months) return (doc.runs || []).find(r => r.ts === ts) || null;
     const month = Object.keys(doc.months).find(m => (doc.months[m] || []).includes(ts));
     if (!month) return null;
-    const resp = await fetch(`${base}/${month}.json.gz`, { cache: "no-cache" });
+    const resp = await fetchMonth(`${base}/${month}.json.gz`);
     return resp.ok ? ((await resp.json()).runs || []).find(r => r.ts === ts) || null : null;
   })().catch(() => null).then(run => {
     if (!run) { partnerCopies.delete(key); partnerDocs.delete(slug); }
@@ -553,6 +553,7 @@ function renderDetailRunList(pageStep = 0) {
     container.innerHTML = `<div style="color:var(--text-dim);padding:1rem;font-size:var(--fs-sm)">No runs match the current filters. ${emptyClearButtonHtml("detail")}</div>`;
     // The open run is one the filters hide: put it and its Jump to bar away until the list has runs again.
     detailRenderToken++;
+    beginDraw("detail")();   // the empty list is all there is to draw, whatever run was still loading
     document.getElementById("detail-content").style.display = "none";
     document.getElementById("detail-placeholder").style.display = "none";
     return;
@@ -670,8 +671,10 @@ const { markSection: markDetailSection, markEdges: markDetailNavEdges } = setupJ
 let detailRenderToken = 0;
 function renderDetailRun(run) {
   if (detailListEmpty) return;
+  if (DATA.profile && currentPage === "detail") window.SmsSpeed?.begin("run", "run:" + run.ts);
+  const drawn = beginDraw("detail");   // ready once the run, and any party copies below, have drawn
   // The run's build data first (js/game-builds.js); by the time it loads, another run may be the selected one.
-  if (!withRunGameData(run, () => { if (run.ts === detailSelectedTs) renderDetailRun(run); })) return;
+  if (!withRunGameData(run, () => { if (run.ts === detailSelectedTs) renderDetailRun(run); else drawn(); })) return;
   renderDetailRunLine(run);   // with the details under it, never ahead of them
   document.getElementById("detail-placeholder").style.display = "none";
   const content = document.getElementById("detail-content");
@@ -683,7 +686,6 @@ function renderDetailRun(run) {
   if (who === "all" ? !defaultView : who && !partners.some(p => p.slug === who)) detailView.who = "";
   syncRunHash();
   const token = ++detailRenderToken;
-  const drawn = beginDraw("detail");   // the tab is ready once the party copies below have drawn too
   detailDamageRuns = [];
   content.classList.remove("party-loading");
   if (!detailView.who) {
@@ -2445,6 +2447,42 @@ const HP_LINE = YOUR_LINE;
 const HP_ICON_KEYS   = new Set(["monster", "elite", "unknown_elite", "rest_site", "event"]);  // + any boss, and a "?" fight
 const GOLD_ICON_KEYS = new Set(["shop", "unknown_shop", "event"]);
 const nodePointImages = new Map();  // "size src" -> Image
+// Redraws a chart once the art it draws has loaded, at most once per frame however many images
+// arrive. `target` is the chart, or a getter for one that is not built yet. `how` is "draw", or
+// "update" where a bare draw() leaves the line's fill running past the plot (the floor charts).
+const iconWaits = new WeakMap();  // Image -> Map of target -> how
+const iconRedraws = new Map();    // target -> how, for the next frame
+function redrawOnLoad(img, target, how = "draw") {
+  if (img.complete) return;
+  let waiting = iconWaits.get(img);
+  if (!waiting) {
+    iconWaits.set(img, waiting = new Map());
+    img.addEventListener("load", () => {
+      if (!iconRedraws.size) requestAnimationFrame(redrawIconCharts);
+      for (const [t, h] of waiting) iconRedraws.set(t, h);
+      waiting.clear();  // the error listener still holds the map
+      iconWaits.delete(img);
+    }, { once: true });
+    // A broken image never fires load: let go of the charts waiting on it.
+    img.addEventListener("error", () => { waiting.clear(); iconWaits.delete(img); }, { once: true });
+  }
+  waiting.set(target, how);
+}
+function redrawIconCharts() {
+  const due = [...iconRedraws];
+  iconRedraws.clear();
+  const charts = new Map();
+  for (const [t, how] of due) {
+    try {
+      const chart = typeof t === "function" ? t() : t;
+      if (charts.get(chart) !== "update") charts.set(chart, how);
+    } catch (e) { console.error(e); }
+  }
+  // A chart a newer render has destroyed has no canvas; redrawing it throws inside Chart.js.
+  for (const [chart, how] of charts) {
+    try { if (chart?.canvas) chart[how]("none"); } catch (e) { console.error(e); }
+  }
+}
 // The clip for a chart's floor icons: none, or the plot's sides alone where one act is on show.
 const iconClip = () => isPhone() ? { left: 0, right: 0, top: false, bottom: false } : false;
 function nodePoints(nodes, getChart, highlight, size = nodePointSize(), keyOf = nodeIconKey) {
@@ -2465,8 +2503,7 @@ function nodePoints(nodes, getChart, highlight, size = nodePointSize(), keyOf = 
         img.src = src;
         nodePointImages.set(sized, img);
       }
-      // A chart a newer render has destroyed has no canvas; updating it throws inside Chart.js.
-      if (!img.complete) img.addEventListener("load", () => { const chart = getChart(); if (chart?.canvas) chart.update("none"); }, { once: true });
+      redrawOnLoad(img, getChart, "update");
       return img;
     }),
     // A floor without an icon still gets the charts' small dot, so every floor reads as a point.
@@ -3115,8 +3152,7 @@ function makeMarkPlugin(marks, totals, colors, sizeScale = 1) {
               img.naturalWidth * s, img.naturalHeight * s);
             ctx.restore();
           } else if (img) {
-            // Switching filters can destroy this chart before its art loads.
-            img.addEventListener("load", () => { if (chart.ctx) chart.draw(); }, { once: true });
+            redrawOnLoad(img, chart);
           }
           ctx.beginPath();
           ctx.arc(cx, cy, r - 1.25, 0, Math.PI * 2);

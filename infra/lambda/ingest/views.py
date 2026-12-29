@@ -9,10 +9,12 @@ logs keep each request, so nothing else is stored or paid for. The morning diges
 the same logs by hand. Names are taken from the requests as they come, so a new page or
 tab is counted the day it ships; anything that doesn't look like one is dropped.
 
-No address or user agent is kept: the counts are all that's saved.
+No address or user agent is kept: the counts are all that's saved, beside the page
+speed reports read from the same rows (speed.py).
 """
 import collections
 import gzip
+import io
 import re
 import urllib.parse
 
@@ -40,7 +42,9 @@ def log_rows(lines):
 
 
 def read_log(raw: bytes):
-    return log_rows(gzip.decompress(raw).decode("utf-8", "replace").splitlines())
+    """The rows of one gzipped log file, decompressed as they're read."""
+    with gzip.GzipFile(fileobj=io.BytesIO(raw)) as unzipped:
+        yield from log_rows(io.TextIOWrapper(unzipped, encoding="utf-8", errors="replace"))
 
 
 def _decode(value: str) -> str:
@@ -61,7 +65,9 @@ def query(row: dict) -> dict:
 
 
 def is_bot(row: dict) -> bool:
-    return "bot" in _decode(row.get("cs(User-Agent)", "")).lower()
+    """A crawler, or an automated browser (which names itself headless)."""
+    agent = _decode(row.get("cs(User-Agent)", "")).lower()
+    return "bot" in agent or "headless" in agent
 
 
 def is_page_load(row: dict) -> bool:
@@ -138,6 +144,12 @@ def _table(rows, cols, width=0):
     return "\n".join([head] + out)
 
 
+def partial_notes(docs: list[dict]) -> list[str]:
+    """A line for each of these day files whose log was only partly read, oldest first."""
+    return [f"{d.get('day')} {d['partial']}" for d in sorted(docs, key=lambda d: d.get("day") or "")
+            if d.get("partial")]
+
+
 def format_views(today: dict, earlier: list[dict], domain: str) -> tuple[str, str]:
     """The email section: yesterday's counts next to the last week's (today plus up to six
     earlier days, whichever were kept), and yesterday's top players, runs and sources."""
@@ -149,7 +161,7 @@ def format_views(today: dict, earlier: list[dict], domain: str) -> tuple[str, st
 
     headline = f"Page views: {today['views']:,} yesterday, {total('views'):,} in {span}"
     cols = ("yesterday", span)
-    parts = [f"Visitors: {today['visitors']:,} yesterday. Page loads: {today['loads']:,}."]
+    parts = partial_notes(days) + [f"Visitors: {today['visitors']:,} yesterday. Page loads: {today['loads']:,}."]
 
     def by(key, label):
         names = sorted({n for d in days for n in d.get(key, {})},

@@ -32,7 +32,7 @@ function encLabel(l) {
 
 function locBadge(l) {
   const color   = nodeColor(l.type);
-  // A "void" row was no choice (not affordable, or lost in a roll), so it carries no "Not picked".
+  // A "void" row was no known choice (not affordable, price unknown, or a chest vote for a relic not got), so it carries no "Not picked".
   const tip     = (l.granted ? "✓ Obtained — " : l.picked ? "✓ Picked — " : l.void ? "" : "Not picked — ") + encLabel(l);
   const attrs   = encounterTipAttrs(l.enc, tip) || `data-tip="${escapeHtml(tip)}"`;
   const label   = nodeTypeLabel(l.type);
@@ -99,13 +99,14 @@ function loadSeedOthers() {
 }
 
 // The month file holding a run carries its final deck and relics, which the
-// seed file leaves out: fetched when someone opens another player's seed.
+// seed file leaves out: fetched when someone opens another player's seed, with
+// fetchMonth (site/boot.js) since the file can be rewritten.
 const seedMonthDocs = new Map();
 function loadOtherRunDeck(run) {
   const month = new Date(run.ts * 1000).toISOString().slice(0, 7);
   const url = `/users/${run.slug}/${month}.json.gz`;
   if (!seedMonthDocs.has(url)) {
-    seedMonthDocs.set(url, fetch(url, { cache: "no-cache" }).then(r => r.ok ? r.json() : null).catch(() => null));
+    seedMonthDocs.set(url, fetchMonth(url).then(r => r.ok ? r.json() : null).catch(() => null));
   }
   return seedMonthDocs.get(url).then(doc => {
     const full = ((doc && doc.runs) || []).find(r => r.ts === run.ts);

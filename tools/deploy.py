@@ -2304,7 +2304,7 @@ TEST_MODULE = TEST_MODULES[0]  # the run that must show the help-invariants scan
 # Tests the gate lets skip, by test name, each with the reason. A skipped test did not check anything, so
 # any other skip fails the deploy. The local-runs help scan must never be listed here.
 _NO_LOCAL_LOGS = ("resolves its inputs from its own checkout's ignored event-log folders, which the deploy "
-                  "export does not carry (reason: no local event logs with their runs)")
+                  "export does not carry (reason: no logged runs with their runs here)")
 ALLOWED_SKIPS: dict[str, str] = {
     "test_snapshot_matches_helplog_cs": "reads the mod repo's HelpLog.cs, which the deploy export does not have; "
                                         "tools/helplog_fields.json is checked against run.py by tests that always run",
@@ -2436,7 +2436,7 @@ def check_tests(commit: str | None, st: Step | None = None) -> None:
 
 
 INGEST_BUNDLE_FILES = (("card_versions.json", "CARD_VERSIONS"), ("tools/game_builds_policy.json", "BUILDS_POLICY"),
-                       ("relic_prices.json", "RELIC_PRICES"))
+                       ("relic_prices.json", "RELIC_PRICES"), ("shop_prices_seed.py", "SHOP_PRICES_SEED"))
 
 
 def check_ingest_bundle() -> None:
@@ -2454,15 +2454,17 @@ def check_ingest_bundle() -> None:
             problems.append(f"{rel} is not in the commit with exactly that name")
             continue
         try:
-            json.loads(path.read_text(encoding="utf-8"))
-        except ValueError as e:
+            text = path.read_text(encoding="utf-8")
+            compile(text, rel, "exec") if rel.endswith(".py") else json.loads(text)
+        except (ValueError, SyntaxError) as e:
             problems.append(f"{rel} does not parse: {e}")
         listed = re.search(rf"^INGEST_COPIED_\w+ = \([^)]*\b{const}\b", stack, re.M) and "for src in INGEST_COPIED_" in bundler
         if not (re.search(rf"shutil\.copy\(\s*{const}\b", bundler) or listed):
             problems.append(f"the ingest bundler does not copy {const} ({rel}) next to handler.py")
     if problems:
         raise DeployError("the ingest Lambda bundle is incomplete:" + chr(10) + "  " + (chr(10) + "  ").join(problems))
-    print("Site: the ingest bundle holds card_versions.json, game_builds_policy.json and relic_prices.json.", flush=True)
+    print("Site: the ingest bundle holds card_versions.json, game_builds_policy.json, relic_prices.json and "
+          "shop_prices_seed.py.", flush=True)
 
 
 def check_data_inputs() -> None:

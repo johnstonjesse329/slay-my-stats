@@ -34,7 +34,7 @@ RUNS = [
           SHELF=[row(8, "shop", False)],
           POOR=[row(8, "shop", False, void="gold")],
           PARASOL=[row(20, "shop", True, granted=True)],     # Lord's Parasol / Blitz: handed over at a shop
-          LOST=[row(12, "treasure", False, void="roll")],
+          LOST=[row(12, "treasure", False, void="vote")],
           PARTIAL=[row(17, "ancient", True, enc="EVENT.PAEL")]),
     a_run(False,
           ELITE=[row(5, "elite", True, granted=True)],

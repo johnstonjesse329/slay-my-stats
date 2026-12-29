@@ -157,6 +157,9 @@ daily run, and the daily run pauses for one that starts during it. Logs and `las
 - **No data.** `tools/local_game_data.py` says whether the ignored game data is there. Without it the
   files it lists show NO DATA: counted, not run, not failures, with the missing inputs named. With only part of it
   the run stops with an error. With all of it, those tests run and none may skip for lack of data.
+- **No run logs.** The tests that read the synced event logs (`tools/power_curve/telemetry_raw` and `gamma_raw`) skip in a
+  checkout without them. A `NO RUN LOGS` line counts those skips per file and the result stays green. A release and the
+  daily run copy the logs from the repo folder and do not pass without them.
 - **Baseline.** `tools/test_baseline_failures.json` lists the tests known to fail in a checkout without local
   data, each with its normalized failure reason. A test fails the run unless both its id and its reason match
   an entry; a different reason is a new failure. Fixed tests are reported so their entries can be removed.
@@ -186,8 +189,19 @@ daily run, and the daily run pauses for one that starts during it. Logs and `las
   not run them.
 - **Stalled month downloads.** `python tools/check_month_stall.py` (after `python build_site.py`; needs node) serves
   a local profile over HTTP/2, stalls, resets or slows its month downloads, and fails if the page does not recover
-  or show its error as it should. It also reloads in one browser to check that kept month files are asked about
-  again (304 when unchanged, new contents when not); `--only warm` times a first load and a reload. It is run by hand and never touches a live site.
+  or show its error as it should. It also reloads in one browser to check that kept month files are not downloaded
+  again (a HEAD each, then a download only for a file that changed); `--only warm` times a first load and a reload. It
+  is run by hand and never touches a live site.
+- **Run link repeat visits.** `python tools/check_run_link.py` (same needs, plus Playwright's WebKit) opens a run from
+  its link at phone size in Chromium and WebKit, and fails if a repeat visit downloads a month file that has not
+  changed. If WebKit drops its cache on all three tries, it says so and judges WebKit on the page's requests
+  (one HEAD per month, `?v=<ETag>` download addresses, new contents shown). `tools/ui_checks.py` runs it with the
+  other browser checks.
+- **Page speed reports.** `python tools/check_speed_reports.py` (after `python build_site.py`; about 40 s, `-v` lists
+  every report) drives a local preview and checks what `site/speed.js` asks `/perf.txt` for: load and switch times,
+  slow taps, pop-ups that shut themselves, script errors, and that no report names a player or run. It needs a local
+  profile with a solo run of an older game build and one made with mods, and at least two `game_builds/` snapshots.
+  It is run by hand and never touches a live site. An automated browser otherwise sends nothing.
 - **Other flags.** `--files` runs a subset, `--workers` sets parallelism, `--no-baseline` treats every failure
   as new, `--collect-check` compares the total with `pytest --collect-only`. `--clean-new` deletes new untracked
   tempfile folders in `tools/` or `infra/`; without it new entries are only reported.
@@ -219,6 +233,18 @@ The relic rules judge only profiles parsed by version 31 or later:
 
 The `site_totals` count treats an Ancient with a single relic on record as the site does: the relic counts as
 obtained, with no offer.
+
+**Turn records.** The most cards, energy and block in one turn are recounted from the event log, and the fight
+and turn must match too (any turn that ties). A turn is the player's own turn number. Block counts for the player
+whose card gave it. A card paid for with no play in that turn counts once per payment. Turns taken back with an
+undo mod are left out. `energy_balance` proves that for every seat the opening energy, the gains and the payments
+give the energy level the log shows, and in co-op that the seats add up to the party total. The losses the log
+does not write are named: Void, Bread, Amnesia, a co-op death and a play with no payment. Any other gap fails and
+names the run, fight, turn and gap. `energy_gained` checks each fight row's figure the same way. A co-op log with
+no seat numbers is not judged. One written exception: a single run whose log has neither the payment nor the play
+of some cards is excused in `cards_in_turn` and `energy_balance`. A rise with nothing logged, in a fight with
+no other sign of an undo, is listed after the ledger lines without failing, and `energy_gained` does not judge a
+fight with a taken-back turn.
 
 **Daily data check.** `tools/daily_data_check.py` runs the check above on the live data once a day: read-only AWS,
 only the files the check reads, through the S3 cache. It waits for the daily test run and for a deploy to end. Its
@@ -481,6 +507,60 @@ While a release waits for the go-ahead, `python tools/release.py waiting "<what>
 when the upload path changed, a passing upload check for
 that tip. `release.py waive <upload|aws|prod> --reason "..."` accepts a check that could not run. The one failure it
 accepts is a prod comparison whose new problems are all one-off events with every check read. It is for a person, not an agent. Nothing rolls prod back by itself: a new prod problem prints the two ways back.
+
+#### Reporting progress
+
+Whoever runs a release or a long test run watches it and posts its progress, then stops watching.
+
+- Start, in the background, from your own checkout: `python tools/work_status.py --watch --state
+  local_data/progress/<name>.json`. It exits with `UPDATE <id>` and a short status when something starts, finishes,
+  fails or stalls, and at least every 15 minutes while work runs.
+- Post what concerns your own work (it reports everything running on the machine), then start it again with
+  `--ack <id>` added.
+- Stop: when your work is done, end the watch and delete its state file.
+
+#### What to check by hand
+
+The release command does not do these. How many apply depends on the risk of the change.
+
+Every release:
+
+- Read the members in `output/releases/<release id>.md` and stop if one was not meant to ship. Do it again before
+  `--continue`.
+- Check that the ignored game data a deploy borrows from the main checkout has not changed since the gamma deploy. It
+  is in no commit, so no diff shows it, and a change makes prod differ from the gamma build that was tested. If it
+  changed, run `python tools/ship_live.py gamma --redeploy <release tip>` and repeat the gamma checks yourself
+  (`python tools/release.py intent run gamma`, the changed pages, and the upload check if it applied): plain
+  `release.py run` sees the same commit on gamma and skips them. `fight_demand.json` is the exception: every deploy replaces it with the
+  live cutoffs. Art needs no check by hand, because a deploy refuses art that does not match
+  `tools/art_manifest.json`.
+- Look at every changed page, on gamma and then on prod, at desktop and phone width.
+- Note the commit prod serves before you continue. It is the rollback target.
+
+When nothing under `infra/` (its tests aside), no game data and none of `LAMBDA_INPUTS` in `tools/release_run.py`
+(which includes `run.py`) changed, record each Lambda's `CodeSha256`, last change and a hash of its settings, and a hash of the data bucket's
+event notifications (they start upload processing). Compare them after gamma and after prod: nothing should differ.
+Never print the settings, which hold account ids.
+
+When uploads, sign-in, stored player data, deletions or the stack change:
+
+- Copy the data bucket first (gamma's before gamma, prod's right before prod), with each object's content type,
+  encoding, cache header and metadata, and a hash of every file. A redeploy brings back code, never stored data. The
+  copy holds player data, so keep it out of git (the ignored `local_data/`, or outside the repo). List `raw/` without
+  copying it. Check afterwards that nothing in it changed, and explain anything missing (junk uploads are deleted on
+  purpose).
+- Prove the way back on gamma before `--continue`: `python tools/ship_live.py gamma --redeploy <previous sha>
+  --rollback`, restore the copy and compare it with the bucket. Then plain `python tools/release.py run` puts the
+  release back on gamma. Do not use `release.py undo` for this: it replaces the release, and the change cannot come
+  back until the undo is on prod.
+- After prod, watch for 30 minutes, or until a real upload arrives, and check its runs are in the player's stored
+  months. The upload check only proves gamma. If nothing arrives in that time, say so; that is not a pass.
+
+If `--continue` stops with "prod's health could not be read", nothing has shipped to prod. Run
+`infra\.venv\Scripts\python.exe tools/prod_check.py` by itself and read its lines, not only the exit code (a SKIP
+still exits 0, and a crashed check shows as a FAIL reading "check raised ..."). If all ten checks ran and none SKIPs or
+crashes, it was a one-off, so repeat the same `--continue` once: the suite and gamma results still count. Look into
+any FAIL first. If it stops again, find the cause.
 
 #### Undoing a release
 

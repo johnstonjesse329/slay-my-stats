@@ -96,6 +96,9 @@ class MemStore:
     def list(self, prefix):
         return [k for k in self.objects if k.startswith(prefix)]
 
+    def list_sizes(self, prefix, limit):
+        return [(k, len(self.objects[k][0])) for k in sorted(self.list(prefix))[:limit]]
+
     def list_modified(self, prefix):
         return [(k, self.objects[k][1]) for k in self.objects if k.startswith(prefix)]
 
@@ -4172,8 +4175,8 @@ class RelicChoiceParsingTests(unittest.TestCase):
 
 
 class RelicRowTests(unittest.TestCase):
-    """Parser v31: which relicsOffered rows were choices (picked / skipped), handed over ("granted") or
-    never a choice ("void": "gold" not affordable, "roll" a lost chest vote). See run._node_relics."""
+    """Parser v33: which relicsOffered rows were choices (picked / skipped), handed over ("granted") or
+    never a choice ("void": "gold" not affordable, "price_unknown" maybe not, "vote" a chest vote not got). See run._node_relics."""
 
     # ---- node builders; a relic name without "RELIC." is one
 
@@ -4201,7 +4204,7 @@ class RelicRowTests(unittest.TestCase):
                          event_choices=[{"title": {"key": k}} for k in keys])
 
     def rows(self, *nodes, players=1, **extra):
-        """{relic: ["picked" | "granted" | "skipped" | "gold" | "roll", ...]}"""
+        """{relic: ["picked" | "granted" | "skipped" | "gold" | "price_unknown" | "vote", ...]}"""
         raw = minimal_run(1700000000, map_point_history=[list(nodes)], **{
             "players": [{"character": "CHARACTER.IRONCLAD", "deck": [], "relics": []}] * players,
             "build_id": "v0.111.0", **extra})
@@ -4231,24 +4234,27 @@ class RelicRowTests(unittest.TestCase):
         self.assertEqual(run.ancient_handed_over(relics, "IRONCLAD"), relics)
 
     # ---- shop
+    # These shelves are one relic long, so no price is replayed: a shop asks the list price within 15%
+    # (175: 149 to 201), and only gold below or above that whole range decides.
+
+    def judged(self, lo, hi, *held, **kw):
+        """The verdicts at the four edges of the price range lo..hi."""
+        for gold, want in ((hi, "skipped"), (hi - 1, "price_unknown"), (lo, "price_unknown"), (lo - 1, "gold")):
+            with self.subTest(gold=gold, held=held, **kw):
+                self.assertEqual(self.shelf(gold, *held, **kw), [want])
 
     def test_shelf_relic_is_skipped_only_when_affordable(self):
-        self.assertEqual(self.shelf(175), ["skipped"])
-        self.assertEqual(self.shelf(174), ["gold"])
+        self.judged(149, 201)
         self.assertEqual(self.rows(self.have(gold=300), self.shop(["LANTERN"], ["ANCHOR"]))["LANTERN"], ["picked"])
 
     def test_builds_before_the_price_cut_asked_25_more(self):
-        for build, gold, want in (("v0.99.1", 200, "skipped"), ("v0.99.1", 199, "gold"),
-                                  ("v0.100.0", 175, "skipped"), ("v0.100.0", 174, "gold")):
-            with self.subTest(build, gold=gold):
-                self.assertEqual(self.shelf(gold, build=build), [want])
+        self.judged(170, 230, build="v0.99.1")
+        self.judged(149, 201, build="v0.100.0")
 
     def test_discount_relics_held_on_entering(self):
-        for held, price in ((("MEMBERSHIP_CARD",), 88), (("THE_COURIER",), 140),
-                            (("MEMBERSHIP_CARD", "THE_COURIER"), 70)):
-            with self.subTest(held):
-                self.assertEqual(self.shelf(price, *held), ["skipped"])
-                self.assertEqual(self.shelf(price - 1, *held), ["gold"])
+        for held, lo, hi in ((("MEMBERSHIP_CARD",), 74, 100), (("THE_COURIER",), 119, 160),
+                             (("MEMBERSHIP_CARD", "THE_COURIER"), 59, 80)):
+            self.judged(lo, hi, *held)
 
     def test_a_removed_or_just_bought_discount_relic_is_not_held(self):
         got = self.rows(self.have("MEMBERSHIP_CARD"), self.have(gold=100, relics_removed=["RELIC.MEMBERSHIP_CARD"]),
@@ -4257,8 +4263,9 @@ class RelicRowTests(unittest.TestCase):
         self.assertEqual(self.shelf(100, got=["MEMBERSHIP_CARD"]), ["gold"])
 
     def test_courier_restock_judges_leftovers_on_the_gold_left_only_after_a_purchase(self):
-        self.assertEqual(self.shelf(500, "THE_COURIER", got=["LANTERN"], after=139), ["gold"])
-        self.assertEqual(self.shelf(500, "THE_COURIER", got=["LANTERN"], after=140), ["skipped"])
+        for after, want in ((118, "gold"), (119, "price_unknown"), (159, "price_unknown"), (160, "skipped")):
+            with self.subTest(after=after):
+                self.assertEqual(self.shelf(500, "THE_COURIER", got=["LANTERN"], after=after), [want])
         self.assertEqual(self.shelf(500, "THE_COURIER", after=0), ["skipped"])          # nothing bought
         self.assertEqual(self.shelf(500, got=["LANTERN"], after=0), ["skipped"])        # no Courier
 
@@ -4271,14 +4278,19 @@ class RelicRowTests(unittest.TestCase):
             with self.subTest(ps):
                 self.assertEqual(self.rows(self.have(gold=500), self.shop(["LANTERN"], **ps))["LANTERN"], ["picked"])
 
-    def test_gold_gained_in_the_shop_counts(self):
-        self.assertEqual(self.shelf(100, gold_gained=75), ["skipped"])
-        self.assertEqual(self.shelf(100, gold_gained=74), ["gold"])
+    def test_gold_gained_in_the_shop_may_have_come_after_the_choice(self):
+        # Arrival gold alone proves it affordable; arrival plus everything gained proves it was not.
+        for gold, gained, want in ((201, 75, "skipped"), (100, 101, "price_unknown"), (100, 49, "price_unknown"),
+                                   (100, 48, "gold")):
+            with self.subTest(gold=gold, gained=gained):
+                self.assertEqual(self.shelf(gold, gold_gained=gained), [want])
 
     def test_the_first_node_reads_the_arrival_gold_from_its_own_record(self):
-        for spent, want in ((90, "skipped"), (89, "gold")):
+        # Arrival is current 50 + spent + 35 lost - 10 gained; the 10 gained may have come before the choice.
+        for spent, want in ((126, "skipped"), (125, "price_unknown"), (64, "price_unknown"), (63, "gold")):
             node = self.shop([], ["ANCHOR"], after=50, gold_spent=spent, gold_lost=35, gold_gained=10)
-            self.assertEqual(self.rows(node)["ANCHOR"], [want])     # arrival 50 + spent + 35 - 10, plus 10 gained
+            with self.subTest(spent=spent):
+                self.assertEqual(self.rows(node)["ANCHOR"], [want])
 
     def test_a_relic_with_no_known_price_is_a_choice_only_when_bought(self):
         got = self.rows(self.have(gold=999), self.shop(["MODDED_A"], ["MODDED_B"]))
@@ -4316,8 +4328,10 @@ class RelicRowTests(unittest.TestCase):
         self.assertEqual(got["FAKE_MANGO"], ["skipped"])
 
     def test_fake_merchant_short_of_gold_voids_the_unbought(self):
-        self.assertEqual(self.fake(left=self.FAKES, gold=57)["FAKE_MANGO"], ["gold"])
-        self.assertEqual(self.fake(left=self.FAKES, gold=58)["FAKE_MANGO"], ["skipped"])
+        # Its six prices (50 within 15%: 42 to 58) are dealt in shuffled order, so only the range is known.
+        for gold, want in ((58, "skipped"), (57, "price_unknown"), (42, "price_unknown"), (41, "gold")):
+            with self.subTest(gold=gold):
+                self.assertEqual(self.fake(left=self.FAKES, gold=gold)["FAKE_MANGO"], [want])
 
     def test_fake_merchant_without_a_full_shelf_or_fought_offers_nothing(self):
         self.assertEqual(self.fake(self.FAKES[:2]), {r: ["granted"] for r in self.FAKES[:2]})   # before v0.108
@@ -4342,7 +4356,7 @@ class RelicRowTests(unittest.TestCase):
 
     def test_chest_vote_lost(self):
         self.assertEqual(self.chest(["PEAR"], "ANCHOR"),
-                         {"PEAR": ["granted"], "ANCHOR": ["roll"], "MANGO": ["skipped"]})
+                         {"PEAR": ["granted"], "ANCHOR": ["vote"], "MANGO": ["skipped"]})
 
     def test_chest_skipped(self):
         self.assertEqual(self.chest([], "SKIP"),

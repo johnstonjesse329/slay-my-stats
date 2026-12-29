@@ -14,6 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import daily_tests  # noqa: E402
+import local_game_data  # noqa: E402
 
 
 def sh(cwd, *args):
@@ -38,6 +39,9 @@ class Daily(unittest.TestCase):
         sh(self.main, "commit", "-qm", "one")
         sh(self.main, "push", "-q", "origin", "HEAD:main")
         sh(self.main, "worktree", "add", "-q", "--detach", str(self.wt))
+        for folder in local_game_data.RUN_LOG_DIRS:
+            (self.main / folder / "1").mkdir(parents=True)
+            (self.main / folder / "1" / "r.json").write_text("{}")
         self.calls, self.popups = [], []
         self.output, self.rc = "RESULT: green\n", 0
 
@@ -82,7 +86,8 @@ class Daily(unittest.TestCase):
     def test_each_other_failure_gives_one_popup(self):
         for output, rc, verdict in (("x\n", None, "timeout"), ("ERROR: did not run, still waiting\n", 2, "no verdict"),
                                     (RuntimeError("boom"), 0, "error"),
-                                    ("NO DATA: 1 file\nRESULT: green\n", 0, "failed")):
+                                    ("NO DATA: 1 file\nRESULT: green\n", 0, "failed"),
+                                    ("NO RUN LOGS: 4 test(s) skipped\nRESULT: green\n", 0, "failed")):
             self.output, self.rc, self.popups = output, rc, []
             self.assertEqual(self.go(), 1)
             self.assertEqual((len(self.popups), self.last()["verdict"]), (1, verdict))
@@ -123,14 +128,29 @@ class Daily(unittest.TestCase):
         (self.main / "game_builds").mkdir()
         (self.main / "game_builds" / "v1.json").write_text("{}")
         (self.wt / "card_data.json").write_text("old")
-        raw = Path(daily_tests.RAW_DIRS[1]) / "1" / "r.json"
-        (self.main / raw).parent.mkdir(parents=True)
-        (self.main / raw).write_text("{}")
+        raw = Path(local_game_data.RUN_LOG_DIRS[1]) / "1" / "r.json"
         self.go()
         self.assertTrue((self.wt / raw).is_file())
         self.assertEqual((self.wt / "card_data.json").read_text(), "new")
         self.assertTrue((self.wt / "game_builds" / "v1.json").is_file())
         self.assertEqual((self.main / "card_data.json").read_text(), "new")
+
+    def test_run_logs_mirror_the_repo_folder(self):
+        folder = Path(local_game_data.RUN_LOG_DIRS[0])
+        gone = folder / "2" / "old.json"
+        (self.main / gone).parent.mkdir()
+        (self.main / gone).write_text("{}")
+        self.go()
+        self.assertTrue((self.wt / gone).is_file())
+        (self.main / gone).unlink()
+        self.go()
+        self.assertFalse((self.wt / gone).exists())
+        (self.main / folder / "1" / "r.json").unlink()
+        ran = len(self.calls)
+        self.assertEqual((self.go(), self.last()["verdict"]), (1, "error"))
+        self.assertIn(folder.as_posix(), self.popups[-1])
+        self.assertTrue((self.wt / folder / "1" / "r.json").is_file())
+        self.assertFalse(any(c[1].endswith("run_tests.py") for c in self.calls[ran:]))
 
     def test_previous_result_stands_while_the_next_runs_and_only_one_runs(self):
         self.output, self.rc = "NEW FAILURE t::old: boom\nRESULT: not green\n", 1

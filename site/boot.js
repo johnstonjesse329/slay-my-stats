@@ -450,7 +450,7 @@
       loadOpCounts(),
     ]);
     const players = (index && index.players) || [];
-    if (!players.length) return;
+    if (!players.length) return !!index;
     const started = performance.now();
     const charIcons = catalog.charIcons || {};
     const charName = c => titleCaseId(stripPrefix(c || "", "CHARACTER."));
@@ -640,9 +640,9 @@
       fetchOpRuns().then(r => (r.ok ? r.json() : null)).catch(() => null),
     ]);
     const rows = (doc && doc.runs) || [];
-    if (!rows.length) return;
+    if (!rows.length) return !!doc;
     const runs = await loadOpBoardRuns(catalog, rows, dashboard);
-    if (!runs) return;
+    if (!runs) return false;
     const charIcons = catalog.charIcons || {};
     const charName = c => titleCaseId(stripPrefix(c || "", "CHARACTER."));
 
@@ -884,6 +884,7 @@
     const { markSection, markEdges } = setupJumpBar(nav);
     markSection();
     markEdges();
+    return !!doc;
   }
 
   // ---- Tips (/tips) -----------------------------------------------------------
@@ -895,8 +896,13 @@
     const script = document.createElement("script");
     script.src = "/tips.js";
     script.onload = () => {
-      fetch("/tips.json").then(r => (r.ok ? r.json() : null)).then(doc => { if (doc) window.SmsTips.place(host, doc); }).catch(() => {});
+      fetch("/tips.json").then(r => (r.ok ? r.json() : null)).then(doc => {
+        if (!doc) return window.SmsSpeed?.failed();
+        window.SmsTips.place(host, doc);
+        window.SmsSpeed?.shown("tips");
+      }).catch(() => window.SmsSpeed?.failed());
     };
+    script.onerror = () => window.SmsSpeed?.failed();
     document.body.appendChild(script);
   }
 
@@ -919,13 +925,15 @@
     startHomeFetches();
     const players = await loadPlayers();
     // A sign-in that arrived on /#upload has taken #main-content in the meantime.
-    if (window.uploadPanelActive) return;
+    // No page is named here or below: /#upload signed out ends on the home page, and a sign-in can land late.
+    if (window.uploadPanelActive) { window.SmsSpeed?.shown(); return; }
     if (players && players.length) {
       const charts = await showSiteStats(main, players);
       showRecentUploads(main, players);
       await showShowcase(main, dashboard);
       if (charts) main.append(charts);
     }
+    if (players) window.SmsSpeed?.shown(); else window.SmsSpeed?.failed();
   }
 
   // ---- The band ---------------------------------------------------------------
@@ -1436,13 +1444,16 @@
     document.querySelector(".site-nav")?.classList.remove("has-tabs");
   }
 
+  // What site/speed.js is told: a page's content is in, or it could not be had.
   function showNoProfile() {
+    window.SmsSpeed?.failed();
     showFallback("There's no player at this address.");
     const main = document.getElementById("main-content");
     if (main) main.append(el("p", {}, [el("a", { href: "/players", textContent: "Find a player" })]));
   }
 
   function showNoRuns() {
+    window.SmsSpeed?.shown();
     showFallback("No runs have been uploaded for this profile yet.");
     const main = document.getElementById("main-content");
     if (main) main.append(el("p", {}, [el("a", { href: "/upload", textContent: "Upload runs" })]));
@@ -1497,6 +1508,7 @@
   }
 
   function showError() {
+    window.SmsSpeed?.failed();
     showFallback("Something went wrong loading this profile. Please try again later.");
   }
 
@@ -1505,7 +1517,8 @@
     script.src = "/app.js";
     // The bundle has drawn the first page once it has run. A link to another tab leaves
     // profile-loading on until the Overview is drawn, so the class alone would keep the note.
-    script.onload = script.onerror = removeLoadingNote;
+    script.onload = removeLoadingNote;
+    script.onerror = () => { removeLoadingNote(); window.SmsSpeed?.failed(); };
     document.body.appendChild(script);
   }
 
@@ -1537,6 +1550,7 @@
     showFallback("");
     const html = await fetchFragment(`/page-${name}.html`);
     if (html === null) {
+      window.SmsSpeed?.failed();
       showFallback("There's no page at this address.");
       document.getElementById("main-content")?.append(el("p", {}, [el("a", { href: "/players", textContent: "Find a player" })]));
       return;
@@ -1560,15 +1574,22 @@
     // What's new: reactions, requests, and the post a /whats-new/<id> link names (site/whats-new.js).
     if (name === "whats-new" && window.placeWhatsNew) window.placeWhatsNew(section, postId);
     // Players: the roster of every profile (see placeRoster).
-    if (name === "players") placeRoster(section.querySelector("#players-roster"));
+    if (name === "players") whenPlaced(name, placeRoster(section.querySelector("#players-roster")));
     // OP runs: every OP win of every player (see placeOpRuns).
-    if (name === "op-runs") placeOpRuns(section.querySelector("#op-runs"), dashboard);
+    else if (name === "op-runs") whenPlaced(name, placeOpRuns(section.querySelector("#op-runs"), dashboard));
     // Hall of Fame: the top runs per record (see placeHallOfFame).
-    if (name === "hall-of-fame") placeHallOfFame(section.querySelector("#hall-of-fame"));
+    else if (name === "hall-of-fame") whenPlaced(name, placeHallOfFame(section.querySelector("#hall-of-fame")));
     // Tips: curated advice from videos, filtered by character, topic and creator (see placeTips).
-    if (name === "tips") placeTips(section.querySelector("#tips"));
-    // Feedback: the board of every note (site/feedback.js).
-    if (name === "feedback" && window.placeFeedbackBoard) window.placeFeedbackBoard(section.querySelector("#feedback-board"));
+    else if (name === "tips") placeTips(section.querySelector("#tips"));
+    // Feedback: the board of every note (site/feedback.js), which reports its own first list.
+    else if (name === "feedback") window.placeFeedbackBoard?.(section.querySelector("#feedback-board"));
+    else window.SmsSpeed?.shown();
+  }
+
+  // A page whose content is drawn once its file is in; false means there was nothing to draw it from.
+  function whenPlaced(name, placing) {
+    placing.then(ok => (ok === false ? window.SmsSpeed?.failed() : window.SmsSpeed?.shown(name)),
+      error => { window.SmsSpeed?.failed(); throw error; });
   }
 
   // ---- Page views ------------------------------------------------------------
@@ -1582,6 +1603,8 @@
   // app.js calls it on every tab switch (showPage) and run shown (syncRunHash).
   let lastView = "";
   window.noteView = function (tab, run) {
+    // Our own browser checks are not visitors, and WebKit's user agent does not give it away to views.py.
+    if (navigator.webdriver) return;
     const q = new URLSearchParams({ p: location.pathname.replace(/(.)\/$/, "$1") });
     if (tab) q.set("t", tab);
     if (run != null) q.set("r", String(run));
@@ -1681,7 +1704,7 @@
     let runs, links, index;
     try {
       const [history, partners, players, benchmark] = await Promise.all([
-        loadRuns(slug, userDoc), coopPromise, profileIndex, loadFightBenchmark(),
+        loadRuns(slug, userDoc).then(history => { window.SmsSpeed?.data(); return history; }), coopPromise, profileIndex, loadFightBenchmark(),
       ]);
       [runs, links, index] = [history, partners, players];
       if (benchmark) catalog.fightDemand = benchmark;
@@ -1746,6 +1769,9 @@
     }
   }
 
+  // app.js's readers of month files use it too.
+  window.fetchMonth = fetchMonth;
+
   // Every run on a profile, oldest first. The summary lists its months; each
   // month's runs are in /users/<slug>/<YYYY-MM>.json.gz, fetched all at once.
   // An emptied month is deleted before the summary is rewritten, so for a few
@@ -1782,16 +1808,14 @@
     const FIRST_GIVE_UP_MS = 60000;   // silence before the error page, while nothing has arrived
     const GIVE_UP_MS = 30000;         // silence before the error page, once something has
     const TRIES = [
-      // A month can be rewritten behind the same address, and its file carries a
-      // year of max-age: the browser keeps its copy but asks the server on every
-      // visit, and an unchanged file is a 304.
-      { cache: "no-cache" },
+      // Downloads the file only when the browser holds no copy of this version.
+      (url, signal) => fetchMonth(url, { signal }),
       // "reload" skips a half-written cached copy. Without credentials the browser
       // opens a separate connection: every request shares one HTTP/2 connection,
       // and a backup on it could sit behind the same stall.
-      { cache: "reload", credentials: "omit" },
+      (url, signal) => fetch(url, { cache: "reload", credentials: "omit", signal }),
       // For a server that refuses the request without its sign-in cookie.
-      { cache: "reload" },
+      (url, signal) => fetch(url, { cache: "reload", signal }),
     ];
     const live = new Set();      // the AbortController of each request in progress
     const unbacked = new Set();  // asks a month still waiting on its first request to back it up
@@ -1828,8 +1852,8 @@
     };
 
     // The month's runs, or null for a 403/404.
-    const get = async (url, options, signal) => {
-      const resp = await fetch(url, { ...options, signal });
+    const get = async (url, send, signal) => {
+      const resp = await send(url, signal);
       hear();
       // An unread body would hold its stream open.
       if (!resp.ok) resp.body?.cancel().catch(() => {});
@@ -1899,6 +1923,28 @@
       clearInterval(clock);
       live.forEach(abort => abort.abort());
     }
+  }
+
+  // A month file, which can be rewritten behind the same address and carries a
+  // year of max-age. A HEAD asks which version the server has, and the GET names
+  // it in the address, so the address changes exactly when the content does and
+  // the browser may keep each one. Asking the browser to revalidate instead
+  // ("no-cache") made iPhone Safari download the whole file on every visit.
+  // A HEAD that isn't ok is returned as the answer. A file rewritten between the
+  // two would be kept under the old version's address, and an undone release can
+  // bring that version back, so a GET that answers with another ETag (from the
+  // server or the browser's copy) is dropped for a "reload" of the plain address.
+  async function fetchMonth(url, { signal } = {}) {
+    const head = await fetch(url, { method: "HEAD", cache: "no-store", signal });
+    if (!head.ok) return head;
+    const version = resp => (resp.headers.get("ETag") || "").replace(/^W\//, "").replace(/"/g, "");
+    const etag = version(head);
+    if (!etag) return fetch(url, { cache: "no-cache", signal });
+    const resp = await fetch(`${url}?v=${encodeURIComponent(etag)}`, { signal });
+    const got = version(resp);
+    if (!resp.ok || !got || got === etag) return resp;
+    resp.body?.cancel().catch(() => {});
+    return fetch(url, { cache: "reload", signal });
   }
 
   main();

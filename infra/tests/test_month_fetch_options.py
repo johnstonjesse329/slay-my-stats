@@ -1,6 +1,7 @@
-"""Every fetch of a month file in js/ and site/ asks the server ("no-cache" or "reload") and adds no ?v= key.
+"""Every reader of a month file in js/ and site/ goes through fetchMonth (site/boot.js), or is one of the
+two "reload" backups there, and adds no ?v= key of its own.
 
-Month files are kept by browsers for a year, so a reader without this shows old runs. A source check, so it
+Month files are kept by browsers for a year, so a plain fetch of one shows old runs. A source check, so it
 runs where the browser test (test_month_revalidate.py) is skipped.
 """
 import re
@@ -10,7 +11,18 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 # A template literal naming a file by a variable inside a player's folder: a month file.
 ADDRESS = re.compile(r"`(?:/users/\$\{[^`}]*\}|\$\{base\})/\$\{[^`}]*\}\.json\.gz[^`]*`")
-ASKS = r'cache:\s*"(?:no-cache|reload)"'
+
+
+def tries_are_right(source):
+    """boot.js: the first try is fetchMonth, every other one a "reload" fetch."""
+    tries = re.search(r"const TRIES = \[(.*?)\];", source, re.S)
+    if not tries:
+        return False
+    body = re.sub(r"//.*", "", tries[1])
+    calls = re.findall(r"=> (fetch\w*)\(url, (\{[^{}]*\})\)", body)
+    return (len(calls) == body.count("=>") > 0 and calls[0][0] == "fetchMonth"
+            and all(name == "fetch" and re.search(r'cache:\s*"reload"', options) for name, options in calls[1:])
+            and len(calls) <= 3)
 
 
 def problems(source):
@@ -21,24 +33,21 @@ def problems(source):
         before, after = source[:m.start()], source[m.end():]
         if "?" in m[0]:
             wrong.append(f"{m[0]} carries a query")
-        if re.match(r"\s*,\s*\{\s*" + ASKS, after):
+        if re.search(r"\bfetchMonth\($", before):
             continue
         name = re.search(r"const (\w+) = $", before)
         if name:   # seeds.js: the address is named first, then fetched
-            calls = re.findall(rf"fetch\({name[1]}\b([^)]*)\)", after)
-            if calls and all(re.search(ASKS, c) for c in calls):
+            if re.search(rf"\bfetchMonth\({name[1]}\b", after) and not re.search(rf"\bfetch\({name[1]}\b", after):
                 continue
-        elif re.search(r"downloadMonths\(\w+\.map\(\w+ => $", before):   # boot.js: the options are in TRIES
-            tries = re.search(r"const TRIES = \[(.*?)\];", source, re.S)
-            options = re.findall(r"\{[^{}]*\}", re.sub(r"//.*", "", tries[1])) if tries else []
-            if options and all(re.search(ASKS, o) for o in options):
+        elif re.search(r"downloadMonths\(\w+\.map\(\w+ => $", before):   # boot.js: the requests are in TRIES
+            if tries_are_right(source):
                 continue
-        wrong.append(f'{m[0]} is fetched without cache "no-cache" or "reload"')
+        wrong.append(f"{m[0]} is not fetched with fetchMonth")
     return found, wrong
 
 
 class MonthFetches(unittest.TestCase):
-    def test_every_month_fetch_asks_the_server(self):
+    def test_every_month_reader_goes_through_fetch_month(self):
         found, wrong = 0, []
         for path in sorted([*(REPO / "js").glob("*.js"), *(REPO / "site").glob("*.js")]):
             source = path.read_text(encoding="utf-8")
@@ -51,11 +60,17 @@ class MonthFetches(unittest.TestCase):
         self.assertEqual(found, 4, "the readers this check knows: run-detail.js, partners.js, seeds.js, boot.js")
 
     def test_it_notices_a_plain_or_keyed_fetch(self):
+        months = "downloadMonths(n.map(m => `/users/${s}/${m}.json.gz`)); "
+        first = "(url, signal) => fetchMonth(url, { signal }), "
         for source in ('fetch(`/users/${slug}/${month}.json.gz`)',
-                       'fetch(`${base}/${month}.json.gz?v=1`, { cache: "no-cache" })',
+                       'fetch(`/users/${slug}/${month}.json.gz`, { cache: "no-cache" })',
+                       'fetchMonth(`${base}/${month}.json.gz?v=1`)',
                        'const url = `/users/${s}/${m}.json.gz`;\nfetch(url);',
-                       'downloadMonths(n.map(m => `/users/${s}/${m}.json.gz`)); const TRIES = [{}, { cache: "reload" }];'):
+                       months + 'const TRIES = [(url, signal) => fetch(url, { signal }), ];',
+                       months + "const TRIES = [" + first + "(url, signal) => fetch(url, { signal })];"):
             self.assertTrue(problems(source)[1], source)
+        good = months + "const TRIES = [" + first + '(url, signal) => fetch(url, { cache: "reload", signal })];'
+        self.assertEqual(problems(good), (1, []))
 
 
 if __name__ == "__main__":

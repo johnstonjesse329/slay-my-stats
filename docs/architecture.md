@@ -23,9 +23,10 @@ from its edge locations worldwide. No server builds pages: visiting `/u/<name>` 
 **Uploads appear on the next page load.** The browser sends new runs straight to S3, and a Lambda parses them with
 `run.py` and writes them into the player's month files; there's no build step. The profile summary is never cached by
 CloudFront, and the browser checks for a newer copy on every visit, so a new upload shows up right away. If nothing changed, that check returns a few
-hundred bytes. Month files keep their address: the browser keeps its copy and checks it with the server on each visit,
-so only a month that changed is downloaded again. Anything reading a month file must use `no-cache`, because the files
-carry a one-year max-age. To undo this, keep `no-cache` in the readers, or the old kept copies come back. The built files (`app`, `catalog`, `boot`,
+hundred bytes. Month files keep their address when rewritten: on each visit the page asks for the file's version with a
+`HEAD`, then requests it at `?v=<ETag>`, which the browser may keep, so only a month that changed is downloaded again.
+Anything reading a month file must go through `fetchMonth` (`site/boot.js`), never a plain default-cached fetch of the
+address without `?v=`, because browsers hold old one-year copies of that address. The built files (`app`, `catalog`, `boot`,
 the CSS and the other scripts) carry a hash of their content in the name (`app.5d4c14bd6b.js`) and are cached for a year too;
 `index.html`, which names them, is checked on every visit, so a deploy reaches everyone at once.
 
@@ -71,7 +72,7 @@ own, `SlayMyStatsFeedbackStack` (`infra/slay_my_stats/feedback_stack.py`), which
 | **Mod Lambda** | Python 3.12, 256 MB, 15 s timeout, one-week log retention. Same code as the ingest Lambda, answering only `/mod` and `/mod/runs`. Public Function URL, no CORS. | The game mod's door (see "Mod uploads"). Its own function so it can be shut off alone. |
 | **Process Lambda** | Python 3.12, 1024 MB, 5 min timeout, one-week log retention. Invoked by S3 for each new `raw/` object, retried twice. | Parses an upload and merges it into the profile a month at a time, so it costs the same however big the profile is. A 20,000-run upload took ~50 s locally; only one that big runs long. |
 | **Failure Lambda** | Python 3.12, 128 MB, 15 s timeout, one-month log retention. The process Lambda's on-failure destination; can only write `users/_uploads/*` and publish to the alert SNS topic, which has one email subscription. | When an upload has failed every retry, writes a failed result so the uploader's page says so instead of waiting, logs it, and emails you the raw key and the error. Lambda calls it directly, with no queue to poll, so it costs nothing unless something fails (SNS's first 1,000 emails a month are free). |
-| **Digest Lambda** + schedule | Python 3.12, 256 MB, 180 s timeout, one-month log retention. Production only. An EventBridge Scheduler cron at 8 AM America/Chicago invokes it; it can read `users/*`, `analytics/*` and `mod/v1/picks.json.gz`, write `analytics/views/*` and `analytics/health/*`, read the access-log bucket's `site/*`, read (FilterLogEvents only) the Lambda log groups of the upload, rebuild, benchmark and pick-model functions, read the kill-switch budget named by `KILL_SWITCH_BUDGET_NAME` (`budgets:ViewBudget` on that budget alone), send email through SES, publish to the alert SNS topic, write the adoption table and put metrics in the `slay-my-stats` namespace. | A daily summary of uploads, feedback and page views, reported for trends (see [Page views](#page-views)). Its Health section lists what failed quietly in the last day, the kill-switch budget's spend so far and forecast, the mod's log health per version, the last profile rebuild, whether yesterday's digest ran and the pick model file's age; it flags anything to check in the email's subject and sets no alarms. Its Workshop section (`workshop.py`) makes anonymous outbound calls for the mod's Workshop item: a POST to `api.steampowered.com` `GetPublishedFileDetails` (subscribers, lifetime subscribers, unique visitors, favorites and the creator's ID), and GETs of the comments and discussions on `steamcommunity.com`, all within 20 s. It keeps what was already reported in `analytics/health/workshop.json.gz`, saved only after the email is sent; a source that cannot be read is named in the email and its state is left alone. Invoked by hand with `{"workshopDryRun": true}` it prints counts and sends and writes nothing. |
+| **Digest Lambda** + schedule | Python 3.12, 256 MB, 180 s timeout, one-month log retention. Production only. An EventBridge Scheduler cron at 8 AM America/Chicago invokes it; it can read `users/*`, `analytics/*` and `mod/v1/picks.json.gz`, write `analytics/views/*` and `analytics/health/*`, read the access-log bucket's `site/*`, read (FilterLogEvents only) the Lambda log groups of the upload, rebuild, benchmark and pick-model functions, read the kill-switch budget named by `KILL_SWITCH_BUDGET_NAME` (`budgets:ViewBudget` on that budget alone), send email through SES, publish to the alert SNS topic, write the adoption table and put metrics in the `slay-my-stats` namespace. | A daily summary of uploads, feedback, page views and page speed, reported for trends (see [Page views](#page-views)). Its Health section lists what failed quietly in the last day, the kill-switch budget's spend so far and forecast, the mod's log health per version, the last profile rebuild, whether yesterday's digest ran and the pick model file's age; it flags anything to check in the email's subject and sets no alarms. Its Workshop section (`workshop.py`) makes anonymous outbound calls for the mod's Workshop item: a POST to `api.steampowered.com` `GetPublishedFileDetails` (subscribers, lifetime subscribers, unique visitors, favorites and the creator's ID), and GETs of the comments and discussions on `steamcommunity.com`, all within 20 s. It keeps what was already reported in `analytics/health/workshop.json.gz`, saved only after the email is sent; a source that cannot be read is named in the email and its state is left alone. Invoked by hand with `{"workshopDryRun": true}` it prints counts and sends and writes nothing. |
 | **SES identities** | Production only. The domain, verified by DKIM records CDK adds to the hosted zone, and the alert email, verified once by a link SES sends to it (the account is in the SES sandbox, which can only send to verified addresses). | The digest goes out as HTML tables with a plain-text copy beside it. If SES refuses, the plain text goes through the alert SNS topic instead. A daily email stays well inside SES's free sends. |
 | **Adoption table** `slay-my-stats-adoption` | DynamoDB, provisioned at 1 read and 1 write (inside the always-free 25), deletion protection, **retained**. Production only. One row a day, keyed by date. | The day's player, run and feedback counts, kept for trends. The digest also sends six of them, plus the day's page views and visitors, as CloudWatch metrics for the dashboard; CloudWatch keeps those 15 months, the table keeps them for good. |
 | **Feedback table** `slay-my-stats-feedback` | DynamoDB, on-demand, point-in-time recovery, deletion protection, **retained**. Partition key `env` (`gamma`, `prod`), four indexes for the inbox's filters, TTL on the hourly throttle counters only. Its own stack, shared by both stages; IAM holds each Lambda to the `env` values it may read or write. | The feedback notes, their +1s, replies (`reply#`) and who follows each note (`follow#`), the FB-n counter, and the reactions on What's new posts (`react#`/`rcount#` items beside the notes, which every note query skips). One table so a note keeps its number and history wherever it is read from. |
@@ -154,7 +155,7 @@ then waits 2 s, reads the summary again and loads what it now lists, at most twi
 | `coop/<seed>.json.gz` | no | every uploaded copy of a co-op game on that seed whose uploader shared the party's Steam IDs: `{"slug", "ts", "party", "i", "ids"}` |
 | `raw/<steamid>/<time>-<id>.ndjson.gz` | no | every upload exactly as sent, so profiles can be rebuilt after a parser fix |
 | `limits/` | no | when upload URLs were last handed out, per Steam account and per IP address |
-| `analytics/views/<day>.json.gz` | no | one day's page views (see [Page views](#page-views)): views by page, player-page tab, player and run, visitors, and page loads by source. Counts only. |
+| `analytics/views/<day>.json.gz` | no | one day's page views and page speed reports (see [Page views](#page-views)): views by page, player-page tab, player and run, visitors, page loads by source, and compact report rows with no address, user agent or time of day. |
 
 A profile is split by month so an upload only reads and writes the months it adds to, and costs the same however
 big the profile gets. The page fetches every month and joins them, so it still reads as one history. `noRaw`
@@ -422,7 +423,10 @@ buys, for the All players favorites on the Cards and Relics pages, plus how ofte
 offer went on to win, for the "All" columns of the card and relic pick rate tables. Each id is eight numbers: obtained,
 wins, bought, wins of bought, offers, wins when skipped, obtained without a recorded choice ("granted"), wins of granted
 (`handler.PICK_SLOTS`). Picks from an offer are obtained minus granted; a "void" row (a shop relic the player could not
-afford, or a lost multiplayer roll) is counted nowhere. The file's `pickSlots` stays 7, the layout open tabs check for (a
+afford or whose price is not known closely enough to tell, or a multiplayer chest vote for a relic not got) is counted nowhere. A shop relic
+left on the shelf is judged against the price it was asked at, replayed from the run's seed by `shop_prices_seed.py`
+(shipped beside `run.py` in the ingest Lambda); where a shop cannot be replayed, against the lowest and highest price
+the relic can be asked at. The file's `pickSlots` stays 7, the layout open tabs check for (a
 file counted before offers were kept has none, and the page then leaves those columns out until
 `tools/rebuild_stats.py` recounts it), and `givenVersion` says the eighth number is complete: only a total counted from
 empty has it, and without it the Relics page reads a dash for All players' Win % picked. `_stats_acts.json.gz` carries its
@@ -462,6 +466,23 @@ It costs nothing beyond what was already running: the pings are cached at the ed
 The day's total views and visitors also go to CloudWatch as two metrics (eight of the free ten) and show on the
 dashboard's **Page views and visitors** graph; the per-page and per-tab counts stay in the files. The numbers are a day old, and standard logs are best-effort, so a few requests
 can be missing. `tools/visit_sources.py` reads the same logs by hand, for page-load sources over a longer span.
+Requests from crawlers and automated (headless) browsers are left out of all of it. A browser under automation (`navigator.webdriver`) sends no `/seen.txt`. If its user agent looks ordinary (Playwright's WebKit), its page load is still counted.
+
+One day's read stops after 25 MB of gzipped log, 4,000 files or 60 seconds (`VIEWS_MAX_*` in `handler.py`),
+and the email then names that day as partial, and why, for as long as it is in a section's window. A file that
+would pass the size limit is not fetched, and the listing stops once it is past the file limit.
+
+**Page speed.** The site also asks for `/perf.txt` to report how long a page took to be shown, how slow taps
+were and which errors it hit. `infra/lambda/ingest/speed.py` reads those from the same pass over the same rows. It
+takes only the listed fields, each from a fixed list or pattern, so a request with anything else is left out whole
+(the count of those is kept in the day file and written to the digest's log). At most 5,000 reports a day and 500
+from one address are kept; the address is only used for that cap. A report still counts when the visitor
+closed the connection before the reply (status `000` in the log). The **Page speed** section follows Page views,
+never in the subject: the last 7 days beside the 7 before, so it reads 13 earlier day files where Page views
+needs 6. Its percentiles are nearest-rank (a value someone actually reported), and a page with under 20 visits
+shows its longest time in place of the slowest quarter. If it fails, the digest logs `speed_failed` and sends the
+rest. `tools/speed_section.py <log folder> <day>... --out <file.html>` builds the same section by hand from
+downloaded logs.
 
 ### Maintenance tools
 
@@ -484,9 +505,14 @@ with `--bucket slay-my-stats-data` (needs AWS credentials). Each has `--dry-run`
   nothing explains still counts. A multiplayer log with no player seats on its events gets no turn records.
   A turn a mod let the player take back counts once and gives no turn records, and only creatures with the Minion
   power (or Fabricator bots) count as leaving with their leader.
+- Turn records (`records.py`) go by each player's own turn number, not the log's one `t`: an extra turn advances only
+  that player, a block gained between two fights belongs to turn 1 of the next, and energy counts only when gained
+  inside an open turn (also for the energy gained per fight in `measured`). A turn number going back, or energy coming
+  back with no gain logged, marks a taken-back turn. A card paid for with no logged play counts as one played by hand.
 - `tools/rebuild_profiles.py --measured` writes `measured` (per-floor energy and cards, for the Keeping Up chart)
-  onto runs uploaded before the Lambda worked it out, from their stored event logs, without re-parsing the runs. It
-  is the one way to re-derive them after the reading changes (it also re-reads each run's `records`, and removes
+  onto runs uploaded before the Lambda worked it out, from their stored event logs, without re-parsing the runs. It,
+  or a parser bump that rebuilds every profile, which recomputes them from the raw uploads, is how they are
+  re-derived after the reading changes (it also re-reads each run's `records`, and removes
   `measured` and `records` a log no longer gives). In a co-op fight with support recorded, each row also
   carries `turnPeakBySlot` (per directed pair, the most damage and block one player added for another within one turn,
   with that turn) and `cardsGivenBySlot` (cards a seat

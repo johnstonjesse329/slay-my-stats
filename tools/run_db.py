@@ -123,9 +123,10 @@ Tables (all keyed by run_id; idx is list order, 0-based):
                    offers). The record has no upgrade level for offers.
   relics           finalRelics + relicsAdded + relicsLost: relic, obtained_floor (+1
                    convention), lost_floor, kept
-  relic_choices    relicsOffered: floor, source, encounter, relic, picked, granted, void. void (parser v31) marks a
-                   row that was never a choice: 'gold' (on a shelf, could not afford it) or 'roll' (voted for it at a
-                   multiplayer chest and lost). A void row has picked = false and was NOT skipped: never count it as
+  relic_choices    relicsOffered: floor, source, encounter, relic, picked, granted, void. void (parser v33) marks a
+                   row that was never a choice: 'gold' (on a shelf, could not afford it) or 'vote' (clicked it first at a
+                   multiplayer chest and did not get it: a lost roll or a changed vote) or 'price_unknown' (a shop price not known closely enough to say
+                   whether it was affordable). A void row has picked = false and was NOT skipped: never count it as
                    skipped or offered. Skipped is: NOT picked AND void IS NULL. granted rows (picked) are relics
                    obtained with no recorded choice: leave them out of pick rates. At an ancient (Neow, Orobas...)
                    it also lists what the pick handed over (Large / Small Capsule's relics, Touch of Orobas'

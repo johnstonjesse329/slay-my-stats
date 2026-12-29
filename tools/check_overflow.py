@@ -242,6 +242,8 @@ def install_fixtures(page, slug, month, empty_char=True):
         route.fulfill(status=200, content_type="application/json", body=json.dumps(doc))
 
     def newest(route):
+        if route.request.method == "HEAD":
+            return route.fallback()
         resp = route.fetch()
         doc = resp.json()
         runs = doc.get("runs") or []

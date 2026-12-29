@@ -178,7 +178,7 @@ function renderRelicsTable() {
   const scope = sharedActiveChar === "ALL" ? "all characters" : fmtCharName(sharedActiveChar);
   document.getElementById("relics-caption").textContent =
     `${fmtInt(rows.length)} relic${rows.length !== 1 ? "s" : ""} recorded under the current filters (${scope}). ` +
-    "Picked counts real choices only: shop relics the player could afford (estimated from their gold), events, ancients and multiplayer chest votes our mod logged.";
+    "Picked only counts relics you had a choice on.";
   setEmptyClearSlot("relics-empty-action", "relics", !rows.length);
 
   const figures = [

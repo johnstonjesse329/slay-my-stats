@@ -28,6 +28,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import local_game_data  # noqa: E402
 
 WORKTREE_NAME = "smst-daily-tests"
 KEEP_LOGS = 14
@@ -40,8 +41,6 @@ TASK_LIMIT_S = 7200                     # the scheduled task's execution limit
 STALE_AFTER = dt.timedelta(days=2)
 POPUP_NAMES = 8
 WARNING_NAMES = 5
-RAW_DIRS = ("tools/power_curve/telemetry_raw", "tools/power_curve/gamma_raw")  # synced event logs some tests read
-RAW_LIMIT = 300 * 1024 * 1024
 RESULT_KEYS = ("verdict", "failures", "commit", "log", "finished")
 INSTALL_HINT = "install it with tools/install_daily_tests.ps1"
 
@@ -130,18 +129,18 @@ def checkout_main(root: Path) -> str:
 def refresh_data(root: Path, main: Path) -> None:
     """Bring existing data copies up to date (worktree_setup only adds missing ones). Each file is written beside its
     target and renamed over it, so a link into the repo folder is replaced, never written through. Art folders are
-    junctions to the repo folder's and are left alone."""
+    junctions to the repo folder's and are left alone. The run log folders mirror the repo folder's."""
     import worktree_setup
     builds = root / "game_builds"
     if os.path.lexists(builds) and worktree_setup._is_link(builds):
         raise Failure("error", f"{builds} is a link; it has to be a plain folder")
     names = [*worktree_setup.REQUIRED, *worktree_setup.COPY_ONLY, "measured_runs.json"]
     snapshots = {p.name for p in (main / "game_builds").glob("*.json")}
-    raw = [p for d in RAW_DIRS for p in sorted((main / d).rglob("*")) if p.is_file()]
-    if sum(p.stat().st_size for p in raw) > RAW_LIMIT:
-        raise Failure("error", f"the synced event logs are over {RAW_LIMIT >> 20} MB; not copying them")
-    raw_names = [p.relative_to(main).as_posix() for p in raw]
-    for name in names + [f"game_builds/{n}" for n in sorted(snapshots)] + raw_names:
+    try:
+        local_game_data.copy_run_logs(main, root)
+    except local_game_data.RunLogError as e:
+        raise Failure("error", str(e))
+    for name in names + [f"game_builds/{n}" for n in sorted(snapshots)]:
         src, dst = main / name, root / name
         if not src.is_file():
             continue
@@ -180,9 +179,9 @@ def judge(rc: int | None, output: str) -> None:
     if rc != 0 or "RESULT: green" not in lines[-1:]:
         why = next((x for x in reversed(lines) if x.startswith("ERROR:")), f"exit code {rc}, no result line")
         raise Failure("no verdict", why[:300], names)
-    nodata = next((x for x in lines if x.startswith("NO DATA:")), "")
-    if nodata:
-        raise Failure("failed", nodata[:300], names)
+    unrun = next((x for x in lines if x.startswith(("NO DATA:", "NO RUN LOGS:"))), "")
+    if unrun:
+        raise Failure("failed", unrun[:300], names)
 
 
 def counts(output: str) -> dict:

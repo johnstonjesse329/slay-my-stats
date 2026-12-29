@@ -1540,7 +1540,7 @@ class ArtDeploy(unittest.TestCase):
                     self.real_check_game_builds()
 
     def ingest_root(self, tmp, cards=True, policy=True, prices=True,
-                    copies=("CARD_VERSIONS", "BUILDS_POLICY", "RELIC_PRICES")):
+                    copies=("CARD_VERSIONS", "BUILDS_POLICY", "RELIC_PRICES", "SHOP_PRICES_SEED"), replay=True):
         root = Path(tmp)
         (root / "tools").mkdir()
         (root / "infra" / "slay_my_stats").mkdir(parents=True)
@@ -1550,6 +1550,8 @@ class ArtDeploy(unittest.TestCase):
             (root / "tools" / "game_builds_policy.json").write_text('{"beta": []}')
         if prices:
             (root / "relic_prices.json").write_text('{"prices": {}}')
+        if replay:
+            (root / "shop_prices_seed.py").write_text("NEWEST = (0, 115)\n")
         body = "".join(f"        shutil.copy({c}, output_dir)\n" for c in copies)
         (root / "infra" / "slay_my_stats" / "slay_my_stats_stack.py").write_text(
             "class _CopyIngestSources:\n    def try_bundle(self, output_dir):\n" + body + "        return True\n")
@@ -1563,7 +1565,7 @@ class ArtDeploy(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = self.ingest_root(tmp, copies=())
             (root / "infra" / "slay_my_stats" / "slay_my_stats_stack.py").write_text(
-                "INGEST_COPIED_REQUIRED = (RUN_PY, BUILDS_POLICY, RELIC_PRICES)\nINGEST_COPIED_OPTIONAL = (CARD_VERSIONS, X)\n\n"
+                "INGEST_COPIED_REQUIRED = (RUN_PY, BUILDS_POLICY, RELIC_PRICES, SHOP_PRICES_SEED)\nINGEST_COPIED_OPTIONAL = (CARD_VERSIONS, X)\n\n"
                 "class _CopyIngestSources:\n    def try_bundle(self, output_dir):\n"
                 "        for src in INGEST_COPIED_REQUIRED:\n            shutil.copy(src, output_dir)\n")
             with mock.patch.object(deploy, "SRC", root):
@@ -1573,9 +1575,15 @@ class ArtDeploy(unittest.TestCase):
         for kwargs, text in (({"cards": False}, "card_versions.json is not in the commit"),
                              ({"policy": False}, "game_builds_policy.json is not in the commit"),
                              ({"prices": False}, "relic_prices.json is not in the commit"),
-                             ({"copies": ("CARD_VERSIONS", "RELIC_PRICES")}, "does not copy BUILDS_POLICY"),
-                             ({"copies": ("BUILDS_POLICY", "RELIC_PRICES")}, "does not copy CARD_VERSIONS"),
-                             ({"copies": ("CARD_VERSIONS", "BUILDS_POLICY")}, "does not copy RELIC_PRICES")):
+                             ({"replay": False}, "shop_prices_seed.py is not in the commit"),
+                             ({"copies": ("CARD_VERSIONS", "RELIC_PRICES", "SHOP_PRICES_SEED")},
+                              "does not copy BUILDS_POLICY"),
+                             ({"copies": ("BUILDS_POLICY", "RELIC_PRICES", "SHOP_PRICES_SEED")},
+                              "does not copy CARD_VERSIONS"),
+                             ({"copies": ("CARD_VERSIONS", "BUILDS_POLICY", "SHOP_PRICES_SEED")},
+                              "does not copy RELIC_PRICES"),
+                             ({"copies": ("CARD_VERSIONS", "BUILDS_POLICY", "RELIC_PRICES")},
+                              "does not copy SHOP_PRICES_SEED")):
             with self.subTest(text), tempfile.TemporaryDirectory() as tmp:
                 with mock.patch.object(deploy, "SRC", self.ingest_root(tmp, **kwargs)):
                     with self.assertRaisesRegex(deploy.DeployError, text):

@@ -6,10 +6,15 @@ Models/RelicModel.cs MerchantCost gives a price by rarity, and a relic class may
 override the rarity's price (the Fake Merchant's fakes). The game then rolls the
 price within 15% (Entities/Merchant/MerchantRelicEntry.cs), which a save does not
 keep, so the table holds the list price. run.py reads it to tell whether a shelf
-relic was within the player's gold (parser v31).
+relic was within the player's gold (parser v33).
 
 "surchargeBefore" / "surcharge": builds older than this asked that much more for
 every relic (patch notes v0.100.0: relics in the shop cost 25 Gold less since).
+
+"rarityBefore" / "rarityBeforeBuild": the other rarity five relics had on builds
+older than this, which sets their price and the shop slot they can fill (patch
+notes v0.101.0: Permafrost moved from Common, Bag of Marbles, Red Mask and Bellows
+from Uncommon, Lasting Candy from Rare).
 
     python tools/derive_relic_prices.py           # fail if the file and the source disagree
     python tools/derive_relic_prices.py --write   # regenerate the file
@@ -17,7 +22,8 @@ every relic (patch notes v0.100.0: relics in the shop cost 25 Gold less since).
 Without the decompile on the machine the check is skipped with a message. The
 decompile is looked for beside the repo (STS2_RECOVERY overrides).
 
-    { "prices": {"RELIC.ANCHOR": 175}, "surchargeBefore": "v0.100.0", "surcharge": 25 }
+    { "prices": {"RELIC.ANCHOR": 175}, "surchargeBefore": "v0.100.0", "surcharge": 25,
+      "rarityBeforeBuild": "v0.101.0", "rarityBefore": {"RELIC.BELLOWS": "Uncommon"} }
 """
 import argparse
 import json
@@ -30,6 +36,9 @@ OUT = ROOT / "relic_prices.json"
 RECOVERY = Path(os.environ.get("STS2_RECOVERY", ROOT.parent / "sts2-history-dashboard" / "pck_recover_full"))
 MODELS = RECOVERY / "src" / "Core" / "Models"
 SURCHARGE_BEFORE, SURCHARGE = "v0.100.0", 25
+RARITY_BEFORE_BUILD = "v0.101.0"
+RARITY_BEFORE = {"RELIC.BAG_OF_MARBLES": "Uncommon", "RELIC.BELLOWS": "Uncommon", "RELIC.LASTING_CANDY": "Rare",
+                 "RELIC.PERMAFROST": "Common", "RELIC.RED_MASK": "Uncommon"}
 # A price this high is the game's way of saying the rarity is never sold.
 NOT_SOLD = 999999999
 
@@ -85,7 +94,8 @@ def prices_from_source(models: Path) -> dict:
 
 
 def table_from_source(models: Path) -> dict:
-    return {"prices": prices_from_source(models), "surchargeBefore": SURCHARGE_BEFORE, "surcharge": SURCHARGE}
+    return {"prices": prices_from_source(models), "surchargeBefore": SURCHARGE_BEFORE, "surcharge": SURCHARGE,
+            "rarityBeforeBuild": RARITY_BEFORE_BUILD, "rarityBefore": RARITY_BEFORE}
 
 
 def main() -> int:
@@ -105,7 +115,7 @@ def main() -> int:
     if have != want:
         ids = set(have.get("prices", {})) | set(want["prices"])
         wrong = sorted(i for i in ids if have.get("prices", {}).get(i) != want["prices"].get(i))
-        wrong += [k for k in ("surchargeBefore", "surcharge") if have.get(k) != want[k]]
+        wrong += [k for k in ("surchargeBefore", "surcharge", "rarityBeforeBuild", "rarityBefore") if have.get(k) != want[k]]
         print(f"{OUT.name} disagrees with its sources on: {', '.join(wrong)} (rerun with --write)")
         return 1
     print(f"{OUT.name} matches its sources")
