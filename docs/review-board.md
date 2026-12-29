@@ -233,3 +233,17 @@ Rigor follows the level: probes and repro work go to Critical and High; Medium a
 - 2026-12-09, Codex Sol, round 6 at 9164124: don't sign off. Critical: a stale fight1 tagged with another fight still affects classification (probe 10->1010). High (regression): cleaner turns a missing f into 0, dropping valid untagged events (removed 10->0). See restart-private-r6-sol.md. Requester: fixing both as approved; ownership decided once in a first pass.
 - 2026-12-09, Requester, restart-private round 7: Sol r6 Critical and High fixed by one ownership pass (`own_events`: foreign-tagged events leave classification and the public log, untagged events belong to the fight they sit in; the cleaner keeps a missing `f` absent). Both probes are regressions and fail with their guard removed; 972-log identity vs e6924a0: 0 differences in every category. See restart-private-r7-fixes.md. Sign-offs still open.
 - 2026-12-09, Codex Sol, round 7 at 808b12b: don't sign off. Round-6 stale-fight1 fixed; restart-marker exemption endorsed; fixture retag OK (Low: assert the death survives). High #1 (replay whose events omit f) and Medium #2 (second cleaning turns None into 0) both need untagged events. Requester: shown impossible from the writer: the mod tags every entry with the current fight (slay-my-stats-mod SlayMyStatsCode/EventLog.cs:175, Fight = Math.Max(_fight, 0)) and Restore requires f (EventLog.cs:143). Level dropped to Low per the levels rule (TD-9); shipping as approved. Sign-off: Opus signed (round 5 + identity 972/0 at each later round by the fixer); Sol open on TD-9 only.
+
+### home-standout: two run sections on the home page, pagers in reach on a phone
+
+- **Request:** show more runs on the home page under clearer headings, shorter rows and pages for the wins table on a phone, and Prev and Next in reach on every paged list.
+- **Code:** site branch `claude/project-thread-sabbiv`, worktree `smst-wt-runs-worth`.
+- **Log:**
+  - 2026-12-29, Requester: built in `3532a07` (sections) and `e7fcd83` (sticky pagers).
+  - 2026-12-29, Opus reviewer, Fable and Codex Astra: reviewed the diff. Blocking: turning a phone between taps could skip or empty the table; two tile columns at 701-1100px squeezed the header into the relics; the sticky bar covered a section's heading and switches while it scrolled in.
+  - 2026-12-29, Requester: fix round covers the three blockers plus a one-page Hall of Fame pager (hidden) and keyboard focus left off screen after paging. Checked offline in Chromium; intent checks not yet run.
+- **Sign-off:**
+  - Requester: open
+  - Codex Astra: open
+  - Opus reviewer: open
+  - Fable: open
