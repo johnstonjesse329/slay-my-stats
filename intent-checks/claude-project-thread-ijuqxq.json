@@ -1,0 +1,22 @@
+{
+  "branch": "claude/project-thread-ijuqxq",
+  "summary": "In a multiplayer run, poison, Doom and other damage with no named dealer counts for the player whose stack or card dealt it",
+  "acceptance": [
+    "The Silent of this two-player win shows the poison they applied in the act cards' Damage per turn: 21.0, 46.1 and 60.3, was 14.4, 16.9 and 21.7"
+  ],
+  "player": "beerozz",
+  "rederive": true,
+  "checks": [
+    {
+      "name": "A poison player's damage per turn includes their poison",
+      "path": "/u/{player}#detail/1796580199",
+      "viewport": [1920, 1080],
+      "ready_when": ".keep-act .ka-body",
+      "expect": [
+        {"selector": ".keep-act:has-text(\"Act 1\") :is(.ka-flow, .ka-party tbody)", "text": "21.0", "new": true},
+        {"selector": ".keep-act:has-text(\"Act 2\") :is(.ka-flow, .ka-party tbody)", "text": "46.1", "new": true},
+        {"selector": ".keep-act:has-text(\"Act 3\") :is(.ka-flow, .ka-party tbody)", "text": "60.3", "new": true}
+      ]
+    }
+  ]
+}
