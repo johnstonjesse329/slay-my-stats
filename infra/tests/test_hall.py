@@ -179,6 +179,15 @@ class File(unittest.TestCase):
         self.assertEqual([r["ts"] for r in doc["flawless"]], [5, 4, 3, 2, 1, 0])
         self.assertEqual([p["slug"] for p in doc["a10"]], ["amy", "zed"])
 
+    def test_a10_on_every_character_apart_for_solo_and_multiplayer(self):
+        rows = self.rows(*[("sol", i, {"char": c}) for i, c in enumerate(hall.CHARS)],
+                         *[("duo", 10 + i, {"char": c, "mp": True}) for i, c in enumerate(hall.CHARS)],
+                         *[("mix", 20 + i, {"char": c, "mp": i > 2}) for i, c in enumerate(hall.CHARS)])
+        doc = hall.build(rows, 5)
+        self.assertEqual([p["slug"] for p in doc["a10"]], ["duo", "mix", "sol"])
+        self.assertEqual({k: [p["slug"] for p in v] for k, v in doc["a10_by"].items()},
+                         {"solo": ["sol"], "multi": ["duo"]})
+
 
 class Refresh(tb.IncrementalRefresh):
     """The hall file from the whole refresh. Only this class's own tests run."""

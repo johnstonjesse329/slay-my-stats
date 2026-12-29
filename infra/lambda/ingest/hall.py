@@ -9,7 +9,11 @@ users/_hall.json.gz. The page (site/boot.js, placeHallOfFame) only draws it.
      "views": {<players>: {<game mode>: {<record>: [...]}}},   # as feats, every other combination
      "flawless": [{"slug", "name", "ts", "asc", "char", "mp"?, "mode"?}, ...],   # every one, newest first
      "streaks": {"a10" | "dread": {"solo" | "multi": [{"slug", "name", "ts", "n", "mp"?}, ...]}},
-     "a10": [{"slug", "name"}, ...]}                                    # by name
+     "a10": [{"slug", "name"}, ...],                                    # by name
+     "a10_by": {"solo" | "multi": [{"slug", "name"}, ...]}}             # as a10, those runs only
+
+"a10" is the players whose A10 wins cover every character; "a10_by" asks the same of their solo
+wins alone and of their multiplayer wins alone. Neither is split by game mode.
 
 "feats" is every player count and game mode together; "views" holds the rest, by players
 ("all", "solo", "multi") and game mode ("all", "standard", "dread"). "mode" is only there for Dread.
@@ -130,6 +134,18 @@ def _streaks(runs):
     return out
 
 
+def _every_char(rows):
+    """The players whose A10 wins among `rows` cover every character, by name."""
+    won, names = {}, {}
+    for who, e in rows:
+        if e["asc"] == 10 and "char" in e:
+            won.setdefault(who["slug"], set()).add(e["char"])
+            names[who["slug"]] = who["name"]
+    every = sorted((slug for slug, chars in won.items() if chars >= set(CHARS)),
+                   key=lambda slug: (names[slug].casefold(), slug))
+    return [{"slug": slug, "name": names[slug]} for slug in every]
+
+
 def build(rows, now, runs=()) -> dict:
     """The file from `rows`, [({"slug", "name", "ts"}, entry), ...], and `runs`, the same with each
     run's streak_record, both in any order."""
@@ -142,14 +158,9 @@ def build(rows, now, runs=()) -> dict:
                     (who, e) for who, e in rows
                     if (players == "all" or e.get("mp", False) == (players == "multi"))
                     and (mode == "all" or e.get("mode", "standard") == mode)])
-    won, names = {}, {}
-    for who, e in rows:
-        if e["asc"] == 10 and "char" in e:
-            won.setdefault(who["slug"], set()).add(e["char"])
-            names[who["slug"]] = who["name"]
-    every = sorted((slug for slug, chars in won.items() if chars >= set(CHARS)),
-                   key=lambda slug: (names[slug].casefold(), slug))
     return {"v": 1, "built": int(now), "chars": list(CHARS), "feats": _feats(rows), "views": views,
             "flawless": [_line(who, e) for who, e in reversed(rows) if e.get("flawless")],
             "streaks": _streaks(runs),
-            "a10": [{"slug": slug, "name": names[slug]} for slug in every]}
+            "a10": _every_char(rows),
+            "a10_by": {players: _every_char([r for r in rows if r[1].get("mp", False) == (players == "multi")])
+                       for players in ("solo", "multi")}}

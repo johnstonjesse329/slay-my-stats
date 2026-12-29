@@ -912,10 +912,18 @@
       control(HOF_FILTERS[1], value => { mode = value; }),
     ])];
 
-    const chips = (doc?.a10 || []).map(p => el("a", { className: "pill", href: href(p) }, [
-      el("span", { textContent: p.name }),
-      el("span", {}, (doc.chars || []).filter(icon).map(c => el("img", { className: "char-icon", src: icon(c), alt: titleCaseId(c) }))),
-    ]));
+    // The A10 list follows Players only. A file without "a10_by" shows its "a10" list whatever is picked.
+    const chips = el("div", { className: "hof-chips" });
+    const chipsNone = el("p", { className: "site-note", textContent: "No runs in this category.", hidden: true });
+    draws.push(() => {
+      const list = (players !== "all" && doc?.a10_by?.[players]) || doc?.a10 || [];
+      chips.replaceChildren(...list.map(p => el("a", { className: "pill", href: href(p) }, [
+        el("span", { textContent: p.name }),
+        el("span", {}, (doc.chars || []).filter(icon).map(c => el("img", { className: "char-icon", src: icon(c), alt: titleCaseId(c) }))),
+      ])));
+      chips.hidden = filtered && !list.length;
+      chipsNone.hidden = !chips.hidden;
+    });
 
     const own = {
       flawless: label => {
@@ -934,7 +942,7 @@
       ...HOF_GROUPS.map(([title, items]) => section(`hof-${title.toLowerCase()}`, title,
         el("div", { className: "hof-feats" }, items.map(([key, label]) => (own[key] ? own[key](label) : feat(key, label)))))),
       ...(filtered ? [section("hof-streaks", "Win streaks", el("div", { className: "hof-feats" }, HOF_STREAKS.map(streak)))] : []),
-      section("hof-a10", HOF_A10, el("div", { className: "hof-chips" }, chips)),
+      section("hof-a10", HOF_A10, el("div", {}, [chips, chipsNone])),
     ];
     const nav = el("nav", { className: "detail-section-nav" }, [
       el("span", { className: "detail-section-nav-label", textContent: "Jump to" }), ...links]);
