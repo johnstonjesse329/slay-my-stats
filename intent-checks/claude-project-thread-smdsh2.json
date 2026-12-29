@@ -1,0 +1,37 @@
+{
+  "branch": "claude/project-thread-smdsh2",
+  "summary": "On touch screens, a tap that opens a run or a page no longer leaves a tip open on it",
+  "acceptance": [
+    "Tapping a marked figure in a run row opens the run with no tip left over it",
+    "Tapping a run headline figure still opens its tip"
+  ],
+  "player": "beerozz",
+  "checks": [
+    {
+      "name": "Opening a run from a row's tip leaves no tip open",
+      "path": "/u/{player}#detail",
+      "viewport": [390, 844],
+      "touch": true,
+      "ready_when": ".detail-run-item:not(.active) .keep-bars[data-tip]",
+      "steps": [
+        {"tap": ".detail-run-item:not(.active) .keep-bars[data-tip]"},
+        {"wait_for": ".detail-run-item.active:not(:first-child)"}
+      ],
+      "expect": [
+        {"selector": "#detail-run-header .detail-run-header-bar", "min": 1},
+        {"selector": ".chart-tooltip.tip-live", "absent": true, "new": true}
+      ]
+    },
+    {
+      "name": "A tap on a run headline figure still opens its tip",
+      "path": "/u/{player}#detail",
+      "viewport": [390, 844],
+      "touch": true,
+      "ready_when": ".run-headline-stat[data-tip]",
+      "steps": [{"tap": ".run-headline-stat[data-tip]"}],
+      "expect": [
+        {"selector": ".chart-tooltip.tip-live", "min": 1}
+      ]
+    }
+  ]
+}
