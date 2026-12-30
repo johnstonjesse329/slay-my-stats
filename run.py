@@ -2802,7 +2802,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
     shop_quotes = walk[0]
     logged, unused = shop_balance.logged_visits(data, local_idx)
     for why in unused:
-        logging.getLogger("run").warning("shop log not used (%s): %s", help_run_name(data, steam_id), why)
+        logging.getLogger("run").warning("shop log not used (start_time=%r): %s", ts, why)
     splits = _shop_splits(data, local_idx, walk, logged)
     maw_spent = False            # Maw Bank stops paying on the first purchase made while it is held
     shop_removals = 0            # card removals bought so far; each raises the next one's price
