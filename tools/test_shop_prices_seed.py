@@ -21,7 +21,7 @@ import shop_prices_seed as sps  # noqa: E402
 SEED = "SYNTHETIC1"
 # Parser version -> digest of the replay's eras, newest build and constants it shipped with. Stored runs are only
 # re-read on a parser bump.
-REPLAY_DIGESTS = {34: "4da97531ef3c4921", 35: "877782a28ab264aa", 38: "b4c9232499705dca"}
+REPLAY_DIGESTS = {34: "4da97531ef3c4921", 35: "877782a28ab264aa", 38: "b4c9232499705dca", 39: "b4c9232499705dca"}
 RARITY = {"C": "Common", "U": "Uncommon", "R": "Rare", "S": "Shop"}
 
 
@@ -44,6 +44,22 @@ def held(*relics):
 
 FAKE = {"map_point_type": "unknown", "rooms": [{"room_type": "event", "model_id": "EVENT.FAKE_MERCHANT"}],
         "player_stats": [{}, {}]}
+
+
+def balanced(nodes):
+    """The nodes, each shop given the gold_spent (or gold_gained) its fixture left out, so its gold adds up from
+    the floor before, as a real save's does."""
+    out, before = [], None
+    for node in nodes:
+        ps = node["player_stats"][0]
+        if node["map_point_type"] == "shop" and before is not None and "gold_spent" not in ps:
+            ps = {"current_gold": 0, **ps}
+            spent = before + ps.get("gold_gained", 0) - ps.get("gold_lost", 0) - ps.get("current_gold", 0)
+            paid = {"gold_spent": spent} if spent >= 0 else {"gold_gained": ps.get("gold_gained", 0) - spent}
+            node = {**node, "player_stats": [{**ps, **paid}, *node["player_stats"][1:]]}
+        out.append(node)
+        before = ps.get("current_gold")
+    return out
 
 
 def a_run(build, *nodes, players=1, **extra):
@@ -167,7 +183,7 @@ class Verdicts(unittest.TestCase):
 
     def left(self, *nodes, build="v0.114.0", row="ANCHOR", **extra):
         raw = {"start_time": 1, "ascension": 0, "seed": SEED, "build_id": build,
-               "players": [{"character": "CHARACTER.IRONCLAD"}], "map_point_history": [list(nodes)], **extra}
+               "players": [{"character": "CHARACTER.IRONCLAD"}], "map_point_history": [balanced(nodes)], **extra}
         [loc] = run.parse_run_data(raw)["relicsOffered"]["RELIC." + row]
         return loc.get("void") or ("picked" if loc["picked"] else "skipped")
 
@@ -261,7 +277,7 @@ class OldRarities(unittest.TestCase):
             node["player_stats"][0] = {"current_gold": gold}
             raw = {"start_time": 1, "ascension": 0, "seed": "old" + SEED, "build_id": "v0.99.1",
                    "players": [{"character": "CHARACTER.IRONCLAD"}],
-                   "map_point_history": [[node, shop(["BAG_OF_MARBLES"])]]}
+                   "map_point_history": [balanced([node, shop(["BAG_OF_MARBLES"])])]}
             [loc] = run.parse_run_data(raw)["relicsOffered"]["RELIC.BAG_OF_MARBLES"]
             with self.subTest(gold=gold):
                 self.assertEqual(loc.get("void") or "skipped", want)
@@ -547,7 +563,7 @@ class Digest(unittest.TestCase):
 class Bundle(unittest.TestCase):
     def test_run_imports_from_a_folder_holding_only_the_bundled_files(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for name in ("run.py", "relic_rolls.py", "shop_prices_seed.py"):
+            for name in ("run.py", "relic_rolls.py", "shop_prices_seed.py", "shop_balance.py"):
                 shutil.copy(ROOT / name, tmp)
             out = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import run",
                                   tmp], capture_output=True, text=True, timeout=60)

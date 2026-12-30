@@ -373,19 +373,31 @@ def _net_id(player):
         return None
 
 
+def _exact_id(player, account):
+    """The player's Steam ID as the game had it, or None. A multiplayer shop was seeded from it, and an
+    upload through the website rounds the 17 digits in the file (it was read as a float64), so only the
+    account the run was uploaded by can give it back, and only for that account's own seat."""
+    try:
+        exact = int(account)
+        return exact if float(player["id"]) == float(exact) else None
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+
 def replay_shops(data: dict, seat: int, rarity_of) -> dict:
     """The relic quotes of walk_shops."""
     return walk_shops(data, seat, rarity_of)[0]
 
 
-def walk_shops(data: dict, seat: int, rarity_of) -> tuple:
+def walk_shops(data: dict, seat: int, rarity_of, account=None) -> tuple:
     """(quotes, rolls) for the player at seat. quotes is {node index: [set of possible prices per relic row]},
     the rows being the node's relic_choices that name a relic. rolls is {node index: the shop's own draws} for
-    pricing its cards; a visit with The Courier held keeps them, its first shelf being drawn before any restock.
+    pricing its cards; a visit with The Courier held keeps them, its first shelf being drawn before any restock,
+    followed by its restocks' draws when their number is known.
     A shop that cannot be replayed has no entry. rarity_of(relic) is "Common", "Uncommon", "Rare", "Shop" or None.
 
     Nothing is replayed for a Blitz run, a run with a gameplay mod, one without a seed, a build outside
-    ERAS, a multiplayer run before v0.107.1 (its seeding does not match), or a seed starting with "old":
+    ERAS, a multiplayer run before v0.107.1 without the player's exact Steam ID, or a seed starting with "old":
     the game marks a save it converted in the middle of a run that way (Runs/RunRngSet.cs,
     Saves/Migrations/SerializableRuns/SerializableRunV18ToV19.cs), and which generator drew its shops
     cannot be told."""
@@ -402,7 +414,9 @@ def walk_shops(data: dict, seat: int, rarity_of) -> tuple:
     net_id = 0
     if era[2] == "netid":
         net_id = _net_id(players[seat])
-        if len(players) > 1 or net_id is None:
+        if len(players) > 1:
+            net_id = _exact_id(players[seat], account)
+        if net_id is None:
             return {}, {}
     stream = shop_stream(era, seed, seat, net_id)
     draws, first = era[3], era[4]
@@ -419,7 +433,7 @@ def walk_shops(data: dict, seat: int, rarity_of) -> tuple:
         if "shop" in _room_values(node, "room_type"):
             rolls = [next(stream) for _ in range(draws)]
             if COURIER in held:
-                own[index] = rolls[:draws]
+                own[index] = rolls     # the restocks' draws are added to it below
                 if courier_draws_unknown(data, ps, held, got):
                     break   # no quotes here, and how far the stream moved is unknown
                 bought, per_relic, others = restock_draws(ps, version)

@@ -634,7 +634,7 @@ _NEEDS = (*DATA_FILES, "shop_prices.json", "relic_prices.json", "data_provenance
           # the tools that make those files, and what they import
           "tools/*.py", "tools/number_checks/*.py", "tools/power_curve/*.py",
           "infra/lambda/ingest/*.py", "run.py",
-          "build_site.py", "relic_rolls.py", "shop_prices_seed.py")
+          "build_site.py", "relic_rolls.py", "shop_prices_seed.py", "shop_balance.py")
 
 RULES = [Rule(
     "game_values", "card, relic and potion hovers", "the decompiled game source", finish=game_values,
