@@ -341,22 +341,6 @@ class CardsWithOddDamage(unittest.TestCase):
             ("side1", {"side": "Player"}),
         ), [(1, 20, {"own": 20}), None])
 
-    def test_a_tick_stays_poison_when_creatures_of_one_name_share_a_stack(self):
-        import records
-
-        def tick(n, ovk, hp, left=None):
-            a = {"by": "", "t": "Toad", "enemy": True, "unb": n, "blk": 0, "ovk": ovk}
-            return [("hp", {"c": "Toad", "d": -n, "hp": hp}), ("hit", a), ("recv", a)] + (
-                [] if left is None else [("pow", {"c": "Toad", "p": "POWER.POISON_POWER", "d": -1, "n": left})])
-
-        toad = {"c": "Toad", "you": False, "pow": {"POWER.POISON_POWER": 7}}
-        items = [("fight0", {"enc": "ENCOUNTER.TOAD"}), ("turn0", {}), ("snap", {"creatures": [toad, toad]}),
-                 ("side1", {"side": "Player"}), ("side0", {"side": "Enemy"}),
-                 *tick(7, 0, 30, 6), *tick(5, 2, 0), ("fight1", {})]
-        log = {"v": 3, "log": [{"q": q, "f": 0, "t": 1, "k": k, "a": a} for q, (k, a) in enumerate(items)]}
-        self.assertEqual(records.records(log, 0)["damageInTurn"]["parts"], {"poison": 12})
-
-
 class OnlyLivingEnemiesCount(unittest.TestCase):
     """Teammate damage, records and turn peaks read the same causes as the floor numbers (fight_hp.py)."""
 
@@ -1263,7 +1247,7 @@ class DerivationVersionGuard(unittest.TestCase):
     # The co-op split of damage with no dealer (fight_hp.owners) moved the hash under 5 too: it must ship with a parser
     # bump that rebuilds everything from raw uploads in the same release.
     # Parser 36 rebuilds records from raw uploads for every upload with a fight log (scope "line_contains telemetry"); only records change, and records need a log.
-    PINNED_AT = (5, "bf4905a25f49badd48cb290bccbd333d8de8ee272c2deeac238e840793ca98bd")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
+    PINNED_AT = (5, "8fe56d657a3d8150eb9ed885a59f31afff1f75408a892e7356a15b8e791a4556")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
 
     def digest(self):
         import hashlib

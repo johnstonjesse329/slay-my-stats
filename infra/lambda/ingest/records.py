@@ -184,53 +184,6 @@ def read_damage(events):
     return cause, touched, split, receipts
 
 
-def _poison_ticks(events):
-    """Indexes of the hits with no dealer that the log itself shows were Poison ticks, whatever the
-    stacks say (creatures of one name share a stack in logs with no ids, so it can be lost). The game
-    deals a tick's whole stack, then takes 1 off a survivor: the hit is followed by Poison -1 leaving
-    one less than it dealt. A tick that kills takes nothing off: it lands as the enemies' turn starts,
-    before any card, for the Poison the log showed on that creature."""
-    out, shown, left, pending = set(), {}, {}, {}
-    starting = False  # the enemies' turn has begun and no card was played since
-    creature = dt.fight_hp._creature
-    for i, e in enumerate(events):
-        a, k = e.get("a") or {}, e.get("k")
-        if k == "fight0":
-            shown, left, pending, starting = {}, {}, {}, False
-        elif k == "side0":
-            starting = a.get("side") == "Enemy"
-        elif k == "play1":
-            starting = False
-        elif k == "snap":
-            held = defaultdict(set)
-            for c in a.get("creatures") or []:
-                if not c.get("you"):
-                    key = c.get("combatId")
-                    held[c.get("c") if key is None else key].add((c.get("pow") or {}).get("POWER.POISON_POWER"))
-            shown.update(held)
-        elif k == "hp" and a.get("c") != "P":
-            key = creature(a, "c")
-            left[key] = a.get("hp")
-            pending.pop(key, None)
-        elif k == "pow" and a.get("p") == "POWER.POISON_POWER" and a.get("c") != "P":
-            key = creature(a, "c")
-            hit = pending.pop(key, None)
-            if hit and a.get("d") == -1 and a.get("sourceSlot") is None and a.get("n") == hit[1] - 1:
-                out.add(hit[0])
-            shown.setdefault(key, set()).add(a.get("n"))
-        elif k == "hit" and a.get("t") != "P":
-            key = creature(a, "t")
-            pending.pop(key, None)
-            unb = a.get("unb")
-            if a.get("by") or a.get("blk") or not unb:
-                continue
-            pending[key] = i, unb
-            over = a.get("ovk") or 0
-            if starting and (over or left.get(key) == 0) and unb + over in shown.get(key, ()):
-                out.add(i)
-    return out
-
-
 def _passive_turns(events, view, slot):
     """{event index: (fight, turn)} where damage with no dealer belongs to another turn than the view's.
     Between the enemies' turn end and the next side or energy reset it belongs to the player turn that
@@ -347,7 +300,6 @@ def records(log, slot, timeline=None, *, log_health=None, final=None, reading=No
     touched = set(touched) | {(e["f"], turn) for e, (_, turn, _) in zip(ev, view) if e["f"] in unsure} \
         | {(e["f"], e["t"]) for e in ev if e["f"] in unsure}
     pet_over_unsure = False
-    ticks = _poison_ticks(ev)
     for i, (e, (fight, turn, opened)) in enumerate(zip(ev, view)):
         a, k = e["a"], e["k"]
         key = (fight, turn)
@@ -379,7 +331,7 @@ def records(log, slot, timeline=None, *, log_health=None, final=None, reading=No
             else:
                 at = ended.get(i, key)
                 shares, lost, poisoned = split.get(ref, ({}, amount, False))
-                part = "doom" if why == "doom" else "poison" if poisoned or i in ticks else "other"
+                part = "doom" if why == "doom" else "poison" if poisoned else "other"
                 if seat is not None:
                     mine, lost = amount if seat == slot else 0, 0
                 elif solo:
