@@ -84,6 +84,9 @@ class _ToLocal:
     def list(self, prefix):
         return self._remote.list(prefix)
 
+    def etag(self, key):
+        return self._remote.etag(key)
+
 
 class _Recording:
     """A store that notes each key it wrote: the refresh only logs most of its failures."""
@@ -139,6 +142,12 @@ class _LocalTelemetry:
                 return (path.read_bytes(), path.stat().st_mtime, "fallback", {})
         return got
 
+    def etag(self, key):
+        tag = self._store.etag(key)
+        if tag is None and key.startswith("telemetry/") and (self._fallback / key.split("/", 1)[1]).is_file():
+            return "fallback"
+        return tag
+
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -166,7 +175,7 @@ def main() -> None:
         build_site.write_showcase_synergy(_REPO_ROOT / "infra" / "lambda" / "ingest" / "showcase_synergy.json")
         os.environ.pop("PICK_MODEL_FUNCTION", None)  # never starts anything in AWS
         own = {benchmark.BENCHMARK_KEY, benchmark.UPLOAD_CACHE_KEY, benchmark.SHOWCASE_KEY, benchmark.OP_RUNS_KEY,
-               benchmark.HALL_KEY, benchmark.PICK_SCREENS_KEY, benchmark.mod_pack.PACK_KEY, benchmark.mod_pack.META_KEY}
+               benchmark.HALL_KEY, benchmark.PICK_SCREENS_KEY, benchmark.PEAKS_KEY, benchmark.mod_pack.PACK_KEY, benchmark.mod_pack.META_KEY}
         handler._store = _ToLocal(store, handler.DirStore(_REPO_ROOT / "local_data"), own)
         benchmark.refresh({}, None)
         return

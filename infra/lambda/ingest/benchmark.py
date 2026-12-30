@@ -12,6 +12,11 @@ document is never in memory as one string: a header, then one line per upload.
 
 A blob that is cut off, corrupt or short of `n` lines is rejected whole.
 
+The showcase also reads every recent win's event log (showcase.turn_peaks). Each reading is kept in
+PEAKS_KEY, {"v": 1, "runs": {"<steam id>/<start>": [[log etag, inputs hash, code version], peaks]}}, and
+used again only while all three match; anything else, and a missing or unreadable file, is read from the
+log. Runs that leave the showcase are dropped from it.
+
 In memory a fight is a Fight, a read-only mapping that is much smaller than the dict it is written
 as; the cache holds the dict form.
 
@@ -83,6 +88,7 @@ HALL_KEY = "users/_hall.json.gz"
 TILE_RECORDS = ("damageInTurn", "blockInTurn", "energyInTurn")  # what the OP board tile shows
 UPLOAD_CACHE_KEY = "cache/benchmark-uploads.json.gz"
 PICK_SCREENS_KEY = "cache/pick-screens.json.gz"
+PEAKS_KEY = "cache/showcase-peaks.json.gz"
 PICK_CARDS_FILE = Path(__file__).with_name("pick_cards.json")  # tools/pick_model/cards.py, bundled with the Lambda
 PICK_MAX_DECK = 70
 READ_WORKERS = 8
@@ -839,10 +845,51 @@ def publish_mod_pack(store, benchmark, now):
         print(json.dumps({"mod_pack_failed": f"{type(e).__name__}: {e}"}))
 
 
+def load_peaks(store):
+    """(saved readings, etag) of PEAKS_KEY. A missing file is empty; so is an unreadable one, which is
+    logged and written over."""
+    etag = None
+    try:
+        got = store.get(PEAKS_KEY)
+        if got is None:
+            return {}, None
+        etag = got[2]
+        doc = _unpack(got[0])
+        if doc["v"] != 1 or not isinstance(doc["runs"], dict):
+            raise ValueError("not a file of saved readings")
+        return doc["runs"], etag
+    except Exception as e:  # noqa: BLE001 -- the logs are read again
+        print(json.dumps({"showcase_peaks_unreadable_failed": f"{type(e).__name__}: {e}"}))
+        return {}, etag
+
+
+def peaks_of(store, saved, item):
+    """(peaks, entry to save) of one (run id, fights, facts): {} and None for a run with no event log.
+    The log's version tag is asked for without its body, which is fetched only when the saved
+    reading is of another log, other inputs or other reading code."""
+    (steam_id, _), _, f = item
+    key = telemetry_key(steam_id, f["ts"])
+    tag = store.etag(key)
+    if tag is None:
+        return {}, None
+    inputs = (f["slot"], f.get("timeline"), f.get("logHealth"), f.get("build"))
+    hashed = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()[:16]
+    entry = saved.get(f"{steam_id}/{f['ts']}")
+    if (isinstance(entry, list) and len(entry) == 2 and entry[0] == [tag, hashed, CACHE_VERSION]
+            and isinstance(entry[1], dict)
+            and all(k in ("blocked", "held", "hit") and type(n) in (int, float) for k, n in entry[1].items())):
+        return entry[1], entry
+    got = store.get(key)
+    if got is None:
+        return {}, None
+    peaks = showcase.turn_peaks(_unpack(got[0]), *inputs)
+    return peaks, [[got[2], hashed, CACHE_VERSION], peaks]  # the tag of the body that was read
+
+
 def publish_showcase(store, by_run, facts, benchmark, now):
     """The home page's showcase from the same runs. Best effort: a failure here is logged and
-    never costs the benchmark above. The profile names and the telemetry objects are fetched by a
-    pool of READ_WORKERS threads; the candidates keep the order of `by_run`."""
+    never costs the benchmark above. The profile names and the event logs' readings (peaks_of) are
+    fetched by a pool of READ_WORKERS threads; the candidates keep the order of `by_run`."""
     try:
         since = now - showcase.WINDOW_DAYS * 86400
         wanted = [(run_id, fights, facts[run_id]) for run_id, fights in by_run.items()
@@ -851,9 +898,10 @@ def publish_showcase(store, by_run, facts, benchmark, now):
             steam_ids = list(dict.fromkeys(run_id[0] for run_id, _, _ in wanted))
             names = dict(zip(steam_ids, pool.map(partial(profile_name, store), steam_ids)))
             named = [item for item in wanted if names[item[0][0]]]
-            telemetry = list(pool.map(lambda item: store.get(telemetry_key(item[0][0], item[2]["ts"])), named))
-        candidates = []
-        for (run_id, fights, f), got in zip(named, telemetry):
+            saved, saved_etag = load_peaks(store)
+            readings = list(pool.map(partial(peaks_of, store, saved), named))
+        candidates, keep = [], {}
+        for (run_id, fights, f), (peaks, entry) in zip(named, readings):
             slot = f["slot"]
             name = names[run_id[0]]
             c = {"slug": name[0], "name": name[1], "ts": f["ts"], "char": f["char"],
@@ -861,12 +909,17 @@ def publish_showcase(store, by_run, facts, benchmark, now):
                  "mode": f.get("mode", "standard"),
                  "op": f["standard"] and showcase.is_op(fights, benchmark["encounters"], benchmark["cuts"], slot),
                  "boss_no_damage": f["boss_no_damage"]}
-            if got:
-                c.update(showcase.turn_peaks(_unpack(got[0]), slot, f.get("timeline"), f.get("logHealth"),
-                                             f.get("build")))
+            c.update(peaks)
+            if entry:
+                keep[f"{run_id[0]}/{f['ts']}"] = entry
             candidates.append(c)
         previous = store.get(SHOWCASE_KEY)
         store.put(SHOWCASE_KEY, _pack(showcase.build(candidates, now)), {}, previous[2] if previous else None)
         print(json.dumps({"showcase_candidates": len(candidates)}))
+        if keep != saved:
+            try:
+                store.put(PEAKS_KEY, _pack({"v": 1, "runs": keep}), {}, saved_etag)
+            except Exception as e:  # noqa: BLE001 -- the next night reads the logs again
+                print(json.dumps({"showcase_peaks_save_failed": f"{type(e).__name__}: {e}"}))
     except Exception as e:  # noqa: BLE001
         print(json.dumps({"showcase_failed": f"{type(e).__name__}: {e}"}))

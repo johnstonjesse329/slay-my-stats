@@ -31,6 +31,9 @@ class FakeStore:
     def get(self, key):
         return (self.objects[key], {}, "etag") if key in self.objects else None
 
+    def etag(self, key):
+        return "etag" if key in self.objects else None
+
 
 class PeakInputs(unittest.TestCase):
     def test_no_shop_is_split_and_the_output_is_the_full_timelines(self):
@@ -412,6 +415,94 @@ class StageSeconds(unittest.TestCase):
             "cache_load", "player_reads", "upload_reads", "recount", "publish_showcase", "publish_op_runs",
             "publish_hall", "publish_mod_pack", "publish_pick_screens"})
         self.assertFalse([key for key in timed[0] if key.endswith("_failed")])
+
+
+class SavedPeaks(unittest.TestCase):
+    """The showcase's saved log readings: the published file never depends on them."""
+
+    LOG_KEY = benchmark.telemetry_key(PLAYER_A, NOW - 10)
+
+    def setUp(self):
+        self.store = MemStore(profile(PLAYER_A, [NOW - 10]))
+        self.facts = {"ts": NOW - 10, "char": "CHARACTER.SILENT", "asc": 1, "deck": 9, "slot": None,
+                      "standard": True, "boss_no_damage": False, "build": "v0.106.1",
+                      "timeline": [], "logHealth": None}
+        self.reads = []
+        self.put_log(30)
+
+    def put_log(self, held, tag="t1"):
+        self.store.objects[self.LOG_KEY] = benchmark._pack({"held": held})
+        self.store.etags[self.LOG_KEY] = tag
+
+    def publish(self, store=None, facts=None):
+        store = store or self.store
+
+        def peaks(log, slot, timeline, health, build):
+            self.reads.append(log)
+            return {"held": log["held"] + (slot or 0)}
+
+        out = io.StringIO()
+        with mock.patch.object(benchmark.showcase, "turn_peaks", peaks), \
+                mock.patch.object(benchmark.showcase, "is_op", return_value=False), contextlib.redirect_stdout(out):
+            benchmark.publish_showcase(store, {(PLAYER_A, NOW - 10): []}, {(PLAYER_A, NOW - 10): facts or self.facts},
+                                       {"encounters": {}, "cuts": {}}, NOW)
+        store.log = out.getvalue()
+        self.assertNotIn('"showcase_failed"', store.log)
+        return store.objects[benchmark.SHOWCASE_KEY]
+
+    def held(self, body):
+        return [row["n"] for row in benchmark._unpack(body)["held"]]
+
+    def test_a_warm_file_publishes_the_same_and_reads_no_log(self):
+        cold = self.publish()
+        self.assertEqual(self.held(cold), [30])
+        self.store.gets.clear()
+        self.assertEqual(self.publish(), cold)
+        self.assertEqual(len(self.reads), 1)
+        self.assertNotIn(self.LOG_KEY, self.store.gets)
+        self.assertEqual(self.store.puts.count(benchmark.PEAKS_KEY), 1)
+
+    def test_a_damaged_file_publishes_the_same_and_is_written_over(self):
+        cold = self.publish()
+        good = self.store.objects[benchmark.PEAKS_KEY]
+        entry = benchmark._unpack(good)["runs"]
+        key = next(iter(entry))
+        bad_value = {"v": 1, "runs": {key: [entry[key][0], {"held": "x"}]}}
+        for bad in (b"not gzip", good[:-6], benchmark._pack([1]), benchmark._pack({"v": 1, "runs": {key: 5}}),
+                    benchmark._pack(bad_value)):
+            with self.subTest(bad=bad[:12]):
+                self.store.objects[benchmark.PEAKS_KEY] = bad
+                self.assertEqual(self.publish(), cold)
+                self.assertEqual(self.store.objects[benchmark.PEAKS_KEY], good)
+
+    def test_a_replaced_log_is_read_again(self):
+        self.publish()
+        self.put_log(50, "t2")
+        self.assertEqual(self.held(self.publish()), [50])
+
+    def test_changed_inputs_are_read_again(self):
+        self.publish()
+        self.assertEqual(self.held(self.publish(facts={**self.facts, "slot": 1})), [31])
+        for change in ({"timeline": [{"floor": 1}]}, {"logHealth": {"x": 1}}, {"build": "v0.107.0"}):
+            before = len(self.reads)
+            self.publish(facts={**self.facts, **change})
+            self.assertEqual(len(self.reads), before + 1, change)
+
+    def test_changed_reading_code_is_read_again(self):
+        self.publish()
+        with mock.patch.object(benchmark, "CACHE_VERSION", "other"):
+            self.publish()
+        self.assertEqual(len(self.reads), 2)
+
+    def test_a_run_that_left_the_window_is_dropped(self):
+        self.publish()
+        self.publish(facts={**self.facts, "ts": NOW - 31 * 86400})
+        self.assertEqual(benchmark._unpack(self.store.objects[benchmark.PEAKS_KEY])["runs"], {})
+
+    def test_a_failed_save_is_logged_and_the_showcase_is_still_published(self):
+        self.store.fail_put.add(benchmark.PEAKS_KEY)
+        self.assertEqual(self.held(self.publish()), [30])
+        self.assertIn("showcase_peaks_save_failed", self.store.log)
 
 
 class IncrementalRefresh(unittest.TestCase):

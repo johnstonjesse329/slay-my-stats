@@ -313,19 +313,22 @@ class Growth(unittest.TestCase):
         self.assertFalse(failed, f"a publishing step failed: {failed[:3]}")
         return cost
 
-    def check_refresh(self, what, store, cost, n, raw):
-        """`raw` are the uploads this refresh should read."""
+    def check_refresh(self, what, store, cost, n, raw, fetched=None):
+        """`raw` are the uploads this refresh should read, `fetched` the event logs (every log in the
+        showcase window when None)."""
         self.expect(f"{what}, raw reads", dict.fromkeys(raw, 1), dict(cost.under("raw/")))
         # The upload cache is written again only when an upload was read into it.
         self.expect(f"{what}, upload cache writes", 1 if raw else 0, cost.put_keys[benchmark.UPLOAD_CACHE_KEY])
-        # Today's behaviour: every refresh, warm ones too, fetches the event log of each run in the
-        # showcase window again. That grows with recent play, not with all stored history.
+        # An event log is fetched only when its saved reading does not match; `logs` are those.
         window = NOW - benchmark.showcase.WINDOW_DAYS * DAY
         recent = {handler.telemetry_key(sid, t) for sid, t in store.runs if t >= window}
         logs = cost.under("telemetry/")
-        self.assertEqual(set(logs), recent, f"{what}: {len(logs)} event logs read, expected the {len(recent)} "
-                                            f"in the showcase window")
-        self.once_each(f"{what}, event logs", logs, len(recent))
+        fetched = recent if fetched is None else fetched
+        self.assertEqual(set(logs), fetched, f"{what}: {len(logs)} event logs read, expected {len(fetched)}")
+        self.once_each(f"{what}, event logs", logs, len(fetched))
+        # Every run in the window is asked for its log's version tag once, without the body.
+        tagged = collections.Counter(k for k in store.heads if k.startswith("telemetry/"))
+        self.assertEqual(tagged, collections.Counter(recent), f"{what}: version tags asked")
         # Each player's id and profile are read twice: for the published runs (whose names the OP runs
         # and Hall of Fame files reuse) and, today, again for the showcase.
         everyone = 2 * (players(n) + 1)
@@ -333,7 +336,7 @@ class Growth(unittest.TestCase):
             "ids/*.json.gz": everyone, "users/@.json.gz": everyone,
             **{kind(k): 1 for k in (benchmark.BENCHMARK_KEY, benchmark.UPLOAD_CACHE_KEY, benchmark.SHOWCASE_KEY,
                                     benchmark.OP_RUNS_KEY, benchmark.HALL_KEY, benchmark.STATS_KEY, benchmark.ACTS_KEY,
-                                    benchmark.PICK_SCREENS_KEY, benchmark.mod_pack.PACK_KEY,
+                                    benchmark.PICK_SCREENS_KEY, benchmark.PEAKS_KEY, benchmark.mod_pack.PACK_KEY,
                                     benchmark.mod_pack.META_KEY)}}, cost.kinds(("raw/", "telemetry/")))
         self.expect(f"{what}, listings", [("raw/", len(store.list("raw/")))], cost.listings)
 
@@ -355,17 +358,21 @@ class Growth(unittest.TestCase):
                 cold = self.refresh(store)
                 self.check_refresh(f"cold refresh with {n} uploads", store, cold, n, raws)
                 warm = self.refresh(store)
-                self.check_refresh(f"warm refresh with {n} uploads", store, warm, n, [])
+                self.check_refresh(f"warm refresh with {n} uploads", store, warm, n, [], set())
+                before = set(store.runs)
                 new = add_upload(store, 0, n, NOW - 300)
                 process(store, new, NOW - 300)
                 after = self.refresh(store)
-                self.check_refresh(f"refresh after one new upload with {n} before it", store, after, n, [new])
+                self.check_refresh(f"refresh after one new upload with {n} before it", store, after, n, [new],
+                                   {handler.telemetry_key(sid, t) for sid, t in set(store.runs) - before})
             colds.append(cold)
             warms.append(warm)
             news.append(after)
         for name, (small, large) in (("warm refresh", warms), ("refresh after one new upload", news)):
             self.same(f"{name}: puts by kind", small.puts, large.puts)
-            self.same(f"{name}: etag calls", small.etags, large.etags)
+            # the showcase window's version tags grow with recent play (check_refresh counts them)
+            self.same(f"{name}: etag calls", *({k: v for k, v in c.etags.items() if not k.startswith("telemetry/")}
+                                               for c in (small, large)))
             self.same(f"{name}: deletes", small.deletes, large.deletes)
         small, large = colds
         for name, a, b in (("puts", small.puts, large.puts), ("etag calls", small.etags, large.etags),

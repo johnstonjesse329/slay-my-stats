@@ -152,6 +152,7 @@ then waits 2 s, reads the summary again and loads what it now lists, at most twi
 | `mod/v1/advice.<hash>.json` | yes, at `/mod/` | the mod's card-suggestion data the snapshot names (`mod_advice.json` at the repo root); named by content, kept a year, never deleted |
 | `mod/v1/picks.json.gz` | yes, at `/mod/` | the mod's pick model: decision trees trained daily on winning OP, Hype and Mid runs' card rewards; kept an hour |
 | `cache/pick-screens.json.gz` | no | those runs' reward screens (deck, offer, what was taken), handed from the benchmark to the pick model Lambda |
+| `cache/showcase-peaks.json.gz` | no | the showcase's saved event log readings, by Steam ID and run |
 | `ids/<steamid>.json.gz` | no | `{"slug"}`, so an upload finds its profile |
 | `coop/<seed>.json.gz` | no | every uploaded copy of a co-op game on that seed whose uploader shared the party's Steam IDs: `{"slug", "ts", "party", "i", "ids"}` |
 | `raw/<steamid>/<time>-<id>.ndjson.gz` | no | every upload exactly as sent, so profiles can be rebuilt after a parser fix |
@@ -161,7 +162,9 @@ then waits 2 s, reads the summary again and loads what it now lists, at most twi
 The nightly benchmark job (`benchmark.py`) builds `users/_fight-demand.json.gz`, the showcase, OP runs, Hall of Fame,
 mod snapshot and pick screens. It keeps each upload's parsed reading in `cache/benchmark-uploads.json.gz`, so a night
 reads only new uploads. A reading does not depend on the day it was made (the showcase's 30 days are applied when
-publishing). The job logs one `benchmark_seconds` line with the time each stage took.
+publishing). The showcase's reading of each recent win's event log is kept in `cache/showcase-peaks.json.gz` and used
+again while the log's ETag, the other inputs and the reading code are unchanged; deleting the file makes the next
+night read every log again. The job logs one `benchmark_seconds` line with the time each stage took.
 
 A profile is split by month so an upload only reads and writes the months it adds to, and costs the same however
 big the profile gets. The page fetches every month and joins them, so it still reads as one history. `noRaw`
