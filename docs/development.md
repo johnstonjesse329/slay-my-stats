@@ -197,6 +197,9 @@ daily run, and the daily run pauses for one that starts during it. Logs and `las
   or show its error as it should. It also reloads in one browser to check that kept month files are not downloaded
   again (a HEAD each, then a download only for a file that changed); `--only warm` times a first load and a reload. It
   is run by hand and never touches a live site.
+- **Portraits stay put.** `python tools/check_portraits.py` (after `python build_site.py`; needs Playwright's WebKit)
+  opens and closes every character row on the Overview as an iPhone and fails if a portrait or its caret moves.
+  `tools/ui_checks.py` runs it with the other browser checks.
 - **Run link repeat visits.** `python tools/check_run_link.py` (same needs, plus Playwright's WebKit) opens a run from
   its link at phone size in Chromium and WebKit, and fails if a repeat visit downloads a month file that has not
   changed. If WebKit drops its cache on all three tries, it says so and judges WebKit on the page's requests
