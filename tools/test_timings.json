@@ -305,15 +305,14 @@
     "basis": "estimated"
   },
   "tools/test_release.py": {
-    "seconds": 240,
+    "seconds": 426,
     "basis": "alone",
-    "calibrated": "2026-12-28T08:35:18-0600",
-    "capped": true
+    "calibrated": "2026-12-30T10:32:32-0600"
   },
   "tools/test_release_run.py": {
-    "seconds": 189,
+    "seconds": 398,
     "basis": "alone",
-    "calibrated": "2026-12-28T08:31:17-0600"
+    "calibrated": "2026-12-30T10:39:10-0600"
   },
   "tools/test_run_db.py": {
     "seconds": 23,
