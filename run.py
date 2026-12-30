@@ -736,6 +736,7 @@ def extract_timeline(data: dict, local_idx: int = 0, *, strict_seat: bool = Fals
             potions_bought    = []
             potions_for_sale  = []
             potions_rewarded  = []
+            potions_untold    = []
             for pc in ps.get("potion_choices", []):
                 pid = pc.get("choice")
                 if not isinstance(pid, str) or not pid:
@@ -743,8 +744,10 @@ def extract_timeline(data: dict, local_idx: int = 0, *, strict_seat: bool = Fals
                 if pc.get("was_picked"):
                     if ntype == "shop" and paid_for(listed_potions, pid):
                         potions_bought.append(pid)
-                    elif cauldron is None or cauldron[1]:     # else bought or given, which is not told
+                    elif cauldron is None or cauldron[1]:
                         potions_rewarded.append(pid)
+                    else:                                     # bought or given, which is not told
+                        potions_untold.append(pid)
                 elif ntype == "shop":
                     potions_for_sale.append(pid)
             if visit is not None:
@@ -801,6 +804,8 @@ def extract_timeline(data: dict, local_idx: int = 0, *, strict_seat: bool = Fals
                 "goldGained":     gold_gained,
                 "turns":          turns,
             })
+            if potions_untold:
+                nodes[-1]["potionsUntold"] = potions_untold
             if fight.get("model_id", enc_id) != enc_id:
                 nodes[-1]["fight"] = fight["model_id"]
             if strict_seat:
@@ -1021,7 +1026,7 @@ def parse_run(path: Path) -> dict:
 # it; otherwise it was given. A multiplayer node is read the same way for each of the two lists it has; with a list
 # absent there, everything obtained of that kind reads as bought (_listed_buys).
 # A multiplayer shop that got a Cauldron and lists no bought_potions counts no potion as bought that the run file
-# does not prove (_cauldron_potions).
+# does not prove (_cauldron_potions); a potion proven neither bought nor given is in the floor's potionsUntold.
 # A potion a solo shop's Cauldron offered and the player declined, or a Blitz shop's declined reward potion or
 # relic, is not listed as for sale there (_shop_declined).
 # A shop visit the mod logged ("slay_my_stats_mod"."shops") is read from the log where it agrees with the run

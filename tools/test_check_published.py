@@ -3208,9 +3208,22 @@ def test_a_multiplayer_cauldron_with_no_potion_list_counts_only_proven_potions(g
     doc = {"players": [{}, {}], "map_point_history": [[node("shop", 50, **got)]]}
     failed = lambda row: [f for f, _, _ in number_run_file.rule_floor_items(
         cp.Run({"timeline": [row]}, doc, 0, None, RELIC_GAME, parser=39))[1] if "potions" in f]
-    right = {"potionsBought": ["POTION.T"] * bought, "potionsRewarded": ["POTION.T"] * rewarded}
+    right = {"potionsBought": ["POTION.T"] * bought, "potionsRewarded": ["POTION.T"] * rewarded,
+             "potionsUntold": ["POTION.T"] * (taken - bought - rewarded)}
     assert not failed(right)
+    if right["potionsUntold"]:
+        assert failed({**right, "potionsUntold": []})                  # planted mistake: untold potions dropped
     assert failed({**right, "potionsBought": ["POTION.T"] * taken})    # planted mistake: all shown as bought
+
+
+@pytest.mark.parametrize("players", [1, 2])
+def test_every_potion_picked_up_at_a_shop_is_published(players):
+    got = {"potion_choices": [{"choice": "POTION.T", "was_picked": True}] * 3}
+    doc = {"players": [{}] * players, "map_point_history": [[node("shop", 50, **got)]]}
+    judge = lambda row: cp.rule_shop_potions(cp.Run({"timeline": [row]}, doc, 0, None, RELIC_GAME, parser=39))
+    row = {"potionsBought": ["POTION.T"], "potionsRewarded": ["POTION.T"], "potionsUntold": ["POTION.T"]}
+    assert judge(row) == (1, [])
+    assert judge({**row, "potionsUntold": []})[1]      # planted mistake: a potion dropped
 
 
 def test_cauldron_potions_and_given_relics_are_rewards_not_purchases():

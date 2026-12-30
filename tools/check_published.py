@@ -59,6 +59,9 @@ shop_bought: in a solo run, a potion or relic published as bought at a shop is o
 bought_potions or bought_relics. Multiplayer saves can lack those lists after purchases, so there the visits the
 mod's shop log covers are judged against the log's purchases, and any other visit only for a list the node has.
 
+shop_potions: the potions published at a shop floor as bought, rewarded or untold are together exactly those the
+run file's node picked up there, multiplayer included.
+
 shop_for_sale: in a solo run, what is published as for sale at a shop is what was left on its shelf. A potion
 Cauldron offered and the player declined is not. Where the counts do not add up it is listed as unproved.
 
@@ -4200,6 +4203,22 @@ def rule_shop_bought(run):
     return int(checked > 0), bad
 
 
+def rule_shop_potions(run):
+    """Every potion the run file's node picked up at a shop, multiplayer included, is published there once:
+    bought, rewarded or untold."""
+    checked, bad = 0, []
+    for n, (node, s) in enumerate(zip(run.nodes, run.stats)):
+        if node.get("map_point_type") != "shop" and not _is_room(node, "shop"):
+            continue
+        floor = run.timeline[n] if n < len(run.timeline) else {}
+        shown = sorted(item for key in ("potionsBought", "potionsRewarded", "potionsUntold")
+                       for item in floor.get(key) or [])
+        taken = sorted(c["choice"] for c in s.get("potion_choices") or [] if c.get("was_picked") and c.get("choice"))
+        checked += bool(shown or taken)
+        bad += differs(f"floor {n} shop potions", shown, taken)
+    return int(checked > 0), bad
+
+
 def rule_shop_for_sale(run):
     """Solo runs: the potions and relics published as for sale at a shop are the ones left on its shelf
     (number_checks.run_file.shop_shelf), not reward offers the player declined there."""
@@ -4915,6 +4934,8 @@ RULES = [
          "the visit's gold in every order that balances", rule_shop_afford),
     Rule("shop_bought", "timeline[].potionsBought and relicsBought, relicsOffered picked shop rows",
          "bought_potions and bought_relics, or the shop log", rule_shop_bought),
+    Rule("shop_potions", "timeline[].potionsBought, potionsRewarded and potionsUntold at shops",
+         "potion_choices picked", rule_shop_potions),
     Rule("shop_for_sale", "timeline[].potionsForSale and relicsForSale at shops",
          "potion_choices and relic_choices left unpicked, Cauldron's five offers, solo runs", rule_shop_for_sale),
     Rule("shop_log", "shopLog, logged shop rows",

@@ -490,6 +490,10 @@ def items(run, seat, timeline, prefix, c, teammate=False):
                     c.bag(at + "potionsBought (Cauldron)", row.get("potionsBought"), unlisted[0].elements())
                     given = unlisted[1]
                 c.bag(f"{at}{kind}sRewarded", row.get(f"{kind}sRewarded"), given.elements())
+                if kind == "potion":
+                    taken = Counter(picks(s, "potion_choices", True))
+                    c.bag(at + "potionsUntold", row.get("potionsUntold"),
+                          (taken - unlisted[0] - unlisted[1]).elements() if unlisted else [])
         else:
             flagged, skipped = split_cards(s)
             if is_screen(run, floor, s):
@@ -502,7 +506,8 @@ def items(run, seat, timeline, prefix, c, teammate=False):
             else:
                 c.lists(at, row, (("cardsRewarded", flagged),))
             c.lists(at, row, (("cardsBought", []), ("cardsSkipped", skipped), ("relicsRewarded", relics),
-                              ("potionsRewarded", potions), ("relicsBought", []), ("potionsBought", [])))
+                              ("potionsRewarded", potions), ("relicsBought", []), ("potionsBought", []),
+                              ("potionsUntold", [])))
         rest = s.get("rest_site_choices")
         c.eq(at + "restChoice", row.get("restChoice"), rest[0] if rest else None)
         if not shop:
@@ -1016,7 +1021,7 @@ def mark(value):
 GROUPS = (("hp", ("hpAfter", "maxHp", "dmg", "healed", "hpKnown", "hpBefore")), ("gold", ("gold", "goldGained")),
           ("cards", ("cardsRewarded", "cardsBought", "cardPicked")), ("skipped cards", ("cardsSkipped",)),
           ("relics", ("relicsRewarded", "relicsBought", "relicPicked", "relicsForSale")),
-          ("potions", ("potionsRewarded", "potionsBought", "potionsForSale")), ("rest", ("restChoice",)),
+          ("potions", ("potionsRewarded", "potionsBought", "potionsUntold", "potionsForSale")), ("rest", ("restChoice",)),
           ("upgrades", ("upgradedCards",)), ("removals", ("cardsRemoved",)),
           ("room", ("floor", "act", "type", "enc", "fight", "turns")))
 

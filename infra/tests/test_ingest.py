@@ -1369,6 +1369,8 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
                          [["RELIC.CAULDRON"], [], [], []])
         self.assertEqual([read(paid(*["POTION.A"] * 6), players=2)[f] for f in fields],
                          [["RELIC.CAULDRON"], [], ["POTION.A"], []])
+        self.assertEqual(read(paid("POTION.A", "POTION.B"), players=2)["potionsUntold"], ["POTION.A", "POTION.B"])
+        self.assertEqual(read(paid(*["POTION.A"] * 6), players=2)["potionsUntold"], ["POTION.A"] * 5)
         self.assertEqual([read(node, players=2)[f] for f in fields],
                          [["RELIC.CAULDRON"], ["RELIC.X"], ["POTION.A"], ["POTION.A", "POTION.B"]])
         potions_only = {**node, "player_stats": [{k: v for k, v in node["player_stats"][0].items()
