@@ -4525,6 +4525,15 @@ class RelicRowTests(unittest.TestCase):
                 out.setdefault(rid.removeprefix("RELIC."), []).append(what)
         return out
 
+    def test_a_shop_works_out_its_gold_reach_once_however_many_relics_it_lists(self):
+        shop = self.shop(left=["ANCHOR", "LANTERN", "VAJRA"])
+        with patch.object(run, "_gold_reach", wraps=run._gold_reach) as reach:
+            self.rows(self.have(gold=300), self.shop(left=["ANCHOR"]))
+            one = reach.call_count
+            reach.reset_mock()
+            self.rows(self.have(gold=300), shop)
+        self.assertEqual(reach.call_count, one)
+
     def test_a_solo_shop_listing_nothing_as_bought_gave_the_relic(self):
         shop = self.shop(got=["ANCHOR"], bought_relics=[])
         self.assertEqual(self.rows(shop)["ANCHOR"], ["granted"])

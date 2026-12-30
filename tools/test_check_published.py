@@ -138,7 +138,8 @@ def test_a_right_page_passes_every_rule(tmp_path):
     checked, passed, found = cp.check(folder(tmp_path), GAME, ORIGINAL)
     assert found == []
     rules = ORIGINAL - {"choice_gain", "relic_rolls", "relics_afford", "relics_vote", "shop_replay", "shop_verdict",
-                        "card_replay", "card_rows", "card_verdict", "shop_afford", "shop_bought", "shop_for_sale", "shop_log", "card_source", "card_table",
+                        "card_replay", "card_rows", "card_verdict", "shop_afford", "shop_bought", "shop_for_sale", "shop_potions", "shop_log",
+                        "card_source", "card_table",
                         "damage_owner", "damage_leader"}  # no chest or shop log on the made-up run
     ledger = {(cp.LEDGER, "turns balanced"), (cp.LEDGER, "spend missing")}
     counted = {k for k in checked if not (isinstance(k, tuple) and k[0] == cp.SECONDS)}

@@ -36,7 +36,7 @@ def made():
         ("elite", "elite", "ENCOUNTER.E", 4, 60, dict(damage_taken=20, hp_healed=6, gold_gained=30,
          card_choices=[{"card": {"id": BASH}, "was_picked": False}])),
         ("shop", "shop", "", 0, 60, dict(cards_gained=[{"id": FLASH}], bought_colorless=[FLASH],
-         bought_relics=[BOUGHT], bought_potions=["POTION.B"], relic_choices=[{"choice": BOUGHT, "was_picked": True}],
+         bought_relics=[BOUGHT], bought_potions=["POTION.B"], potion_choices=[{"choice": "POTION.B", "was_picked": True}], relic_choices=[{"choice": BOUGHT, "was_picked": True}],
          cards_removed=[card(STRIKE, 1)])),
         ("rest_site", "rest_site", "", 0, 70, dict(hp_healed=10, rest_site_choices=["HEAL"])),
         ("unknown", "event", "EVENT.X", 0, 70, {}),
@@ -57,7 +57,8 @@ def made():
             "cardsSkipped": [c["card"]["id"] for c in s.get("card_choices", []) if not c["was_picked"]],
             "cardsBought": [FLASH] if shop else [], "relicsBought": s.get("bought_relics", []),
             "potionsBought": s.get("bought_potions", []),
-            "potionsRewarded": [p["choice"] for p in s.get("potion_choices", [])],
+            "potionsRewarded": [p["choice"] for p in s.get("potion_choices", [])
+                                if p["choice"] not in s.get("bought_potions", [])],
             "cardsRemoved": [c["id"] for c in s.get("cards_removed", [])], "upgradedCards": []})
         before = hp
     doc = {"start_time": TS, "win": False, "game_mode": "standard", "map_point_history": [nodes],

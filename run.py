@@ -1600,6 +1600,7 @@ def _node_relics(*, ps: dict, ntype: str, rtype: str, enc: str, held: set, gold_
             left_with = ps.get("current_gold")
             gold = None if left_with is None or gold is None else (left_with, gold[1])
         discount = (0.5 if "RELIC.MEMBERSHIP_CARD" in held else 1) * (0.8 if courier else 1)
+        reach = _gold_reach(ps, gold_before, entry_gold, held, hoarder)     # the visit's, not a row's
         # bought_relics names what was paid for; a relic obtained beyond it (Orrery bought here hands some
         # over) is granted. The game leaves the list out when nothing was bought, so alone that means every obtained
         # relic was given. A multiplayer save can lack the list after a purchase, so there a shop that lists nothing
@@ -1618,8 +1619,7 @@ def _node_relics(*, ps: dict, ntype: str, rtype: str, enc: str, held: set, gold_
             prices = (quotes and quotes[i]) or shop_prices_seed.bounds(listed_at, discount)
             if courier and obtained:    # it may be a restock, which the shelf's replayed price is not for
                 prices = {*prices, *shop_prices_seed.bounds(listed_at, discount)}
-            passed(rc["choice"], _judged(gold, min(prices), max(prices),
-                                         _gold_reach(ps, gold_before, entry_gold, held, hoarder)))
+            passed(rc["choice"], _judged(gold, min(prices), max(prices), reach))
         return rows
 
     if enc == "EVENT.FAKE_MERCHANT":
