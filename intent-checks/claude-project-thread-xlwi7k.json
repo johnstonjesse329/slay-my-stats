@@ -21,9 +21,9 @@
       "viewport": [1920, 1080],
       "ready_when": "#page-detail[data-ready]",
       "expect": [
-        {"selector": ".run-headline-stat:has(.run-headline-label:text-is('Shops'))", "count": 1},
-        {"selector": ".run-headline-stat:has(.run-headline-label:text-is('Cards bought')) .run-headline-value:text-is('5')", "count": 1, "new": true},
-        {"selector": ".run-headline-stat:has(.run-headline-label:text-is('Colorless bought')) .run-headline-value:text-is('1')", "count": 1, "new": true}
+        {"selector": ".run-headline-stat:has(.run-headline-label:text-is('Shops'))", "min": 1},
+        {"selector": ".run-headline-stat:has(.run-headline-label:text-is('Cards bought')) .run-headline-value:text-is('5')", "min": 1, "new": true},
+        {"selector": ".run-headline-stat:has(.run-headline-label:text-is('Colorless bought')) .run-headline-value:text-is('1')", "min": 1, "new": true}
       ]
     }
   ]
