@@ -518,7 +518,11 @@ html { -webkit-tap-highlight-color: transparent; }
   .fav-card-table thead { position: relative; top: auto; }
   .fav-card-table thead tr, .fav-card-table tbody tr { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .fav-card-table .fav-char-head, .fav-card-table .fav-who-head, .fav-card-table .fav-who-label { display: none; }
-  .fav-card-table th.fav-char { grid-column: 1 / -1; display: flex; align-items: center; gap: 0.6rem; text-align: left; width: auto; }
+  /* The full width, so its line above crosses the whole grid and the icon, name and run count share one line.
+     That line is the only one between two characters. */
+  .pivot.fav-card-table th.fav-char { grid-column: 1 / -1; display: flex; align-items: center; gap: 0.6rem; text-align: left; width: auto; }
+  .fav-card-table th.fav-char .char-label { display: block; }
+  .fav-card-table tbody tr + tr > td { border-top: 0; }
   /* Relics have three favorites a row, not four. */
   .fav-card-table.relics-fav-table thead tr, .fav-card-table.relics-fav-table tbody tr { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .fav-card-table th.fav-char .fav-runs { white-space: nowrap; }
@@ -3961,6 +3965,9 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
   #cards-table-main { min-width: 19.5rem; }
   #cards-table-main td.cards-name-cell { white-space: normal; }
   #cards-table-main .cards-title-block { max-width: 100%; }
+  /* The Offered figures are right-aligned and short, so a long name runs into the room left of them. */
+  #cards-table-main td.cards-name-cell { overflow: visible; }
+  #cards-table-main td.cards-name-cell .relics-name { width: calc(100% + 1.2rem); max-width: none; }
   #cards-table-main .cards-thumb-wrap { --cards-thumb-w: var(--card-s); margin: 0; }
 
   /* The search box, the switches and the table share both edges, the same gap apart. */

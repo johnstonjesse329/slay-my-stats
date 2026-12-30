@@ -12,7 +12,9 @@ What fails, one line each ("FAIL <width> <page> <view> <what>: <detail>"):
   row name         a body row, or a picture in a favorites grid, with no name a reader can see (card art carries its own)
   picture size     the pictures of one table's first column differ in size, or a row has none while others do
   doubled line     a cell draws its bottom line twice, or a pinned cell sits in a collapsed-border table
-  partial line     a line between rows that stops short of the table's width
+  partial line     a line between rows that stops short of the table's width; in a favorites grid, any line across
+                   it (cells' and halves' borders at one height) that does
+  character line   a favorites character heading whose icon, name and run count are not on one line
   divider          a vertical line after the name column while nothing is scrolled under it
   sort arrow       the arrow is on another line than its heading's word
   column gap       two columns' text closer than GAP px
@@ -130,7 +132,7 @@ SCAN_JS = r"""
         const box = first.getBoundingClientRect();
         const isLabelRow = !table.classList.contains("fav-card-table");
         if (isLabelRow && cells.length > 1 && !first.querySelector("img") && !firstInk.length) add("row name", `${label}: the first cell is empty`);
-        else if (isLabelRow && firstInk.some(r => r.right > box.right + 1 || r.left < box.left - 1)) add("row name", `${label}: "${first.innerText.trim().slice(0, 40)}" runs out of its cell`);
+        else if (isLabelRow && firstInk.some(r => r.right > box.right + (first.classList.contains("cards-name-cell") ? 20 : 1) || r.left < box.left - 1)) add("row name", `${label}: "${first.innerText.trim().slice(0, 40)}" runs out of its cell`);
         else if (isLabelRow && first.querySelector("img, .fav-pic, .cards-thumb-wrap") && !firstInk.length) add("row name", `${label}: a picture with no name`);
         const pic = first.querySelector(".cardface, .cards-thumb, .cards-thumb-missing, .fav-pic");
         if (isLabelRow && !table.classList.contains("fav-card-table")) {
@@ -170,6 +172,29 @@ SCAN_JS = r"""
         }
       }
     });
+    if (table.classList.contains("fav-card-table")) {
+      // Lines by height: the widths of everything drawing one there must add up to the grid's.
+      const lines = new Map();
+      table.querySelectorAll("th, td, .fav-half").forEach(el => {
+        if (!shown(el)) return;
+        const s = getComputedStyle(el), r = el.getBoundingClientRect(), sh = inset(s);
+        const at = [];
+        if (xLine(s, "Top")) at.push(r.top);
+        if (xLine(s, "Bottom") || sh.some(v => v[1] < 0)) at.push(r.bottom - 1);
+        at.forEach(y => lines.set(Math.round(y), (lines.get(Math.round(y)) || 0) + r.width));
+      });
+      lines.forEach((w, y) => {
+        if (w < tbox.width - 4) add("partial line", `${id} favorites y${y}: a line ${Math.round(w)} of ${Math.round(tbox.width)}px wide`);
+      });
+      table.querySelectorAll("th.fav-char").forEach(th => {
+        const runs = th.querySelector(".fav-runs");
+        if (!shown(th) || !runs) return;
+        const icon = th.querySelector("img"), label = th.querySelector(".char-label");
+        const parts = [icon && icon.getBoundingClientRect(), inkRects(label)[0], inkRects(runs)[0]].filter(Boolean);
+        if (Math.max(...parts.map(r => r.top)) >= Math.min(...parts.map(r => r.bottom)))
+          add("character line", `${id} "${label.textContent.trim()}": icon, name and run count are not on one line`);
+      });
+    }
     if (pics.size > 1) add("picture size", `${id}: ${[...pics].map(([k, v]) => `${k} (${v})`).join(", ")}`);
     if (pics.size && withoutPic.length) add("picture size", `${id} missing: ${withoutPic.length} rows with no picture, first ${withoutPic[0]}`);
     table.querySelectorAll("thead th").forEach(th => {
