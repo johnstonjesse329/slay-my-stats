@@ -2422,6 +2422,23 @@ const ACT_MAP_COLORS = {
   overgrowth: ["A78A67", "877256", "28231D"], underdocks: ["9F95A5", "534A62", "180F24"],
   hive: ["9B9562", "6E7750", "27221C"], glory: ["819A97", "60717C", "1D1E2F"] };
 
+// A road dot's outline, traced from dot_<act>_<kind>.png at half alpha, in the map's units.
+const MAP_DOT_OUTLINE = [[2, -0.4], [2.4, 2.3], [2.2, 3.3], [1.6, 4.3], [0.8, 4.8], [0, 4.5], [-0.8, 3.7],
+  [-2, 0.9], [-2.1, -0.4], [-2.5, -2.8], [-2.4, -3.8], [-0.9, -5.4], [-0.3, -5.5], [0.8, -5], [1.3, -4.3]];
+
+// One dot as a subpath: scaled by (flip * k, k), turned r degrees, moved to x, y. A flipped dot is
+// walked backwards, so every dot winds the same way and overlapping dots never cancel out.
+function mapDotPath(x, y, r, flip, k) {
+  const cos = Math.cos(r * Math.PI / 180), sin = Math.sin(r * Math.PI / 180);
+  const pts = MAP_DOT_OUTLINE.map(([px, py]) => {   // in whole tenths, so relative steps don't drift
+    const sx = px * flip * k, sy = py * k;
+    return [Math.round((x + sx * cos - sy * sin) * 10), Math.round((y + sx * sin + sy * cos) * 10)];
+  });
+  if (flip < 0) pts.reverse();
+  const steps = pts.slice(1).map((p, i) => `${(p[0] - pts[i][0]) / 10} ${(p[1] - pts[i][1]) / 10}`);
+  return `M${pts[0][0] / 10} ${pts[0][1] / 10}l${steps.join(" ")}z`;
+}
+
 // What a visited "?" turned out to be, from the run's floor there (null: an event, which stays "?").
 function unknownRoom(t) {
   if (!t) return null;
@@ -2440,7 +2457,8 @@ function unknownRoom(t) {
 // in this act; seed the run's seed.
 function actMapSvg(m, act, bossKeys, floors, seed, coatedPath = new Set()) {
   const art = DATA.mapArt || {};
-  const [bg, todo, walkedColor] = (ACT_MAP_COLORS[act] || ACT_MAP_COLORS.overgrowth)
+  const hex = ACT_MAP_COLORS[act] || ACT_MAP_COLORS.overgrowth;
+  const [bg, todo, walkedColor] = hex
     .map(h => [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16) / 255));
   const rows = (m.h || Math.max(...m.nodes.map(n => n[0])) + 1) - 1;   // the top row of nodes
   // Two bosses: the game squeezes the rows to 0.9 and stacks both bosses at 0.75 size.
@@ -2474,7 +2492,7 @@ function actMapSvg(m, act, bossKeys, floors, seed, coatedPath = new Set()) {
     for (let i = 1; i < Math.floor(dist / 22) + 1; i++) {
       const x = p[0] + ux * i * 22 + (rnd() * 6 - 3), y = p[1] + uy * i * 22 + (rnd() * 6 - 3);
       const flip = rnd() < 0.5 ? -1 : 1, r = rot + gauss() * 0.1 * 180 / Math.PI;
-      dots[kind].push(`<image href="${art[`dot_${act}_${kind}`]}" x="-8" y="-8" width="16" height="16" transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) rotate(${r.toFixed(1)}) scale(${flip * k} ${k})"/>`);
+      dots[kind].push(mapDotPath(x, y, r, flip, k));
     }
   };
   // The act's first stop (the Ancient's, row 0) isn't among the nodes the mod sends; the game
@@ -2535,9 +2553,12 @@ function actMapSvg(m, act, bossKeys, floors, seed, coatedPath = new Set()) {
     else if (boss && art[`boss_${boss}`]) body += g(img(art[`boss_${boss}_outline`], -187, -175, 374, 350, ` preserveAspectRatio="xMidYMid meet" filter="url(#${id}bg)"`) +
       img(art[`boss_${boss}`], -187, -175, 374, 350, ` preserveAspectRatio="xMidYMid meet" filter="url(#${id}boss${i})"`));
   });
+  // One path per kind, not an element per dot: on an iPhone each inserted picture costs about 1 ms,
+  // and a long run's maps have nearly two thousand dots.
+  const dotPath = (kind, color) => dots[kind].length ? `<path class="act-map-dots" fill="#${color}" d="${dots[kind].join("")}"/>` : "";
   return `<svg viewBox="-763.5 -2139 1527 3210" role="img" aria-label="Act map with the route taken">${defs}` +
     img(art["scroll_" + act], -763.5, -2160, 1527, 3240) +
-    dots.todo.join("") + dots.walked.join("") + body + rings + `</svg>`;
+    dotPath("todo", hex[1]) + dotPath("walked", hex[2]) + body + rings + `</svg>`;
 }
 
 // The run's floor types -> the game's node types.

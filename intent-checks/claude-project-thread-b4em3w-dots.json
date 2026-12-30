@@ -1,0 +1,35 @@
+{
+  "branch": "claude/project-thread-b4em3w-dots",
+  "summary": "A run page draws its Act maps with far fewer elements, so it opens faster on an iPhone",
+  "acceptance": [
+    "The Act maps on a run page still show their dotted roads",
+    "The maps hold far fewer elements than before, in the page and in the large view",
+    "The rest of the run page draws as before"
+  ],
+  "numbers": "none",
+  "player": "splitswigs",
+  "checks": [
+    {
+      "name": "The maps draw their dots as paths",
+      "path": "/u/{player}#detail/1796947410",
+      "ready_when": "#page-detail[data-ready] #detail-run-header .rh-banner",
+      "expect": [
+        {"selector": "#detail-maps .act-map-body > svg", "count": 3},
+        {"selector": "#detail-maps .act-map-body > svg path.act-map-dots[d^=\"M\"]", "count": 6, "new": true},
+        {"selector": "#detail-maps .act-map-body > svg *", "max": 900, "new": true},
+        {"selector": "#detail-deck-relics h2", "text": "Final deck"},
+        {"selector": "#detail-floor-charts", "visible": true}
+      ]
+    },
+    {
+      "name": "The large map has the dots too",
+      "path": "/u/{player}#detail/1796947410",
+      "ready_when": "#page-detail[data-ready] #detail-run-header .rh-banner",
+      "steps": [{"click": "#detail-maps .act-map-head"}],
+      "expect": [
+        {"selector": ".act-map-overlay svg", "visible": true},
+        {"selector": ".act-map-overlay svg path.act-map-dots[d^=\"M\"]", "count": 2, "new": true}
+      ]
+    }
+  ]
+}
