@@ -103,6 +103,7 @@ class Fake:
         self.prod_check_timeouts = []
         self.tests_rc, self.tests_out, self.tests_cmds = 0, "TOTAL collected=1 passed=1 failed=0\n", []
         self.published_rcs, self.published_args, self.published_run, self.nightly_rc = [], [], None, 0
+        self.files_cmds = []
 
     def start(self, cmd, cwd, env, log):
         fake = self
@@ -159,6 +160,12 @@ class Fake:
             self.calls.append("nightly")
             return self.nightly_rc, ""
         name, args = Path(cmd[1]).name, cmd[2:]
+        if name == "build_showcase.py":
+            self.calls.append("nightly files")
+            self.files_cmds.append((Path(cmd[1]), args, Path(cwd)))
+            self.point("nightly files")
+            rc = self.fail.get("nightly files", 0)
+            return rc, "raw/someone\nbuild_showcase: the refresh did not write users/_hall.json.gz.\n" if rc else ""
         if name == "release_data_check.py":
             self.calls.append("published")
             self.published_args.append(args)
@@ -1391,6 +1398,57 @@ class Published(World):
         self.markers["prod"] = self.inputs   # prod's deploy writes it, so the answer must be the saved one
         self.assertEqual(self.cont(), 0, self.out())
         self.assertEqual((self.go(), self.fake.calls.count("nightly"), self.fake.calls.count("published")), (0, 1, 1))
+
+    def test_a_rebuild_refreshes_gammas_nightly_files_from_the_release_checkout_before_the_check(self):
+        self.rebuilding()
+        self.add()
+        self.assertEqual(self.go("a"), 3, self.out())
+        calls = self.fake.calls
+        self.assertEqual(calls.index("nightly files"), calls.index("published") - 1)
+        self.assertGreater(calls.index("nightly files"), calls.index("ship gamma"))
+        (tool, args, cwd), = self.fake.files_cmds
+        self.assertEqual((tool.parent.parent, args), (cwd, ["--write"]))   # gamma's bucket is the tool's default
+        self.assertNotEqual(cwd, Path(self.work))
+
+    def test_no_rebuild_refreshes_no_nightly_files(self):
+        self.page()
+        self.assertEqual(self.go("a"), 3, self.out())
+        self.assertNotIn("nightly files", self.fake.calls)
+
+    def test_a_failed_refresh_stops_without_checking_and_cannot_be_waived(self):
+        self.rebuilding()
+        self.add()
+        self.fake.fail["nightly files"] = 1
+        self.assertEqual(self.go("a"), 2, self.out())
+        self.assertIn("did not write users/_hall.json.gz", self.out())
+        self.assertNotIn("raw/someone", self.out())
+        self.assertNotIn("published", self.fake.calls)
+        self.assertNotIn("tests kill", self.fake.calls)
+        with self.assertRaises(release.Refused):
+            release_run.cmd_waive(self.work, "published", "skip it", say=self.sayfn)
+        ok, why = self.ship_prod()
+        self.assertFalse(ok)
+        self.assertIn("published numbers", why)
+        del self.fake.fail["nightly files"]
+        self.assertEqual(self.go(), 3, self.out())
+        self.assertEqual(self.fake.calls.count("nightly files"), 2)
+        self.assertEqual(self.checks()["published"]["verdict"], "passed")
+
+    def test_a_stop_during_the_refresh_runs_it_again(self):
+        self.rebuilding()
+        self.add()
+        self.fake.crash = {"nightly files"}
+        with self.assertRaises(Crash):
+            self.go("a")
+        self.assertEqual(self.go(), 3, self.out())
+        self.assertEqual((self.fake.calls.count("nightly files"), self.fake.calls.count("published")), (2, 1))
+
+    def test_the_second_try_after_running_out_of_time_does_not_refresh_again(self):
+        self.rebuilding()
+        self.add()
+        self.fake.published_rcs = [3, 0]
+        self.assertEqual(self.go("a"), 3, self.out())
+        self.assertEqual((self.fake.calls.count("nightly files"), self.fake.calls.count("published")), (1, 2))
 
     def test_a_rolled_back_prod_marker_is_a_rebuild(self):
         self.markers["prod"] = {"parser_version": 1, "rolled_back": True}

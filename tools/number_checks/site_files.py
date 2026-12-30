@@ -6,23 +6,26 @@ compared as a whole: its rows, their order, and who is left out. The one thing t
 runs is what each run was offered and which event options it took, which the per-run rules check against
 the run file.
 
-The nightly files are older than the newest runs. A run is left out of one when an upload file stamped
-after the build holds it. A left-out run is neither required in the file nor refused: a list row for it is
-kept as published, and a count or an average passes on the runs with or without it. A published run whose
-run file is gone excuses only the figures that adding it (as its published record has it) could explain.
-A run first uploaded after the build cannot be in the file and excuses nothing. Left-out figures are always
-listed.
+The nightly files are older than the newest runs, and are judged against the uploads that existed when they
+were built. A build takes at most WINDOW from listing the uploads to publishing. A run first uploaded after the
+build cannot be in the file and excuses nothing. One first uploaded inside that window may or may not be in it:
+it is neither required nor refused. A list row or a record figure of a run that any upload since the window
+opened holds is kept as published, as that upload may have replaced the record; the fight averages, which read
+run files only, go by the first upload. A published run whose run file is gone excuses only the figures that
+adding it (as its published record has it) could explain. Left-out figures are always listed with their count.
 
 A nightly file built before the data was rebuilt holds the old data's figures: what does not match in it is
-"not judged: built before the data was rebuilt", with a count. That is when listing.json shows most profile
-summaries with no upload since the build rewritten after it. A current file that does not match fails.
-Without listing.json nothing says whether the data was rebuilt, so nothing is excused that way: the failures
-show, with a note that listing.json is missing.
+not proven either way. It is reported row by row as "could not judge" and the check does not pass. A file is
+taken as older than a rebuild when most profile summaries with no upload since it was written were rewritten
+after that.
 
-listing.json sits in the data folder. The daily tool writes it from the store's LastModified of every key
-under users/ and raw/, and it never leaves the machine:
+listing.json sits in the data folder, and the rules of the nightly files fail without it: file times are never
+guessed. The daily tool writes it from the store's LastModified of every key under users/, raw/ and mod/, and
+it never leaves the machine:
 {"users/<slug>.json.gz": epoch seconds, "users/<slug>/<month>.json.gz": epoch seconds,
  "users/_fight-demand.json.gz": epoch seconds, "raw/<account>/<file>": epoch seconds}
+aside.json, beside it, names the runs of each upload the tool set aside:
+{"raw/<account>/<file>": [start_time, ...]}
 """
 import datetime
 import functools
@@ -38,10 +41,10 @@ from pathlib import Path
 
 from game_builds import build_key
 from game_data_resolver import Resolver
-from number_checks.base import Rule, Skipped, differs
+from number_checks.base import Rows, Rule, Skipped, differs
 
 ROOT = Path(__file__).resolve().parents[2]
-MARGIN = 20 * 60  # an upload this close to a nightly build may not be in it
+WINDOW = 15 * 60  # the longest a nightly build takes from listing the uploads to publishing (Lambda's limit)
 NIGHTLY = {"hall": ("users/_hall.json.gz", "built"), "op": ("users/_op-runs.json.gz", "built"),
            "showcase": ("users/_showcase.json.gz", "at"), "pack": ("mod/v1/pack.json.gz", "built"),
            "fight": ("users/_fight-demand.json.gz", None)}
@@ -88,15 +91,24 @@ def listing(data):
     return load(data, "listing.json") or {}
 
 
+class NoListing(Exception):
+    """The data folder does not say when its files changed."""
+
+
+def need_listing(data, name):
+    """Fails a rule of a nightly file that is here while the folder cannot say when its files changed."""
+    path, key = NIGHTLY[name]
+    if load(data, path) is not None and (not listing(data) or not key and path not in listing(data)):
+        raise NoListing(f"listing.json does not give the file times {name} needs")
+
+
 def built(data, name):
-    """When a nightly file was built, or None when it is not there."""
+    """When a nightly file was built, or None when it is not there or nothing says."""
     path, key = NIGHTLY[name]
     doc = load(data, path)
     if doc is None:
         return None
-    if key:
-        return doc.get(key)
-    return listing(data).get(path) or built(data, "pack") or built(data, "op")
+    return doc.get(key) if key else listing(data).get(path)
 
 
 @functools.lru_cache(maxsize=1024)
@@ -131,38 +143,81 @@ def _absent_uploads(player):
     if cached is None:
         prefix = f"raw/{player.account}/"
         cached = player.__dict__["_absent"] = tuple(
-            stamp for key in listing(player.data) if key.startswith(prefix)
+            (key, stamp) for key in listing(player.data) if key.startswith(prefix)
             and (stamp := stamped(Path(key))) and not (player.data / key).is_file())
     return cached
 
 
 def _replaced_unseen(player, ts, at):
-    """Whether an upload set aside since `at` may have replaced the run's published record: nothing says which
-    runs it holds, so these are the runs of a month file rewritten since then."""
-    if not any(stamp > at - MARGIN for stamp in _absent_uploads(player)):
+    """Whether an upload set aside, stamped since the build's window opened, holds the run: it may have replaced
+    the published record. Only the runs aside.json names for it; nothing else is guessed."""
+    prefix = f"raw/{player.account}/"
+    return any(key.startswith(prefix) and stamped(Path(key)) > at - WINDOW and ts in starts
+               for key, starts in (load(player.data, "aside.json") or {}).items())
+
+
+def first_uploaded_since(player, ts, at):
+    """Whether the run's first upload is inside the window of a build at `at`, or after it."""
+    if not player.account:
         return False
-    month = datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).strftime("%Y-%m")
-    return listing(player.data).get(f"users/{player.slug}/{month}.json.gz", 0) > at - MARGIN
+    folder = str(player.data / "raw" / player.account)
+    return ts in _late_starts(folder, at - WINDOW) and _first_stamps(folder)[ts] > at - WINDOW
+
+
+def fight_view(run):
+    """What the fight averages read of one uploaded copy of a run."""
+    mod = run.get("slay_my_stats_mod") or {}
+    return {**{k: run.get(k) for k in ("map_point_history", "win", "was_abandoned", "game_mode", "ascension",
+                                       "build_id")},
+            "players": [[p.get("character"), p.get("relics")] for p in run.get("players") or []],
+            "debug": mod.get("used_debug_command"), "maps": mod.get("maps")}
+
+
+@functools.lru_cache(maxsize=64)
+def _rewritten(folder, cutoff):
+    """{start_time: encounters of both copies} of the runs uploaded again after `cutoff` with other fights
+    than the last copy from before it: the file holds that copy's, and the run file read here is the newer."""
+    late = _late_starts(folder, cutoff)
+    before, out = {}, {}
+    for path in sorted(Path(folder).glob("*.gz"), key=stamped) if late else ():
+        with gzip.open(path, "rt", encoding="utf-8") as f:
+            for line in f:
+                try:
+                    run = json.loads(line)
+                    ts = run.get("start_time")
+                except (ValueError, AttributeError):
+                    continue
+                if ts not in late:
+                    continue
+                view = fight_view(run)
+                if stamped(path) <= cutoff:
+                    before[ts] = view
+                elif ts in before and view != before[ts]:
+                    out.setdefault(ts, set()).update(
+                        room["model_id"] for copy in (before[ts], view) for node in nodes_of(copy)
+                        for room in node.get("rooms") or [] if room.get("model_id"))
+    return out
 
 
 def left_out(player, ts, at):
     """Whether a run, or its published record, may be newer than a file built at `at`."""
-    return bool(player.account) and (ts in _late_starts(str(player.data / "raw" / player.account), at - MARGIN)
+    return bool(player.account) and (ts in _late_starts(str(player.data / "raw" / player.account), at - WINDOW)
                                      or _replaced_unseen(player, ts, at))
 
 
 def too_new(player, ts, at, gone):
     """Whether a file built at `at` cannot hold the run at all. `gone`: its run file is not here."""
-    after = at + MARGIN
-    if ts > after:
+    if ts > at:
         return True
     if not player.account:
         return False
     if gone:
-        stamps = _absent_uploads(player)
-        return bool(stamps) and min(stamps) > after
+        # an upload aside.json names the runs of can make only those newer
+        named = load(player.data, "aside.json") or {}
+        stamps = [stamp for key, stamp in _absent_uploads(player) if key not in named or ts in named[key]]
+        return bool(stamps) and min(stamps) > at
     folder = str(player.data / "raw" / player.account)
-    return ts in _late_starts(folder, after) and _first_stamps(folder)[ts] > after
+    return ts in _late_starts(folder, at) and _first_stamps(folder)[ts] > at
 
 
 def stamped(path):
@@ -177,9 +232,9 @@ def built_before_data(data, name):
     at = built(data, name)
     if at is None:
         return False
-    cutoff, modified = at - MARGIN, listing(data)
-    if not modified:
-        return False  # file times of a copy say when it was copied, not when the store changed
+    # Rewrites before `at` do not count: a file built minutes after a rebuild holds the new data. A rebuild that
+    # overlapped the build leaves mismatches, and those fail like any other.
+    cutoff, modified = at, listing(data)
     # An upload rewrites its own profile. A rebuild also rewrites the profiles nothing was uploaded to.
     summaries = [t for key, t in modified.items() if re.fullmatch(r"users/[^/_][^/]*\.json\.gz", key)]
     uploaders = len({key.split("/")[1] for key, t in modified.items() if key.startswith("raw/") and t > cutoff})
@@ -187,17 +242,14 @@ def built_before_data(data, name):
     return sum(t > cutoff for t in summaries) - uploaders > quiet / 2
 
 
-NO_LISTING = "listing.json is missing or empty: no mismatch is excused as built before a rebuild"
-
-
 def as_of_build(name, finish):
-    """`finish`, where what does not match a file built before a rebuild is counted as not judged."""
+    """`finish`, where what does not match a file built before a rebuild is returned apart, as a fourth value:
+    rows that could not be judged."""
     def judged(data, partials):
+        need_listing(data, name)
         n, bad, unjudged = finish(data, partials)
-        if bad and not listing(data):
-            return n, bad, unjudged + [NO_LISTING]
         if bad and built_before_data(data, name):
-            return max(n - len(bad), 0), [], unjudged + [f"not judged: built before the data was rebuilt ({len(bad)})"]
+            return max(n - len(bad), 0), [], unjudged, bad
         return n, bad, unjudged
     return judged
 
@@ -213,21 +265,28 @@ def nodes_of(doc):
 
 def facts(player):
     """{ts: what the rules read off one published run}, worked out once for all of them. `doc` is None
-    where the run file is gone."""
+    where the run file is gone, or is a multiplayer one that does not name the uploader: that file is
+    then `unseated`, for the rules that need no seat."""
     cached = player.__dict__.get("_site_facts")
     if cached is not None:
         return cached
-    ats = {name: built(player.data, name) for name in NIGHTLY}
+    ats = {name: built(player.data, name) for name in NIGHTLY} if listing(player.data) else {}
     out = player.__dict__["_site_facts"] = {}
     for ts, pub in player.pubs.items():
         doc, seat = player.docs.get(ts), player.seats.get(ts)
+        unseated = None
         if doc is not None and (seat is None or seat >= len(doc.get("players") or [])):
-            doc = None  # a multiplayer run that does not name the uploader
+            unseated, doc = doc, None  # a multiplayer run that does not name the uploader
         assisted = pub.get("assisted") is True or assisted_mods(pub.get("mods")) or any(
             assisted_mods((c.get("slay_my_stats_mod") or {}).get("mods")) for c in player.copies.get(ts) or [])
-        left = {name for name, at in ats.items() if at is not None and (doc is None or left_out(player, ts, at))}
-        newer = {name for name in left if too_new(player, ts, ats[name], doc is None)}
-        f = out[ts] = {"ts": ts, "pub": pub, "doc": doc, "assisted": assisted, "left": left, "newer": newer}
+        # the fight averages read run files only: a later copy matters only where its fights differ (_rewritten)
+        left = {name for name, at in ats.items() if at is not None and (
+            doc is None and not (name == "fight" and unseated) or
+            (first_uploaded_since if name == "fight" else left_out)(player, ts, at))}
+        newer = {name for name in left
+                 if too_new(player, ts, ats[name], doc is None and not (name == "fight" and unseated))}
+        f = out[ts] = {"ts": ts, "pub": pub, "doc": doc, "assisted": assisted, "left": left, "newer": newer,
+                       "unseated": unseated}
         if doc is None:
             continue
         players = doc["players"]
@@ -285,7 +344,12 @@ GONE_NOTE = "figures a missing run file could explain"
 
 
 def unsure_note(count, what="figures a left-out run or a missing run file could explain"):
-    return [f"{what} ({count})"] if count else []
+    return [Rows(f"{what} ({count})", count)] if count else []
+
+
+def counted_rows(found, kept):
+    """The rows of a list that were judged: those kept as published never count as passed."""
+    return len(found) - kept if kept else max(len(found), 1)
 
 
 # -- Player list ----------------------------------------------------------------
@@ -970,10 +1034,11 @@ def gone_fights(f):
         return None
     fights = []
     for row in pub.get("timeline") or []:
-        if str(row.get("enc")).startswith("ENCOUNTER.") and row.get("turns"):
+        enc = row.get("fight") or row.get("enc")  # a fight inside an event: `enc` names the event
+        if str(enc).startswith("ENCOUNTER.") and row.get("turns"):
             gross = row.get("dmg") or 0
             taken = max(0, gross - (row.get("healed") or 0))
-            fights.append((row["enc"], row["floor"] + 1, None, row["turns"], taken, gross, (taken,),
+            fights.append((enc, row["floor"] + 1, None, row["turns"], taken, gross, (taken,),
                            row["act"] - 1, False))
     if not fights:
         return None
@@ -982,10 +1047,17 @@ def gone_fights(f):
 
 
 def fight_lines_partial(player):
-    out, missing = [], []
+    need_listing(player.data, "fight")
+    out, missing, rewritten = [], [], set()
+    at = built(player.data, "fight")
+    again = _rewritten(str(player.data / "raw" / player.account), at - WINDOW) if at and player.account else {}
     for f in facts(player).values():
         if "fight" in f["newer"]:
             continue
+        rewritten |= again.get(f["ts"], set())
+        if doc := f["unseated"]:  # the averages take the party's mean, so no seat is needed
+            f = {**f, "doc": doc, "mode": doc.get("game_mode") or "standard", "asc": doc.get("ascension"),
+                 "mp": True, "nodes": nodes_of(doc), "build": doc.get("build_id")}
         if f["doc"] is None:
             run = gone_fights(f)
             if run:
@@ -994,7 +1066,7 @@ def fight_lines_partial(player):
             run = bench_run(f)
             if run:
                 out.append({**run, "left": "fight" in f["left"]})
-    return {"runs": out, "missing": missing}
+    return {"runs": out, "missing": missing, "rewritten": rewritten}
 
 
 def between(got, low, high):
@@ -1038,7 +1110,8 @@ def fight_lines_finish(data, partials):
     published = leaves(doc)
     # Mixes of two or more late runs are not tried: their encounters' figures may sit anywhere between.
     touched = {x[ENC] for r in maybe for x in r["fights"]} if len(maybe) > 1 else set()
-    n, bad, unsure, unfed, mixed = 0, [], 0, 0, 0
+    rewritten = {enc for part in partials.values() for enc in part.get("rewritten", ())}
+    n, bad, unsure, unfed, mixed, replaced = 0, [], 0, 0, 0, 0
     for key in sorted(set(published).union(*wants)):
         got = published.get(key)
         if any(got == want.get(key) for want in wants):
@@ -1046,6 +1119,8 @@ def fight_lines_finish(data, partials):
         elif (any(got == want.get(key) for want in with_gone)
               or (key[0] == "encounters" and key[1] in unknown)):
             unsure += 1
+        elif rewritten and (key[0] in ("cuts", "ratings") or key[0] == "encounters" and key[1] in rewritten):
+            replaced += 1
         elif unknown and key[0] in ("cuts", "ratings"):
             unfed += 1
         elif key[0] == "encounters" and key[1] in touched and between(got, wants[0].get(key), wants[1].get(key)):
@@ -1054,6 +1129,8 @@ def fight_lines_finish(data, partials):
             n += 1
             bad.append((".".join(key), got, wants[0].get(key)))
     return n, bad, (unsure_note(unsure)
+                    + unsure_note(replaced, "figures a run uploaded again with other fights since the build "
+                                            "also feeds")
                     + unsure_note(unfed, "cuts and ratings that a run without its file also feeds, "
                                          "and it cannot be rebuilt")
                     + unsure_note(mixed, "encounter figures between leaving the late runs out and counting "
@@ -1073,13 +1150,14 @@ TILE_RECORDS = ("damageInTurn", "blockInTurn", "energyInTurn")
 
 
 def op_partial(player):
+    need_listing(player.data, "op")
     tiles, gone = {}, []
     for ts, f in facts(player).items():
         if f["doc"] is None:
             if "op" not in f["newer"]:
                 gone.append(ts)
             continue
-        if not f["doc"].get("win") or f["mode"] == "dread" or f["assisted"] or f["pub"].get("floor") in (0, 1, 2):
+        if "op" in f["newer"] or not f["doc"].get("win") or f["mode"] == "dread" or f["assisted"] or f["pub"].get("floor") in (0, 1, 2):
             continue
         run = bench_run(f)
         # The log's removed HP per floor tells a real Fur Coat fight from a quick one.
@@ -1212,11 +1290,14 @@ def hall_row(f):
 
 
 def hall_partial(player):
+    need_listing(player.data, "hall")
     rows, streaks, gone = {}, [], []
     for ts, f in facts(player).items():
         if f["doc"] is None:
             if "hall" not in f["newer"]:
                 gone.append(ts)
+            continue
+        if "hall" in f["newer"]:
             continue
         left = "hall" in f["left"]
         row = hall_row(f)
@@ -1294,14 +1375,14 @@ def hall_finish(data, partials):
                     extra = {"card": r["figures"]["card"]} if key == "hit" and "card" in r["figures"] else {}
                     found.append({"slug": slug, "ts": ts, **line, "n": r["figures"][figure], **extra})
             found = sorted(found + kept, key=lambda x: (-x["n"] if largest else x["n"], x["ts"], x["slug"]))[:TOP]
-            n += max(len(found), 1)
+            n += counted_rows(found, sum((x["slug"], x["ts"]) in left for x in found))
             bad += list_check(f"{field}.{key}", listed, found)
 
     listed = [plain(x) for x in doc.get("flawless") or []]
     found = [{"slug": slug, "ts": ts, **r["line"]} for ts, slug, r in rows if r["flawless"] and not r["left"]]
     found = sorted(found + [plain(x) for x in keep(doc.get("flawless") or [])],
                    key=lambda x: (x["ts"], x["slug"]), reverse=True)
-    n += max(len(found), 1)
+    n += counted_rows(found, sum((x["slug"], x["ts"]) in left for x in found))
     bad += list_check("flawless", listed, found)
 
     # A player with a left-out run has two possible streaks: without it, and with it.
@@ -1316,7 +1397,7 @@ def hall_finish(data, partials):
             listed = [{k: x[k] for k in ("slug", "ts", "n", "mp") if k in x}
                       for x in ((doc.get("streaks") or {}).get(kind) or {}).get(players) or []]
             shown = {x["slug"]: x for x in listed}
-            found = []
+            found, stood = [], 0
             for slug, choices in options.items():
                 row = shown.get(slug)
                 # Which streak a removed run made or broke cannot be said, and a row ending on a left-out
@@ -1325,6 +1406,7 @@ def hall_finish(data, partials):
                     unsure += 1
                     if row:
                         found.append(row)
+                        stood += 1
                     continue
                 made = [{"slug": slug, "ts": best[kind, players][1], "n": best[kind, players][0],
                          **({"mp": True} if players == "multi" else {})}
@@ -1334,7 +1416,7 @@ def hall_finish(data, partials):
                 if row and row["n"] >= STREAK_MIN:
                     found.append(row)
             found = sorted(found, key=lambda x: (-x["n"], x["ts"], x["slug"]))[:TOP]
-            n += max(len(found), 1)
+            n += counted_rows(found, min(stood, len(found)))
             bad += list_check(f"streaks.{kind}.{players}", listed, found)
 
     for field, players, published in (("a10", None, doc.get("a10")),
@@ -1348,35 +1430,60 @@ def hall_finish(data, partials):
                     sure[slug].add(r["line"]["char"])
         listed = [x.get("slug") for x in published or []]
         have = {s for s, chars in sure.items() if chars >= CHARS}
-        have |= {s for s in listed if maybe.get(s, set()) >= CHARS or partials.get(s, {}).get("gone")}
+        kept = {s for s in listed if s not in have
+                and (maybe.get(s, set()) >= CHARS or partials.get(s, {}).get("gone"))}
+        unsure += len(kept)
+        have |= kept
         found = sorted(have, key=lambda s: (str(names.get(s, s)).casefold(), s))
-        n += max(len(found), 1)
+        n += counted_rows(found, len(kept))
         bad += list_check(field, listed, found)
     return n, bad, unsure_note(unsure, "rows of left-out runs, kept as published")
 
 
 # -- Showcase -------------------------------------------------------------------
 
+def log_peak_damage(run):
+    """The run page's largest damage in one turn (records.damageInTurn) from the check's own walk of the log,
+    which peak_damage and log_records read too: 0 where the page records none, None where the log cannot say."""
+    if not any(e.get("k") == "hit" and "ovk" in (e.get("a") or {}) for e in run.events or []):
+        return 0
+    if run.peak_unjudged():
+        return None
+    best, unowned, undone_top = 0, 0, 0
+    for _, _, _, undone, turns, doubt, *_ in run.peaks():
+        for turn in set(turns) | set(doubt):
+            parts = turns.get(turn) or {}
+            could = run.peak_value({"other": sum(parts.values()) + max(doubt.get(turn, 0), 0)})[0]
+            if undone:  # the log holds both versions of a turn taken back, so this is only a ceiling
+                undone_top = max(undone_top, could)
+                continue
+            best = max(best, run.peak_value(parts)[0])
+            if doubt.get(turn, 0) > 0:
+                unowned = max(unowned, could)
+    run.__dict__.pop("_nc_peaks", None)  # or every run's events would be held until the rule ends
+    if undone_top > best:
+        return None
+    return 0 if unowned > best else best  # damage nobody can be named for could be the peak: not recorded
+
+
 def log_peaks(run, mp):
-    """(most Block the uploader held at a turn's start or end, most damage one turn dealt to enemies,
-    overkill included) from the mod's log, or (None, None) where the log cannot be judged."""
+    """(most Block the uploader held at a turn's start or end, the run page's largest damage in one turn) from
+    the mod's log, with None for what the log cannot judge."""
     if run is None or run.log is None:
         return 0, 0
     if run.log["unjudged"] or run.log["undone"]:
         return None, None
-    held, hit = 0, Counter()
+    held = 0
     for e in run.events or []:
-        kind, a = e.get("k"), e.get("a") or {}
-        if kind == "snap" and a.get("why") in ("turn0", "side1"):
+        a = e.get("a") or {}
+        if e.get("k") == "snap" and a.get("why") in ("turn0", "side1"):
             held = max([held] + [c.get("blk") or 0 for c in a.get("creatures") or []
                                  if c.get("c") == "P" and (not mp or c.get("slot") == run.seat)])
-        elif (kind == "hit" and a.get("by") == "P" and a.get("t") != "P" and "ovk" in a
-                and (not mp or (a.get("sourceSlot") == run.seat and a.get("enemy") is True))):
-            hit[e.get("f"), e.get("t")] += (a.get("unb") or 0) + (a.get("ovk") or 0)
-    return held, max(hit.values(), default=0)
+    return held, log_peak_damage(run)
 
 
 def showcase_partial(player):
+    need_listing(player.data, "showcase")
     at = built(player.data, "showcase")
     out, gone = {}, []
     for ts, f in facts(player).items():
@@ -1386,7 +1493,7 @@ def showcase_partial(player):
             if "showcase" not in f["newer"]:
                 gone.append(ts)
             continue
-        if not f["doc"].get("win") or f["assisted"] or f["pub"].get("floor") in (0, 1, 2):
+        if "showcase" in f["newer"] or not f["doc"].get("win") or f["assisted"] or f["pub"].get("floor") in (0, 1, 2):
             continue
         held, hit = log_peaks(player.runs.get(ts), f["mp"])
         out[ts] = {"char": f["player"].get("character"), "asc": f["asc"] or 0, "mp": f["mp"],
@@ -1442,12 +1549,14 @@ def showcase_finish(data, partials):
                     found.append((c[tab] if figure else None, ts, slug, c["char"], c["asc"], c["mp"]))
             rank = lambda x: (-(x[0] or 0), -x[1], x[2])
             found = sorted(found, key=rank)[:SHOWCASE_TOP if figure else None]
-            n += max(len(found), 1)
+            n += counted_rows(found, sum((x[2], x[1]) in unknown for x in found))
             # Rows with the same figure and start (one multiplayer game) may stand in either order.
             if [x[:2] for x in listed] != sorted((x[:2] for x in listed), key=lambda x: (-(x[0] or 0), -x[1])):
                 bad.append((f"{prefix}{tab} order", "out of order", "largest, then newest, first"))
             bad += list_check(f"{prefix}{tab}", sorted(listed, key=rank), found)
-    return n, bad, unsure_note(unsure, "rows of left-out runs or unjudgeable logs, kept as published")
+    blind = sum(not c["left"] and (c["held"] is None or c["hit"] is None) for c in runs.values())
+    return n, bad, (unsure_note(unsure, "rows of left-out runs or unjudgeable logs, kept as published")
+                    + unsure_note(blind, "runs whose held or hit the log cannot judge, not required in the list"))
 
 
 # -- Mod pack -------------------------------------------------------------------
@@ -1525,6 +1634,7 @@ def published_pack(pack):
 
 
 def pack_partial(player):
+    need_listing(player.data, "pack")
     walk = walked(player)
     older, newer = pack_figures(walk)
     return {"older": older, "newer": newer, "gone": pack_figures(gone_walk(walk["missing"]))[0]}

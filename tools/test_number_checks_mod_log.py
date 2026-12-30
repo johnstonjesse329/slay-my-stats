@@ -727,3 +727,28 @@ def test_a_peak_that_rounds_to_zero_is_accepted(monkeypatch):
     page["records"] = {"events": len(events), "damageInTurn": {
         "n": 0, "fight": 0, "turn": 1, "enc": "NIBBITS_WEAK", "parts": {}, "dealt": None, "overkill": None}}
     assert not [f for f in failing_fields_of(2, page, events) if f.startswith("records.damageInTurn")]
+
+
+def given_back(party, removed=True):
+    """The fight's thief gives ANGER back: gained again with its old floor_added_to_deck."""
+    source = doc(party)
+    card = {"id": ANGER, "floor_added_to_deck": 0}
+    for stats in source["map_point_history"][0][0]["player_stats"]:
+        stats["cards_gained"] = [{"id": BASH}, dict(card)]
+        if removed:
+            stats["cards_removed"] = [dict(card)]
+    return source
+
+
+@pytest.mark.parametrize("party", [1, 2])
+def test_a_stolen_card_given_back_is_not_a_pick(party):
+    assert not judge(party, source=given_back(party))["help_taken"][1]
+    page = MADE[party][1]()
+    page["help"][0]["taken"] = [BASH, ANGER]  # the given back card published as picked
+    bad = judge(party, pub=page, source=given_back(party))["help_taken"][1]
+    assert any(field.endswith("card taken") for field, _, _ in bad)
+
+
+def test_a_card_gained_and_not_removed_is_still_a_pick():
+    bad = judge(1, source=given_back(1, removed=False))["help_taken"][1]
+    assert any(field.endswith("taken (missing)") for field, _, _ in bad)

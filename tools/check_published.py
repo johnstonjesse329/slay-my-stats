@@ -1167,8 +1167,8 @@ class Run:
                     or k in ("raw_log", "events", "other_facts", "_floors", "_seats")]:
             del self.__dict__[key]
         self.packed, self.other_logs = packed, None
-        if self.log is not None:
-            self.log = {key: self.log[key] for key in ("unjudged", "undone")}
+        if self.log is not None:  # "gained" and "numbers" are what peaks() reads for a whole-site rule
+            self.log = {key: self.log[key] for key in ("unjudged", "undone", "gained", "numbers") if key in self.log}
 
     @property
     def raw_log(self):
@@ -4382,10 +4382,10 @@ def players(data):
 
 def _finish(data, rule, partials, checked, passed, found):
     """The one call of a whole-site rule, on what its partial returned for each player."""
-    def note(field, published, expected, exception=None, unjudged=None, known=None):
+    def note(field, published, expected, exception=None, unjudged=None, known=None, **more):
         found.append({"rule": rule.name, "run": "site", "ts": None, "version": "all", "field": field,
                       "published": published, "expected": expected, "exception": exception, "unjudged": unjudged,
-                      "known": known})
+                      "known": known, **more})
 
     with _guarded(checked, rule.name):
         try:
@@ -4396,7 +4396,13 @@ def _finish(data, rule, partials, checked, passed, found):
         if isinstance(result, Skipped):
             checked[SKIPPED, rule.name, result.reason] += 1
             return
-        n, bad, unjudged = result
+        n, bad, unjudged, *unproven = result
+        for field, published, expected in unproven[0] if unproven else ():
+            reason, known = _why(rule, None, field, published, expected)
+            if reason or known:
+                note(field, published, expected, reason, known=known)
+            else:
+                note(field, published, expected, unjudged=STALE_WHY, stale=True)
         checked[rule.name] += max(n, len(bad))
         passed[rule.name] += max(n - len(bad), 0)
         for field, published, expected in bad:
@@ -4404,6 +4410,9 @@ def _finish(data, rule, partials, checked, passed, found):
             note(field, published, expected, reason, known=known)
         for why in unjudged:
             note(rule.field, None, None, unjudged=why)
+
+
+STALE_WHY = "built before the data was rebuilt"
 
 
 class TimeUp(Exception):
@@ -4484,7 +4493,7 @@ def left_out_by_since(names):
 
 def _judge_relied(names, checked, passed, found):
     """Takes the passes away from each rule that relies on one that did not pass in full."""
-    bad = {f["rule"] for f in failures(found)} | set(unchecked(names, checked))
+    bad = {f["rule"] for f in failures(found) + stale(found)} | set(unchecked(names, checked))
     bad |= {k[1] for k in checked if isinstance(k, tuple) and k[0] in (SKIPPED, CRASHED, UNFINISHED)}
 
     @functools.lru_cache(maxsize=None)
@@ -4595,6 +4604,12 @@ def failures(found):
     return [f for f in found if not f["exception"] and not f["unjudged"] and not f.get("known")]
 
 
+def stale(found):
+    """The rows that do not match a file built before the data was rebuilt: neither passed nor proven wrong,
+    so a check holding one does not pass."""
+    return [f for f in found if f.get("stale")]
+
+
 def known_mistakes(found):
     """{(rule, reason): runs} of the rows that are a known mistake on the site."""
     runs = defaultdict(set)
@@ -4645,12 +4660,14 @@ def report(rule_names, checked, passed, found, check_least=False):
             continue
         mine = [f for f in found if f["rule"] == rule.name]
         excepted = {_item(f) for f in mine if f["exception"]}
-        unjudged = {_item(f) for f in mine if f["unjudged"]}
+        # a whole-site reason says how many rows it stands for
+        unjudged = {_item(f) for f in mine if f["unjudged"] and f["run"] != "site"}
+        site_rows = sum(getattr(f["unjudged"], "rows", 1) for f in mine if f["unjudged"] and f["run"] == "site")
         known = {_item(f) for f in mine if f.get("known")}
         runs = {_item(f) for f in unexplained[rule.name]}
         relied = sum(v for k, v in checked.items() if isinstance(k, tuple) and k[:2] == (RELIED, rule.name))
         lines.append(f"{rule.name:<15} {checked[rule.name]:>8} {passed[rule.name]:>8} {len(excepted):>8} "
-                     f"{len(unjudged) + relied:>8} {len(known):>8} {len(runs):>8} "
+                     f"{len(unjudged) + site_rows + relied:>8} {len(known):>8} {len(runs):>8} "
                      f"{len({r[0] for r in runs}):>7}")
     for kind, label in (("exception", "known exception"), ("unjudged", "not judged")):
         for (rule, why), n in sorted(Counter((f["rule"], f[kind]) for f in found if f[kind]).items()):
@@ -4702,6 +4719,8 @@ def report(rule_names, checked, passed, found, check_least=False):
     late = sorted(k[1] for k in checked if isinstance(k, tuple) and k[0] == UNFINISHED)
     if late:
         lines.append(f"FAILED, ran out of time, unfinished: {', '.join(late)}")
+    lines += [f"FAILED, could not judge, {f['unjudged']}: {f['rule']}: {f['field']}: shown "
+              f"{str(f['published'])[:80]}, expected {str(f['expected'])[:80]}" for f in stale(found)]
     for rule in RULES:
         by_version = defaultdict(dict)
         for f in unexplained.get(rule.name, []):
@@ -4712,7 +4731,7 @@ def report(rule_names, checked, passed, found, check_least=False):
         for version, runs in sorted(by_version.items(), key=lambda kv: -len(kv[1])):
             examples = "; ".join(f"{f['run']} {f['ts'] or f['field']}" for f in list(runs.values())[:3])
             lines.append(f"  {version}: {len(runs)} (e.g. {examples})")
-    return "\n".join(lines), bool(empty or crashed or late) or any(unexplained.values())
+    return "\n".join(lines), bool(empty or crashed or late or stale(found)) or any(unexplained.values())
 
 
 def timing_lines(checked):

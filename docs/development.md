@@ -232,8 +232,8 @@ differences, 2 something was not compared (listed with the reason).
 `python tools/check_published.py --data DIR` compares what a published copy shows with the game's run files
 and the mod's event logs, one line per rule. Without `--rule` it runs everything; `--rule NAME` (repeatable)
 runs only those rules and the ones they rely on. It also takes `--since YYYY-MM-DD` and `--out FILE`. `DIR` holds
-`raw/<account>/`, `ids/` and `users/`, and is only read. With no `listing.json` in it, no mismatch in a nightly file is excused as
-built before a rebuild. Exit 1 means a failure with no written exception or
+`raw/<account>/`, `ids/` and `users/`, and is only read. With no `listing.json` in it, the rules of the nightly files fail.
+Exit 1 means a failure with no written exception or
 known mistake, or a rule that crashed or ran out of time. Every finding is in `local_data/check_published.json`. `--diff OLD NEW` lists each value that differs between
 two published copies. The `answer_key` rule compares 22 runs of one public profile, read by hand
 (`tools/answer_key.json`), with what is published for them. A rule that checked nothing also exits 1. For game data it reads, from the checkout it
@@ -718,6 +718,11 @@ that only changed files a job does not depend on reuses that job's pass.
 `tools/release_data_check.py` runs the published-number rules on gamma's data, which the release's own code built,
 beside the test suite. It reads AWS only and writes nothing under `local_data/`.
 
+Gamma has no nightly job, so when the release rebuilt gamma's runs, `release.py run` first runs
+`tools/build_showcase.py --write` from the release checkout (about 4 minutes), which refreshes what the job publishes
+(showcase, fight demand, OP runs, Hall of Fame, mod snapshot) in gamma's bucket. If that fails, the run stops and the
+check is left not run, with nothing to waive; running again retries both.
+
 | The release | Rules | Workers, time limit |
 |---|---|---|
 | Rebuilds gamma's runs (its rebuild inputs differ from prod's marker, or prod was rolled back) | all | 5, 600 s |
@@ -734,7 +739,27 @@ Written exceptions, gamma only, are in `EXCEPTIONS` in the tool, each with its r
 not in the run" findings, and the chest-log findings of four made-up uploads by the upload tester. The tool prints how
 many it skipped. Remove each when its test data is deleted.
 
-Gamma's own test data is listed in `tools/release_data_check_accepted.json` (same format as the daily list). Rules
+A row a rule could not judge does not fail the check. Every run prints `Not proven: N rows`, N being all such rows,
+and the last line carries N. The `unjudged` list of `tools/release_data_check_accepted.json` holds a ceiling per rule
+and reason (never per run or player). Rows over a ceiling, or with no entry, are listed as ones that would fail once
+ceilings are enforced. They are report only because they were measured on prod's data and gamma's rebuilt data does
+not stay within them; `ENFORCE_CEILINGS` in the tool turns them on. An entry:
+
+```json
+{"rule": "<rule>", "unjudged": "<reason as printed>", "rows": 0, "reason": "<why>"}
+```
+
+`rows` is the most rows allowed; `share` (0 to 1, of the rule's checked plus not judged rows) may be given instead.
+The check prints every (rule, reason) with its count and share, so the entries can be written from its output.
+`--data <folder>` runs the same judgement on data already downloaded, without AWS.
+
+Rows where two sources differ, and rows whose cause the code does not settle, have entries marked `"open": true`,
+capped at the measured share plus 1% of itself (under 50 rows also the count plus 2; the entry is over only when over
+both). Those reasons are listed under `Not proven`. `tools/release_check_unjudged.py <full run log>` writes
+[the classed list](release-check-unjudged.md). Lower a ceiling by editing its number. Raising one above the copy on
+`origin/main` (or adding an entry) also needs a `"raised because"` field, which a test checks.
+
+Gamma's own test data is listed in the same file under `accepted` (same format as the daily list). Rules
 that cannot work on gamma are in `NOT_ON_GAMMA` with the reason. With all rules, each rule's `least` is scaled to
 the runs gamma holds. All rules took 279 s on 23,066 gamma runs (50 s of it download).
 
