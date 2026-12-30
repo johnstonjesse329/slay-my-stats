@@ -608,6 +608,8 @@ def extract_timeline(data: dict, local_idx: int = 0, *, strict_seat: bool = Fals
     hoarder = "MODIFIER.HOARDER" in _run_modifiers(data)
     if splits is None:
         splits = _shop_splits(data, local_idx) if shop_cards else {}
+    held: set = set()     # relics obtained at an earlier node and not removed since
+    last_floor = sum(len(act) for act in mph if isinstance(act, list)) - 1
     for act_idx, act in enumerate(mph):
         if not isinstance(act, list):
             continue
@@ -723,6 +725,13 @@ def extract_timeline(data: dict, local_idx: int = 0, *, strict_seat: bool = Fals
                         potions_rewarded.append(pid)
                 elif ntype == "shop":
                     potions_for_sale.append(pid)
+            if ntype == "shop":
+                declined_potions, declined_relics = _shop_declined(data, ps, held, last=floor_idx == last_floor)
+                del potions_for_sale[:declined_potions]
+                if declined_relics:
+                    relics_for_sale = []
+            held.update(rc["choice"] for rc in shop_prices_seed.relic_rows(ps) if rc.get("was_picked"))
+            held.difference_update(r for r in ps.get("relics_removed", []) if r)
 
             rest_choices = ps.get("rest_site_choices", [])
             rest_choice = rest_choices[0] if rest_choices else None
@@ -969,6 +978,8 @@ def parse_run(path: Path) -> dict:
 # purchases could have been made in (shop_balance.py).
 # A potion or relic obtained at a shop in a solo run counts as bought only when bought_potions / bought_relics lists
 # it; otherwise it was given (_listed_buys).
+# A potion a solo shop's Cauldron offered and the player declined, or a Blitz shop's declined reward potion or
+# relic, is not listed as for sale there (_shop_declined).
 # v37 affects: a run with a shop.
 PARSER_VERSION = 37
 
@@ -2221,6 +2232,35 @@ def _listed_buys(data, ps, key):
     if len(_list(data.get("players"))) > 1:
         return None
     return Counter(_ids(ps.get(key)))
+
+
+def _shop_declined(data, ps, held, *, last):
+    """(potions, relics): how many of a solo shop node's first unpicked rows are reward screen offers the player
+    declined, not items left on the shelf; relics is True when no unpicked relic was on a shelf.
+
+    The game records a declined reward when its screen closes and what is left on the shelf only on leaving the
+    room (MerchantSynchronizer.OnMerchantExited), so declines come first. The only reward screen a standard shop
+    can raise is Cauldron's: five potions (Cauldron.cs). The shelf has three, restocked after each purchase with
+    The Courier. A count that does not come out exactly is left alone, as with another mod's larger shelf. The
+    run's last node may never have been left, so it may list no shelf at all. Blitz shelf items are recorded
+    apart (BlitzMerchantChoices), so every unpicked potion or relic there was a reward offer. Multiplayer saves
+    lack the purchase lists, so nothing is taken out of them."""
+    if len(_list(data.get("players"))) > 1:
+        return 0, False
+    potions = [c for c in _list(ps.get("potion_choices")) if isinstance(c, dict) and c.get("choice")]
+    left = sum(not c.get("was_picked") for c in potions)
+    if data.get("game_mode") == "blitz":
+        return left, True
+    if not any(r["choice"] == "RELIC.CAULDRON" and r.get("was_picked") for r in shop_prices_seed.relic_rows(ps)):
+        return 0, False
+    bought = len(_list(ps.get("bought_potions")))
+    shelf = 3 if "RELIC.THE_COURIER" in held else 3 - bought
+    if "RELIC.SOZU" in held:       # a potion "taken" under Sozu is recorded nowhere, so only the shelf tells
+        declined = left - shelf
+        return (declined if not last and 0 <= declined <= 5 else 0), False
+    declined = 5 - (len(potions) - left - bought)
+    exact = 0 <= declined <= left and (left - declined == shelf or (last and left == declined))
+    return (declined if exact else 0), False
 
 
 def _shop_buys(data, local_idx, picked_at):

@@ -4342,6 +4342,47 @@ class CardRowTests(unittest.TestCase):
         self.assertNotIn("CARD.BASH", cards)
 
 
+class ShopDeclinedRewardTests(unittest.TestCase):
+    """A reward offer declined inside a solo shop is not an item the shop had for sale."""
+
+    @staticmethod
+    def for_sale(declined, taken=(), bought=(), shelf=("S1", "S2", "S3"), cauldron=True, after=True,
+                 players=1, held=(), field="potionsForSale", **extra):
+        def choice(name, picked):
+            return {"choice": f"POTION.{name}", "was_picked": picked}
+        ps = {"potion_choices": [choice(n, True) for n in (*bought, *taken)]
+                                + [choice(n, False) for n in (*declined, *shelf)],
+              "bought_potions": [f"POTION.{n}" for n in bought],
+              "relic_choices": ([{"choice": "RELIC.CAULDRON", "was_picked": True}] if cauldron else [])
+                               + [{"choice": "RELIC.ANCHOR", "was_picked": False}]}
+        before = {"map_point_type": "elite", "rooms": [{"room_type": "elite"}], "player_stats": [
+            {"relic_choices": [{"choice": f"RELIC.{r}", "was_picked": True} for r in held]}]}
+        shop = {"map_point_type": "shop", "rooms": [{"room_type": "shop"}], "player_stats": [ps]}
+        nodes = [before, shop] + ([before] if after else [])
+        raw = minimal_run(1700000000, map_point_history=[nodes], **{
+            "players": [{"character": "CHARACTER.IRONCLAD", "deck": [], "relics": []}] * players, **extra})
+        return [i.split(".")[1] for i in run.parse_run_data(raw)["timeline"][1][field]]
+
+    def test_declined_cauldron_potions_are_not_for_sale(self):
+        d = ("D1", "D2", "D3")
+        self.assertEqual(self.for_sale(d, taken=("T1", "T2")), ["S1", "S2", "S3"])
+        self.assertEqual(self.for_sale(d, taken=("T1", "T2"), bought=("B",), shelf=("S1", "S2")), ["S1", "S2"])
+        self.assertEqual(self.for_sale(d, taken=("T1", "T2"), bought=("B",), held=("THE_COURIER",)),
+                         ["S1", "S2", "S3"])
+        self.assertEqual(self.for_sale(d, taken=("T1", "T2"), shelf=(), after=False), [])   # never left
+        self.assertEqual(self.for_sale(d, held=("SOZU",)), ["S1", "S2", "S3"])
+
+    def test_a_count_that_does_not_come_out_takes_nothing(self):
+        four = ("S1", "S2", "S3", "S4")     # another mod's larger shelf
+        self.assertEqual(self.for_sale(("D1",), taken=("T1", "T2", "T3", "T4"), shelf=four), ["D1", *four])
+        self.assertEqual(len(self.for_sale(("D1",), cauldron=False)), 4)
+        self.assertEqual(len(self.for_sale(("D1", "D2", "D3", "D4", "D5"), players=2)), 8)
+
+    def test_a_blitz_shop_has_no_potion_or_relic_shelf_rows(self):
+        self.assertEqual(self.for_sale(("D1",), shelf=(), cauldron=False, game_mode="blitz"), [])
+        self.assertEqual(self.for_sale((), shelf=(), cauldron=False, game_mode="blitz", field="relicsForSale"), [])
+
+
 class RelicRowTests(unittest.TestCase):
     """Parser v34: which relicsOffered rows were choices (picked / skipped), handed over ("granted") or
     never a choice ("void": "gold" not affordable, "price_unknown" maybe not, "vote" a chest vote not got). See run._node_relics."""
