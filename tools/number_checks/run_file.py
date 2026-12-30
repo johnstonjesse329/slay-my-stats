@@ -1066,7 +1066,7 @@ def party_finish(data, partials):
     return n, bad, unjudged
 
 
-_NEEDS = ("run.py", "shop_prices_seed.py", "infra/lambda/ingest/handler.py", "tools/game_data_resolver.py",
+_NEEDS = ("run.py", "shop_prices_seed.py", "shop_balance.py", "infra/lambda/ingest/handler.py", "tools/game_data_resolver.py",
           "game_builds/*.json", "tools/game_builds_policy.json")
 
 RULES = [

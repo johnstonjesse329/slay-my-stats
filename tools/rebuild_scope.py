@@ -120,6 +120,9 @@ PARSER_SCOPES = {
     # whole-run overkill counts pet overkill (records.py). Only a run with an event log has records, so only an
     # upload with a "telemetry" line parses differently. handler.py is untouched.
     36: {"label": "uploads with a fight log", "line_contains": "\"telemetry\"", "handler_unchanged": True},
+    # 37: what is left on a shelf counts the gold left as held, older multiplayer shops replay with the uploader's
+    # ID, and a row left "price_unknown" is judged from the whole visit (shop_balance.py).
+    37: {"all": "shop card and relic rows can change in any run with a shop, from any upload type"},
 }
 
 SIDECAR_KEY = "analytics/deploy/profile-rebuild-known-ids.json.gz"

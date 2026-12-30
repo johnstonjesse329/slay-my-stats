@@ -389,7 +389,8 @@ def replay_shops(data: dict, seat: int, rarity_of) -> dict:
 def walk_shops(data: dict, seat: int, rarity_of, account=None) -> tuple:
     """(quotes, rolls) for the player at seat. quotes is {node index: [set of possible prices per relic row]},
     the rows being the node's relic_choices that name a relic. rolls is {node index: the shop's own draws} for
-    pricing its cards; a visit with The Courier held keeps them, its first shelf being drawn before any restock.
+    pricing its cards; a visit with The Courier held keeps them, its first shelf being drawn before any restock,
+    followed by its restocks' draws when their number is known.
     A shop that cannot be replayed has no entry. rarity_of(relic) is "Common", "Uncommon", "Rare", "Shop" or None.
 
     Nothing is replayed for a Blitz run, a run with a gameplay mod, one without a seed, a build outside
@@ -429,7 +430,7 @@ def walk_shops(data: dict, seat: int, rarity_of, account=None) -> tuple:
         if "shop" in _room_values(node, "room_type"):
             rolls = [next(stream) for _ in range(draws)]
             if COURIER in held:
-                own[index] = rolls[:draws]
+                own[index] = rolls     # the restocks' draws are added to it below
                 if courier_draws_unknown(data, ps, held, got):
                     break   # no quotes here, and how far the stream moved is unknown
                 bought, per_relic, others = restock_draws(ps, version)

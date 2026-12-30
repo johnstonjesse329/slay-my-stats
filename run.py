@@ -44,6 +44,7 @@ from itertools import groupby
 from pathlib import Path             # a modern, cross-platform way to work with file paths
 
 import relic_rolls  # multiplayer chest awards the mod logged (beside this file, also in the Lambda bundle)
+import shop_balance                # what a whole shop visit's gold says could be afforded
 import shop_prices_seed            # what each shop asked for its relics, replayed from the seed
 
 
@@ -951,6 +952,8 @@ def parse_run(path: Path) -> dict:
 # v36 affects: a run with a mod log.
 # v37: a shop in a multiplayer run before v0.107.1 is replayed with the uploader's account ID (a website upload rounds
 # the ID in the file), and what is left on a shelf counts the gold left as held.
+# A shelf card or relic the bounds leave "price_unknown" is also judged from the whole visit, every order its
+# purchases could have been made in (shop_balance.py).
 # v37 affects: a run with a shop.
 PARSER_VERSION = 37
 
@@ -1118,6 +1121,32 @@ def _card_void(left, ps: dict, gold) -> str | None:
         have = ps.get("current_gold")
         gold = (-1 if have is None else have, gold[1])
     return _judged(gold, min(asked), max(asked))
+
+
+def _balance_voids(data: dict, ps: dict, split: dict, card_voids: list, node_relics: list, *, held, rolls,
+                   removals: int, maw: bool, hoarder: bool, gold_before) -> tuple:
+    """(card_voids, node_relics) with each "price_unknown" replaced by what the whole visit's gold shows
+    (shop_balance.py). A row the bounds settled stays as it was, and so does every row of a visit that
+    cannot be told. node_relics is _node_relics' result, whose unpicked rows are the shelf's in order."""
+    build = data.get("build_id")
+    ascension = data.get("ascension")
+    relic_rows = shop_prices_seed.relic_rows(ps)
+    cards, relics, _why = shop_balance.solve(
+        ps, held=held, got={r["choice"] for r in relic_rows if r.get("was_picked")}, split=split,
+        version=shop_prices_seed.version_of(build), ascension=ascension if type(ascension) is int else 0,
+        rolls=rolls, removals=removals, card_info=_card_info(build),
+        relic_rarity=lambda rid: relic_shop_rarity(rid, build), maw=maw, hoarder=hoarder, gold_before=gold_before)
+    if cards:
+        card_voids = [found if old == "price_unknown" else old for old, found in zip(card_voids, cards)]
+    shelf = iter(i for i, r in enumerate(relic_rows) if not r.get("was_picked"))
+    out = []
+    for rid, flags in node_relics:
+        if not flags.get("picked"):
+            row = next(shelf, None)
+            if flags.get("void") == "price_unknown" and row in relics:
+                flags = {"picked": False, **({"void": relics[row]} if relics[row] else {})}
+        out.append((rid, flags))
+    return card_voids, out
 
 
 def _older_than(build, boundary: str) -> bool:
@@ -2673,6 +2702,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
     shop_quotes = walk[0]
     splits = _shop_splits(data, local_idx, walk)
     maw_spent = False            # Maw Bank stops paying on the first purchase made while it is held
+    shop_removals = 0            # card removals bought so far; each raises the next one's price
     for act_idx, act in enumerate(map_history):
         if not isinstance(act, list):
             continue
@@ -2689,13 +2719,25 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
             # changes piles), so the count is every card gained.
             later_gold = 15 * len(ps.get("cards_gained") or []) if "RELIC.LUCKY_FYSH" in held_relics else 0
             split = splits.get(floor_idx) if ntype == "shop" else None
+            # Which of this node's relics were chosen, handed over or out of reach (_node_relics).
+            node_relics = _node_relics(
+                ps=ps, ntype=ntype, rtype=rtype, enc=enc, held=held_relics, gold_before=gold_before,
+                build=data.get("build_id"), blitz=blitz, multiplayer=multiplayer,
+                chest=ntype == "treasure" or any(
+                    isinstance(r, dict) and r.get("room_type") == "treasure" for r in rooms),
+                vote=chest_votes.get(floor_idx), quotes=shop_quotes.get(floor_idx),
+                entry_gold=entry_gold, later_gold=later_gold)
             if split is not None:
                 # The shelf, the purchases, the reward screens and the free cards (card_shelf).
                 for cid, picked in split["rewards"]:
                     cards_offered.setdefault(cid, []).append({**loc, "picked": picked, "reward": True})
                 gold = _sure_of_end(_gold_range(ps, gold_before, entry_gold, later_gold), ps)
-                for left in split["left"]:
-                    void = _card_void(left, ps, gold)
+                voids = [_card_void(left, ps, gold) for left in split["left"]]
+                if "price_unknown" in voids or any(f.get("void") == "price_unknown" for _, f in node_relics):
+                    voids, node_relics = _balance_voids(
+                        data, ps, split, voids, node_relics, held=held_relics, rolls=walk[1].get(floor_idx),
+                        removals=shop_removals, maw=entry_gold > 0, hoarder=hoarder, gold_before=gold_before)
+                for left, void in zip(split["left"], voids):
                     cards_offered.setdefault(left.card, []).append(
                         {**loc, "picked": False, **({"void": void} if void else {})})
                 for cid in split["bought"]:
@@ -2738,20 +2780,15 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
                 # An entry with no readable relic is kept with id "" so the database can name the run.
                 ancient_screens.append({"floor": floor_idx, "act": act_num, "enc": enc, "offers": [
                     [_ancient_relic_id(ac), bool(ac.get("was_chosen"))] for ac in ps["ancient_choice"]]})
-            # Which of this node's relics were chosen, handed over or out of reach (_node_relics).
-            for rid, flags in _node_relics(
-                    ps=ps, ntype=ntype, rtype=rtype, enc=enc, held=held_relics, gold_before=gold_before,
-                    build=data.get("build_id"), blitz=blitz, multiplayer=multiplayer,
-                    chest=ntype == "treasure" or any(
-                        isinstance(r, dict) and r.get("room_type") == "treasure" for r in rooms),
-                    vote=chest_votes.get(floor_idx), quotes=shop_quotes.get(floor_idx),
-                    entry_gold=entry_gold, later_gold=later_gold):
+            for rid, flags in node_relics:
                 relics_offered.setdefault(rid, []).append({**loc, **flags})
             held_relics.update(rc["choice"] for rc in shop_prices_seed.relic_rows(ps) if rc.get("was_picked"))
             held_relics.difference_update(r for r in ps.get("relics_removed", []) if r)
             if "RELIC.MAW_BANK" in held_relics and _plain_number(ps.get("gold_spent")) > 0 and (
                     "shop" in (ntype, rtype) or enc == "EVENT.FAKE_MERCHANT"):
                 maw_spent = True
+            if "shop" in (ntype, rtype):
+                shop_removals += len(ps.get("cards_removed") or [])
             gold_before = ps.get("current_gold")
             event_id = enc if rtype == "event" else ""
             if event_id:

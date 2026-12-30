@@ -21,7 +21,7 @@ IMPORT_DIRS = ("", "tools", "tools/power_curve", "infra/lambda/ingest")
 
 PARSER_ENTRY = ("run.py", "infra/lambda/ingest/handler.py")
 # What building a published record runs: the parser, the Lambda around it and all they import.
-PARSER = ("run.py", "relic_rolls.py", "shop_prices_seed.py", "infra/lambda/ingest/*.py",
+PARSER = ("run.py", "relic_rolls.py", "shop_prices_seed.py", "shop_balance.py", "infra/lambda/ingest/*.py",
           *(f"tools/{n}.py" for n in (
               "art_manifest", "build_card_versions", "build_known_ids", "build_measured_cards", "game_builds",
               "game_data_resolver", "local_game_data", "run_db", "run_db_tel", "worktree_setup")),

@@ -65,7 +65,7 @@ APPROVAL_EXPORTS = Path("local_data") / "deploy-build-approval"
 # _ingest_asset_hash, SYNERGY_SOURCES, and the modules those build scripts import). The ignored game data they also
 # read can never appear in a diff. test_release_run.py fails when the stack names a file that is not here.
 LAMBDA_INPUTS = (
-    "run.py", "relic_rolls.py", "shop_prices_seed.py", "relic_prices.json", "card_shop.json", "build_site.py", "card_versions.json", "card_variants.json", "mod_advice.json", "event_catalog.json",
+    "run.py", "relic_rolls.py", "shop_prices_seed.py", "shop_balance.py", "relic_prices.json", "card_shop.json", "build_site.py", "card_versions.json", "card_variants.json", "mod_advice.json", "event_catalog.json",
     "tools/game_builds.py", "tools/game_builds_policy.json", "tools/game_data_resolver.py",
     "tools/build_measured_cards.py", "tools/build_known_ids.py", "tools/retired_ids.json",
     "tools/synergy_precision.py", "tools/pick_model/cards.py", "tools/pick_model/solves.json",
