@@ -311,5 +311,19 @@ class Report(unittest.TestCase):
             self.assertEqual(report.main(["--site", "gamma", "--days", "7"], cache_root=tempfile.gettempdir()), 1)
 
 
+
+class UnprovenFloor(unittest.TestCase):
+    def test_a_floor_without_a_row_because_it_is_unproven_does_not_say_the_log_was_cut(self):
+        real = measured.dt.unproven_fights
+        measured.dt.unproven_fights = lambda fights, pairs, timeline: {id(fights[1])}
+        try:
+            self.assertEqual(read(three_fights(), TL3), ([1, 3], {}))
+            # a real cut later in the same run is still noted
+            floors, cut = read(three_fights(finish_last=False), TL3 + [{"floor": 3, "turns": 1, "enc": "ENCOUNTER.W"}])
+            self.assertEqual((floors, cut.get("floor")), ([1], 3))
+        finally:
+            measured.dt.unproven_fights = real
+
+
 if __name__ == "__main__":
     unittest.main()

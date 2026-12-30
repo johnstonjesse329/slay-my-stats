@@ -2,10 +2,12 @@
 import json
 import shutil
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
 FACE = (ROOT / "js" / "card-face.js").read_text(encoding="utf-8")
 WHATIF = (ROOT / "js" / "whatif.js").read_text(encoding="utf-8")
 
@@ -87,6 +89,42 @@ class WhatIfShop(unittest.TestCase):
         # Hoarder adds two more per purchase, and the reward pick of the same card is never a copy
         self.assertEqual(self.points({**base, "modifiers": ["MODIFIER.HOARDER"]})[0]["copies"], {"A": 2})
         self.assertEqual(self.points({**base, "finalRelics": []})[0]["copies"], {})
+
+
+import run
+
+
+def booked_run(**over):
+    """A multiplayer shop as a run file from another player's PC records it."""
+    shop = {"player_id": 1, "current_gold": 100, "gold_spent": 0, "gold_lost": 80,
+            "card_choices": [{"card": {"id": "CARD.SHRUG_IT_OFF"}, "was_picked": True}]
+            + [{"card": {"id": c}, "was_picked": False} for c in SHELF_CARDS],
+            "cards_gained": [{"id": "CARD.SHRUG_IT_OFF"}], **over}
+    return {"build_id": "v0.114.0", "players": [{"id": 1}],
+            "map_point_history": [[{"map_point_type": "shop", "rooms": [{"room_type": "shop"}],
+                                    "player_stats": [shop]}]]}
+
+
+SHELF_CARDS = ["CARD.ANGER", "CARD.SHRUG_IT_OFF", "CARD.INFLAME"]
+
+
+class PurchasesBookedAsLostGold(unittest.TestCase):
+    def shop(self, **over):
+        data = booked_run(**over)
+        floor = run.extract_timeline(data, 0)[0]
+        return floor["cardsBought"], floor["cardsRewarded"], floor["cardsSkipped"]
+
+    def test_a_covered_purchase_is_bought_and_its_shelf_copy_not_skipped(self):
+        self.assertEqual(self.shop(), (["CARD.SHRUG_IT_OFF"], [], ["CARD.ANGER", "CARD.INFLAME"]))
+
+    def test_unproven_ones_stay_as_before(self):
+        for over in ({"gold_lost": 1}, {"gold_lost": 0},
+                     {"relic_choices": [{"choice": "RELIC.ORRERY", "was_picked": True}]}):
+            with self.subTest(over=over):
+                self.assertEqual(self.shop(**over)[1], ["CARD.SHRUG_IT_OFF"])
+        data = booked_run()
+        data["modifiers"] = [{"id": "MODIFIER.X"}]
+        self.assertEqual(run.extract_timeline(data, 0)[0]["cardsRewarded"], ["CARD.SHRUG_IT_OFF"])
 
 
 if __name__ == "__main__":

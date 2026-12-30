@@ -125,7 +125,8 @@ PARSER_SCOPES = {
     37: {"label": "uploads with Concoct in a fight log", "line_contains": "POWER.CONCOCT_POWER", "handler_unchanged": True},
     # 38: a floor is read from the finished fight whose turn count is the run file's turns_taken. The pinned
     # reading changed and DERIVATION_VERSION did not, so this rebuild from the raw uploads carries it.
-    38: {"all": "which logs hold a second finished fight for one floor is only known by reading each run's mod log"},
+    38: {"all": "which logs hold a second finished fight for one floor is only known by reading each run's mod log; "
+               "also a multiplayer shop purchase booked as gold_lost is counted as bought, from any upload type"},
 }
 
 SIDECAR_KEY = "analytics/deploy/profile-rebuild-known-ids.json.gz"

@@ -963,6 +963,9 @@ def parse_run(path: Path) -> dict:
 # v38: a floor the log holds more finished fights for than the run file does is read from the fight
 # whose turn count is the file's turns_taken; where that cannot decide, the floor gets no row and "logCut".
 # v38 affects: a run whose mod log holds two finished fights of one encounter for one floor.
+# Also v38: an unproven floor sets no logCut (later floors still have rows), and a multiplayer shop purchase a run file
+# books as a pick with gold_lost is bought when the gold covers it (shop_prices_seed.lost_gold_buys).
+# Affects: any multiplayer run with a shop, from any upload type.
 PARSER_VERSION = 38
 
 # What the ancient's pick upgrades the starter relic into (Touch of Orobas).

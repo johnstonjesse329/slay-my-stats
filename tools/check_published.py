@@ -3227,6 +3227,46 @@ def _dolly_copy(stats):
     return cards.pop() if len(cards) == 1 else None
 
 
+def _lost_buys(run, visit):
+    """The picked rows of a shop that the raw record proves were bought (a run file written on another
+    player's PC books a purchase as a pick, its gold in gold_lost), else []. Worked out here, not by the
+    site's parser, so a proven purchase published as Rewarded fails card_rows."""
+    s, got, version = visit["s"], set(visit["got"]), visit["version"]
+    held = set(visit["entering"]) | got
+    picked = [(c.get("card") or {}).get("id") for c in s.get("card_choices") or [] if c.get("was_picked")]
+    lost = number(s.get("gold_lost")) or 0
+    if not picked or lost <= 0 or run.doc.get("game_mode") == "blitz":
+        return []
+    if (got & {"RELIC.ORRERY", "RELIC.DOLLYS_MIRROR"} or held & {PARASOL, "RELIC.BING_BONG"}
+            or any(n == visit["n"] for n, *_ in _screens(run)) or Counter(picked) - Counter(ids(s.get("cards_gained")))):
+        return []
+    mod = run.doc.get("slay_my_stats_mod") or {}
+    if (run.doc.get("modifiers") or any(m.get("affects_gameplay") is True for m in mod.get("mods") or [])
+            or any(card_facts(run.game, c.get("id"), version) is None
+                   for p in run.doc.get("players") or [] for c in p.get("deck") or [])):
+        return []
+    discount = ((0.5 if shop_prices_seed.MEMBERSHIP in held else 1.0)
+                * (0.8 if "RELIC.THE_COURIER" in held else 1.0))
+    least, saving = 0, 0
+    for card in picked:
+        facts = card_facts(run.game, card, version)
+        if not _slots(facts):
+            return []
+        base = CARD_BASES[facts[0]]
+        if facts[1] == "Colourless":
+            base = round(base * 1.15)
+        full = int(round(base * 0.95) * discount)
+        least += full
+        if facts[1] != "Colourless":    # one card of a shop is on sale
+            saving = max(saving, full - int((round(base * 0.95) // 2) * discount))
+    for relic in got:
+        price = _price(run, relic, 0.85, held)
+        if price is None:
+            return []
+        least += price
+    return picked if lost >= least - saving else []
+
+
 def _split(run, visit):
     """How a visit's card rows and gains divide, from the raw record. "status" is "parasol" (nothing was for
     sale), "fit" (one split), "no shelf", "no fit" or "ambiguous"; "shelf" are the unpicked rows that were on
@@ -3237,6 +3277,10 @@ def _split(run, visit):
     (shelf, purchases, arrangements) of the one split."""
     s = visit["s"]
     rows = [((c.get("card") or {}).get("id"), bool(c.get("was_picked"))) for c in s.get("card_choices") or []]
+    for card in _lost_buys(run, visit):    # a proven purchase, and its shelf copy, which is still listed
+        rows.remove((card, True))
+        if not visit["courier"] and (card, False) in rows:
+            rows.remove((card, False))
     unpicked = [c for c, picked in rows if c and not picked]
     last_pick = max((i for i, (c, picked) in enumerate(rows) if c and picked), default=-1)
     tail = [c for c, picked in rows[last_pick + 1:] if c and not picked]

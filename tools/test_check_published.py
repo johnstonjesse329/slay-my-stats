@@ -2942,3 +2942,36 @@ def test_a_row_read_from_the_other_attempt_fails(turns, row_of, failed):
     run.raw_log = events
     from number_checks import mod_log
     assert bool(mod_log.rule_fight_turns(run)[1]) is failed
+
+
+def booked_as_lost(lost=None):
+    """A shop as a run file from another player's PC records a purchase: a picked row, its shelf copy
+    still listed, the gold in gold_lost."""
+    cost = sum(prices()[SHELF.index(c)] for c in ("CARD.P",))
+    floors = visit(spent=0, after=median_gold() - cost)
+    shop = floors[-1]["player_stats"][0]
+    shop["card_choices"] = [{"card": {"id": "CARD.P"}, "was_picked": True}] + [
+        {"card": {"id": c}, "was_picked": False} for c in SHELF]
+    shop["gold_lost"] = cost if lost is None else lost
+    return floors
+
+
+def published_as(floors, bought):
+    """The record of that shop: CARD.P bought, or (the planted mistake) Rewarded."""
+    offered = {c: [{"floor": 1, "type": "shop", "picked": False, **({"void": "gold"} if c in dear(median_gold()) else {})}]
+               for c in SHELF if c != "CARD.P"}
+    offered["CARD.P"] = [{"floor": 1, "type": "shop", "picked": True, **({} if bought else {"reward": True})}]
+    timeline = [{}, {"cardsBought": ["CARD.P"] if bought else [], "cardsRewarded": [] if bought else ["CARD.P"],
+                     "cardsSkipped": [c for c in SHELF if c != "CARD.P"]}]
+    return {"cardsOffered": offered, "timeline": timeline, "eventCardsGained": {}}
+
+
+def test_a_proven_purchase_booked_as_lost_gold_must_not_show_as_rewarded():
+    floors = booked_as_lost()
+    assert cp.rule_card_rows(card_run(floors, published_as(floors, True)))[1] == []
+    assert any("reward picks" in f for f, *_ in cp.rule_card_rows(card_run(floors, published_as(floors, False)))[1])
+
+
+def test_lost_gold_that_does_not_cover_the_card_proves_nothing():
+    run_ = card_run(booked_as_lost(lost=1), {})
+    assert [cp._lost_buys(run_, v) for v, _ in cp._card_shops(run_)] == [[]]
