@@ -4438,9 +4438,12 @@ class RelicRowTests(unittest.TestCase):
         self.assertEqual(self.shelf(100, got=["MEMBERSHIP_CARD"]), ["gold"])
 
     def test_courier_restock_judges_leftovers_on_the_gold_left_only_after_a_purchase(self):
-        for after, want in ((118, "gold"), (119, "price_unknown"), (159, "price_unknown"), (160, "skipped")):
+        # Courier price 119 to 160. A relic left may be one of the originals, on the shelf since 500 gold was held,
+        # or the restock that appeared after the purchase: only enough gold left (160) proves it either way.
+        for after, want in ((118, "price_unknown"), (159, "price_unknown"), (160, "skipped")):
             with self.subTest(after=after):
                 self.assertEqual(self.shelf(500, "THE_COURIER", got=["LANTERN"], after=after), [want])
+        self.assertEqual(self.shelf(118, "THE_COURIER", got=["LANTERN"], after=0), ["gold"])   # never held 119
         self.assertEqual(self.shelf(500, "THE_COURIER", after=0), ["skipped"])          # nothing bought
         self.assertEqual(self.shelf(500, got=["LANTERN"], after=0), ["skipped"])        # no Courier
 
