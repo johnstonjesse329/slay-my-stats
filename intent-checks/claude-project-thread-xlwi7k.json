@@ -1,0 +1,30 @@
+{
+  "branch": "claude/project-thread-xlwi7k",
+  "summary": "Parser 38: a floor with two finished fights is read from the one matching the run file, or left out; shop cards proven bought show as Bought",
+  "acceptance": [
+    "A multiplayer shop purchase the run file books as lost gold counts as bought, not rewarded, when the gold covers it",
+    "A floor whose log holds two finished fights is read from the one with the run file's turn count, or has no row",
+    "Potion rarities in card_shop.json let the lost gold be checked against potions taken as well"
+  ],
+  "player": "splitswigs",
+  "numbers": [
+    "Run page: header | Cards, relics, colorless bought",
+    "Run page: timeline | Cards picked, skipped, bought, removed, upgraded per floor",
+    "Run page: floor charts | Damage taken per turn"
+  ],
+  "rederive": true,
+  "reparse": {"uploads": ["20261124T120000Z"]},
+  "checks": [
+    {
+      "name": "Proven shop purchases are counted as bought",
+      "path": "/u/{player}#detail/1779162058",
+      "viewport": [1920, 1080],
+      "ready_when": "#page-detail[data-ready]",
+      "expect": [
+        {"selector": ".run-headline-stat:has(.run-headline-label:text-is('Shops'))", "count": 1},
+        {"selector": ".run-headline-stat:has(.run-headline-label:text-is('Cards bought')) .run-headline-value:text-is('5')", "count": 1, "new": true},
+        {"selector": ".run-headline-stat:has(.run-headline-label:text-is('Colorless bought')) .run-headline-value:text-is('1')", "count": 1, "new": true}
+      ]
+    }
+  ]
+}
