@@ -2125,7 +2125,8 @@ class _PeakOwners(_Owners):
 
 def _peak_fight(events, seat, party):
     """One fight's ({turn: {part: damage}}, {turn: damage nobody can be named for}, enemy HP removed,
-    HP of the counted hits that show no HP loss, {turn: overkill in own and pet hits})."""
+    HP of the counted hits that show no HP loss, {turn: overkill in own and pet hits}, whether a pet hit with
+    overkill has no owner)."""
     closed = next((k + 1 for k, e in enumerate(events) if e.get("k") == "fight1"), len(events))
     walk = _PeakOwners(events[:closed], party)
     waiting, receipt_only = defaultdict(list), {}
@@ -2140,7 +2141,7 @@ def _peak_fight(events, seat, party):
             if a.get("hp") == 0:
                 emptied[i] = a.get("c")
         elif e.get("k") == "doom":
-            for name in a.get("c") or []:
+            for name in a["c"] if type(a.get("c")) is list else []:
                 last = max((k for k, who in emptied.items() if who == name), default=None)
                 if last is not None:
                     del emptied[last]
@@ -2154,7 +2155,7 @@ def _peak_fight(events, seat, party):
             elif walk.causes.get(fight_hp.ref(e)) in fight_hp.COUNTED:
                 silent += a["unb"]
     turns, doubt, removed, turn = defaultdict(Counter), Counter(), 0, 1
-    over = Counter()
+    over, unowned_over = Counter(), False
     seen, ended = 1, False  # the highest turn number so far, and whether the enemies have ended their turn since
     for i, e in enumerate(events):
         a, k = e.get("a") or {}, e.get("k")
@@ -2190,6 +2191,7 @@ def _peak_fight(events, seat, party):
                     over[turn] += whole(a.get("ovk"))
                 elif dealer is None:
                     doubt[turn] += amount
+                    unowned_over = unowned_over or whole(a.get("ovk")) > 0
             elif cause and hp > 0:
                 shares, source = walk.split.get(i, (None, "other"))
                 got = (hp if party == 1 or dealer == seat else 0) if dealer is not None or party == 1 \
@@ -2210,7 +2212,7 @@ def _peak_fight(events, seat, party):
                 turns[turn]["doom" if doom else "other"] += got
             if party > 1:
                 doubt[turn] += hp - sum(shares or [])
-    return turns, doubt, removed, silent, over
+    return turns, doubt, removed, silent, over, unowned_over
 
 
 def _peak_value(parts):
@@ -2247,9 +2249,11 @@ def rule_peak_damage(run):
     rows = {r.get("floor"): r for r in run.pub.get("measured") or []}
     clean, unclear, hp_of, dirty = {}, Counter(), {}, set()
     overs, over_clean, over_dirty = {}, 0, 0
+    unowned_over = False  # then records.py cannot say whose it was, and publishes no total
     for f, enc, events in logged:
         undone = f in marked or fight_hp.read(events).touched or card_out_of_place(events, run.seat)
-        turns, doubt, removed, silent, over = _peak_fight(events, run.seat if party > 1 else 0, party)
+        turns, doubt, removed, silent, over, unowned = _peak_fight(events, run.seat if party > 1 else 0, party)
+        unowned_over = unowned_over or unowned
         if undone:
             dirty.add(f)
             over_dirty += sum(over.values())
@@ -2290,7 +2294,7 @@ def rule_peak_damage(run):
     if has_ovk:
         # an undone fight's log holds both versions: its overkill only widens what the total may be
         if total is None:
-            if not over_dirty:
+            if not over_dirty and not unowned_over:
                 bad.append(("records.overkillTotal", None, over_clean))
         elif not over_clean <= total <= over_clean + over_dirty:
             want = over_clean if not over_dirty else f"{over_clean} to {over_clean + over_dirty}"
@@ -2299,11 +2303,13 @@ def rule_peak_damage(run):
         bad.append(("records.overkillTotal", total, None))
     if record is None:
         if best is None and not doubt:
-            if dirty:
+            if dirty and not bad:
                 raise NotJudged(PEAK_UNDONE)
             return (1, bad) if bad else (0, [])
         if doubt <= (best or 0):
             if dirty:
+                if bad:  # what was already found wrong stays found
+                    return 1, bad
                 raise NotJudged(PEAK_UNDONE)
             bad.append(("records.damageInTurn.n", None, best))
         return 1, bad

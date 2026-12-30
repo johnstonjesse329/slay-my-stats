@@ -263,6 +263,29 @@ def test_a_wrong_peak_fails(tmp_path):
     assert [(f["field"], f["published"], f["expected"]) for f in cp.failures(found)] == [("records.damageInTurn.n", 8, 7)]
 
 
+def test_an_unowned_pet_overkill_needs_no_total(tmp_path):
+    raw = run_file()
+    raw["players"].append({**raw["players"][0], "id": "1002"})
+    events = [{**e, "a": {**e["a"], "targetSlot": 0}} if e["k"] in ("turn0", "energy+", "play1") else e for e in log()]
+    events.insert(-1, {"q": 8, "f": 0, "t": 1, "k": "hit", "a": {"t": "E", "by": "M", "total": 3, "unb": 3, "ovk": 2}})
+    events.append({"q": 9, "f": 0, "t": 1, "k": "doom", "a": {"c": 5}})  # a count, not names
+    pub = page()
+    del pub["records"]["damageInTurn"], pub["records"]["overkillTotal"]
+    checked, _, found = cp.check(folder(tmp_path, pub=pub, events=events, raw=raw), GAME, ["peak_damage"])
+    assert checked["peak_damage"] == 1 and cp.failures(found) == []
+
+
+def test_a_wrong_overkill_total_survives_an_undone_peak(tmp_path):
+    events = [{"q": q, "f": 0, "t": t, "k": k, "a": a} for q, (t, k, a) in enumerate([
+        (1, "fight0", {"enc": "ENCOUNTER.MADE_UP_BOSS"}), (1, "turn0", {"turn": 1}), (2, "turn0", {"turn": 2}),
+        (1, "turn0", {"turn": 1}), (1, "hit", {"t": "E", "by": "P", "total": 7, "unb": 7, "ovk": 0})])]
+    pub = page()
+    del pub["records"]["damageInTurn"]
+    pub["records"]["overkillTotal"] = 5
+    found = cp.check(folder(tmp_path, pub=pub, events=events), GAME, ["peak_damage"])[2]
+    assert [f["field"] for f in cp.failures(found)] == ["records.overkillTotal"]
+
+
 CORRUPTIONS = {
     "identity": corrupt(["seed"], "OTHER"),
     "deck": corrupt(["finalDeck", 0, "upgrade"], 1),
