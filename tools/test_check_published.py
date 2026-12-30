@@ -1689,6 +1689,18 @@ def test_shop_bought_leaves_multiplayer_and_old_parsers():
         bought_run({"potionsBought": ["POTION.X"]}, parser=36)
 
 
+@pytest.mark.parametrize("timeline, stats, checked, fails", [
+    ({"potionsBought": ["POTION.X"]}, {"bought_potions": ["POTION.X"]}, 1, False),
+    ({"potionsBought": ["POTION.X", "POTION.X"]}, {"bought_potions": ["POTION.X"]}, 1, True),  # planted mistake
+    ({"relicsBought": ["RELIC.U"]}, {"bought_relics": ["RELIC.C"]}, 1, True),
+    ({"relicsBought": ["RELIC.U"]}, {"bought_potions": ["POTION.X"]}, 0, False),  # no relic list: unknown
+    ({"potionsBought": ["POTION.X"]}, {"bought_potions": []}, 0, False),
+])
+def test_shop_bought_judges_a_list_a_multiplayer_node_has(timeline, stats, checked, fails):
+    count, bad = bought_run(timeline, players=2, **stats)
+    assert (count, bool(bad)) == (checked, fails)
+
+
 def for_sale_run(published, taken=2, players=1, parser=37, after=True, relics=("RELIC.CAULDRON",), extra=(), **stats):
     """shop_for_sale over a shop where `taken` of Cauldron's five potions were taken, the rest declined, and the
     shelf's three were left."""
@@ -2930,6 +2942,15 @@ def cauldron_items(row, players=1):
     doc = {"players": [{}] * players, "map_point_history": [[node("shop", 50, **got)]]}
     run = cp.Run({"timeline": [row]}, doc, 0, None, RELIC_GAME, parser=37)
     return [field for field, _, _ in number_run_file.rule_floor_items(run)[1]]
+
+
+def test_a_multiplayer_list_makes_the_rest_rewards():
+    right = {"potionsBought": ["POTION.T0"], "potionsRewarded": ["POTION.T1", "POTION.T2"],
+             "relicsBought": ["RELIC.U"], "relicsRewarded": ["RELIC.C"]}
+    for kind in ("potions", "relics"):
+        assert not [f for f in cauldron_items(right, players=2) if f.endswith((f"{kind}Rewarded", f"{kind}Bought"))]
+        planted = {**right, f"{kind}Rewarded": []}  # planted mistake: the given items shown as not rewarded
+        assert [f for f in cauldron_items(planted, players=2) if f.endswith(f"{kind}Rewarded")]
 
 
 def test_cauldron_potions_and_given_relics_are_rewards_not_purchases():

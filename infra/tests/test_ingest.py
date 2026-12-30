@@ -1297,7 +1297,8 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
 
     def test_a_shop_item_not_listed_as_bought_was_given(self):
         """Solo: of what was obtained at a shop only what bought_potions / bought_relics lists is bought (a
-        Cauldron's potions are not). A multiplayer save can lack the lists, so there all of it reads as bought."""
+        Cauldron's potions are not). A multiplayer save can lack a list, so there all of that kind reads as bought,
+        while a list it has is read as in a solo run."""
         got = lambda *ids: [{"choice": i, "was_picked": True} for i in ids]
         node = {"map_point_type": "shop", "rooms": [{"room_type": "shop"}], "player_stats": [
             {"relic_choices": got("RELIC.CAULDRON", "RELIC.X"),
@@ -1313,12 +1314,20 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
                          [[], ["RELIC.CAULDRON", "RELIC.X"], [], ["POTION.A", "POTION.A", "POTION.B"]])
         self.assertEqual([read(none, players=2)[f] for f in fields],
                          [["RELIC.CAULDRON", "RELIC.X"], [], ["POTION.A", "POTION.A", "POTION.B"], []])
+        self.assertEqual([read(node, players=2)[f] for f in fields],
+                         [["RELIC.CAULDRON"], ["RELIC.X"], ["POTION.A"], ["POTION.A", "POTION.B"]])
+        potions_only = {**node, "player_stats": [{k: v for k, v in node["player_stats"][0].items()
+                                                  if k != "bought_relics"}]}
+        self.assertEqual([read(potions_only, players=2)[f] for f in fields],
+                         [["RELIC.CAULDRON", "RELIC.X"], [], ["POTION.A"], ["POTION.A", "POTION.B"]])
         buys = lambda n, players=1: handler.run._shop_buys(
             {"players": [{}] * players, "map_point_history": [[n]]}, 0, {})[1]
         self.assertEqual(buys(node), {"ids": ["RELIC.CAULDRON", "POTION.A"], "potionsSure": True})
         self.assertEqual(buys(none), {"ids": [], "potionsSure": True})
         self.assertEqual(buys(none, players=2), {"ids": ["RELIC.CAULDRON", "RELIC.X", "POTION.A", "POTION.B"],
                                                  "potionsSure": False})
+        self.assertEqual(buys(potions_only, players=2),
+                         {"ids": ["RELIC.CAULDRON", "RELIC.X", "POTION.A"], "potionsSure": True})
 
     def test_help_shop_buys_come_from_the_run(self):
         entry, = self.helped([{"kind": "shop", "floor": 1, "options": [

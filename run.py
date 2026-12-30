@@ -996,7 +996,8 @@ def parse_run(path: Path) -> dict:
 # A shelf card or relic the bounds leave "price_unknown" is also judged from the whole visit, every order its
 # purchases could have been made in (shop_balance.py).
 # A potion or relic obtained at a shop in a solo run counts as bought only when bought_potions / bought_relics lists
-# it; otherwise it was given (_listed_buys).
+# it; otherwise it was given. A multiplayer node is read the same way for each of the two lists it has; with a list
+# absent there, everything obtained of that kind reads as bought (_listed_buys).
 # A potion a solo shop's Cauldron offered and the player declined, or a Blitz shop's declined reward potion or
 # relic, is not listed as for sale there (_shop_declined).
 # A shop visit the mod logged ("slay_my_stats_mod"."shops") is read from the log where it agrees with the run
@@ -1511,7 +1512,7 @@ def _node_relics(*, ps: dict, ntype: str, rtype: str, enc: str, held: set, gold_
         # bought_relics names what was paid for; a relic obtained beyond it (Orrery bought here hands some
         # over) is granted. The game leaves the list out when nothing was bought, so alone that means every obtained
         # relic was given. A multiplayer save can lack the list after a purchase, so there a shop that lists nothing
-        # keeps every obtained relic as bought.
+        # keeps every obtained relic as bought, and one that lists some counts only those.
         listed = ps.get("bought_relics")
         bought = Counter(r for r in listed if isinstance(r, str)) if isinstance(listed, list) else Counter()
         for rid in obtained.elements():
@@ -2260,13 +2261,14 @@ def _ids(value):
 
 
 def _listed_buys(data, ps, key):
-    """The purchases a shop node of a solo run lists under `key` (bought_potions or bought_relics), as a Counter: the
-    game adds to it at each purchase and leaves it out when empty, so a potion or relic obtained there and not listed
-    was given. None in a multiplayer run, where saves lack the lists after purchases and every obtained item is
-    read as bought."""
-    if len(_list(data.get("players"))) > 1:
+    """The purchases a shop node lists under `key` (bought_potions or bought_relics), as a Counter: the game adds to
+    it at each purchase and leaves it out when empty, so a potion or relic obtained there and not listed was given.
+    None for a multiplayer node with nothing listed: multiplayer saves can lack the list after a purchase, so what was
+    bought is unknown and every obtained item is read as bought."""
+    listed = Counter(_ids(ps.get(key)))
+    if not listed and len(_list(data.get("players"))) > 1:
         return None
-    return Counter(_ids(ps.get(key)))
+    return listed
 
 
 def _shop_declined(data, ps, held, *, last):
@@ -2316,13 +2318,15 @@ def _shop_buys(data, local_idx, picked_at):
 
             def picked(key):
                 return _ids([c.get("choice") for c in _list(ps.get(key)) if isinstance(c, dict) and c.get("was_picked")])
-            solo = _listed_buys(data, ps, "bought_potions") is not None
-            relics = _ids(ps.get("bought_relics")) or ([] if solo else picked("relic_choices"))
-            bought_potions = _ids(ps.get("bought_potions"))
+            def bought(key, choices):
+                listed = _listed_buys(data, ps, key)
+                return picked(choices) if listed is None else _ids(ps.get(key))
+            relics = bought("bought_relics", "relic_choices")
+            potions = bought("bought_potions", "potion_choices")
             removal = ["CARD_REMOVAL"] if ps.get("cards_removed") else []
-            potions = bought_potions or ([] if solo else picked("potion_choices"))
             ids = _ids(picked_at.get(floor)) + relics + potions + removal
-            buys[floor] = {"ids": list(dict.fromkeys(ids)), "potionsSure": solo or bool(bought_potions)}
+            buys[floor] = {"ids": list(dict.fromkeys(ids)),
+                           "potionsSure": _listed_buys(data, ps, "bought_potions") is not None}
     return buys
 
 

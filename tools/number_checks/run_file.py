@@ -205,13 +205,14 @@ UNPAID_UNTIL = 37  # the first parser that shows a potion or relic given at a sh
 
 
 def unpaid_shown_bought(kind):
-    """Everything picked up at a shop is shown as bought, the purchases among it: records parsed before
-    UNPAID_UNTIL only."""
+    """Everything picked up at a shop is shown as bought, the purchases among it, and nothing as rewarded: records
+    parsed before UNPAID_UNTIL only."""
     def proven(run, field, published, expected):
         if type(run.parser) is not int or run.parser >= UNPAID_UNTIL:
             return False
         picked = picks(floor_at(run, field), f"{kind}_choices", True)
-        return same(published, picked) and not Counter(expected) - Counter(published)
+        right_side = same(published, picked) if field.endswith("Bought") else published == []
+        return right_side and not Counter(expected) - Counter(picked)
     return proven
 
 
@@ -254,9 +255,15 @@ UNPAID_RELIC = "a relic obtained without paying (a relic bag or Orrery) is shown
 COMPASS_MAP = "the Golden Compass replaced the act map after the mod captured it"
 MODDED_MAP = "another mod changed the act map after ours captured it"
 
-RELIC_FAULT = (UNPAID_RELIC, only(".relicsBought", unpaid_shown_bought("relic")))
+def unpaid_fields(kind):
+    """The unpaid_shown_bought fault in both lists it spoils."""
+    parts = [only(f".{kind}s{side}", unpaid_shown_bought(kind)) for side in ("Bought", "Rewarded")]
+    return lambda *row: any(part(*row) for part in parts)
+
+
+RELIC_FAULT = (UNPAID_RELIC, unpaid_fields("relic"))
 ITEM_FAULTS = (
-    (UNPAID_POTION, only(".potionsBought", unpaid_shown_bought("potion"))),
+    (UNPAID_POTION, unpaid_fields("potion")),
     RELIC_FAULT,
 )
 MAP_FAULTS = ((COMPASS_MAP, only(".route", compass_swapped)),
@@ -450,8 +457,8 @@ def items(run, seat, timeline, prefix, c, teammate=False):
         if shop:
             shop_cards(run, seat, floor.index, c, at, row, s)
             # What was picked up and not bought is a reward (Cauldron's potions, a relic's gift). The game's
-            # purchase lists say which in a solo run, the mod's shop log on a multiplayer visit it covers;
-            # without either a multiplayer shop shows no reward.
+            # purchase lists say which in a solo run, the mod's shop log on a multiplayer visit it covers and
+            # otherwise a list the node has; with none of those a multiplayer shop shows no reward.
             for kind in ("relic", "potion"):
                 buys = logged.get(floor.index)
                 if solo(run) or buys is None:
@@ -461,7 +468,7 @@ def items(run, seat, timeline, prefix, c, teammate=False):
                     bought = [x for x in buys.elements() if x.startswith(kind.upper() + ".")]
                     c.bag(f"{at}{kind}sBought", row.get(f"{kind}sBought"), bought)
                 got = Counter(picks(s, f"{kind}_choices", True)) - Counter(x for x in bought if x)
-                given = got if solo(run) or buys is not None else Counter()
+                given = got if solo(run) or buys is not None or any(bought) else Counter()
                 c.bag(f"{at}{kind}sRewarded", row.get(f"{kind}sRewarded"), given.elements())
         else:
             flagged, skipped = split_cards(s)

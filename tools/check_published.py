@@ -56,7 +56,8 @@ A record published in such a run must also reach the highest as-logged value of 
 leaves `gained` out: the site cannot say what stood there, so it may publish no record that fight could beat.
 
 shop_bought: in a solo run, a potion or relic published as bought at a shop is one the run file lists in
-bought_potions or bought_relics. Multiplayer saves lack those lists after purchases, so they are not judged.
+bought_potions or bought_relics. Multiplayer saves can lack those lists after purchases, so there the visits the
+mod's shop log covers are judged against the log's purchases, and any other visit only for a list the node has.
 
 shop_for_sale: in a solo run, what is published as for sale at a shop is what was left on its shelf. A potion
 Cauldron offered and the player declined is not. Where the counts do not add up it is listed as unproved.
@@ -3856,16 +3857,17 @@ def rule_shop_afford(run):
 def rule_shop_bought(run):
     """Solo runs: every potion and relic published as bought at a shop (timeline potionsBought and relicsBought, and
     relicsOffered rows picked and not granted) is one the run file's node lists in bought_potions or bought_relics,
-    no more often than listed. A multiplayer save lacks those lists after purchases, so only the visits the mod's
-    shop log covers are judged there, against the log's purchases."""
+    no more often than listed. A multiplayer save can lack those lists after purchases, so there a visit the mod's shop
+    log covers is judged against the log's purchases, and any other only for a list the node has (not empty)."""
     shops = [(n, s) for n, (node, s) in enumerate(zip(run.nodes, run.stats))
              if node.get("map_point_type") == "shop" or _is_room(node, "shop")]
-    logged = None
-    if len(run.doc.get("players") or []) > 1:
+    multiplayer = len(run.doc.get("players") or []) > 1
+    if multiplayer:
         logged = run.logged_buys()
-        shops = [(n, {key: [x for x in logged[n].elements() if x.startswith(kind)]
-                      for key, kind in (("bought_potions", "POTION."), ("bought_relics", "RELIC."))})
-                 for n, _ in shops if n in logged]
+        keys = (("bought_potions", "POTION."), ("bought_relics", "RELIC."))
+        shops = [(n, {key: [x for x in logged[n].elements() if x.startswith(kind)] for key, kind in keys}
+                  if n in logged else {key: s[key] for key, _ in keys if s.get(key)}) for n, s in shops]
+        shops = [(n, s) for n, s in shops if s]
     if not shops:
         return 0, []
     if type(run.parser) is not int or run.parser < SHOP_BOUGHT_PARSER:
@@ -3878,6 +3880,8 @@ def rule_shop_bought(run):
         for field, published, listed in (("potionsBought", floor.get("potionsBought"), "bought_potions"),
                                          ("relicsBought", floor.get("relicsBought"), "bought_relics"),
                                          ("relicsOffered", offered, "bought_relics")):
+            if multiplayer and listed not in s:
+                continue
             published = Counter(published or [])
             checked += bool(published)
             for item, extra in sorted((published - Counter(s.get(listed) or [])).items()):
@@ -4598,7 +4602,7 @@ RULES = [
     Rule("shop_afford", "cardsOffered and relicsOffered skipped and void gold shelf rows",
          "the visit's gold in every order that balances", rule_shop_afford),
     Rule("shop_bought", "timeline[].potionsBought and relicsBought, relicsOffered picked shop rows",
-         "bought_potions and bought_relics, solo runs", rule_shop_bought),
+         "bought_potions and bought_relics, or the shop log", rule_shop_bought),
     Rule("shop_for_sale", "timeline[].potionsForSale and relicsForSale at shops",
          "potion_choices and relic_choices left unpicked, Cauldron's five offers, solo runs", rule_shop_for_sale),
     Rule("shop_log", "shopLog, logged shop rows",
