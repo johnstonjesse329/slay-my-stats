@@ -949,7 +949,10 @@ def parse_run(path: Path) -> dict:
 # v36: records.damageInTurn counts pet hits and damage with no dealer (Poison, Doom, Demise, Haunt, Strangle,
 # Judgement) and carries "parts", and records.overkillTotal counts pet overkill (infra/lambda/ingest/records.py).
 # v36 affects: a run with a mod log.
-PARSER_VERSION = 36
+# v37: a shop in a multiplayer run before v0.107.1 is replayed with the uploader's account ID (a website upload rounds
+# the ID in the file), and what is left on a shelf counts the gold left as held.
+# v37 affects: a run with a shop.
+PARSER_VERSION = 37
 
 # What the ancient's pick upgrades the starter relic into (Touch of Orobas).
 TOUCH_UPGRADES = {
@@ -1040,9 +1043,9 @@ def _card_info(build):
     return info
 
 
-def _walk_shops(data: dict, local_idx: int) -> tuple:
+def _walk_shops(data: dict, local_idx: int, steam_id: str | None = None) -> tuple:
     build = data.get("build_id")
-    return shop_prices_seed.walk_shops(data, local_idx, lambda rid: relic_shop_rarity(rid, build))
+    return shop_prices_seed.walk_shops(data, local_idx, lambda rid: relic_shop_rarity(rid, build), steam_id)
 
 
 def _shop_splits(data: dict, local_idx: int, walk: tuple | None = None) -> dict:
@@ -1088,6 +1091,14 @@ def _gold_range(ps: dict, gold_before, entry_gold: int, later_gold: int):
     gain = _plain_number(ps.get("gold_gained"))
     entry = min(entry_gold, gain)
     return start + entry, start + gain - min(later_gold, gain - entry)
+
+
+def _sure_of_end(gold, ps: dict):
+    """_gold_range with the gold the player left with counted as held: what is left was still on the shelf."""
+    have = ps.get("current_gold")
+    if gold is None or have is None:
+        return gold
+    return max(gold[0], have), max(gold[1], have)
 
 
 def _judged(gold, low, high):
@@ -1400,12 +1411,12 @@ def _node_relics(*, ps: dict, ntype: str, rtype: str, enc: str, held: set, gold_
                 passed(rid, "gold")
             return rows
         courier = "RELIC.THE_COURIER" in held
-        # The Courier restocks a bought relic, so what is left is judged on the gold taken out of the shop.
+        gold = _sure_of_end(_gold_range(ps, gold_before, entry_gold, later_gold), ps)
+        # The Courier restocks a bought relic, so what is left may have arrived after the purchases: only the
+        # gold left shows it could be bought.
         if courier and obtained:
             left_with = ps.get("current_gold")
-            gold = None if left_with is None else (left_with, left_with)
-        else:
-            gold = _gold_range(ps, gold_before, entry_gold, later_gold)
+            gold = None if left_with is None or gold is None else (left_with, gold[1])
         discount = (0.5 if "RELIC.MEMBERSHIP_CARD" in held else 1) * (0.8 if courier else 1)
         # bought_relics names what was paid for; a relic obtained beyond it (Orrery bought here hands some
         # over) is granted. A save that lists nothing keeps every obtained relic as bought.
@@ -2658,7 +2669,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
     multiplayer = len(players) > 1
     blitz = data.get("game_mode") == "blitz"
     chest_votes = _chest_votes(data) if multiplayer else {}
-    walk = _walk_shops(data, local_idx)
+    walk = _walk_shops(data, local_idx, steam_id)
     shop_quotes = walk[0]
     splits = _shop_splits(data, local_idx, walk)
     maw_spent = False            # Maw Bank stops paying on the first purchase made while it is held
@@ -2682,7 +2693,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
                 # The shelf, the purchases, the reward screens and the free cards (card_shelf).
                 for cid, picked in split["rewards"]:
                     cards_offered.setdefault(cid, []).append({**loc, "picked": picked, "reward": True})
-                gold = _gold_range(ps, gold_before, entry_gold, later_gold)
+                gold = _sure_of_end(_gold_range(ps, gold_before, entry_gold, later_gold), ps)
                 for left in split["left"]:
                     void = _card_void(left, ps, gold)
                     cards_offered.setdefault(left.card, []).append(

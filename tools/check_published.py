@@ -1087,6 +1087,7 @@ class Run:
     def __init__(self, pub, doc, seat, log, game, other_logs=(), name=None, parser=None, raw_log=None, slug=None):
         self.pub, self.doc, self.log, self.game, self.name = pub, doc, log, game, name
         self.raw_log, self.slug = raw_log, slug  # the chosen upload's events, when a log rule is run
+        self.account = None  # the Steam ID the run was uploaded by
         self.parser = parser  # of the profile the run is published in
         self.tally = Counter()  # counts over the whole data folder a rule adds to
         self.counts, self.notes = Counter(), []  # what a rule counts and lists beside its failures
@@ -2548,6 +2549,14 @@ def rule_relics_afford(run):
     return checked, bad, unjudged
 
 
+def _exact_id(player, account):
+    """The player's Steam ID as the game had it: the account, where the file's ID is it or its float64."""
+    try:
+        return int(account) if float(player["id"]) == float(int(account)) else None
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+
 def _shop_walk(run, first_shelf=False):
     """Every shop of a run the price replay is attempted on, from raw records: the stream is walked here and
     a dict is yielded per shop. Stops where the number of draws taken is unknown. Nothing is yielded for
@@ -2566,7 +2575,9 @@ def _shop_walk(run, first_shelf=False):
     except (TypeError, ValueError, OverflowError):
         net_id = None
     if version < (0, 107, 1):
-        if len(players) > 1 or net_id is None:
+        if len(players) > 1:
+            net_id = _exact_id(players[run.seat], run.account)
+        if net_id is None:
             return
     stream = shop_prices_seed.shop_stream(era, seed, run.seat, net_id or 0)
     held, before, maw_spent = Counter(), None, False
@@ -2758,9 +2769,11 @@ def rule_shop_replay(run):
     return int(attempted > 0), []
 
 
-def _arrival_gold(shop):
-    """(least, most) gold that was certainly, and at most, there to buy with; None without the record. A
-    Courier visit that obtained a relic is judged on the gold left too, as the restock came later."""
+def _arrival_gold(shop, restock=True):
+    """(least, most) gold that was certainly, and at most, there to buy with; None without the record. What
+    is left was still for sale when the player left, so the gold left counts as held. With restock, a Courier
+    visit that obtained a relic is judged on the gold left too, as the restock came later; an item no
+    purchase can have replaced was there from the start."""
     s, start = shop["s"], shop["gold_before"]
     if start is None:
         return None
@@ -2768,11 +2781,13 @@ def _arrival_gold(shop):
     later = 15 * len(s.get("cards_gained") or []) if "RELIC.LUCKY_FYSH" in shop["entering"] else 0
     entry = min(12, gain) if shop["maw"] else 0  # Models/Relics/MawBank.cs pays on entering the room
     low, high = start + entry, start + gain - min(later, gain - entry)
-    if shop["courier"] and shop["got"]:
-        left = number(s.get("current_gold"))
+    left = number(s.get("current_gold"))
+    if restock and shop["courier"] and shop["got"]:
         if left is None:
             return None
         low = min(low, left - later)
+    if left is not None:
+        low, high = max(low, left), max(high, left)
     return low, high
 
 
@@ -3274,7 +3289,7 @@ def _left_verdicts(run, visit, split):
         paid = number(s.get("gold_spent")) or 0
         found = [a for a in found
                  if sum(_prices_of(run, visit, cards, a[len(shelf):], discount)) == paid] or found
-    gold = _arrival_gold(visit)
+    gold = _arrival_gold(visit, restock=False)
     kinds = set()  # what was bought: a Courier restocks a slot of the same type or colourless rarity
     for c in cards:
         facts = card_facts(run.game, c, version)
@@ -4299,6 +4314,7 @@ def check_player(data, account, slug, rule_names, since):
                           "page_run", "page_tables", "page_partners"}
             run = Run(pub, doc, seat, facts, the_game() if needs_game & rule_names else None, others, name, parser,
                       log, slug)
+            run.account = account
         if whole_site:
             kept_docs[ts] = doc
             if run is not None:
