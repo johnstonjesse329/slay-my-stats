@@ -3976,7 +3976,15 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
   :is(#cards-view, #cards-who, #relics-table-who) .roster-seg-btn { flex: 1; }
 
   /* The relic favorites are pictures: the name under each says which relic it is. */
-  .fav-card-table.relics-fav-table .fav-name { display: -webkit-box; -webkit-line-clamp: 4; }
+  .fav-card-table.relics-fav-table .fav-name { display: -webkit-box; -webkit-line-clamp: 4; font-size: var(--fs-xs); }
+  /* Names stay whole words, so each of the three columns gives its name nearly all of its width. */
+  .fav-card-table.relics-fav-table tbody td { padding-inline: 0.15rem; }
+  .fav-card-table.relics-fav-table .fav-half { padding-inline: 0; }
+  /* As on Cards, a long relic name runs into the room left of the Offered figures. While columns are scrolled
+     under the name column it is cut at its own edge, so it never sits on a figure. */
+  #relics-table td:first-child { overflow: visible; }
+  #relics-table td:first-child .relics-name { width: calc(100% + 1.2rem); max-width: none; }
+  .scrolled-x #relics-table td:first-child { overflow: clip; }
 
   /* Seed Data: four tight columns; what a search matched goes on its own
      line under the row instead of in a fifth column. */

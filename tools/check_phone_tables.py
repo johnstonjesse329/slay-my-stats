@@ -29,6 +29,8 @@ What fails, one line each ("FAIL <width> <page> <view> <what>: <detail>"):
   box edge         text in a Cards or Relics panel (.chart-box) closer than INSET px to the panel's side edge
   row version      a row that shows a version range or a run count under its name
   sideways scroll  the Cards table is wider than its scroller
+  word break       a Cards or Relics name (favorites or table) broken inside a word that fits its column; every
+                   card and relic name in the game data is tried. The words in TOO_WIDE are a NOTE.
 
 Each visible figure heading of a pick table is also clicked, and the headings read again for "sort arrow"
 (wrapped or missing) and "heading cut".
@@ -37,6 +39,7 @@ Each visible figure heading of a pick table is also clicked, and the headings re
 cannot run, 0 when clean.
 """
 import argparse
+import json
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -68,6 +71,58 @@ VIEWS = {
     "relics": [(w, [f"#relics-table-who-{w}"]) for w in ("you", "all")],
 }
 PICK_TABLES = {"cards": "cards-table-main", "relics": "relics-table"}
+
+
+# Words wider than the Cards name column and its spill at 375px: no room left short of covering the Offered figures.
+TOO_WIDE = {"table": {"Metamorphosis", "Enlightenment"}}
+# Every name in the game data is put into the first favorite and the first table row; a word split over two lines is
+# a fault, unless TOO_WIDE lists it.
+WORDS_JS = r"""
+([page, names, tooWide]) => {
+  const out = [], seen = new Set();
+  const root = document.querySelector(`#page-${page}`);
+  const shown = e => e.getClientRects().length > 0;
+  const textNode = el => [...el.childNodes].find(n => n.nodeType === 3 && n.nodeValue.trim());
+  const room = el => {
+    const fav = el.closest(".fav-text");
+    if (fav) return fav.clientWidth;
+    const td = el.closest("td"), s = getComputedStyle(td);
+    return td.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight)
+      + (el.closest(".relics-name") ? 1.2 * parseFloat(getComputedStyle(document.documentElement).fontSize) : 0);
+  };
+  const check = (el, node) => {
+    for (const m of node.nodeValue.matchAll(/[^\s-]+-?/g)) {
+      const r = document.createRange(); r.setStart(node, m.index); r.setEnd(node, m.index + m[0].length);
+      const tops = new Set([...r.getClientRects()].filter(b => b.width > 0.5).map(b => Math.round(b.top / 6)));
+      const rects = [...r.getClientRects()].filter(b => b.width > 0.5);
+      if (tops.size < 2 || rects[rects.length - 1].top - rects[0].top < 6) continue;
+      const probe = document.createElement("span");
+      probe.style.cssText = "position:absolute;visibility:hidden;white-space:nowrap;hyphens:manual";
+      probe.textContent = m[0]; el.appendChild(probe);
+      const width = probe.getBoundingClientRect().width; probe.remove();
+      const kind = el.closest(".fav-text") ? "favorites" : "table", fits = !(page === "cards" && (tooWide[kind] || []).includes(m[0]));
+      const key = `${kind} ${m[0]}`;
+      if (!seen.has(key)) { seen.add(key); out.push([fits ? "word break" : "wide word", `${kind} "${m[0]}": ${width.toFixed(1)}px in ${room(el).toFixed(1)}px`]); }
+    }
+  };
+  const all = [...root.querySelectorAll(".fav-name, tbody .relics-name .cards-title-block, tbody .relics-name:not(:has(.cards-title-block))")].filter(e => shown(e) && textNode(e));
+  all.forEach(el => check(el, textNode(el)));
+  [all.find(e => e.matches(".fav-name")), all.find(e => !e.matches(".fav-name"))].filter(Boolean).forEach(el => {
+    const node = textNode(el), old = node.nodeValue;
+    for (const name of names) { node.nodeValue = name; check(el, node); }
+    node.nodeValue = old;
+  });
+  return out;
+}
+"""
+
+
+def game_names(page_name):
+    data = json.loads((ROOT / f"{page_name[:-1]}_data.json").read_text(encoding="utf-8"))
+    names = sorted({v["title"] for v in data.values() if isinstance(v, dict) and v.get("title")})
+    if not names:
+        raise RuntimeError(f"no {page_name} names in the game data")
+    return names
 
 
 def _style(css):
@@ -132,7 +187,7 @@ SCAN_JS = r"""
         const box = first.getBoundingClientRect();
         const isLabelRow = !table.classList.contains("fav-card-table");
         if (isLabelRow && cells.length > 1 && !first.querySelector("img") && !firstInk.length) add("row name", `${label}: the first cell is empty`);
-        else if (isLabelRow && firstInk.some(r => r.right > box.right + (first.classList.contains("cards-name-cell") ? 20 : 1) || r.left < box.left - 1)) add("row name", `${label}: "${first.innerText.trim().slice(0, 40)}" runs out of its cell`);
+        else if (isLabelRow && firstInk.some(r => r.right > box.right + (first.querySelector(".relics-name") ? 20 : 1) || r.left < box.left - 1)) add("row name", `${label}: "${first.innerText.trim().slice(0, 40)}" runs out of its cell`);
         else if (isLabelRow && first.querySelector("img, .fav-pic, .cards-thumb-wrap") && !firstInk.length) add("row name", `${label}: a picture with no name`);
         const pic = first.querySelector(".cardface, .cards-thumb, .cards-thumb-missing, .fav-pic");
         if (isLabelRow && !table.classList.contains("fav-card-table")) {
@@ -376,6 +431,7 @@ def check_page(browser, base, slug, size, name, plant, verbose):
             if name in PICK_TABLES:
                 if not page.locator(f"#{PICK_TABLES[name]}").is_visible():
                     faults.append(["no rows", f"{PICK_TABLES[name]}: not on screen"])
+                faults += page.evaluate(WORDS_JS, [name, game_names(name), {k: sorted(v) for k, v in TOO_WIDE.items()}])
                 faults += click_headings(page, name, plant)
             seen = set()
             for what, detail in faults:
@@ -427,7 +483,7 @@ def main():
         stop_server(proc)
     failed = 0
     for label, name, view, what, detail in found:
-        enforced = PAGES[name][1]
+        enforced = PAGES[name][1] and what != "wide word"
         failed += enforced
         print(f"{'FAIL' if enforced else 'NOTE'} {label} {name} {view} {what}: {detail}".encode("ascii", "backslashreplace").decode())
     print(f"check_phone_tables: {len(WIDTHS)} widths, {len(names)} pages, {failed} failed, {len(found) - failed} noted")

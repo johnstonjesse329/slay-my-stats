@@ -157,7 +157,9 @@ PAGE_JS = r"""
       const box = cont && el.parentElement ? el.parentElement.closest(cont) : null;
       if (box) {
         const b = box.getBoundingClientRect();
-        if (r.right > b.right + 1 || r.left < b.left - 1) probs.push(`spills out of ${name(box)}: [${f(r.left)}..${f(r.right)}] vs box [${f(b.left)}..${f(b.right)}]`);
+        // On a phone a long name in the pick tables runs into the room left of the Offered figures.
+        const room = vw <= 700 && el.matches(".relics-name") ? 20 : 1;
+        if (r.right > b.right + room || r.left < b.left - 1) probs.push(`spills out of ${name(box)}: [${f(r.left)}..${f(r.right)}] vs box [${f(b.left)}..${f(b.right)}]`);
       }
       const scrolls = k => { for (let p = k.parentElement; p && p !== el; p = p.parentElement) if (/auto|scroll/.test(getComputedStyle(p).overflowX)) return true; return false; };
       for (const k of el.querySelectorAll("*")) {
@@ -342,7 +344,8 @@ RELIC_NAMES_JS = r"""
     node.nodeValue = name;
     const range = document.createRange();
     range.selectNodeContents(node);
-    const over = Math.max(el.scrollWidth - el.clientWidth, range.getBoundingClientRect().right - cell.getBoundingClientRect().right);
+    // On a phone the name box itself reaches past the cell, into the room left of the next figures.
+    const over = Math.max(el.scrollWidth - el.clientWidth, range.getBoundingClientRect().right - Math.max(cell.getBoundingClientRect().right, el.getBoundingClientRect().right));
     if (over > 1) bad.push([name, Math.round(over)]);
   }
   node.nodeValue = old;
