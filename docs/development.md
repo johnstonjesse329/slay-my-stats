@@ -713,6 +713,9 @@ gamma not rebuilt, a rule skipped without
 checking anything, the tool crashed), `release.py waive published --reason "..."` accepts it. A run out of time is tried once more
 after the suite. After a release that rebuilt runs is live, the daily data check is started once.
 
+One written exception, gamma only, is in `EXCEPTIONS` in the tool, with its reason: one test profile's "uploader not
+in the run" findings. The tool prints how many it skipped. Remove it when that profile is deleted.
+
 Gamma's own test data is listed in `tools/release_data_check_accepted.json` (same format as the daily list). Rules
 that cannot work on gamma are in `NOT_ON_GAMMA` with the reason. With all rules, each rule's `least` is scaled to
 the runs gamma holds. All rules took 279 s on 23,066 gamma runs (50 s of it download).

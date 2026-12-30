@@ -85,6 +85,38 @@ def test_a_rule_that_skips_and_checks_nothing_is_not_a_pass(tmp_path, capsys, mo
     assert rc == t.UNJUDGED, out
 
 
+def stranger(slug, **changes):
+    """Made-up data for the profile `slug` whose uploader is not in its run."""
+    doc = daily.run_file()
+    doc["players"][0]["id"] = "9999"
+    objects = {k.replace(made.SLUG, slug): v for k, v in daily.bucket(dict(daily.page(), **changes)).items()}
+    objects[daily.RAW] = daily.packed({**doc, "telemetry": {"log": daily.log()}})
+    objects[f"ids/{made.ACCOUNT}.json.gz"] = daily.packed({"slug": slug})
+    return objects
+
+
+def test_the_written_exception_covers_one_profile_and_one_kind_of_failure(tmp_path, capsys, monkeypatch):
+    rc, out = run(tmp_path, capsys, stranger("jessejustfixit"), "gold_gained")
+    assert rc == t.PASSED and "written exception" in out and "skipped 1 failures" in out, out
+    rc, out = run(tmp_path, capsys, stranger("someone-else"), "gold_gained")
+    assert rc == t.FAILED and "uploader not in the run" in out, out
+    pub = daily.page()
+    pub["goldGained"] += 1
+    wrong = {k.replace(made.SLUG, "jessejustfixit"): v for k, v in daily.bucket(pub).items()}
+    wrong[f"ids/{made.ACCOUNT}.json.gz"] = daily.packed({"slug": "jessejustfixit"})
+    rc, out = run(tmp_path, capsys, wrong, "gold_gained")
+    assert (rc, t.failed_rules(out)) == (t.FAILED, ["gold_gained"]), out
+
+
+def test_the_exception_is_not_the_live_sites(tmp_path, monkeypatch, capsys):
+    accepted = tmp_path / "live.json"
+    accepted.write_text('{"accepted": []}', encoding="utf-8")
+    monkeypatch.setattr(ddc, "ACCEPTED", accepted)
+    daily.use_rules(monkeypatch, "choice_gain")
+    rc, _, last, _ = daily.run(tmp_path, stranger("jessejustfixit"))
+    assert rc == 1 and last["failures_by_rule"], capsys.readouterr().out
+
+
 def overview_bucket():
     pubs = [pub for _, pub in copy.deepcopy(overview.RUNS)]
     docs = [doc for doc, _ in copy.deepcopy(overview.RUNS)]

@@ -40,6 +40,10 @@ NOT_ON_GAMMA = {
     "mod_pack": "gamma has no nightly refresh, so its mod pack is older than its rebuilt data: most figures cannot "
                 "be judged and the rule always looks thin",
 }
+# A written exception for gamma only (this tool reads nothing else; the nightly check of prod does not use it).
+# Remove it once the profile is deleted from gamma.
+EXCEPTIONS = [{"player": "jessejustfixit", "expected": "uploader not in the run",
+               "reason": "a test profile whose 735 runs were copied from another player; it is not in 79 of them"}]
 PROD_RUNS = 22_291  # what each rule's `least` was sized on
 SHOWN = 20
 SUMMARY = "release data check:"
@@ -60,6 +64,12 @@ def served_commit(root: Path) -> str:
 def count_runs(data: Path) -> int:
     import check_published as cp
     return sum(len(cp.read_gz(path)["runs"]) for path in (data / "users").glob(f"*/{cp.MONTHS}"))
+
+
+def excepted(f: dict):
+    """The written exception a finding falls under, or None: the profile and the kind of failure must both match."""
+    return next((e for e in EXCEPTIONS if str(f["run"]).split(".")[0] == e["player"]
+                 and str(f["expected"]) == e["expected"]), None)
 
 
 def short(value) -> str:
@@ -130,7 +140,13 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, served=served
             shutil.rmtree(scratch, ignore_errors=True)
             lock.drop()
 
-        bad = [f for f in cp.failures(found) if not ddc.accepted(f, entries)]
+        unaccepted = [f for f in cp.failures(found) if not ddc.accepted(f, entries)]
+        bad = [f for f in unaccepted if not excepted(f)]
+        for e in EXCEPTIONS:
+            skips = [f for f in unaccepted if excepted(f) is e]
+            if skips:
+                print(f"written exception, gamma only, {e['player']}: {e['reason']}: skipped {len(skips)} failures "
+                      f"of {len({(f['run'], f['ts']) for f in skips})} runs")
         scale = min(1, runs / PROD_RUNS) * 0.9 if args.all else 1
         empty = cp.unchecked(names, checked, check_least=args.all, scale=scale)
         skipped, crashed, unfinished = ddc.not_run(checked)
