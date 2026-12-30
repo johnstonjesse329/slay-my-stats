@@ -13,7 +13,7 @@ only a rule that checked nothing fails for it. --budget is the rules' time, the 
 
 A row a rule could not judge fails unless an entry under "unjudged" in the accepted file covers its rule and reason:
 {"rule", "unjudged", "rows" or "share", "reason"}. "unjudged" is the reason as printed (counts left out); "rows" is the
-most rows allowed, "share" the most as a fraction of the rule's rows (checked plus not judged). Every (rule, reason) is
+most rows allowed (a ceiling is only raised with a "raised because" field), "share" the most as a fraction of the rule's rows (checked plus not judged). Every (rule, reason) is
 printed with its count, pass or fail. --data FOLDER judges data already downloaded, with no AWS at all.
 
 Exit codes: 0 passed; 1 a failure that is not accepted, a row not judged without a written exception, a rule that checked too little or a rule that crashed;
@@ -89,8 +89,9 @@ def load_unjudged(path: Path) -> list:
     seen = set()
     for e in entries:
         rows, share = e.get("rows"), e.get("share")
-        limit = (set(e) == {"rule", "unjudged", "reason", "rows"} and type(rows) is int and rows > 0
-                 or set(e) == {"rule", "unjudged", "reason", "share"} and type(share) in (int, float) and 0 < share <= 1)
+        keys = set(e) - {"raised because"}
+        limit = (keys == {"rule", "unjudged", "reason", "rows"} and type(rows) is int and rows > 0
+                 or keys == {"rule", "unjudged", "reason", "share"} and type(share) in (int, float) and 0 < share <= 1)
         if not (limit and e["rule"] in ddc.cp.BY_NAME and e["unjudged"] and e["reason"]):
             raise ddc.Failure('an "unjudged" entry needs a known rule, an unjudged reason, a reason and one of rows '
                               "or share only")

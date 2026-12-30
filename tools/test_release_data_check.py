@@ -2,6 +2,8 @@
 import copy
 import json
 import shutil
+import subprocess
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +14,7 @@ import build_showcase
 import build_site
 import check_published as cp
 import daily_data_check as ddc
+import release_check_unjudged as listing
 import release_data_check as t
 import test_check_published as made
 import test_daily_data_check as daily
@@ -21,6 +24,9 @@ from number_checks.base import Rows, Skipped
 from test_check_published import made_up_key  # noqa: F401  (autouse)
 
 SHA = "a" * 40
+
+
+REAL_ACCEPTED = t.ACCEPTED
 
 
 @pytest.fixture(autouse=True)
@@ -280,3 +286,41 @@ def test_the_nightly_files_write_fails_when_one_of_them_was_not_written(monkeypa
         assert bucket.keys == keys
     assert built == ["showcase_synergy.json", "mod_synergy.json"]
     assert benchmark.mod_pack._ADVICE_FILE.is_file()
+
+
+def test_the_real_file_loads_and_holds_ceilings_only_for_rows_with_nothing_to_compare(capsys):
+    entries = t.load_unjudged(REAL_ACCEPTED)
+    assert entries and all(listing.classify(e["unjudged"])[0] == listing.CANNOT for e in entries)
+    e = next(e for e in entries if "rows" in e)
+    found = [{"rule": e["rule"], "unjudged": Rows(e["unjudged"], e["rows"])}]
+    checked = Counter({e["rule"]: 1000})
+    assert not t.judge_unjudged(found, checked, entries)
+    found[0]["unjudged"] = Rows(e["unjudged"], e["rows"] + 1)
+    assert t.judge_unjudged(found, checked, entries) == {e["rule"]: e["rows"] + 1}
+    found[0]["unjudged"] = "planted reason nobody listed"
+    assert t.judge_unjudged(found, checked, entries) == {e["rule"]: 1}
+    found[0]["unjudged"] = "the two run files record part of the game differently"
+    assert t.judge_unjudged(found, checked, entries) == {e["rule"]: 1}
+
+
+def test_a_differing_row_fails_although_a_ceiling_covers_its_rule(tmp_path, capsys, quiet):
+    allow(quiet, rows=100)
+    rc, out = run(tmp_path, capsys, gold(1), "gold_gained")
+    assert (rc, t.failed_rules(out)) == (t.FAILED, ["gold_gained"])
+
+
+def test_no_ceiling_is_above_the_one_on_origin_main_without_a_written_why():
+    shown = subprocess.run(["git", "show", "origin/main:tools/release_data_check_accepted.json"],
+                           cwd=t.ROOT, capture_output=True, text=True, encoding="utf-8")
+    assert shown.returncode == 0, shown.stderr
+    old = json.loads(shown.stdout).get("unjudged", [])
+    assert not listing.raised(old, t.load_unjudged(REAL_ACCEPTED))
+
+
+def test_raising_a_ceiling_needs_a_new_why_and_lowering_does_not():
+    old = [{"rule": "r", "unjudged": "u", "rows": 5}]
+    new = lambda **e: [{"rule": "r", "unjudged": "u", **e}]
+    assert not listing.raised(old, new(rows=4))
+    assert listing.raised(old, new(rows=6)) == listing.raised(old, new(share=0.1)) == [("r", "u")]
+    assert not listing.raised(old, new(rows=6, **{"raised because": "more old logs"}))
+    assert listing.raised(old, [{"rule": "r", "unjudged": "other", "rows": 1}])

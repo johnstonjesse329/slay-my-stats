@@ -733,6 +733,11 @@ A row a rule could not judge fails the check unless an entry in the `unjudged` l
 The check prints every (rule, reason) with its count and share, so the entries can be written from its output.
 `--data <folder>` runs the same judgement on data already downloaded, without AWS.
 
+Only rows with nothing to compare against get an entry. Rows where two sources differ, and rows whose cause the
+code does not settle, get none and fail. `tools/release_check_unjudged.py <full run log>` writes
+[the classed list](release-check-unjudged.md). Lower a ceiling by editing its number. Raising one above the copy on
+`origin/main` (or adding an entry) also needs a `"raised because"` field, which a test checks.
+
 Gamma's own test data is listed in the same file under `accepted` (same format as the daily list). Rules
 that cannot work on gamma are in `NOT_ON_GAMMA` with the reason. With all rules, each rule's `least` is scaled to
 the runs gamma holds. All rules took 279 s on 23,066 gamma runs (50 s of it download).
