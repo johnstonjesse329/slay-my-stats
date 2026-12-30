@@ -636,6 +636,67 @@ class Recovery(World):
             self.setUp()
 
 
+class Scoped(World):
+    """A release in a repo with a check domain map (tools/check_domains.py)."""
+
+    def mapped(self, value=True):
+        p = mock.patch.object(release, "has_domain_map", lambda repo, ref: value)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def run_args(self, files):
+        self.mapped()
+        self.add(files)
+        self.assertEqual(self.go("a"), 3, self.out())
+        base = sh(self.work, "git", "rev-parse", "origin/main")
+        text = Path(self.rel()["approval"]["path"]).read_text(encoding="utf-8")
+        return self.fake.tests_cmds[0][2:], base, text
+
+    def test_light_files_run_what_they_pick(self):
+        self.fake.tests_out = ("PARTIAL RUN: only the test files the changes since x need (3 of 9 test files), "
+                               "not the full suite.\nTOTAL collected=1 passed=1 failed=0\n")
+        args, base, text = self.run_args({"dashboard.css": "a{}"})
+        self.assertEqual(args, ["--workers", "6", "--deadline", "1500", "--release", "--changed", base])
+        self.assertIn("- tests (scoped: styling): passed", text)
+        self.assertIn("ran: 3 of 9, not the full suite", text)
+        self.assertNotIn("left out", text)
+        self.assertEqual(self.go(dry_run=True), 0)
+        self.assertIn("tests (scoped: styling): done", self.out())
+
+    def test_the_selector_choosing_everything_is_reported_as_the_full_suite(self):
+        self.fake.tests_out = ("Changed since x: 1 file(s); running 9 of 9 test files (full suite: why)\n"
+                               "TOTAL collected=1 passed=1 failed=0\n")
+        _, _, text = self.run_args({"dashboard.css": "a{}"})
+        self.assertIn("- full test suite: passed", text)
+
+    def test_a_page_file_with_a_parser_file_runs_the_full_suite(self):
+        args, base, text = self.run_args({"js/a.js": "1", "infra/lambda/ingest/handler.py": "x = 1\n"})
+        self.assertEqual(args, ["--workers", "6", "--deadline", "1500", "--base", base])
+        self.assertIn("- full test suite: passed", text)
+
+    def test_ready_refuses_an_unmapped_file(self):
+        self.mapped()
+        self.branch("a", {"js/a.js": "1", "new_folder/b.css": "b"})
+        with self.assertRaisesRegex(release.Refused, "new_folder/b.css.*coordinator.*check_domains"):
+            self.ready("a")
+        self.assertNotIn("a", self.state()["entries"])
+
+    def test_run_stops_on_an_unmapped_file(self):
+        with mock.patch.object(release, "has_domain_map", lambda repo, ref: False):
+            self.add({"new_folder/b.css": "b"})
+        self.mapped()
+        self.assertEqual(self.go("a"), 1, self.out())
+        self.assertIn("no check domain owns new_folder/b.css", self.out())
+        self.assertEqual(self.fake.tests_cmds, [])
+        self.assertNotIn("ship gamma", self.fake.calls)
+
+    def test_a_scoped_pass_holds_for_its_own_tip_and_base_only(self):
+        r = {"tip": "a", "verdict": "passed", "base": "m", "scope": ["styling"]}
+        self.assertTrue(release_run.settled({"tip": "a", "checks": {"tests": r}}, "tests", "m"))
+        self.assertFalse(release_run.settled({"tip": "b", "checks": {"tests": r}}, "tests", "m"))
+        self.assertFalse(release_run.settled({"tip": "a", "checks": {"tests": r}}, "tests", "n"))
+
+
 class Suite(World):
     def test_runs_alongside_gamma_and_is_listed(self):
         self.add({"run.py": "x = 1\n"})

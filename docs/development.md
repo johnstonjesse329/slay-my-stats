@@ -579,7 +579,7 @@ subset is a new release. The queue lives in the git common dir (`release-queue.j
 #### The release command
 
 `python tools/release.py run <branch>...` does a whole release with one stop: merge, intent check locally, ship
-gamma with the full test suite running alongside it,
+gamma with the tests (below) running alongside it,
 upload check (only when the upload path changed; a change to `infra/tests/` alone does not count), the published
 numbers check (below), then it writes
 `output/releases/<release id>.md` (members,
@@ -607,8 +607,13 @@ readied again with new commits is merged into a new release. If prod's health ca
 that crashes or SKIPs counts), nothing
 ships to prod. If `main` already has the tip and there is no saved before-report, the prod comparison is unchecked.
 
-The full suite runs once per release, on the final merged commit, after any test run already going (it passes `--base`
-with the `origin/main` commit, and `--all` too when game data changed), with its output in
+Tests run once per release, on the final merged commit, after any test run already going. Every file belongs to a
+check domain (`tools/check_domains.py`, by folder): `styling`, `page` and `docs` are light, the rest is `full`, and
+full wins. A release whose changed files are all light, with no game data change, runs `--release --changed` with the
+`origin/main` commit, so only the tests its changes pick run; the selector's own reasons to run everything still
+apply, and so does the full suite when deciding fails. Any other release runs the full suite (`--base` with that
+commit, and `--all` too when game data changed). The approval file says which ran (`scoped: ...` or `full suite`).
+A file no domain owns is refused by `ready` and stops `run`: the coordinator maps it in that file. Output is in
 `output/releases/<release id>.tests-<pid>.log`. The release worktree must have no uncommitted files when it starts, and one that gained any while
 it ran leaves the result unchecked. If `run` is killed, or stops on the upload check, while the suite runs on, the next
 `run` waits for it, or takes it as it is if it has finished, and reads the verdict from the log's last line
@@ -621,7 +626,7 @@ prod serves the tip without a pass, the `ship.py prod --redeploy` command first)
 While a release waits for the go-ahead, `python tools/release.py waiting "<what>"` records what it waits for and
 `release.py waiting --clear` removes it. A new release, a new tip or going to prod drops it by itself.
 
-`ship.py prod` is refused without the approval file, a passing full suite and,
+`ship.py prod` is refused without the approval file, a passing test run (below) and,
 when the upload path changed, a passing upload check for
 that tip, and the published numbers check where it applies. `release.py waive <upload|published|aws|prod> --reason "..."` accepts a check that could not run. The one failure it
 accepts is a prod comparison whose new problems are all one-off events with every check read. It is for a person, not an agent. Nothing rolls prod back by itself: a new prod problem prints the two ways back.

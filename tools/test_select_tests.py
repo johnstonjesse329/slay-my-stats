@@ -532,3 +532,13 @@ def test_the_guard_sees_a_missing_entry(gone):
 def test_a_change_to_a_release_input_picks_its_checks(real, changed):
     picked, _ = st.select(ROOT, [changed], real[0])
     assert "tools/test_release_inputs.py" in picked
+
+
+@pytest.mark.parametrize("changed, name", [("js/a.js", "a.js"), ("dashboard.css", "dashboard.css")])
+def test_a_web_file_picks_tests_of_a_module_that_names_it(tree, changed, name):
+    root = tree[0]
+    (root / "tools" / "reader.py").write_text(f"SRC = '{name}'\n", encoding="utf-8")
+    (root / "tools" / "test_reader.py").write_text("import reader\n", encoding="utf-8")
+    (root / "tools" / "test_other.py").write_text("import os\n", encoding="utf-8")
+    picked, reason = st.select(root, [changed], ["tools/test_reader.py", "tools/test_other.py"])
+    assert reason == "" and picked == {"tools/test_reader.py": f"reaches tools/reader.py, which names {name}"}

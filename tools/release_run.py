@@ -36,6 +36,7 @@ import threading
 import time
 from pathlib import Path
 
+import check_domains
 import export_check
 import local_game_data
 import progress
@@ -478,6 +479,32 @@ def left_out_line(suite: dict) -> str:
             f"{', '.join(got['names'])}")
 
 
+def suite_scope(repo, base: str, tip: str, files: list) -> list[str] | None:
+    """The domains of a release whose tests can be picked from its changes, or None for the full suite. Stops on a
+    file no domain owns; anything that goes wrong deciding is the full suite."""
+    try:
+        if not release.has_domain_map(repo, tip):
+            return None
+        bad = check_domains.unmapped(files)
+        if not bad:
+            if game_data_changed(files) or not check_domains.light_only(files):
+                return None
+            return sorted({check_domains.domain_of(f) for f in files})
+    except Exception:
+        return None
+    raise Stop(FAILED, f"{check_domains.unmapped_message(bad)}.")
+
+
+def suite_name(r: dict) -> str:
+    """What a suite record ran (or runs): "full suite" or "scoped: <domains>"."""
+    scope = r.get("scope")
+    return f"scoped: {', '.join(scope)}" if scope else "full suite"
+
+
+def suite_said(r: dict) -> str:
+    return f"tests ({suite_name(r)})" if r.get("scope") else "full test suite"
+
+
 def approval_written(c: dict) -> bool:
     a = c.get("approval") or {}
     return a.get("tip") == c["tip"] and Path(a.get("path", "")).is_file()
@@ -716,7 +743,7 @@ class Run:
         c = self.rel()
         base = self.origin("BASE")
         if settled(c, "tests", base):
-            self.say("run: full test suite: done.")
+            self.say(f"run: {suite_said((c.get('checks') or {}).get('tests') or {})}: done.")
             return None
         self.job.step("tests start")
         end_suites(self.repo, c["tip"], self.say)
@@ -729,9 +756,9 @@ class Run:
                     self.say(f"run: not using the test suite from an earlier run: {why}.")
                     end_suites(self.repo, say=self.say)
                 else:
-                    self.say(f"run: the full test suite from an earlier run {'is still going' if running else 'has finished'} "
+                    self.say(f"run: the {suite_said(r)} from an earlier run {'is still going' if running else 'has finished'} "
                              f"(output in {r['log']}).")
-                    self.watching, self.suite_base = True, r["base"]
+                    self.watching, self.suite_base, self.scope = True, r["base"], r.get("scope")
                     return Adopted(r, self.sleep), Path(r["log"])
         wt = self.worktree(c)
         dirty = self.dirty(wt)
@@ -741,8 +768,12 @@ class Run:
         log = self.main_dir / "output" / "releases" / f"{c['id']}.tests-{os.getpid()}.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         files = release.changed_files(self.repo, self.origin("BASE"), c["tip"])
-        # --base: prod's commit before this release, so the tool tests its changes need are picked
-        args = ["--workers", "6", "--deadline", "1500", "--base", base,
+        scope = suite_scope(self.repo, self.origin("BASE"), c["tip"], files)
+        self.scope = scope
+        # --base: prod's commit before this release, so the tool tests its changes need are picked. --changed: only
+        # what the changes since it need (--release: --base gives a release its place in the queue, --changed does not)
+        args = ["--workers", "6", "--deadline", "1500",
+                *(["--release", "--changed", base] if scope else ["--base", base]),
                 *(["--all"] if game_data_changed(files) else [])]
         try:
             log.unlink(missing_ok=True)   # an earlier run's summary must never be read as this one's
@@ -752,7 +783,7 @@ class Run:
             handle = self.runner.start([self.py, str(wt / "tools" / "run_tests.py"), *args], wt,
                                        {**_env(), progress.PARENT_VAR: c["id"]}, log)
             record(self.repo, c, "tests", "running", f"run_tests.py running, log {log}", pid=handle.pid,
-                   started=proc_start(handle.pid), log=str(log), base=base)
+                   started=proc_start(handle.pid), log=str(log), base=base, scope=scope)
             self.watching, self.suite_base = True, base
         except OSError as e:
             self.say(f"run: the full test suite could not start: {e}")
@@ -767,8 +798,9 @@ class Run:
         rc = 127
         self.job.step("tests")
         if handle:
-            self.say("run: waiting for the full test suite...")
-            self.job.waiting(f"the full test suite (pid {handle.pid})")
+            said = suite_said({"scope": self.scope})
+            self.say(f"run: waiting for the {said}...")
+            self.job.waiting(f"the {said} (pid {handle.pid})")
             rc = handle.wait()
             self.job.resumed()
         text = log.read_text(encoding="utf-8", errors="replace") if handle and log.is_file() else ""
@@ -782,10 +814,15 @@ class Run:
         elif dirty:
             verdict, detail = "unchecked", f"the release worktree was changed ({'; '.join(dirty[:10])}), log {log}"
             self.say(f"run: {detail}")
+        # the selector can still choose everything (its own reasons), and then this was the full suite
+        partial = re.search(r"^PARTIAL RUN: .*\((\d+ of \d+) test files\)", text, re.MULTILINE)
+        if "(full suite: " in text:
+            self.scope = None
+        said = suite_said({"scope": self.scope})
         record(self.repo, c, "tests", verdict, detail, base=self.suite_base, log=str(log),
-               left_out=left_out_of(text))
+               left_out=left_out_of(text), scope=self.scope, ran=partial[1] if partial and self.scope else None)
         if verdict == "passed":
-            self.say("run: full test suite: passed.")
+            self.say(f"run: {said}: passed.")
             return
         for line in [x for x in text.splitlines()
                      if FAILING.match(x) or x.startswith(("NO DATA:", "NO RUN LOGS:"))][:30]:
@@ -1150,8 +1187,12 @@ class Run:
                 text.append(f"- intent {stage}: {release.intent_state(c, stage, c['tip'])}")
             up = (c.get("checks") or {}).get("upload") or {}
             suite = (c.get("checks") or {}).get("tests") or {}
-            text.append(f"- full test suite: {suite.get('verdict', 'not run')}")
-            text.append(left_out_line(suite))
+            text.append(f"- {suite_said(suite)}: {suite.get('verdict', 'not run')}")
+            if suite.get("scope"):
+                text.append(f"  - only the test files this release's changes need ran"
+                            f"{': ' + suite['ran'] if suite.get('ran') else ''}, not the full suite")
+            else:
+                text.append(left_out_line(suite))
             text.append("- upload: " + (up.get("verdict", "not run") if upload_needed(self.repo, c) else "not needed"))
             if warning := self.daily_warning():
                 text += [f"- {line}" for line in warning.splitlines()]
@@ -1383,7 +1424,8 @@ class Run:
         line("intent local", deployed or release.intent_state(c, "local", c["tip"]) != "missing")
         for stage, key in (("gamma", "GAMMA"), ("prod", "BASE")):
             if stage == "prod":
-                line("full test suite", deployed or settled(c, "tests", self.origin("BASE")))
+                line(suite_said((c.get("checks") or {}).get("tests") or {}),
+                     deployed or settled(c, "tests", self.origin("BASE")))
                 line("upload check", deployed or not upload_needed(self.repo, c) or settled(c, "upload"))
                 need = c.get("published") or {}
                 line("published numbers check", deployed or settled(c, "published")
