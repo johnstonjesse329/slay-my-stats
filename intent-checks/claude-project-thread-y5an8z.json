@@ -1,0 +1,27 @@
+{
+  "branch": "claude/project-thread-y5an8z",
+  "summary": "In multiplayer, Concoct's Poison damage counts for the player who played Concoct, not the attacking ally",
+  "acceptance": [
+    "On run 1796580196, the per-turn damage in the act tables moves from player 1 to player 2 (Act 2: 50.6 to 42.8 and 46.1 to 54.0)",
+    "Player 1's peak damage in a turn on that run drops from 170 to 165, without the 5 Poison"
+  ],
+  "numbers": ["Run page: records | Most damage in a turn, dealt and overkill", "Run page: floor charts | Damage done, each player"],
+  "player": "milworkz",
+  "rederive": true,
+  "checks": [
+    {
+      "name": "Concoct's Poison counts for the player who played Concoct",
+      "path": "/u/{player}#detail/1796580196",
+      "viewport": [1920, 1080],
+      "ready_when": "#detail-keep-acts table.ka-party",
+      "expect": [
+        {"selector": "#detail-keep-acts table.ka-party", "count": 3},
+        {"selector": "#detail-keep-acts .keep-act:has(.ka-title:has-text('Act 2')) table.ka-party tbody tr:nth-child(1) td:nth-child(2)", "text": "42.8", "new": true},
+        {"selector": "#detail-keep-acts .keep-act:has(.ka-title:has-text('Act 2')) table.ka-party tbody tr:nth-child(2) td:nth-child(2)", "text": "54.0", "new": true},
+        {"selector": "#detail-records .run-records-peak:has-text('Peak damage in a turn') .run-records-where", "text": "Kaiser Crab Boss, turn 6"},
+        {"selector": "#detail-records .run-records-peak:has-text('Peak damage in a turn') b", "text": "165", "new": true},
+        {"selector": "#detail-records .run-records-peak:has-text('Peak damage in a turn') .run-records-parts", "absent": true, "new": true}
+      ]
+    }
+  ]
+}

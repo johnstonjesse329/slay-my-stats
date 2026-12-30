@@ -7,7 +7,7 @@ set to a billion HP and still be hit, and the game can remove HP on its own.
 
     causes(events) -> {q: cause}     one fight's events, in order
     read(events)   -> Reading(causes, is_ally(key, name), undone, touched)
-    owners(events, reading, slots, by_event=None) -> (HP per seat, [(ref, HP, reason)])
+    owners(events, reading, slots, by_event=None, concoct_count=None, build=None) -> (HP per seat, [(ref, HP, reason)])
 
 Every HP loss of a creature that isn't the player and every hit on one gets a cause.
 Those in COUNTED are damage the players dealt:
@@ -35,13 +35,22 @@ time it held it are taken back. `undone` holds those events (for a player, the h
 owners() splits the co-op damage no seat is named for (poison, Demise, Haunt, Strangle, Doom,
 Judgement, a hit the log missed) where the log shows whose it was: by each player's share of the
 stack that dealt it, or by the card being played. What it can't prove is credited to nobody.
+Poison that Concoct adds joins the stack as the Concoct player's, not the attacker's (whom the game
+names), where the log proves it was Concoct's and the run's game version has had that code checked
+(concoct_checked.json, tools/concoct_fingerprint.py).
 
 Stdlib only: this ships in the Lambda beside derive_telemetry.py.
 """
 
+import json
 from bisect import bisect_left, bisect_right
 from fractions import Fraction
+from pathlib import Path
 from typing import NamedTuple
+
+# The game versions whose code behind the Concoct credit has been checked.
+CHECKED_FILE = Path(__file__).with_name("concoct_checked.json")
+CONCOCT_CHECKED = frozenset(json.loads(CHECKED_FILE.read_text(encoding="utf-8"))["versions"])
 
 PLAYER = "P"
 # The player's own pets, which the log lists beside the enemies (`you` is only the player).
@@ -455,6 +464,9 @@ _STACKS = {"poison": "POWER.POISON_POWER", "doom": "POWER.DOOM_POWER", "demise":
 _STACK_OF = {power: kind for kind, power in _STACKS.items()}
 _STRANGLE, _HAUNT = "POWER.STRANGLE_POWER", "POWER.HAUNT_POWER"
 _MISERY, _JUDGEMENT, _SOUL = "CARD.MISERY", "CARD.JUDGEMENT", "CARD.SOUL"
+# Concoct's power on an ally, and the holder's other sources of a Poison no card is named for.
+_CONCOCT, _ENVENOM = "POWER.CONCOCT_POWER", "POWER.ENVENOM_POWER"
+_WAVE, _SKULL = "POWER.CORROSIVE_WAVE_POWER", "RELIC.SNECKO_SKULL"
 _NEAR, _RESOLVED = 40, 40  # how far a card without action ids, and an unlogged hit's receipt, are looked for
 
 
@@ -504,6 +516,7 @@ class _Ahead:
         self.enders = []     # what shows the fight went on, and what ends it
         self.turn_end = []   # an enemy side1, and what would come first if this were not the turn's end
         self.hits = {}       # creature -> indexes of its hits
+        self.attacks = {}    # (action, creature, seat) -> card hits of that player that got through Block
         self.ticks = {}      # creature -> indexes of a poison stack losing 1 by itself
         self.miseries = []   # (index, target) of each Misery play1
         self.logged = set()  # damageIds a hit carries
@@ -536,6 +549,10 @@ class _Ahead:
                 damage = _id(a.get("damageId"))
                 if damage is not None:
                     self.logged.add(damage)
+                action = _id(a.get("action"))
+                if action is not None and _amount(a.get("unb")) > 0 and _text(a.get("card")):
+                    attack = (action, _creature(a, "t"), _seat(a.get("sourceSlot"), slots))
+                    self.attacks[attack] = self.attacks.get(attack, 0) + 1
             elif kind == "pow":
                 if a.get("p") == _STACKS["poison"] and a.get("d") == -1 and a.get("sourceSlot") is None:
                     self.ticks.setdefault(_creature(a, "c"), []).append(i)
@@ -611,11 +628,21 @@ def _copied(source, d, applier):
     return out
 
 
-def owners(events, reading, slots, by_event=None):
+def concoct_checked(build):
+    """Whether Concoct's Poison may be credited to who played Concoct in a run of `build`."""
+    return type(build) is str and build in CONCOCT_CHECKED
+
+
+def owners(events, reading, slots, by_event=None, concoct_count=None, build=None):
     """(whole HP per seat to add to damageBySlot, [(ref, HP, reason) credited to nobody]) for one
     fight's events in order, up to its `fight1`: the counted HP losses no seat is named for.
     `by_event`, when given, also gets each such loss's exact split, unrounded:
-    by_event[ref] = ({seat: Fraction}, Fraction nobody gets, whether a poison stack dealt it)."""
+    by_event[ref] = ({seat: Fraction}, Fraction nobody gets, whether a poison stack dealt it).
+    `concoct_count`, a Counter when given, counts the Poison with no card applied by a player holding
+    Concoct: "proven" (credited to who played Concoct), "amount_only" (the amount is Concoct's but the
+    rest of the proof is missing), "not_tied" (another amount) and "unchecked_version" (`build`, the run's game
+    version, is not one concoct_checked.json lists). Only "proven" changes who is credited."""
+    checked = concoct_checked(build)
     seq = []
     for e in events:
         seq.append(e)
@@ -628,6 +655,11 @@ def owners(events, reading, slots, by_event=None):
     frozen = {}     # action of a Misery -> (target, {kind: stack as it was})
     hp_left = {}    # creature -> HP after its last hp event
     spent = set()   # unlogged hits' receipts already used
+    concoct = {}    # holder's seat -> {who played Concoct: amount}
+    envenom = {}    # seat -> Envenom amount
+    wave = set()    # seats with Corrosive Wave
+    skulls = set()  # seats a snapshot shows holding Snecko Skull
+    attacked = {}   # (action, creature, seat) -> hits already given their Concoct Poison
     side, play = None, -1  # the last side event (index, kind, side) and card event
     total = [Fraction(0)] * slots
     nobody = []
@@ -649,6 +681,31 @@ def owners(events, reading, slots, by_event=None):
                     nobody.append((ref(e), Fraction(hp) * share / whole, "unknown applier"))
             else:
                 total[seat] += Fraction(hp) * share / whole
+
+    def concocted(a, key, holder, d):
+        """{seat: share} of a Poison of `d` from `holder` that the log proves was Concoct's, else None."""
+        stack = concoct.get(holder)
+        amount = sum(stack.values()) if stack else 0
+        if amount <= 0:
+            return None
+        if not checked:
+            if concoct_count is not None:
+                concoct_count["unchecked_version"] += 1
+            return None
+        attack = (_id(a.get("action")), key, holder)
+        if d != amount + (holder in skulls):
+            outcome = "not_tied"
+        elif (None in stack or holder in wave or envenom.get(holder) == amount
+                or attacked.get(attack, 0) >= ahead.attacks.get(attack, 0)):
+            outcome = "amount_only"
+        else:
+            outcome = "proven"
+            attacked[attack] = attacked.get(attack, 0) + 1
+        if concoct_count is not None:
+            concoct_count[outcome] += 1
+        if outcome != "proven":
+            return None
+        return {seat: share * d / amount for seat, share in stack.items()}
 
     def before(key, seat, index):
         indexes, amounts = strangle.get(key, {}).get(seat, ((), ()))
@@ -745,8 +802,16 @@ def owners(events, reading, slots, by_event=None):
             seat = _seat(a.get("sourceSlot"), slots)
             if a.get("c") == PLAYER:
                 target = _seat(a.get("targetSlot"), slots)
-                if power == _HAUNT and target is not None:
+                if target is None:
+                    continue
+                if power == _HAUNT:
                     haunt[target] = n
+                elif power == _ENVENOM:
+                    envenom[target] = n
+                elif power == _WAVE:
+                    (wave.add if n > 0 else wave.discard)(target)
+                elif power == _CONCOCT and slots > 1:
+                    _restack(concoct.setdefault(target, {}), d, n, {seat: Fraction(d)})
                 continue
             key = _creature(a, "c")
             if power == _STRANGLE:
@@ -757,6 +822,8 @@ def owners(events, reading, slots, by_event=None):
             if power is None:
                 continue
             gain = {seat: Fraction(d)}
+            if power == "poison" and d > 0 and seat is not None and not a.get("card"):
+                gain = concocted(a, key, seat, d) or gain
             if d > 0 and a.get("card") == _MISERY:
                 action = _id(a.get("action"))
                 if action is not None:
@@ -782,10 +849,18 @@ def owners(events, reading, slots, by_event=None):
         elif kind in ("side0", "side1"):
             side = (i, kind, a.get("side"))
             if kind == "side1" and a.get("side") == "Enemy":
+                concoct.clear()  # Concoct ends with the enemies' turn, and nothing logs it going
                 for key, seats in strangle.items():
                     for seat in seats:
                         set_strangle(key, seat, i, 0)
+            elif kind == "side1" and a.get("side") == "Player":
+                wave.clear()  # Corrosive Wave ends with its owner's turn, extra turns too; not logged either
         elif kind == "snap":
+            players = a.get("you")
+            for p in players if type(players) is list else ():
+                relics = p.get("relics") if type(p) is dict else None
+                if type(relics) is list and any(type(r) is dict and r.get("id") == _SKULL for r in relics):
+                    skulls.add(_seat(p.get("slot"), slots))
             creatures = a.get("creatures")
             for c in creatures if type(creatures) is list else ():
                 if type(c) is not dict or c.get("you") or type(c.get("pow")) is not dict:

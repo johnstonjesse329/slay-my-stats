@@ -120,6 +120,9 @@ PARSER_SCOPES = {
     # whole-run overkill counts pet overkill (records.py). Only a run with an event log has records, so only an
     # upload with a "telemetry" line parses differently. handler.py is untouched.
     36: {"label": "uploads with a fight log", "line_contains": "\"telemetry\"", "handler_unchanged": True},
+    # 37: Concoct's Poison is credited to who played Concoct (fight_hp.owners). Only a log that holds Concoct's power
+    # reads differently, and only a multiplayer one can (the card is multiplayer only). handler.py is untouched.
+    37: {"label": "uploads with Concoct in a fight log", "line_contains": "POWER.CONCOCT_POWER", "handler_unchanged": True},
 }
 
 SIDECAR_KEY = "analytics/deploy/profile-rebuild-known-ids.json.gz"

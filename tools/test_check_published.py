@@ -138,7 +138,7 @@ def test_a_right_page_passes_every_rule(tmp_path):
     assert found == []
     rules = ORIGINAL - {"choice_gain", "relic_rolls", "relics_afford", "relics_vote", "shop_replay", "shop_verdict",
                         "card_replay", "card_rows", "card_verdict", "card_source", "card_table",
-                        "damage_owner"}  # no chest log on the made-up run
+                        "damage_owner", "damage_leader"}  # no chest log on the made-up run
     ledger = {(cp.LEDGER, "turns balanced"), (cp.LEDGER, "spend missing")}
     counted = {k for k in checked if not (isinstance(k, tuple) and k[0] == cp.SECONDS)}
     assert counted == rules | ledger and passed == {rule: checked[rule] for rule in rules}
@@ -1397,10 +1397,12 @@ def shared(left=30):
             *hit(6, left), pw("POISON", 5, -1)]
 
 
-def owners(events, shown, removed, parser=35):
+def owners(events, shown, removed, parser=35, relics=(), later=(), build="v0.115.0"):
     events = [("fight0", {"enc": "ENCOUNTER.MADE_UP_BOSS"}), *events, ("fight1", {})]
     events = [{"q": q, "f": 0, "t": 1, "k": k, "a": a} for q, (k, a) in enumerate(events, 1)]
-    doc = {**run_file(), "players": [run_file()["players"][0], {"id": "1002"}]}
+    doc = {**run_file(), "build_id": build,
+           "players": [run_file()["players"][0], {"id": "1002", "relics": list(relics)}]}
+    doc["map_point_history"] = [doc["map_point_history"][0] + [{"player_stats": [{}, s]} for s in later]]
     pub = {**page(), "measured": [{"floor": 3, "damageBySlot": shown, "removed": removed}]}
     run = cp.Run(pub, doc, 0, {**cp.facts_of(events, 0, doc, doc), "events_raw": events}, GAME, parser=parser)
     checked, bad, *_ = cp.rule_damage_owner(run)
@@ -1559,6 +1561,187 @@ def test_owner_rule_runs_over_a_data_folder(tmp_path):
     assert checked["damage_owner"] == 1 and not passed["damage_owner"] and cp.failures(found)
     text, failed_ = cp.report({"damage_owner"}, checked, passed, found)
     assert failed_ and "damage owner HP, owned by poison: 6" in text
+
+
+# -- Concoct ------------------------------------------------------------------
+
+def power(name, n, d, holder, giver):
+    """A player's own power."""
+    return "pow", {"c": "P", "p": f"POWER.{name}_POWER", "n": n, "d": d, "targetSlot": holder, "sourceSlot": giver}
+
+
+def concocted(*held, poison=3, action=4, hit_by=1):
+    """Seat 0 gives seat 1 Concoct 3; seat 1 attacks for 5 and the Poison it adds ticks."""
+    added = pw("POISON", poison, poison, 1, action=action)
+    struck = hit(5, 40, sourceSlot=hit_by, by="P", card="CARD.BONK", action=4)
+    events = [power("CONCOCT", 3, 3, 1, 0), *held]
+    events += [added, *struck]  # the log often writes the pow first
+    return [*events, *hit(poison, 30), pw("POISON", poison - 1, -1)]
+
+
+def test_concoct_poison_is_the_givers_from_parser_37():
+    bad, tally = owners(concocted(), [3, 5], 8, parser=37)
+    assert bad == [] and tally[cp.OWNER, "owned by poison"] == 3
+    assert owners(concocted(), [0, 8], 8, parser=36)[0] == []
+
+
+@pytest.mark.parametrize("build", ["v0.113.1", "v1", None])
+def test_concoct_of_an_unchecked_version_stays_with_the_attacker(build):
+    """The checker expects what the parser publishes for the same log."""
+    events = concocted()
+    log = [{"q": q, "t": 1, "k": k, "a": a} for q, (k, a) in enumerate([("fight0", {}), *events], 1)]
+    parsed, _ = cp.fight_hp.owners(log, cp.fight_hp.read(log), 2, build=build)
+    assert parsed == [0, 3]
+    assert owners(events, [0, 8], 8, parser=37, build=build)[0] == []
+    assert owners(events, [3, 5], 8, parser=37, build=build)[0]
+
+
+def test_concoct_planted_mistake_swaps_owners_and_keeps_the_total():
+    bad, _ = owners(concocted(), [0, 8], 8, parser=37)
+    assert [f.rsplit(" ", 2)[-2:] for f, *_ in bad] == [["seat", "0"], ["seat", "1"]]
+
+
+@pytest.mark.parametrize("events", [
+    concocted(hit_by=0),  # the holder hit nothing
+    concocted(action=9),  # another action
+    concocted(poison=4),  # not Concoct's amount, and no Snecko Skull
+    concocted(power("ENVENOM", 3, 3, 1, 1)),
+    concocted(power("CORROSIVE_WAVE", 2, 2, 1, 1)),
+    concocted(("side1", {"side": "Enemy"})),  # Concoct has ended
+])
+def test_concoct_planted_unproven_credit_fails(events):
+    poison = events[-1][1]["n"] + 1
+    direct = [5, 0] if any(k == "hit" and a.get("sourceSlot") == 0 for k, a in events) else [0, 5]
+    theirs, holders = [direct[0] + poison, direct[1]], [direct[0], direct[1] + poison]
+    assert owners(events, holders, 5 + poison, parser=37)[0] == []
+    assert owners(events, theirs, 5 + poison, parser=37)[0]
+
+
+def test_concoct_with_a_snecko_skull_and_two_givers():
+    events = concocted(poison=4)
+    assert owners(events, [4, 5], 9, parser=37, relics=[{"id": cp.SNECKO_SKULL}])[0] == []
+    two = concocted(power("CONCOCT", 4, 1, 1, 1), poison=4)  # 3 from seat 0, 1 from seat 1
+    assert owners(two, [3, 6], 9, parser=37)[0] == []
+
+
+def skull_snap(*relics):
+    return "snap", {"creatures": [], "you": [{"slot": 1, "relics": [{"id": r} for r in relics]}]}
+
+
+def test_concoct_snecko_skull_is_the_one_held_at_that_fight():
+    traded = [{"relics_removed": [cp.SNECKO_SKULL]}]
+    assert owners(concocted(poison=4), [4, 5], 9, parser=37, later=traded)[0] == []
+    bought = [{"relic_choices": [{"choice": cp.SNECKO_SKULL, "was_picked": True}]}, *traded]
+    assert owners(concocted(poison=4), [0, 9], 9, parser=37, later=bought)[0] == []
+    held = [skull_snap(cp.SNECKO_SKULL), *concocted(poison=4)]
+    assert owners(held, [4, 5], 9, parser=37)[0] == []
+    not_yet = [skull_snap(), *concocted(poison=4)]
+    assert owners(not_yet, [0, 9], 9, parser=37, relics=[{"id": cp.SNECKO_SKULL}])[0] == []
+
+
+@pytest.mark.parametrize("side, kept", [("Player", True), ("Enemy", False)])
+def test_concoct_and_corrosive_wave_each_end_at_their_own_side_end(side, kept):
+    """In an extra turn Corrosive Wave is gone and Concoct stays."""
+    ends = ("side1", {"side": side})
+    if kept:
+        events = concocted(power("CORROSIVE_WAVE", 2, 2, 1, 1), ends)
+    else:
+        events = [power("CORROSIVE_WAVE", 2, 2, 1, 1), ends, *concocted()]
+    assert owners(events, [3, 5] if kept else [0, 8], 8, parser=37)[0] == []
+
+
+def test_concoct_peaks_match_a_repeated_fight_by_occurrence():
+    enc = "ENCOUNTER.MADE_UP_BOSS"
+    events = []
+    for f, poison in enumerate((3, 4)):
+        fight = [("fight0", {"enc": enc}), *concocted(poison=poison), ("fight1", {})]
+        events += [{"q": len(events) + q, "f": f, "t": 1, "k": k, "a": a} for q, (k, a) in enumerate(fight, 1)]
+    skull = {"id": cp.SNECKO_SKULL, "floor_added_to_deck": 4}
+    doc = {**run_file(), "build_id": "v0.115.0",
+           "players": [run_file()["players"][0], {"id": "1002", "relics": [skull]}]}
+    pub = {**page(), "timeline": [{"floor": n, "turns": 1, "enc": enc} for n in (2, 4)]}
+    run = cp.Run(pub, doc, 0, cp.facts_of(events, 0, doc, doc), GAME, parser=37, raw_log=events)
+    assert [found[4][1]["poison"] for found in run.peaks()] == [3, 4]
+
+
+def test_concoct_gives_one_poison_per_hit():
+    second = pw("POISON", 6, 3, 1, action=4)  # one hit, so only the first of the two is Concoct's
+    events = [power("CONCOCT", 3, 3, 1, 0), pw("POISON", 3, 3, 1, action=4), second,
+              *hit(5, 40, sourceSlot=1, by="P", card="CARD.BONK", action=4), *hit(6, 30), pw("POISON", 5, -1)]
+    assert owners(events, [3, 8], 11, parser=37)[0] == []
+    assert owners(events, [6, 5], 11, parser=37)[0]
+
+
+def test_concoct_reaches_peak_damage():
+    events = [("fight0", {}), *concocted(), ("fight1", {})]
+    events = [{"q": q, "f": 0, "t": 1, "k": k, "a": a} for q, (k, a) in enumerate(events, 1)]
+    assert cp._peak_fight(events, 0, 2, frozenset())[0][1]["poison"] == 3
+    assert cp._peak_fight(events, 0, 2)[0][1]["poison"] == 0
+
+
+# -- damage_leader ------------------------------------------------------------
+
+def leader(dealt, badge, floors=5, partial=False, open_last=None, me=0, extra=(), **doc):
+    """Judges a two-player run with one finished fight of `dealt` damage per seat."""
+    def strikes(amounts):
+        return [e for seat, hp in enumerate(amounts) if hp
+                for e in hit(hp, 40 - seat, sourceSlot=seat, by="P", card="CARD.BONK", damageId=seat)]
+    enc = "ENCOUNTER.MADE_UP_BOSS"
+    events = [("fight0", {"enc": enc}), *strikes(dealt),
+              # neither a pet's hit nor one nobody dealt counts
+              *hit(500, 30, sourceSlot=None, petOwnerSlot=1, by="Pet"), *hit(500, 20), *extra, ("fight1", {})]
+    if open_last:
+        events += [("fight0", {"enc": enc}), *strikes(open_last)]
+    events = [{"q": q, "f": 0, "t": 1, "k": k, "a": a} for q, (k, a) in enumerate(events, 1)]
+    rooms = [{"rooms": [{"room_type": "monster", "model_id": enc}]} for _ in range(2 if open_last or partial else 1)]
+    doc = {**run_file(), "players": [run_file()["players"][0], {"id": "1002"}],
+           "map_point_history": [rooms + [{}] * (floors - len(rooms))], **doc}
+    pub = {**page(), "partySlot": me, "badges": [{"id": "DAMAGE_LEADER", "rarity": "bronze"}] if badge else []}
+    run = cp.Run(pub, doc, me, {**cp.facts_of(events, me, doc, doc), "events_raw": events}, GAME)
+    return run, cp.rule_damage_leader(run)
+
+
+def test_damage_leader_matches_the_badge():
+    assert leader([10, 7], True)[1] == (1, [])
+    assert leader([10, 7], False, me=1)[1] == (1, [])
+    assert leader([7, 7], True)[1] == (1, [])  # the first player on a tie
+    assert leader([10, 7], False, floors=4)[1] == (1, [])
+
+
+@pytest.mark.parametrize("dealt, badge", [([7, 10], True), ([10, 7], False)])
+def test_damage_leader_planted_mistake_fails(dealt, badge):
+    assert leader(dealt, badge)[1] == (1, [("badges DAMAGE_LEADER", badge, not badge)])
+
+
+def test_damage_leader_counts_what_the_game_counts():
+    """A Waterfall Giant at 999,999,999 HP is dead to the site's totals, not to the game's counter."""
+    giant = [("hp", {"c": "Giant", "d": 999999999, "hp": 999999999, "targetId": 9}),
+             *hit(20, 999999979, target=9, sourceSlot=1, by="P", damageId=9)]
+    assert leader([10, 7], True, me=1, extra=giant)[1] == (1, [])
+
+
+def test_damage_leader_reads_the_log_once(monkeypatch):
+    run, _ = leader([10, 7], True)
+
+    def again(*_):
+        raise AssertionError("the log was read again")
+    monkeypatch.setattr(cp, "public_events", again)
+    monkeypatch.setattr(cp.fight_hp, "read", again)
+    assert cp.rule_damage_leader(run) == (1, [])
+
+
+def test_damage_leader_needs_every_fight():
+    with pytest.raises(cp.NotJudged):
+        leader([10, 7], True, partial=True)
+    assert leader([10, 7], True, open_last=[1, 2])[1] == (1, [])
+    with pytest.raises(cp.NotJudged):
+        leader([10, 7], True, open_last=[0, 20])
+
+
+@pytest.mark.parametrize("doc", [{"was_abandoned": True}, {"game_mode": "blitz"}])
+def test_damage_leader_no_badges_has_a_written_reason(doc):
+    run, (_, bad) = leader([10, 7], False, **doc)
+    assert cp._why(cp.BY_NAME["damage_leader"], run, *bad[0])[0]
 
 
 # -- Relic rows ---------------------------------------------------------------
