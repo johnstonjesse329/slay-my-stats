@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import re
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,7 @@ import daily_data_check as ddc
 import run as site_parser
 import run_lock
 import test_check_published as made
+from number_checks.registry import all_rules
 from test_check_published import made_up_key  # noqa: F401  (autouse)
 
 RAW = f"raw/{made.ACCOUNT}/20200101T000000Z-a.ndjson.gz"
@@ -96,6 +98,41 @@ def key():
     return doc
 
 
+# The tiny run can't feed the number_checks rules, which have their own planted-mistake tests. votes stays:
+# it shows that what this tool writes reaches a rule.
+ELSEWHERE = {r.name for r in all_rules()} - {"votes"}
+NOTE = "feedback/1700000000-" + "a" * 32 + ".json"
+
+
+def rows(plus=1):
+    def row(sk, env="prod", **numbers):
+        return {"env": {"S": env}, "sk": {"S": sk}, **{k: {"N": str(v)} for k, v in numbers.items()}}
+
+    return [row(NOTE, plus_count=plus, reply_count=1), row(f"vote#{NOTE}#{made.ACCOUNT}", at=1),
+            row(f"reply#{NOTE}#1700000001-abcdef01"), row("rcount#post-a", n_flame=1),
+            row(f"react#{made.ACCOUNT}#post-a#flame", at=1), row(f"follow#{made.ACCOUNT}#{NOTE}"),
+            row(NOTE.replace("a", "b"), env="gamma", plus_count=9)]
+
+
+class FakeDB:
+    """Scans only, one row a page."""
+
+    def __init__(self, items=None, error=None):
+        self.items, self.error = rows() if items is None else items, error
+
+    def scan(self, TableName, ConsistentRead, ExclusiveStartKey=0):
+        assert TableName == ddc.FEEDBACK_TABLE and ConsistentRead
+        if self.error:
+            raise self.error
+        page = {"Items": self.items[ExclusiveStartKey:ExclusiveStartKey + 1]}
+        if ExclusiveStartKey + 1 < len(self.items):
+            page["LastEvaluatedKey"] = ExclusiveStartKey + 1
+        return page
+
+
+CHANGED = dt.datetime(2026, 9, 1, tzinfo=dt.timezone.utc)
+
+
 class FakeS3:
     """Lists and gets only: any other call is an AttributeError."""
 
@@ -109,7 +146,8 @@ class FakeS3:
         class Pages:
             def paginate(self, Bucket, Prefix):
                 fake.listed.append(Prefix)
-                return [{"Contents": [{"Key": k, "ETag": hashlib.md5(v).hexdigest(), "Size": len(v)}
+                return [{"Contents": [{"Key": k, "ETag": hashlib.md5(v).hexdigest(), "Size": len(v),
+                                       "LastModified": CHANGED}
                                       for k, v in fake.objects.items() if k.startswith(Prefix)]}]
         return Pages()
 
@@ -133,14 +171,18 @@ def bucket(pub=None):
             "users/_stats.json.gz": packed(totals())}
 
 
+def use_rules(monkeypatch, *without):
+    rules = [r for r in cp.RULES if r.name not in ELSEWHERE and r.name not in without]
+    monkeypatch.setattr(cp, "RULES", rules)
+    monkeypatch.setattr(cp, "BY_NAME", {r.name: r for r in rules})
+
+
 @pytest.fixture(autouse=True)
 def quiet(monkeypatch, tmp_path, made_up_key):
     made_up_key.write_text(json.dumps(key()), encoding="utf-8")
     monkeypatch.setattr(cp.Game, "load", classmethod(lambda cls, root=None: GAME))
     monkeypatch.setattr(cp, "_GAME", None)
-    rules = [r for r in cp.RULES if r.name != "choice_gain"]  # the made-up run has no such screen
-    monkeypatch.setattr(cp, "RULES", rules)
-    monkeypatch.setattr(cp, "BY_NAME", {r.name: r for r in rules})
+    use_rules(monkeypatch, "choice_gain")  # the made-up run has no such screen
     accepted = tmp_path / "accepted.json"
     accepted.write_text('{"accepted": []}', encoding="utf-8")
     monkeypatch.setattr(ddc, "ACCEPTED", accepted)
@@ -161,11 +203,12 @@ class Clock:
         return self.t
 
 
-def run(tmp_path, objects, clock=None, s3=None):
+def run(tmp_path, objects, clock=None, s3=None, db=None):
     shown, clock = [], clock or Clock()
     s3 = s3 or FakeS3(objects)
     rc = ddc.main([], client=s3, popup=lambda *a: shown.append(a[1]), workers=0, home=tmp_path / "home",
-                  cache_root=tmp_path / "cache", sleep=clock.sleep, clock=clock, deploy_lock=tmp_path / "deploy.lock")
+                  cache_root=tmp_path / "cache", sleep=clock.sleep, clock=clock, deploy_lock=tmp_path / "deploy.lock",
+                  db=db or FakeDB())
     folder = tmp_path / "home" / "local_data" / "daily_data_check"
     last = folder / "last.json"
     return rc, shown, json.loads(last.read_text(encoding="utf-8")) if last.is_file() else {}, s3
@@ -179,10 +222,10 @@ def wrong_page():
 
 def test_a_clean_check_passes_silently_and_fetches_only_what_is_read_once(tmp_path, capsys):
     objects = bucket()
-    objects["users/_index.json.gz"] = packed({})
+    objects[f"users/{made.SLUG}/_other.json.gz"] = objects["mod/v1/mod_advice.json.gz"] = packed({})
     rc, shown, last, s3 = run(tmp_path, objects)
     assert (rc, shown, last["verdict"]) == (0, [], "passed")
-    assert len(s3.got) == 5 and "users/_index.json.gz" not in s3.got
+    assert len(s3.got) == 5 and set(s3.got) == set(bucket())
     assert not (tmp_path / "cache" / "data-check").exists()
     out = capsys.readouterr().out
     assert "fetched 5 objects" in out and made.ACCOUNT not in out
@@ -223,6 +266,7 @@ def test_the_committed_accepted_list_loads(monkeypatch):
 
 def test_a_rule_that_checked_nothing_is_never_excused(tmp_path, monkeypatch, quiet):
     monkeypatch.undo()
+    use_rules(monkeypatch)
     monkeypatch.setattr(cp.Game, "load", classmethod(lambda cls, root=None: GAME))
     monkeypatch.setattr(cp, "_GAME", None)
     monkeypatch.setattr(ddc, "ACCEPTED", quiet)
@@ -413,17 +457,6 @@ def test_the_warning_line(tmp_path, last, says):
     assert says in line if says else line == ""
 
 
-def test_a_failed_player_check_keeps_its_text_and_line_numbers_count(tmp_path, monkeypatch):
-    for line in (1, 2):
-        def fail(*a, line=line):
-            raise cp.PlayerCheckFailed(f"a player's check failed: KeyError at line {line}")
-
-        monkeypatch.setattr(cp, "check", fail)
-        rc, shown, last, _ = run(tmp_path, bucket())
-        assert last["reason"] == f"could not finish: a player's check failed: KeyError at line {line}"
-        assert rc == 1 and len(shown) == 1
-
-
 @pytest.mark.parametrize("fetch", ["first", "totals-1"])
 @pytest.mark.parametrize("deploys, rc", [(3, 0), (4, 1)])
 def test_every_fetch_is_repeated_after_a_deploy_a_few_times(tmp_path, monkeypatch, fetch, deploys, rc):
@@ -480,3 +513,125 @@ def test_a_key_deleted_during_the_ids_or_raw_download_is_retried(tmp_path, prefi
     s3.on_get = gone
     assert run(tmp_path, None, s3=s3)[0] == 0
     assert len([k for k in s3.got if k.startswith(prefix)]) == 2
+
+
+def test_the_site_files_and_the_mod_pack_are_fetched():
+    seeds, coop = f"users/{made.SLUG}/_seeds.json.gz", f"users/{made.SLUG}/_coop.json.gz"
+    for key in ("users/_index.json.gz", "users/_hall.json.gz", "users/_fight-demand.json.gz", seeds, coop,
+                "mod/v1/pack.json.gz", "mod/v1/pack.meta.json.gz"):
+        assert ddc.published(key), key
+    for key in (f"users/{made.SLUG}/_other.json.gz", f"coop/{made.SLUG}.json.gz", "mod/v1/mod_advice.json.gz"):
+        assert not ddc.published(key), key
+
+
+def test_the_data_folder_gets_when_each_key_changed_without_a_second_listing(tmp_path):
+    objects = bucket()
+    objects["mod/v1/pack.json.gz"] = packed({})
+    s3 = ddc.Counted(FakeS3(objects))
+    ddc.cp = cp
+    ddc.download(s3, tmp_path / "cache", tmp_path / "data", ddc.now())
+    listed = json.loads((tmp_path / "data" / "listing.json").read_text(encoding="utf-8"))
+    assert listed == {k: CHANGED.timestamp() for k in objects if not k.startswith("ids/")}
+    assert (tmp_path / "data" / "mod" / "v1" / "pack.json.gz").is_file()
+    # users/ and mod/ are listed for the download and once more to see that nothing changed
+    assert s3._client.listed == ["users/", "users/", "mod/", "mod/", "ids/", "raw/"]
+
+
+def test_votes_are_counts_only():
+    doc = ddc.count_votes(FakeDB())
+    assert doc == {"feedback": [{"note": NOTE, "plus_count": 1, "votes": 1, "reply_count": 1, "replies": 1}],
+                   "reactions": [{"post": "post-a", "kind": "flame", "count": 1, "rows": 1}]}
+    assert made.ACCOUNT not in json.dumps(doc)
+
+
+def test_a_counter_that_disagrees_with_its_rows_fails(tmp_path):
+    rc, _, last, _ = run(tmp_path, bucket(), db=FakeDB(rows(plus=2)))
+    assert (rc, last["failures_by_rule"]) == (1, {"votes": 1})
+
+
+def test_a_table_that_cannot_be_read_skips_only_the_votes_and_alerts_once(tmp_path, capsys):
+    class AccessDenied(Exception):
+        pass
+
+    broken = FakeDB(error=AccessDenied(f"account {made.ACCOUNT}"))
+    rc, shown, last, _ = run(tmp_path, bucket(), db=broken)
+    assert (rc, last["verdict"], last["failures_by_rule"]) == (1, "failed", {})
+    assert list(last["skipped"]) == ["votes"] and len(shown) == 1 and "skipped: votes" in shown[0]
+    out = capsys.readouterr().out
+    assert "votes not counted: AccessDenied" in out and made.ACCOUNT not in out + shown[0]
+    assert run(tmp_path, bucket(), db=broken)[1] == []
+    assert run(tmp_path, bucket())[2]["skipped"] == {}
+
+
+def test_the_table_name_is_the_feedback_stacks():
+    text = (ddc.ROOT / "infra" / "slay_my_stats" / "feedback_stack.py").read_text(encoding="utf-8")
+    assert f'TABLE_NAME = "{ddc.FEEDBACK_TABLE}"' in text
+
+
+def test_the_task_starts_after_the_nightly_build():
+    text = (ddc.ROOT / "tools" / "install_daily_data_check.ps1").read_text(encoding="utf-8")
+    assert "AddHours(5).AddMinutes(15)" in text and text.count("05:15") == 4 and "04:00" not in text
+
+
+def test_known_mistakes_do_not_alert_and_one_no_longer_seen_is_named(tmp_path, monkeypatch, capsys):
+    wrong_row = ("an old mistake", lambda run, field, published, expected: published == 61)
+    gone_row = ("a fixed mistake", lambda *_: False)
+    rules = [replace(r, faults=(wrong_row, gone_row)) if r.name == "hp_entering" else r for r in cp.RULES]
+    monkeypatch.setattr(cp, "RULES", [replace(r, least=1) if r.name == "hp_entering" else r for r in rules])
+    monkeypatch.setattr(cp, "BY_NAME", {r.name: r for r in cp.RULES})
+    rc, shown, last, _ = run(tmp_path, bucket(wrong_page()))
+    assert (rc, shown, last["verdict"]) == (0, [], "passed")
+    assert last["known_mistakes"] == {"hp_entering: an old mistake": 1}
+    out = capsys.readouterr().out
+    assert "not alerted: {'hp_entering: an old mistake': 1}" in out
+    assert "hp_entering: known mistake no longer seen: a fixed mistake: remove it from the rule" in out
+    assert "no longer seen: an old mistake" not in out
+
+
+def with_rule(monkeypatch, name, fn):
+    rules = [replace(r, fn=fn) if r.name == name else r for r in cp.RULES]
+    monkeypatch.setattr(cp, "RULES", rules)
+    monkeypatch.setattr(cp, "BY_NAME", {r.name: r for r in rules})
+
+
+@pytest.mark.parametrize("pub, verdict", [(page, "error"), (wrong_page, "failed")])
+def test_a_rule_that_raises_is_named_beside_the_real_failures(tmp_path, monkeypatch, capsys, pub, verdict):
+    def boom(run_):
+        raise KeyError(made.ACCOUNT)
+
+    with_rule(monkeypatch, "minutes", boom)
+    rc, shown, last, _ = run(tmp_path, bucket(pub()))
+    assert (rc, last["verdict"]) == (1, verdict)
+    assert last["failures_by_rule"] == ({} if pub is page else {"hp_entering": 1})
+    assert list(last["crashed"]) == ["minutes"] and "could not run: minutes (KeyError at" in shown[0]
+    assert made.ACCOUNT not in shown[0] + capsys.readouterr().out
+    assert not (tmp_path / "home" / "local_data" / "daily_data_check" / "input_hashes.json").exists()
+
+
+def test_running_out_of_the_budget_fails_and_names_the_unfinished_rules(tmp_path, monkeypatch):
+    monkeypatch.setattr(ddc, "BUDGET_S", 0)
+    rc, shown, last, _ = run(tmp_path, bucket())
+    assert (rc, last["verdict"]) == (1, "failed")
+    assert set(last["unfinished"]) == set(cp.BY_NAME) and "ran out of time" in shown[0]
+
+
+def test_a_slow_rule_is_named_without_an_alert(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(ddc, "SLOW_S", 0)
+    rc, shown, last, _ = run(tmp_path, bucket())
+    assert (rc, shown, last["verdict"]) == (0, [], "passed")
+    assert "hp_entering" in last["slow"] and "slow rules, over 0 s: " in capsys.readouterr().out
+
+
+def test_slow_is_wall_time_over_the_workers(monkeypatch):
+    monkeypatch.setattr(ddc, "cp", cp)
+    checked = {(cp.SECONDS, "a"): 181.0, (cp.SECONDS, "b"): 179.0}
+    assert ddc.slow(checked, 6) == {"a": 30.2}
+
+
+def test_a_finished_check_records_what_the_ignored_inputs_held(tmp_path, monkeypatch):
+    from number_checks import registry
+    monkeypatch.setattr(registry, "ignored_hashes", lambda root, rules: {"card_data.json": "abc"})
+    run(tmp_path, bucket(wrong_page()))  # a failure still finished
+    record = tmp_path / "home" / "local_data" / "daily_data_check" / Path(registry.HASHES).name
+    assert json.loads(record.read_text(encoding="utf-8")) == {"card_data.json": "abc"}
+    assert record.parent.as_posix().endswith(Path(registry.HASHES).parent.as_posix())

@@ -5,14 +5,20 @@ import json
 import pickle
 import re
 import time
+from collections import Counter
+from concurrent.futures import Future
+from concurrent.futures.process import BrokenProcessPool
 
 import pytest
 
 import check_published as cp
+from number_checks.registry import all_rules
 
 ACCOUNT, SLUG, TS = "1001", "made-up-player", 1790000000
 GAME = cp.Game(card_types={"CARD.ZAP": "Skill", "CARD.BONK": "Attack"},
                known=frozenset({"CARD.ZAP", "CARD.BONK", "RELIC.ROCK", "RELIC.HEFTY_TABLET", "CHARACTER.TESTER"}))
+# check_published.py's own rules: those of tools/number_checks have their own tests, and some start node
+ORIGINAL = frozenset(cp.BY_NAME) - {r.name for r in all_rules()}
 
 
 def node(kind, hp, **stats):
@@ -117,15 +123,28 @@ def folder(tmp_path, pub=None, stats=None, events=None, raw=None):
 
 
 def failed(data):
-    return {f["rule"] for f in cp.failures(cp.check(data, GAME)[2])}
+    return {f["rule"] for f in cp.failures(cp.check(data, GAME, ORIGINAL)[2])}
 
 
 def test_a_right_page_passes_every_rule(tmp_path):
-    checked, passed, found = cp.check(folder(tmp_path), GAME)
+    checked, passed, found = cp.check(folder(tmp_path), GAME, ORIGINAL)
     assert found == []
-    rules = set(cp.BY_NAME) - {"choice_gain", "relic_rolls", "relics_afford", "relics_vote", "shop_replay", "shop_verdict"}  # no chest log on the made-up run
+    rules = ORIGINAL - {"choice_gain", "relic_rolls", "relics_afford", "relics_vote", "shop_replay", "shop_verdict"}  # no chest log on the made-up run
     ledger = {(cp.LEDGER, "turns balanced"), (cp.LEDGER, "spend missing")}
-    assert set(checked) == rules | ledger and passed == {rule: checked[rule] for rule in rules}
+    counted = {k for k in checked if not (isinstance(k, tuple) and k[0] == cp.SECONDS)}
+    assert counted == rules | ledger and passed == {rule: checked[rule] for rule in rules}
+
+
+def test_released_runs_read_their_logs_again_and_one_at_a_time_keeps_them():
+    """The whole-site rules hold every run of a player, so held runs do not all keep a parsed log."""
+    runs = [cp.Run(page(), run_file(), 0, cp.log_facts(log(), 0, solo=True), GAME, raw_log=log()) for _ in range(2)]
+    events = runs[0].events
+    for run in runs:
+        run.release(cp.PackedLog(log()))
+        assert not {"events", "raw_log"} & set(run.__dict__)
+    assert [run.events for run in runs] == [events, events] and runs[0].raw_log == log()
+    assert ["events" in run.__dict__ for run in runs] == [False, True]
+    assert set(runs[0].log) == {"unjudged", "undone"}
 
 
 LOGGED_CHEST = {"floor": 2, "relics": ["ANCHOR"], "votes": [0, 0], "got": [0],
@@ -1016,16 +1035,16 @@ def test_the_seed_pattern_is_the_upload_checks():
     assert "MAX_DEPTH = 12\n" in handler
 
 
-def test_a_failed_player_check_raises_a_safe_error_that_crosses_processes(monkeypatch):
+def test_a_failed_player_check_names_every_rule_it_lost_and_never_the_message(monkeypatch):
     def boom(*a):
         raise KeyError("private")
 
     monkeypatch.setattr(cp, "check_player", boom)
-    with pytest.raises(cp.PlayerCheckFailed) as err:
-        cp._job(())
-    back = pickle.loads(pickle.dumps(err.value))
-    assert type(back) is cp.PlayerCheckFailed
-    assert re.fullmatch(r"a player's check failed: KeyError at line \d+", str(back))
+    checked, passed, found, totals, partials = cp._job((None, None, None, {"deck", "completeness", "answer_key"}, None))
+    lost = {key[1]: key[2] for key in pickle.loads(pickle.dumps(checked))}
+    assert set(lost) == {"deck", "completeness"}
+    assert all(re.fullmatch(r"KeyError at test_check_published\.py:\d+", where) for where in lost.values())
+    assert not passed and not found and not totals and not partials
 
 
 EVENT_FIGHT = "ENCOUNTER.MADE_UP_EVENT_FIGHT"
@@ -1485,7 +1504,7 @@ def test_an_older_or_unknown_parser_is_not_judged_and_never_passes(tmp_path, rul
     data = folder(tmp_path, raw=raw)
     write(data / "users" / f"{SLUG}.json.gz", summary)
     checked, passed, found = cp.check(data, GAME, {rule})
-    assert not checked and not passed and len(found) == 1 and found[0]["unjudged"]
+    assert not checked[rule] and not passed and len(found) == 1 and found[0]["unjudged"]
 
 
 def test_the_totals_count_all_eight_slots():
@@ -1703,3 +1722,30 @@ def test_ten_courier_purchases_are_searched_quickly():
 
 def test_a_missing_player_id_before_v0_107_1_is_not_replayed():
     assert replay(build="v0.105.0", spent=1) == {}
+
+
+def test_a_killed_worker_keeps_the_finished_players_and_does_not_pass(monkeypatch):
+    class Pool:
+        def __init__(self, *args, **kwargs):
+            self.futures = []
+
+        def submit(self, fn, job):
+            future = Future()
+            if self.futures:
+                future.set_exception(BrokenProcessPool())
+            else:
+                future.set_result((Counter(deck=1), Counter(deck=1), [], Counter(), {}))
+            self.futures.append(future)
+            return future
+
+        def shutdown(self, **kwargs):
+            pass
+
+    monkeypatch.setattr(cp, "ProcessPoolExecutor", Pool)
+    jobs = [(None, None, slug, {"deck"}, None) for slug in ("a", "b", "c")]
+    results, late = cp._player_results(jobs, GAME, 2, None)
+    checked, passed = sum((r[0] for r in results), Counter()), sum((r[1] for r in results), Counter())
+    assert not late and passed["deck"] == 1
+    assert checked[cp.CRASHED, "deck", "a worker process died"] == 2
+    text, failed = cp.report({"deck"}, checked, passed, [])
+    assert failed and "could not run: deck: a worker process died: 2" in text

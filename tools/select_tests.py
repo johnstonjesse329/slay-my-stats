@@ -62,6 +62,7 @@ ALWAYS = (
     "tools/test_command_contract.py",           # copies every tracked file
     "tools/test_local_game_data.py",            # collects the whole power_curve folder
     "tools/test_no_detached_process.py",        # every tools/*.py
+    "tools/test_number_checks_base.py",         # imports of every tools/number_checks/*.py
     "tools/test_versioned_game_data.py",        # every tools/**/*.py
 )
 WEB = ("js/*.js", "site/*", "dashboard.css")
@@ -81,6 +82,7 @@ NOT_WEB = {
     "tools/test_command_contract.py": "runs --help of tools that read no web file to print it",
     "tools/test_local_game_data.py": "game data presence and power_curve test collection",
     "tools/test_no_detached_process.py": "reads tools/*.py only",
+    "tools/test_number_checks_base.py": "made-up rules and tools/number_checks/*.py; reads no web file",
     "tools/test_versioned_game_data.py": "game data fixtures and tools/**/*.py",
 }
 # ALWAYS entries whose result a page edit in run.py cannot change. derive() callers are any .py file, run.py included.

@@ -10,7 +10,7 @@ The account folder names are private: nothing here prints them or writes them to
 
 Each rule below works a figure out from the source on its own and compares it with the published
 one. No page or ingest code is imported (no run.py, handler.py, records.py): a shared definition
-would agree with itself. A failure with no written exception makes the exit code 1; there is no
+would agree with itself. A failure with no written exception or known mistake makes the exit code 1; there is no
 percentage threshold. So does a rule that was run and checked nothing.
 
 A run missing from the page is excused only when no uploaded copy of it could be published: each
@@ -66,7 +66,8 @@ Known gaps:
   a mistake in that rule is invisible here.
 - In a fight with a sign of an undo the figures are only bounded: a wrong final version that still
   closes its energy passes, and listPrice and draw are not judged.
-- blockTotal is judged only in solo runs with an undone turn, and a turn record there only by its bounds.
+- The rules here judge blockTotal only in solo runs with an undone turn (log_records in number_checks compares
+  it too), and a turn record there only by its bounds.
 - An undone turn with no sign here fails the exact comparison of its gained energy if the site rewrote it.
 - A card out of place is followed by card instance alone, so a log whose pile events carry none shows none.
 - An energy gain that was itself undone looks like a level drop, so it widens what the closing allows.
@@ -85,15 +86,16 @@ Known gaps:
   with the site, so a mistake there is invisible here.
 - A copy the site refuses for unsafe text is recognised only in the seed and in the props of the
   uploader's final deck. Refused for any other parsed value, its run is reported as missing.
-- Site totals not compared: potion and other picks than cards and relics, events, cardsSince (its
-  wins-under-counts identities only), the per-act picks (users/_stats_acts.json.gz) and the player
-  list figures (users/_index.json.gz).
+- site_totals compares only the card and relic picks among the picks. Events, cardsSince, the per-act picks and
+  the player list are compared by rules in tools/number_checks/, whose registry.json lists what is not.
 - A figure the check reads wrong in the same way the site does is not caught.
 
 --diff compares two published folders (each a users/ folder or a folder holding one) and lists
 every changed value as run, field, old, new. Exit 1 when anything changed.
 """
+import _thread
 import argparse
+import contextlib
 import datetime
 import functools
 import gzip
@@ -101,10 +103,16 @@ import itertools
 import json
 import math
 import os
+import pickle
 import re
+import subprocess
 import sys
+import threading
+import time
+import zlib
 from collections import Counter, defaultdict
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -117,6 +125,10 @@ from game_builds import build_key  # noqa: E402
 from game_data_resolver import Resolver  # noqa: E402
 import relic_rolls  # noqa: E402  (only for the reasons of dropped chests)
 import relic_rolls_replay  # noqa: E402
+from number_checks.base import NotJudged, Player, Rule, Skipped, differs  # noqa: E402
+from number_checks.registry import (HASHES, all_rules, run_within, select_changed,  # noqa: E402
+                                     with_relied)
+import worktree_setup  # noqa: E402
 
 MONTHS = "????-??.json.gz"
 KEY = ROOT / "tools" / "answer_key.json"  # runs of one public profile, read by hand from their run files
@@ -180,6 +192,12 @@ REPLAY_SHARE, REPLAY_SAMPLES = 0.90, 20
 VERDICT = "shop verdict"  # key of the counts of relics left on a shelf
 LEDGER = "ledger"  # key of the informational counts of the energy ledger
 FINAL = "final"  # key of the informational counts of the facts a final version must hold
+SKIPPED = "skipped"  # (SKIPPED, rule, reason): what a rule could not run on
+SECONDS = "seconds"  # (SECONDS, rule): time spent in the rule, over all workers
+CRASHED = "could not run"  # (CRASHED, rule, type and place): players or runs the rule raised on
+UNFINISHED = "unfinished"  # (UNFINISHED, rule): the time budget ran out before the rule was done
+RELIED = "relied"  # (RELIED, rule, names): passes not judged because a rule it relies on did not pass
+CHANGED_BUDGET = 120  # seconds --changed may take unless --budget says otherwise
 UNLOGGED_LOSS = "energy lost with nothing logged, allowed in closing the fight"
 LEFT_OUT = "figure left out of a fight with an undone turn"
 NO_RECORD = "record left out of a run with an undone turn"
@@ -957,23 +975,30 @@ def chest_reasons(doc):
     return Counter(r for r in dropped if r != "replaced")
 
 
-class NotJudged(Exception):
-    """The source cannot prove this figure either way."""
+class PackedLog:
+    """An upload's event log, compressed until it is read: the parsed events of all of a player's
+    runs at once take gigabytes."""
 
+    def __init__(self, log):
+        self.events, self.data = len(log), zlib.compress(pickle.dumps(log, pickle.HIGHEST_PROTOCOL), 1)
 
-class PlayerCheckFailed(RuntimeError):
-    """A player's check raised. The text names only the type and line, so it is safe to log."""
+    def unpack(self):
+        return pickle.loads(zlib.decompress(self.data))
 
 
 class Run:
     """One published run beside its source copy."""
 
-    def __init__(self, pub, doc, seat, log, game, other_logs=(), name=None, parser=None):
+    reparsed = None  # the one released run that holds parsed events
+
+    def __init__(self, pub, doc, seat, log, game, other_logs=(), name=None, parser=None, raw_log=None, slug=None):
         self.pub, self.doc, self.log, self.game, self.name = pub, doc, log, game, name
+        self.raw_log, self.slug = raw_log, slug  # the chosen upload's events, when a log rule is run
         self.parser = parser  # of the profile the run is published in
         self.tally = Counter()  # counts over the whole data folder a rule adds to
         self.counts, self.notes = Counter(), []  # what a rule counts and lists beside its failures
         self.seat, self.other_logs = seat, other_logs
+        self.packed = None  # the PackedLog a released run reads its log from
         players = doc.get("players") or [{}]
         self.player = players[seat] if seat < len(players) else {}
         self.nodes = nodes_of(doc)
@@ -983,6 +1008,38 @@ class Run:
             self.stats.append(s[seat] if seat < len(s) and isinstance(s[seat], dict) else {})
         self.timeline = pub.get("timeline") or []
         self.fight_nodes = [i for i, n in enumerate(self.nodes) if n.get("map_point_type") in ("elite", "boss")]
+
+    def release(self, packed):
+        """Drop what only the per-run rules read, so the whole-site rules can hold every run.
+        raw_log and events are read again from `packed` when asked for; of the log's
+        facts only whether it can be judged stays, and the other copies' logs are gone."""
+        for key in [k for k in self.__dict__ if k.startswith("_nc_")
+                    or k in ("raw_log", "events", "other_facts", "_floors", "_seats")]:
+            del self.__dict__[key]
+        self.packed, self.other_logs = packed, None
+        if self.log is not None:
+            self.log = {key: self.log[key] for key in ("unjudged", "undone")}
+
+    @property
+    def raw_log(self):
+        return self.__dict__["raw_log"] if "raw_log" in self.__dict__ else self.packed.unpack()
+
+    @raw_log.setter
+    def raw_log(self, log):
+        self.__dict__["raw_log"] = log
+
+    @property
+    def events(self):
+        """The public events of raw_log, parsed once for all the rules that read them."""
+        if "events" in self.__dict__:
+            return self.__dict__["events"]
+        raw = self.raw_log
+        events = self.__dict__["events"] = None if raw is None else public_events(raw)
+        if self.packed is not None:  # or a whole-site rule would end up holding every run's again
+            if Run.reparsed is not None:
+                Run.reparsed.__dict__.pop("events", None)
+            Run.reparsed = self
+        return events
 
     @functools.cached_property
     def other_facts(self):
@@ -1007,10 +1064,6 @@ class Run:
     def fights(self):
         """(node index, fight number, published fight) for each elite and boss."""
         return [(n, k, f) for k, (n, f) in enumerate(zip(self.fight_nodes, self.pub.get("fights") or []))]
-
-
-def differs(field, published, expected):
-    return [] if published == expected else [(field, published, expected)]
 
 
 def fight_count(run):
@@ -2131,15 +2184,6 @@ def rule_relic_rolls(run):
     return 1, bad, unjudged
 
 
-@dataclass(frozen=True)
-class Rule:
-    name: str
-    field: str   # the published field it ends at
-    truth: str   # where the expected value comes from
-    fn: object = None  # per run; None for completeness and site_totals, which span runs
-    exceptions: tuple = ()  # (reason, predicate(run, field, published, expected))
-
-
 RULES = [
     Rule("completeness", "users/<slug>/<month>.runs", "raw run files; known IDs from the game data"),
     Rule("identity", "won, asc, char, seed, build, mode, mp, floor", "run file fields", rule_identity),
@@ -2176,6 +2220,7 @@ RULES = [
     Rule("answer_key", "the published run", "tools/answer_key.json, read by hand"),
 ]
 BY_NAME = {r.name: r for r in RULES}
+BY_NAME = {r.name: r for r in RULES.__iadd__(all_rules())}  # plus the rules of tools/number_checks
 
 
 # -- Site totals --------------------------------------------------------------
@@ -2386,7 +2431,7 @@ def published_runs(data, slug):
 
 
 def raw_runs(data, account, wanted):
-    """{ts: [copies]} of one account's uploads in upload order, and {ts: [(copy, log)]} of the
+    """{ts: [copies]} of one account's uploads in upload order, and {ts: [(copy, PackedLog)]} of the
     logs of the runs in `wanted`."""
     copies, logs = defaultdict(list), defaultdict(list)
     for path in sorted((data / "raw" / account).glob("*.gz"), key=lambda p: p.name):
@@ -2401,41 +2446,81 @@ def raw_runs(data, account, wanted):
                 ts = doc.get("start_time")
                 log = (doc.pop("telemetry", None) or {}).get("log")
                 if isinstance(log, list) and log and ts in wanted:
-                    logs[ts].append((doc, log))
+                    logs[ts].append((doc, PackedLog(log)))
                 if doc in copies[ts]:
                     copies[ts].remove(doc)  # keeps its latest place
                 copies[ts].append(doc)
     return copies, logs
 
 
+def _timed(checked, name, call, *args):
+    """call(*args), its time added to the rule's. A rule that raises Skipped returns it."""
+    start = time.perf_counter()
+    try:
+        return call(*args)
+    except Skipped as why:
+        return why
+    finally:
+        checked[SECONDS, name] += time.perf_counter() - start
+
+
+def _crashed(checked, name, e):
+    """Counts a rule as not run. Type and place only: a message may hold a private folder name."""
+    tb = e.__traceback__
+    while tb.tb_next:
+        tb = tb.tb_next
+    checked[CRASHED, name, f"{type(e).__name__} at {Path(tb.tb_frame.f_code.co_filename).name}:{tb.tb_lineno}"] += 1
+
+
+@contextlib.contextmanager
+def _guarded(checked, name):
+    """A rule that raises loses only what it was doing, and is named."""
+    try:
+        yield
+    except Exception as e:  # noqa: BLE001
+        _crashed(checked, name, e)
+
+
+def _why(rule, run, field, published, expected):
+    """(exception, known mistake) of a failing row, at most one of them set: exceptions win."""
+    def first(pairs):
+        return next((why for why, test in pairs if test(run, field, published, expected)), None)
+
+    reason = first(rule.exceptions)
+    return reason, None if reason else first(rule.faults)
+
+
 def check_player(data, account, slug, rule_names, since):
     """Every rule over one player. account is None for a profile with no uploads, slug None for
     uploads with no profile."""
-    checked, passed, found, totals = Counter(), Counter(), [], Counter()
+    checked, passed, found, totals, partials = Counter(), Counter(), [], Counter(), {}
     per_run = [r.name for r in RULES if r.fn and r.name in rule_names]
+    # whole-site figures are all-time, like site_totals
+    whole_site = [r for r in RULES if r.finish and r.name in rule_names and since is None]
     pubs = published_runs(data, slug) if slug else []
     if "site_totals" in rule_names:
-        for _, pub in pubs:
-            add_to_totals(totals, pub, slug)
-    if not per_run and "completeness" not in rule_names:
-        return checked, passed, found, totals
+        with _guarded(checked, "site_totals"):
+            for _, pub in pubs:
+                add_to_totals(totals, pub, slug)
+    if not per_run and not whole_site and "completeness" not in rule_names:
+        return checked, passed, found, totals, partials
     by_ts = dict(pubs)
     summary = data / "users" / f"{slug}.json.gz"
     parser = read_gz(summary).get("parser") if slug and summary.is_file() else None
     name = slug or "no-profile"
     wants_log = bool({"cards_in_turn", "energy_in_turn", "block_in_turn", "energy_balance", "energy_gained",
-                      "log_coverage"} & rule_names)
+                      "log_coverage"} & rule_names) or any(r.log and r.name in rule_names for r in RULES)
     copies, logs = raw_runs(data, account, by_ts.keys() if wants_log else ()) if account else ({}, {})
 
-    def note(rule, ts, build, field, published, expected, exception=None, unjudged=None):
+    def note(rule, ts, build, field, published, expected, exception=None, unjudged=None, known=None):
         found.append({"rule": rule, "run": name, "ts": ts, "version": build or "?", "field": field,
                       "published": published, "expected": expected, "exception": exception,
-                      "unjudged": unjudged})
+                      "unjudged": unjudged, "known": known})
 
     def wanted_time(ts):
         return since is None or (ts or 0) >= since
 
-    if "completeness" in rule_names:
+    def completeness():
         for ts, n in Counter(ts for ts, _ in pubs).items():
             if not wanted_time(ts):
                 continue
@@ -2458,7 +2543,43 @@ def check_player(data, account, slug, rule_names, since):
             reason = "; ".join(sorted(set(whys))) if all(whys) else None
             note("completeness", ts, docs[-1].get("build_id"), "runs", "not published", "published", reason)
 
-    for ts, pub in by_ts.items() if per_run else ():
+    if "completeness" in rule_names:
+        with _guarded(checked, "completeness"):
+            completeness()
+
+    def judge(rule, run, ts, pub):
+        try:
+            result = _timed(checked, rule.name, rule.fn, run)
+        except NotJudged as why:
+            note(rule.name, ts, pub.get("build"), rule.field, None, None, unjudged=str(why))
+            return
+        if isinstance(result, Skipped):
+            checked[SKIPPED, rule.name, result.reason] += 1
+            return
+        n, bad, *unjudged = result
+        unjudged = unjudged[0] if unjudged else []
+        checked.update({(FINAL, fact): run.counts.pop(fact) for fact in list(run.counts)})
+        for field, published, expected, why in run.notes:
+            note(rule.name, ts, pub.get("build"), field, published, expected, why)
+        run.notes.clear()
+        if rule.name == "log_coverage" and n and _lacks_fight(run, run.log):
+            mod = run.doc.get("slay_my_stats_mod")
+            checked[LACKS_FIGHT, str((mod.get("version") if isinstance(mod, dict) else None) or "unknown")] += 1
+        for why in unjudged:
+            note(rule.name, ts, pub.get("build"), rule.field, None, None, unjudged=why)
+        if rule.name == "relic_rolls" and not bad and set(unjudged) == {QUIT_BEFORE_CHEST_SAVE}:
+            checked[ROLLS_LOGGED, "quit before the save"] += 1
+        if not bad and (unjudged or not n):
+            return  # nothing for the rule, or only part of it could be judged: never a pass
+        checked[rule.name] += 1
+        if not bad:
+            passed[rule.name] += 1
+        for field, published, expected in bad:
+            reason, known = _why(rule, run, field, published, expected)
+            note(rule.name, ts, pub.get("build"), field, published, expected, reason, known=known)
+
+    kept_docs, runs = {}, {}  # held for the whole-site rules
+    for ts, pub in by_ts.items() if per_run or whole_site else ():
         if ts not in copies or not wanted_time(ts):
             continue
         whys = [why_unpublishable(d) for d in copies[ts]]
@@ -2478,13 +2599,14 @@ def check_player(data, account, slug, rule_names, since):
                                 for how, n in relic_rolls_replay.replay(doc, run_chests).items()})
         run = None
         if seat is not None:
-            facts, others = None, []
-            if logs.get(ts):
-                good = [(d, log) for d, log in logs[ts] if not why_unpublishable(d)]
+            facts, others, log, packed = None, [], None, None
+            if uploaded := logs.pop(ts, None):
+                good = [(d, log) for d, log in uploaded if not why_unpublishable(d)]
                 # the log the site keeps (handler._keep_telemetry): most events, the later on a tie
-                kept = max(range(len(good)), key=lambda i: (len(good[i][1]), i)) if good else None
-                others = [pair for i, pair in enumerate(good) if i != kept]
-                upload, log = logs[ts][-1] if kept is None else good[kept]
+                kept = max(range(len(good)), key=lambda i: (good[i][1].events, i)) if good else None
+                others = [(d, other.unpack()) for i, (d, other) in enumerate(good) if i != kept]
+                upload, packed = uploaded[-1] if kept is None else good[kept]
+                log = packed.unpack()
                 facts = facts_of(log, seat, upload, doc)
                 facts["unpublishable"] = not good
                 if "energy_balance" in rule_names:
@@ -2493,40 +2615,47 @@ def check_player(data, account, slug, rule_names, since):
                         note("energy_balance", ts, pub.get("build"), "energy_balance", None,
                              {"fight": f, "turn": t, "seat": s}, unjudged=UNSIGNED_RISE)
             run = Run(pub, doc, seat, facts, the_game() if {"choice_pick", "choice_gain", "relics_afford", "shop_replay", "shop_verdict"} & set(per_run)
-                      else None, others, name, parser)
+                      else None, others, name, parser, log, slug)
+        if whole_site:
+            kept_docs[ts] = doc
+            if run is not None:
+                runs[ts] = run
         for rule in (BY_NAME[r] for r in per_run):
             if run is None:
                 checked[rule.name] += 1
                 note(rule.name, ts, pub.get("build"), "players", "published", "uploader not in the run")
                 continue
-            try:
-                n, bad, *unjudged = rule.fn(run)
-            except NotJudged as why:
-                note(rule.name, ts, pub.get("build"), rule.field, None, None, unjudged=str(why))
-                continue
-            unjudged = unjudged[0] if unjudged else []
-            checked.update({(FINAL, fact): run.counts.pop(fact) for fact in list(run.counts)})
-            for field, published, expected, why in run.notes:
-                note(rule.name, ts, pub.get("build"), field, published, expected, why)
+            with _guarded(checked, rule.name):
+                judge(rule, run, ts, pub)
             run.notes.clear()
-            if rule.name == "log_coverage" and n and _lacks_fight(run, run.log):
-                mod = run.doc.get("slay_my_stats_mod")
-                checked[LACKS_FIGHT, str((mod.get("version") if isinstance(mod, dict) else None) or "unknown")] += 1
-            for why in unjudged:
-                note(rule.name, ts, pub.get("build"), rule.field, None, None, unjudged=why)
-            if rule.name == "relic_rolls" and not bad and set(unjudged) == {QUIT_BEFORE_CHEST_SAVE}:
-                checked[ROLLS_LOGGED, "quit before the save"] += 1
-            if not bad and (unjudged or not n):
-                continue  # nothing for the rule, or only part of it could be judged: never a pass
-            checked[rule.name] += 1
-            if not bad:
-                passed[rule.name] += 1
-            for field, published, expected in bad:
-                reason = next((why for why, test in rule.exceptions if test(run, field, published, expected)), None)
-                note(rule.name, ts, pub.get("build"), field, published, expected, reason)
+            run.counts.clear()
         if run is not None:
             checked.update(run.tally)
-    return checked, passed, found, totals
+            if whole_site:
+                run.release(packed)
+    made = [r for r in whole_site if r.partial]
+    if made and slug:  # an upload folder with no profile has nothing published
+        docs = {}
+        for ts, uploads in copies.items():
+            doc = kept_docs.get(ts) or published_copy(uploads)
+            if ts in kept_docs or not why_unpublishable(doc):
+                docs[ts] = doc
+        player = Player(slug, account, name, data, by_ts, docs,
+                        {ts: seat_of(doc, account) for ts, doc in docs.items()}, dict(copies), runs)
+        for rule in made:
+            try:
+                value = _timed(checked, rule.name, rule.partial, player)
+            except NotJudged as why:
+                note(rule.name, None, "all", rule.field, None, None, unjudged=str(why))
+                continue
+            except Exception as e:  # noqa: BLE001
+                _crashed(checked, rule.name, e)
+                continue
+            if isinstance(value, Skipped):
+                checked[SKIPPED, rule.name, value.reason] += 1
+            else:
+                partials[rule.name] = value
+    return checked, passed, found, totals, {(rule, slug): value for rule, value in partials.items()}
 
 
 def _start_worker(game):
@@ -2537,11 +2666,21 @@ def _start_worker(game):
 def _job(job):
     try:
         return check_player(*job)
-    except Exception as e:  # the message may hold a path with a private folder name: report the type only
-        tb = e.__traceback__
-        while tb.tb_next:
-            tb = tb.tb_next
-        raise PlayerCheckFailed(f"a player's check failed: {type(e).__name__} at line {tb.tb_lineno}") from None
+    except Exception as e:  # noqa: BLE001 - outside any one rule: every rule lost this player
+        return _lost_player(job, lambda checked, name: _crashed(checked, name, e))
+
+
+def _lost_player(job, record):
+    """The result of a job that gave none: every rule that reads this player is recorded as not run."""
+    checked = Counter()
+    for rule in RULES:
+        if rule.name in job[3] and (rule.fn or rule.partial or rule.name in ("completeness", "site_totals")):
+            record(checked, rule.name)
+    return checked, Counter(), [], Counter(), {}
+
+
+def _worker_died(checked, name):
+    checked[CRASHED, name, "a worker process died"] += 1
 
 
 def players(data):
@@ -2558,50 +2697,199 @@ def players(data):
     return out
 
 
-def check(data, game=None, rule_names=None, since=None, workers=0):
-    """(checked, passed, found) by rule. An entry of found is a failure unless it carries an
-    "exception" that explains it or an "unjudged" reason why nothing could be proven."""
-    data = Path(data)
-    names = set(rule_names or BY_NAME)
-    jobs = [(data, account, slug, names, since) for account, slug in players(data)]
+def _finish(data, rule, partials, checked, passed, found):
+    """The one call of a whole-site rule, on what its partial returned for each player."""
+    def note(field, published, expected, exception=None, unjudged=None, known=None):
+        found.append({"rule": rule.name, "run": "site", "ts": None, "version": "all", "field": field,
+                      "published": published, "expected": expected, "exception": exception, "unjudged": unjudged,
+                      "known": known})
+
+    with _guarded(checked, rule.name):
+        try:
+            result = _timed(checked, rule.name, rule.finish, data, partials)
+        except NotJudged as why:
+            note(rule.field, None, None, unjudged=str(why))
+            return
+        if isinstance(result, Skipped):
+            checked[SKIPPED, rule.name, result.reason] += 1
+            return
+        n, bad, unjudged = result
+        checked[rule.name] += max(n, len(bad))
+        passed[rule.name] += max(n - len(bad), 0)
+        for field, published, expected in bad:
+            reason, known = _why(rule, None, field, published, expected)
+            note(field, published, expected, reason, known=known)
+        for why in unjudged:
+            note(rule.field, None, None, unjudged=why)
+
+
+class TimeUp(Exception):
+    """The time budget ran out."""
+
+
+@contextlib.contextmanager
+def _alarm(deadline):
+    """Raises TimeUp in the main thread once time.monotonic() passes deadline (None: never)."""
+    if deadline is None:
+        yield
+        return
+    rang = threading.Event()
+
+    def ring():
+        rang.set()
+        _thread.interrupt_main()
+
+    timer = threading.Timer(max(deadline - time.monotonic(), 0), ring)
+    try:
+        try:
+            timer.start()
+            yield
+        finally:
+            timer.cancel()
+            timer.join()
+    except KeyboardInterrupt:
+        if not rang.is_set():
+            raise
+        raise TimeUp from None
+
+
+def _end(pool):
+    """Stops a pool's workers and whatever they started."""
+    workers = list((pool._processes or {}).values())
+    pool.shutdown(wait=False, cancel_futures=True)
+    for worker in workers:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(worker.pid)], capture_output=True,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        else:
+            worker.kill()
+
+
+def _player_results(jobs, game, workers, deadline):
+    """(results of the jobs that finished, whether time ran out)."""
     if workers > 1:
-        with ProcessPoolExecutor(workers, initializer=_start_worker, initargs=(game,)) as pool:
-            results = list(pool.map(_job, jobs))
-    else:
-        use_game(game)
-        results = [_job(j) for j in jobs]
-    checked, passed, found, totals = Counter(), Counter(), [], Counter()
-    for c, p, f, t in results:
+        pool = ProcessPoolExecutor(workers, initializer=_start_worker, initargs=(game,))
+        try:
+            futures = [pool.submit(_job, j) for j in jobs]
+            done, late = wait(futures, None if deadline is None else max(deadline - time.monotonic(), 0))
+            # a worker the system kills breaks the pool: every job still open raises, the finished ones keep
+            results = [_lost_player(j, _worker_died) if isinstance(f.exception(), BrokenProcessPool) else f.result()
+                       for j, f in zip(jobs, futures) if f in done]
+            if late:
+                _end(pool)
+            return results, bool(late)
+        finally:
+            pool.shutdown(cancel_futures=True)
+    use_game(game)
+    results = []
+    try:
+        with _alarm(deadline):
+            for job in jobs:
+                results.append(_job(job))
+    except TimeUp:
+        return results, True
+    return results, False
+
+
+def left_out_by_since(names):
+    """The rules among `names` with nothing to judge for part of the history: whole-site figures are
+    all-time. One that reads no player and that another rule relies on still runs."""
+    relied = {n for name in names for n in BY_NAME[name].relies}
+    return {n for n in names if n == "site_totals"
+            or BY_NAME[n].finish and (BY_NAME[n].partial or n not in relied)}
+
+
+def _judge_relied(names, checked, passed, found):
+    """Takes the passes away from each rule that relies on one that did not pass in full."""
+    bad = {f["rule"] for f in failures(found)} | set(unchecked(names, checked))
+    bad |= {k[1] for k in checked if isinstance(k, tuple) and k[0] in (SKIPPED, CRASHED, UNFINISHED)}
+
+    @functools.lru_cache(maxsize=None)
+    def full(name):
+        return name in names and name not in bad and not blocked(name)
+
+    def blocked(name):
+        return [n for n in BY_NAME[name].relies if not full(n)]
+
+    lost = {name: blocked(name) for name in names if passed[name]}
+    for name, by in lost.items():
+        if by:
+            checked[RELIED, name, ", ".join(by)] += passed[name]
+            passed[name] = 0
+
+
+def check(data, game=None, rule_names=None, since=None, workers=0, budget=None):
+    """(checked, passed, found) by rule. An entry of found is a failure unless it carries an
+    "exception" that explains it or an "unjudged" reason why nothing could be proven. A rule that
+    raised, or that `budget` seconds left no time for, is named in checked."""
+    data = Path(data)
+    deadline = None if budget is None else time.monotonic() + budget
+    names = with_relied(rule_names or BY_NAME, RULES)
+    if since is not None:
+        names -= left_out_by_since(names)
+    jobs = [(data, account, slug, names, since) for account, slug in players(data)]
+    results, late = _player_results(jobs, game, workers, deadline)
+    checked, passed, found, totals, partials = Counter(), Counter(), [], Counter(), {}
+    for c, p, f, t, v in results:
         checked += c
         passed += p
         found += f
         totals.update(t)
-    if "shop_replay" in names:
-        found += replay_findings(checked)
-    if "answer_key" in names:
-        c, p, f = check_key(data, since)
-        checked += c
-        passed += p
-        found += f
-    if "site_totals" in names and since is None:  # totals are all-time: not checkable for part of it
-        stats = read_gz(data / "users" / "_stats.json.gz")
-        candidates = [k for k in totals if isinstance(k, tuple)]
-        for key in candidates:
-            del totals[key]
-        site = published_totals(stats)
-        compared = [(k, site[k], totals[k]) for k in sorted(set(site) | set(totals))]
-        if not stats.get("givenVersion"):
-            compared = [c for c in compared if not c[0].endswith(".grantedWins")]
-            found.append({"rule": "site_totals", "run": "_stats", "ts": None, "version": "all", "field": "slot 7",
-                          "published": None, "expected": None, "exception": None,
-                          "unjudged": "no givenVersion: the granted wins are not complete"})
-        for key, got, want in compared + list(slot_identities(stats)) + list(fastest_wins(stats, candidates)):
-            checked["site_totals"] += 1
-            if got == want or (key.endswith("minutes") and abs(got - want) <= 0.5):
-                passed["site_totals"] += 1
-            else:
-                found.append({"rule": "site_totals", "run": "_stats", "ts": None, "version": "all", "field": key,
-                              "published": got, "expected": want, "exception": None, "unjudged": None})
+        partials.update(v)
+    left = {r.name for r in RULES if r.name in names and r.finish}
+    left |= names & {"shop_replay", "answer_key", "site_totals"}
+    if late:
+        left = names  # no rule has seen every player
+    else:
+        try:
+            with _alarm(deadline):
+                for rule in RULES:
+                    if rule.finish and rule.name in names:
+                        # a player the rule raised on is missing from what its finish would add up
+                        if not (rule.partial and any(k[0] == CRASHED and k[1] == rule.name
+                                                     for k in checked if isinstance(k, tuple))):
+                            _finish(data, rule, {slug: v for (name, slug), v in partials.items() if name == rule.name},
+                                    checked, passed, found)
+                        left.discard(rule.name)
+                if "shop_replay" in names:
+                    with _guarded(checked, "shop_replay"):
+                        found += replay_findings(checked)
+                    left.discard("shop_replay")
+                if "answer_key" in names:
+                    with _guarded(checked, "answer_key"):
+                        c, p, f = check_key(data, since)
+                        checked.update(c)
+                        passed.update(p)
+                        found.extend(f)
+                    left.discard("answer_key")
+                if "site_totals" in names and not any(isinstance(k, tuple) and k[:2] == (CRASHED, "site_totals")
+                                                      for k in checked):
+                    with _guarded(checked, "site_totals"):
+                        stats = read_gz(data / "users" / "_stats.json.gz")
+                        candidates = [k for k in totals if isinstance(k, tuple)]
+                        for key in candidates:
+                            del totals[key]
+                        site = published_totals(stats)
+                        compared = [(k, site[k], totals[k]) for k in sorted(set(site) | set(totals))]
+                        if not stats.get("givenVersion"):
+                            compared = [c for c in compared if not c[0].endswith(".grantedWins")]
+                            found.append({"rule": "site_totals", "run": "_stats", "ts": None, "version": "all", "field": "slot 7",
+                                          "published": None, "expected": None, "exception": None,
+                                          "unjudged": "no givenVersion: the granted wins are not complete"})
+                        for key, got, want in compared + list(slot_identities(stats)) + list(fastest_wins(stats, candidates)):
+                            checked["site_totals"] += 1
+                            if got == want or (key.endswith("minutes") and abs(got - want) <= 0.5):
+                                passed["site_totals"] += 1
+                            else:
+                                found.append({"rule": "site_totals", "run": "_stats", "ts": None, "version": "all", "field": key,
+                                              "published": got, "expected": want, "exception": None, "unjudged": None})
+                left.discard("site_totals")
+                left = set()
+        except TimeUp:
+            pass
+    for name in left:
+        checked[UNFINISHED, name] += 1
+    _judge_relied(names, checked, passed, found)
     return checked, passed, found
 
 
@@ -2611,20 +2899,36 @@ def _item(f):
 
 
 def failures(found):
-    return [f for f in found if not f["exception"] and not f["unjudged"]]
+    """The new failures: a known mistake on the site is counted by known_mistakes instead."""
+    return [f for f in found if not f["exception"] and not f["unjudged"] and not f.get("known")]
 
 
-def unchecked(rule_names, checked):
-    """The rules among rule_names that checked nothing without an excuse. relic_rolls is excused while no
+def known_mistakes(found):
+    """{(rule, reason): runs} of the rows that are a known mistake on the site."""
+    runs = defaultdict(set)
+    for f in found:
+        if f.get("known"):
+            runs[f["rule"], f["known"]].add(_item(f))
+    return {key: len(items) for key, items in sorted(runs.items())}
+
+
+def unchecked(rule_names, checked, check_least=False):
+    """The rules among rule_names that checked nothing without an excuse, and with check_least (for a
+    check of the full data) those that checked fewer items than their `least`. A skipped rule that
+    checked nothing is excused, and one that raised or ran out of time is reported as that instead. relic_rolls is excused while no
     run has a chest log, or while every run that has one was quit before the game saved the chest."""
-    empty = [r.name for r in RULES if r.name in rule_names and not checked[r.name]]
+    skipped = {k[1] for k in checked if isinstance(k, tuple) and k[0] == SKIPPED}
+    broken = {k[1] for k in checked if isinstance(k, tuple) and k[0] in (CRASHED, UNFINISHED)}
+    empty = [r.name for r in RULES if r.name in rule_names and r.name not in broken
+             and (not checked[r.name] and r.name not in skipped
+                  or check_least and 0 < checked[r.name] < r.least)]
     if "relic_rolls" in empty and checked[ROLLS_LOGGED, "runs"] == checked[ROLLS_LOGGED, "quit before the save"]:
         empty.remove("relic_rolls")
     return empty
 
 
-def report(rule_names, checked, passed, found):
-    lines = [f"{'rule':<15} {'checked':>8} {'passed':>8} {'excepted':>8} {'unjudged':>8} {'bad runs':>8} {'players':>7}"]
+def report(rule_names, checked, passed, found, check_least=False):
+    lines = [f"{'rule':<15} {'checked':>8} {'passed':>8} {'excepted':>8} {'unjudged':>8} {'known':>8} {'bad runs':>8} {'players':>7}"]
     unexplained = defaultdict(list)
     for f in failures(found):
         unexplained[f["rule"]].append(f)
@@ -2634,12 +2938,19 @@ def report(rule_names, checked, passed, found):
         mine = [f for f in found if f["rule"] == rule.name]
         excepted = {_item(f) for f in mine if f["exception"]}
         unjudged = {_item(f) for f in mine if f["unjudged"]}
+        known = {_item(f) for f in mine if f.get("known")}
         runs = {_item(f) for f in unexplained[rule.name]}
+        relied = sum(v for k, v in checked.items() if isinstance(k, tuple) and k[:2] == (RELIED, rule.name))
         lines.append(f"{rule.name:<15} {checked[rule.name]:>8} {passed[rule.name]:>8} {len(excepted):>8} "
-                     f"{len(unjudged):>8} {len(runs):>8} {len({r[0] for r in runs}):>7}")
+                     f"{len(unjudged) + relied:>8} {len(known):>8} {len(runs):>8} "
+                     f"{len({r[0] for r in runs}):>7}")
     for kind, label in (("exception", "known exception"), ("unjudged", "not judged")):
         for (rule, why), n in sorted(Counter((f["rule"], f[kind]) for f in found if f[kind]).items()):
             lines.append(f"{label}, {rule}: {why}: {n}")
+    lines += [f"not judged, {k[1]}: {k[2]} did not pass: {n}"
+              for k, n in sorted((k, v) for k, v in checked.items() if isinstance(k, tuple) and k[0] == RELIED)]
+    lines += [f"known mistake on the site, not passed, {rule}: {why}: {n} runs"
+              for (rule, why), n in known_mistakes(found).items()]
     if "log_coverage" in rule_names:
         lines += [f"runs with records whose log lacks a fight, mod {key[1]}: {n}"
                   for key, n in sorted((k, v) for k, v in checked.items()
@@ -2657,12 +2968,20 @@ def report(rule_names, checked, passed, found):
               for key, n in sorted((k, v) for k, v in checked.items() if isinstance(k, tuple) and k[0] == FINAL)]
     lines += [f"{f['exception']}: {f['run']} {f['ts']} {f['field']}: {f['published']}"
               for f in found if f["exception"] == UNLOGGED_LOSS]
-    empty = unchecked(rule_names, checked)
+    lines += [f"skipped, {key[1]}: {key[2]}: {n}"
+              for key, n in sorted((k, v) for k, v in checked.items() if isinstance(k, tuple) and k[0] == SKIPPED)]
+    empty = unchecked(rule_names, checked, check_least)
     if "relic_rolls" in rule_names and not checked["relic_rolls"] and "relic_rolls" not in empty:
         why = ("every run with a chest log was quit before the chest was saved" if checked[ROLLS_LOGGED, "runs"]
                else "no run has a chest log")
         lines.append(f"nothing to check, {why}: relic_rolls")
-    lines += [f"FAILED, nothing checked: {name}" for name in empty]
+    lines += [f"FAILED, too few checked: {name}: {checked[name]} of at least {BY_NAME[name].least}"
+              if checked[name] else f"FAILED, nothing checked: {name}" for name in empty]
+    crashed = sorted((k[1], k[2], v) for k, v in checked.items() if isinstance(k, tuple) and k[0] == CRASHED)
+    lines += [f"FAILED, {CRASHED}: {name}: {where}: {n}" for name, where, n in crashed]
+    late = sorted(k[1] for k in checked if isinstance(k, tuple) and k[0] == UNFINISHED)
+    if late:
+        lines.append(f"FAILED, ran out of time, unfinished: {', '.join(late)}")
     for rule in RULES:
         by_version = defaultdict(dict)
         for f in unexplained.get(rule.name, []):
@@ -2673,7 +2992,15 @@ def report(rule_names, checked, passed, found):
         for version, runs in sorted(by_version.items(), key=lambda kv: -len(kv[1])):
             examples = "; ".join(f"{f['run']} {f['ts'] or f['field']}" for f in list(runs.values())[:3])
             lines.append(f"  {version}: {len(runs)} (e.g. {examples})")
-    return "\n".join(lines), bool(empty) or any(unexplained.values())
+    return "\n".join(lines), bool(empty or crashed or late) or any(unexplained.values())
+
+
+def timing_lines(checked):
+    """The slowest rules, by time summed over the workers. It decides nothing."""
+    spent = sorted(((v, k[1]) for k, v in checked.items() if isinstance(k, tuple) and k[0] == SECONDS), reverse=True)
+    return "\n".join(["slowest rules (seconds, all workers)"]
+                     + [f"  {name:<20} {seconds:>8.2f}" for seconds, name in spent[:10]]
+                     + [f"  {'total':<20} {sum(s for s, _ in spent):>8.2f}"])
 
 
 # -- Diff ---------------------------------------------------------------------
@@ -2726,7 +3053,20 @@ def main(argv=None):
     ap.add_argument("--since", help="only runs started on or after this date (YYYY-MM-DD, UTC); skips site_totals "
                                     "and answer_key")
     ap.add_argument("--out", type=Path, default=ROOT / "local_data" / "check_published.json")
+    ap.add_argument("--changed", metavar="BASE", help="run only the rules whose inputs differ from the merge base "
+                                                      "with this git ref")
+    ap.add_argument("--list", action="store_true", help="with --changed: print the rules chosen and why, run nothing")
+    ap.add_argument("--budget", type=float, metavar="SECONDS",
+                    help=f"fail when the check takes longer (with --changed: {CHANGED_BUDGET} unless given; 0 for none)")
     args = ap.parse_args(argv)
+    if args.changed and (args.rule or args.diff):
+        ap.error("--changed goes with --data, without --rule")
+    if args.list and not args.changed:
+        ap.error("--list goes with --changed")
+    if args.budget is None and args.changed and not args.list:
+        args.budget = CHANGED_BUDGET
+    if args.budget:
+        return run_within(args.budget, [__file__, *(sys.argv[1:] if argv is None else argv)])
     out = args.out.resolve()
     for folder in [args.data] if args.data else args.diff:
         if Path(folder).resolve() in out.parents:
@@ -2742,17 +3082,28 @@ def main(argv=None):
     since = None
     if args.since:
         since = datetime.datetime.fromisoformat(args.since).replace(tzinfo=datetime.timezone.utc).timestamp()
-    names = set(args.rule or BY_NAME)
-    if since is not None and not args.rule:
-        names -= {"site_totals", "answer_key"}
+    names, stale = with_relied(args.rule or BY_NAME, RULES), set()
+    if args.changed:
+        record = worktree_setup.main_checkout(ROOT) / HASHES
+        names, stale = select_changed(args.data, ROOT, args.changed, RULES, record)
+        if args.list:
+            return 0
+        if not names:
+            return 1 if stale else 0
+    if since is not None:
+        out_of_range = left_out_by_since(names) | (set() if args.rule else names & {"answer_key"})
+        names -= out_of_range
+        if out_of_range:
+            print(f"left out with --since, their figures are all-time: {', '.join(sorted(out_of_range))}")
     avoid_cpu0()
     checked, passed, found = check(args.data, None, names, since, max(1, min((os.cpu_count() or 2) - 1, 11)))
     out.write_text(json.dumps([{**f, "run": f["run"] if f["ts"] is None else f"{f['run']} {f['ts']}"}
                                for f in found]), encoding="utf-8")
-    text, failed = report(names, checked, passed, found)
+    text, failed = report(names, checked, passed, found, check_least=since is None and not args.rule)
     print(text)
+    print("\n" + timing_lines(checked))
     print(f"\nevery failure: {out}")
-    return 1 if failed else 0
+    return 1 if failed or stale else 0
 
 
 if __name__ == "__main__":
