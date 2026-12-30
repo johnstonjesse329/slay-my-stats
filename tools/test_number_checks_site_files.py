@@ -692,3 +692,43 @@ def test_a_whole_site_reason_says_how_many_rows_it_stands_for():
 
 def test_a_row_kept_as_published_is_not_counted_as_passed():
     assert [sf.counted_rows([1, 2, 3], 1), sf.counted_rows([], 0), sf.counted_rows([1], 1)] == [2, 1, 0]
+
+
+def party_without_the_uploader(ts):
+    """A won co-op run file on ann's profile that names neither her nor bob."""
+    doc = solo_doc("ann", ts, 3, 20)
+    doc["players"] = [{**doc["players"][0], "id": i} for i in (1, 2)]
+    for act, points in enumerate(doc["map_point_history"]):
+        for point in points:
+            point["player_stats"] *= 2
+            for room in point["rooms"]:
+                room["model_id"] += "_PARTY"
+    return doc
+
+
+def test_a_co_op_run_file_that_does_not_name_the_uploader_still_counts_in_the_fight_averages(site):
+    docs = {ts: party_without_the_uploader(ts) for ts in range(T + 300, T + 305)}
+
+    def made(data):
+        out = players(data)
+        for ts, doc in docs.items():
+            out["ann"].pubs[ts] = {"ts": ts, "floor": 6, "char": CHAR, "mp": True, "mode": "standard"}
+            out["ann"].docs[ts], out["ann"].seats[ts] = doc, None
+        return out
+
+    runs = [run for p in players(site).values() for f in sf.facts(p).values() if (run := sf.bench_run(f))]
+    runs += [sf.bench_run({"doc": d, "assisted": False, "mp": True, "asc": 10, "build": BUILD,
+                           "nodes": sf.nodes_of(d)}) for d in docs.values()]
+    write(site / DEMAND, sf.demand_lines(runs))
+    _, bad, unjudged = check(site, "fight_lines", made(site))
+    assert (bad, unjudged) == ([], [])
+    plant(site, DEMAND, put(("encounters", "ENCOUNTER.E0_PARTY", "tiers", 1, "coop"), "n", 7))
+    assert [field for field, *_ in check(site, "fight_lines", made(site))[1]] == [
+        "encounters.ENCOUNTER.E0_PARTY.tiers.1.coop.n"]
+
+
+def test_a_fight_inside_an_event_is_rebuilt_from_the_record_under_its_encounter():
+    row = {"act": 2, "floor": 4, "enc": "EVENT.E", "fight": "ENCOUNTER.E0", "turns": 3, "dmg": 9}
+    run = sf.gone_fights({"assisted": False, "pub": {"mode": "standard", "floor": 6, "timeline": [row]}})
+    assert [fight[sf.ENC] for fight in run["fights"]] == ["ENCOUNTER.E0"]
+

@@ -228,7 +228,8 @@ def nodes_of(doc):
 
 def facts(player):
     """{ts: what the rules read off one published run}, worked out once for all of them. `doc` is None
-    where the run file is gone."""
+    where the run file is gone, or is a multiplayer one that does not name the uploader: that file is
+    then `unseated`, for the rules that need no seat."""
     cached = player.__dict__.get("_site_facts")
     if cached is not None:
         return cached
@@ -236,15 +237,19 @@ def facts(player):
     out = player.__dict__["_site_facts"] = {}
     for ts, pub in player.pubs.items():
         doc, seat = player.docs.get(ts), player.seats.get(ts)
+        unseated = None
         if doc is not None and (seat is None or seat >= len(doc.get("players") or [])):
-            doc = None  # a multiplayer run that does not name the uploader
+            unseated, doc = doc, None  # a multiplayer run that does not name the uploader
         assisted = pub.get("assisted") is True or assisted_mods(pub.get("mods")) or any(
             assisted_mods((c.get("slay_my_stats_mod") or {}).get("mods")) for c in player.copies.get(ts) or [])
         # the fight averages read run files only, so a later copy of a run already there changes nothing
         left = {name for name, at in ats.items() if at is not None and (
-            doc is None or (first_uploaded_since if name == "fight" else left_out)(player, ts, at))}
-        newer = {name for name in left if too_new(player, ts, ats[name], doc is None)}
-        f = out[ts] = {"ts": ts, "pub": pub, "doc": doc, "assisted": assisted, "left": left, "newer": newer}
+            doc is None and not (name == "fight" and unseated) or
+            (first_uploaded_since if name == "fight" else left_out)(player, ts, at))}
+        newer = {name for name in left
+                 if too_new(player, ts, ats[name], doc is None and not (name == "fight" and unseated))}
+        f = out[ts] = {"ts": ts, "pub": pub, "doc": doc, "assisted": assisted, "left": left, "newer": newer,
+                       "unseated": unseated}
         if doc is None:
             continue
         players = doc["players"]
@@ -992,10 +997,11 @@ def gone_fights(f):
         return None
     fights = []
     for row in pub.get("timeline") or []:
-        if str(row.get("enc")).startswith("ENCOUNTER.") and row.get("turns"):
+        enc = row.get("fight") or row.get("enc")  # a fight inside an event: `enc` names the event
+        if str(enc).startswith("ENCOUNTER.") and row.get("turns"):
             gross = row.get("dmg") or 0
             taken = max(0, gross - (row.get("healed") or 0))
-            fights.append((row["enc"], row["floor"] + 1, None, row["turns"], taken, gross, (taken,),
+            fights.append((enc, row["floor"] + 1, None, row["turns"], taken, gross, (taken,),
                            row["act"] - 1, False))
     if not fights:
         return None
@@ -1009,6 +1015,9 @@ def fight_lines_partial(player):
     for f in facts(player).values():
         if "fight" in f["newer"]:
             continue
+        if doc := f["unseated"]:  # the averages take the party's mean, so no seat is needed
+            f = {**f, "doc": doc, "mode": doc.get("game_mode") or "standard", "asc": doc.get("ascension"),
+                 "mp": True, "nodes": nodes_of(doc), "build": doc.get("build_id")}
         if f["doc"] is None:
             run = gone_fights(f)
             if run:
