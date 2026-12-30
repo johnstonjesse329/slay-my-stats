@@ -3,7 +3,8 @@
     infra/.venv/Scripts/python tools/check_portraits.py [--profile SLUG]
 
 WebKit as an iPhone, at four widths: every row's portrait and caret is measured from its own card's top left
-corner before the row opens, open, and closed again, and all three must be the same. Starts its own preview of
+corner before the row opens, open, after a redraw while open, and closed again, and all must be the same. A row
+The rows are also checked after the phone is turned and back while open. Starts its own preview of
 the built dist/ (python build_site.py first). Exits 1 on a failure, 2 when it cannot run.
 """
 import argparse
@@ -20,22 +21,48 @@ WIDTHS = (430, 390, 375, 320)
 PLACES = """() => [...document.querySelectorAll('#asc-tracker-cards .asc-card')].map(card => {
   const c = card.getBoundingClientRect();
   const r = card.querySelector('.asc-portrait').getBoundingClientRect();
-  const button = card.querySelector('.asc-toggle'), caret = getComputedStyle(button);
-  return {name: card.querySelector('.asc-name').textContent.trim(),
+  const button = card.querySelector('.asc-toggle'), b = button.getBoundingClientRect();
+  // The caret is drawn centred in the button, at its right edge.
+  return {name: card.querySelector('.asc-name').textContent.trim(), open: button.getAttribute('aria-expanded') === 'true',
           portrait: [r.left - c.left, r.top - c.top, r.width, r.height].map(Math.round),
-          caret: [Math.round(button.getBoundingClientRect().top - c.top + parseFloat(caret.paddingTop)), caret.alignItems]};
+          caret: [b.top - c.top + b.height / 2, c.right - b.right].map(Math.round)};
 })"""
 
 
-def measure(page):
-    """(before, open, closed again) for every row."""
+def toggle_all(page):
     buttons = page.locator("#asc-tracker-cards .asc-toggle")
-    states = [page.evaluate(PLACES)]
-    for _ in range(2):
-        for i in range(buttons.count()):
-            buttons.nth(i).click()
-        states.append(page.evaluate(PLACES))
-    return states
+    for i in range(buttons.count()):
+        buttons.nth(i).click(position={"x": 10, "y": 10})   # the middle is close to the A10 link
+
+
+def differences(label, want, got, is_open):
+    if len(want) != len(got):
+        return [f"{label}: {len(want)} rows became {len(got)}"]
+    out = []
+    for was, now in zip(want, got):
+        if now["open"] != is_open:
+            out.append(f"{label} {now['name']}: expected the row {'open' if is_open else 'closed'}")
+        elif (was["portrait"], was["caret"]) != (now["portrait"], now["caret"]):
+            out.append(f"{label} {was['name']}: portrait {was['portrait']} -> {now['portrait']}, "
+                       f"caret {was['caret']} -> {now['caret']}")
+    return out
+
+
+def measure(page, width):
+    """The failures at one width, and how many rows were measured."""
+    before = page.evaluate(PLACES)
+    toggle_all(page)
+    out = differences(f"{width}px open", before, page.evaluate(PLACES), True)
+    page.evaluate("() => updateAll(filterRuns())")
+    out += differences(f"{width}px redrawn while open", before, page.evaluate(PLACES), True)
+    # Turned to landscape (past the phone layout) and back with the rows still open, then closed.
+    for size in ({"width": 844, "height": width}, {"width": width, "height": 800}):
+        page.set_viewport_size(size)
+        page.wait_for_timeout(300)
+    out += differences(f"{width}px open, turned and back", before, page.evaluate(PLACES), True)
+    toggle_all(page)
+    out += differences(f"{width}px closed again", before, page.evaluate(PLACES), False)
+    return out, len(before)
 
 
 def main():
@@ -56,13 +83,9 @@ def main():
                 page.wait_for_selector("#asc-tracker-cards .asc-portrait", timeout=60000)
                 page.wait_for_load_state("networkidle")
                 page.wait_for_function("() => [...document.querySelectorAll('.asc-portrait')].every(i => i.complete)")
-                before, opened, closed = measure(page)
-                rows += len(before)
-                for state, got in (("open", opened), ("closed again", closed)):
-                    for was, now in zip(before, got):
-                        if was != now:
-                            failures.append(f"{width}px {was['name']}, {state}: portrait {was['portrait']} -> "
-                                            f"{now['portrait']}, caret {was['caret']} -> {now['caret']}")
+                found, n = measure(page, width)
+                failures += found
+                rows += n
                 context.close()
             browser.close()
     finally:

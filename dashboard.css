@@ -813,12 +813,12 @@ html { -webkit-tap-highlight-color: transparent; }
      over the row (the A10 link sits above it) and opens the card's details underneath. */
   #asc-tracker-cards { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   #asc-tracker-cards .asc-card { display: grid; grid-template-columns: minmax(0, 1fr) 62px 62px 14px; column-gap: 8px; align-items: center; padding: 8px 10px; }
-  #asc-tracker-cards .asc-char { grid-area: 1 / 1; align-self: start; display: flex; align-items: flex-start; gap: 8px; min-width: 0; min-height: 0; margin-top: 10px; }
+  #asc-tracker-cards .asc-char { grid-area: 1 / 1; display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 0; }
   #asc-tracker-cards .asc-card > .asc-name { grid-area: 1 / 1; }
   #asc-tracker-cards .asc-portrait { position: static; flex: none; width: 44px; height: 44px; }
-  #asc-tracker-cards .asc-name { overflow-wrap: anywhere; align-self: center; }
+  #asc-tracker-cards .asc-name { overflow-wrap: anywhere; }
   #asc-tracker-cards .asc-name .char-label { font-size: var(--fs-md); }
-  #asc-tracker-cards .asc-toggle { display: flex; grid-area: 1 / 1 / 2 / -1; align-self: stretch; justify-content: flex-end; align-items: flex-start; z-index: 1; min-height: 44px; margin: 0; padding: 22px 0 0; background: none; border: 0; border-radius: var(--r-inset); color: var(--text-dim); font: inherit; font-size: var(--fs-xs); cursor: pointer; }
+  #asc-tracker-cards .asc-toggle { display: flex; grid-area: 1 / 1 / 2 / -1; align-self: stretch; justify-content: flex-end; align-items: center; z-index: 1; min-height: 44px; margin: 0; padding: 0; background: none; border: 0; border-radius: var(--r-inset); color: var(--text-dim); font: inherit; font-size: var(--fs-xs); cursor: pointer; }
   .asc-toggle::after { content: "\25B8"; }
   .asc-toggle[aria-expanded="true"]::after { content: "\25BE"; }
   #asc-tracker-cards .asc-mode { grid-area: 1 / 2; min-width: 0; margin: 0; padding: 0; background: none; text-align: center; }
@@ -830,9 +830,11 @@ html { -webkit-tap-highlight-color: transparent; }
   #asc-tracker-cards .asc-sub { margin: 0; }
   #asc-tracker-cards .asc-card:not(.asc-open) .asc-mode > :not(.asc-mode-label, .asc-big, .asc-sub-none) { display: none; }
   /* Open: the two modes' details side by side under the name. */
-  #asc-tracker-cards .asc-card.asc-open { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* --asc-head is the closed row's height (render-helpers.js), so nothing in the first row moves on opening. The
+     space under it is the card's row-gap: WebKit can leave a margin on the modes after the row closes. */
+  #asc-tracker-cards .asc-card.asc-open { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: var(--asc-head, auto); row-gap: 8px; }
   #asc-tracker-cards .asc-card.asc-open .asc-toggle { grid-area: 1 / 1 / 2 / -1; }
-  #asc-tracker-cards .asc-card.asc-open .asc-mode { grid-area: 2 / 1; align-self: start; margin-top: 8px; text-align: left; overflow-wrap: anywhere; }
+  #asc-tracker-cards .asc-card.asc-open .asc-mode { grid-area: 2 / 1; align-self: start; text-align: left; overflow-wrap: anywhere; }
   #asc-tracker-cards .asc-card.asc-open .asc-mode + .asc-mode { grid-area: 2 / 2; }
   /* The milestone table fits the screen: cells wrap rather than scroll sideways. */
   .asc-milestone-dialog { padding: 1rem 0.6rem; }

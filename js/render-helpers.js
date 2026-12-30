@@ -440,9 +440,15 @@ function renderAscTracker() {
     </div>`;
   }).join("");
 
+  el.querySelectorAll(".asc-card.asc-open").forEach(holdAscHead);
+  // A width change (a turned phone) changes the closed row's height.
+  el.ascResize ||= new ResizeObserver(() => requestAnimationFrame(() => el.querySelectorAll(".asc-card.asc-open").forEach(holdAscHead)));
+  el.ascResize.observe(el);
+
   el.querySelectorAll(".asc-toggle").forEach(button => button.addEventListener("click", () => {
     const char = DATA.characters[+button.dataset.charIndex];
     const open = !ascOpenCards.has(char);
+    if (open) holdAscHead(button.closest(".asc-card"));
     ascOpenCards[open ? "add" : "delete"](char);
     button.closest(".asc-card").classList.toggle("asc-open", open);
     button.setAttribute("aria-expanded", String(open));
@@ -519,6 +525,19 @@ function renderAscTracker() {
     link.addEventListener("click", () => openRunLink(+link.dataset.ts));
     bindEnterSpace(link);
   });
+}
+
+// Phones: an open tracker row's first line keeps the closed row's height, so the portrait does not move. The
+// height is the row button's on a closed copy of the card (no button on a desktop, so nothing is set). A copy,
+// because WebKit keeps the open row's styles when the class is only taken off to measure.
+function holdAscHead(card) {
+  const copy = card.cloneNode(true);
+  copy.classList.remove("asc-open");
+  copy.style.visibility = "hidden";
+  card.after(copy);
+  const height = copy.querySelector(".asc-toggle").getBoundingClientRect().height;
+  copy.remove();
+  if (height) card.style.setProperty("--asc-head", `${height}px`);
 }
 
 function charNameCell(char) {
