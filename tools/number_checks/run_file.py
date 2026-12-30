@@ -396,6 +396,39 @@ def shop_items(run, c, at, row, s, kind, listed):
         c.bag(at + name, row.get(name), [])
 
 
+def shop_shelf(run, seat, index, s):
+    """(potions, relics) still on the shelf when the player left the shop on floor `index`, or None for potions
+    when the file cannot say. A solo, non-Blitz shop only; Blitz records its own shelf apart, so it has neither.
+
+    The game writes a declined reward as soon as its screen closes and the shelf only on leaving the room, so the
+    shelf is the tail of the unpicked list. Its length is three potions less those bought, or three with The
+    Courier, which restocks. Cauldron, the one relic sold that raises a reward screen there, offers five potions:
+    those not taken were declined. A run's last floor may never have been left."""
+    if run.doc.get("game_mode") == "blitz":
+        return [], []
+    potions, relics = picks(s, "potion_choices", False), picks(s, "relic_choices", False)
+    taken = picks(s, "potion_choices", True)
+    if "RELIC.CAULDRON" not in picks(s, "relic_choices", True):
+        return potions, relics
+    stats = seat_stats(run, seat)
+    held = set()
+    for earlier in stats[:index]:
+        if earlier is not None:
+            held |= set(picks(earlier, "relic_choices", True))
+            held -= set(earlier.get("relics_removed") or [])
+    bought = len(s.get("bought_potions") or [])
+    on_shelf = 3 if "RELIC.THE_COURIER" in held else 3 - bought
+    last = index == len(stats) - 1
+    if "RELIC.SOZU" in held:       # an offer "taken" under Sozu is written nowhere
+        told = not last and 0 <= len(potions) - on_shelf <= 5
+    else:
+        declined = 5 - (len(taken) - bought)
+        if last and len(potions) == declined:
+            on_shelf = 0
+        told = 0 <= declined and len(potions) == declined + on_shelf
+    return (potions[len(potions) - on_shelf:] if told else None), relics
+
+
 def items(run, seat, timeline, prefix, c, teammate=False):
     for floor, s, row in zip(floors(run), seat_stats(run, seat), timeline):
         if s is None:
@@ -427,7 +460,14 @@ def items(run, seat, timeline, prefix, c, teammate=False):
                               ("potionsRewarded", potions), ("relicsBought", []), ("potionsBought", [])))
         rest = s.get("rest_site_choices")
         c.eq(at + "restChoice", row.get("restChoice"), rest[0] if rest else None)
-        c.lists(at, row, (("relicsForSale", relics_left), ("potionsForSale", potions_left if shop else []),
+        if not shop:
+            potions_left = []
+        elif solo(run):
+            potions_left, relics_left = shop_shelf(run, seat, floor.index, s)
+            if potions_left is None:
+                c.cannot("a Cauldron shop whose potion counts do not add up: the shelf cannot be told")
+                potions_left = row.get("potionsForSale") or []
+        c.lists(at, row, (("relicsForSale", relics_left), ("potionsForSale", potions_left),
                           ("upgradedCards", s.get("upgraded_cards") or []),
                           ("cardsRemoved", ids(s["cards_removed"]) if "cards_removed" in s else [])))
         # The headline pick is the first of the lists checked above.

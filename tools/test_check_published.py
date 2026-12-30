@@ -137,7 +137,7 @@ def test_a_right_page_passes_every_rule(tmp_path):
     checked, passed, found = cp.check(folder(tmp_path), GAME, ORIGINAL)
     assert found == []
     rules = ORIGINAL - {"choice_gain", "relic_rolls", "relics_afford", "relics_vote", "shop_replay", "shop_verdict",
-                        "card_replay", "card_rows", "card_verdict", "shop_afford", "shop_bought", "card_source", "card_table",
+                        "card_replay", "card_rows", "card_verdict", "shop_afford", "shop_bought", "shop_for_sale", "card_source", "card_table",
                         "damage_owner"}  # no chest log on the made-up run
     ledger = {(cp.LEDGER, "turns balanced"), (cp.LEDGER, "spend missing")}
     counted = {k for k in checked if not (isinstance(k, tuple) and k[0] == cp.SECONDS)}
@@ -1686,6 +1686,40 @@ def test_shop_bought_leaves_multiplayer_and_old_parsers():
     assert bought_run({"potionsBought": ["POTION.X"]}, players=2) == (0, [])
     with pytest.raises(cp.NotJudged):
         bought_run({"potionsBought": ["POTION.X"]}, parser=36)
+
+
+def for_sale_run(published, taken=2, players=1, parser=37, after=True, relics=("RELIC.CAULDRON",), extra=(), **stats):
+    """shop_for_sale over a shop where `taken` of Cauldron's five potions were taken, the rest declined, and the
+    shelf's three were left."""
+    potions = [{"choice": f"POTION.T{i}", "was_picked": True} for i in range(taken)] + [
+        {"choice": p, "was_picked": False} for p in
+        [f"POTION.D{i}" for i in range(5 - taken)] + ["POTION.S1", "POTION.S2", "POTION.S3", *extra]]
+    got = [{"choice": r, "was_picked": True} for r in relics]
+    nodes = [node("shop", 50, potion_choices=potions, relic_choices=got, **stats)]
+    if after:
+        nodes.append(node("monster", 50))
+    run = cp.Run({"timeline": [{"potionsForSale": published}]},
+                 {"players": [{}] * players, "map_point_history": [nodes]}, 0, None, RELIC_GAME, parser=parser)
+    return cp.rule_shop_for_sale(run)
+
+
+POTION_SHELF = ["POTION.S1", "POTION.S2", "POTION.S3"]
+
+
+def test_shop_for_sale_takes_declined_offers_off_the_shelf():
+    assert for_sale_run(POTION_SHELF)[:2] == (1, [])
+    # the planted mistake: the three declined potions published as for sale
+    assert for_sale_run(["POTION.D0", "POTION.D1", "POTION.D2", *POTION_SHELF])[1]
+    assert for_sale_run(POTION_SHELF[:2])[1]                     # a shelf potion dropped
+    assert for_sale_run(POTION_SHELF, taken=1)[:2] == (1, [])
+
+
+def test_shop_for_sale_lists_what_it_cannot_tell():
+    checked, bad, unjudged = for_sale_run(POTION_SHELF, extra=("POTION.S4",))   # another mod's larger shelf
+    assert (checked, bad, len(unjudged)) == (0, [], 1)
+    assert for_sale_run(POTION_SHELF, players=2) == (0, [])
+    with pytest.raises(cp.NotJudged):
+        for_sale_run(POTION_SHELF, parser=36)
 
 
 @pytest.mark.parametrize("build, spent, excepted", [

@@ -58,6 +58,9 @@ leaves `gained` out: the site cannot say what stood there, so it may publish no 
 shop_bought: in a solo run, a potion or relic published as bought at a shop is one the run file lists in
 bought_potions or bought_relics. Multiplayer saves lack those lists after purchases, so they are not judged.
 
+shop_for_sale: in a solo run, what is published as for sale at a shop is what was left on its shelf. A potion
+Cauldron offered and the player declined is not. Where the counts do not add up it is listed as unproved.
+
 card_source says where a card row came from: its type is "shop" exactly when the raw run file's node on that
 floor is a shop room, and "reward" (a reward screen's pick inside a shop) appears only there. Every
 cardsOffered row is judged, void ones too; Blitz runs are left out, as in the other card rules.
@@ -3576,6 +3579,30 @@ def rule_shop_bought(run):
     return int(checked > 0), bad
 
 
+def rule_shop_for_sale(run):
+    """Solo runs: the potions and relics published as for sale at a shop are the ones left on its shelf
+    (number_checks.run_file.shop_shelf), not reward offers the player declined there."""
+    shops = [(n, s) for n, (node, s) in enumerate(zip(run.nodes, run.stats))
+             if node.get("map_point_type") == "shop" or _is_room(node, "shop")]
+    if not shops or len(run.doc.get("players") or []) > 1:
+        return 0, []
+    if type(run.parser) is not int or run.parser < SHOP_BOUGHT_PARSER:
+        raise NotJudged(f"parsed before v{SHOP_BOUGHT_PARSER}: declined offers are published as for sale")
+    checked, bad, unjudged = 0, [], []
+    for n, s in shops:
+        floor = run.timeline[n] if n < len(run.timeline) else {}
+        potions, relics = number_run_file.shop_shelf(run, run.seat, n, s)
+        for field, shelf in (("potionsForSale", potions), ("relicsForSale", relics)):
+            published = floor.get(field) or []
+            if shelf is None:
+                unjudged.append("unproved: a Cauldron shop whose potion counts do not add up")
+            elif published or shelf:
+                checked += 1
+                if Counter(published) != Counter(shelf):
+                    bad.append((f"floor {n} shop {field}", published, shelf))
+    return int(checked > 0), bad, unjudged
+
+
 def rule_card_source(run):
     """A card row's type is "shop" exactly when the run file's node on that floor is a shop room, and only a row
     there is marked "reward"."""
@@ -3955,6 +3982,8 @@ RULES = [
          "the visit's gold in every order that balances", rule_shop_afford),
     Rule("shop_bought", "timeline[].potionsBought and relicsBought, relicsOffered picked shop rows",
          "bought_potions and bought_relics, solo runs", rule_shop_bought),
+    Rule("shop_for_sale", "timeline[].potionsForSale and relicsForSale at shops",
+         "potion_choices and relic_choices left unpicked, Cauldron's five offers, solo runs", rule_shop_for_sale),
     Rule("card_source", "cardsOffered rows' source", "the raw run file's room type and card_choices",
          rule_card_source),
     Rule("card_table", "card_shop.json", "the card data and its older values"),
