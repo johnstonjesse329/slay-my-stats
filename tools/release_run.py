@@ -9,7 +9,7 @@
 Every step is "done" only from evidence read at the time (git, what the stage serves, the gamma pass file, results
 recorded for this exact tip), so a run can be interrupted anywhere and started again. When the release rebuilds gamma's runs, or
 changes a file a page rule of the published-number checks lists, tools/release_data_check.py runs those rules on
-gamma's data beside the suite, and prod needs it passed (see published_needed). The full test suite runs once
+gamma's data (after a rebuild, gamma's nightly files are refreshed first: gamma has no nightly job) beside the suite, and prod needs it passed (see published_needed). The full test suite runs once
 per release tip, alongside the gamma deploy, and prod needs it passed (it cannot be waived). The cdk diff for the
 approval file starts after gamma and the upload check, beside what is left of the suite. A failed gamma intent check
 stops the release only after the suite has finished and its verdict is recorded.
@@ -50,6 +50,7 @@ CHECKS = ("upload", "published", "aws", "prod")
 PUBLISHED_OUT_OF_TIME = 3   # release_data_check.py's exit code (not imported: the page rules' needs follow imports)
 PUBLISHED_WORKERS = 5   # the suite beside it uses 6
 PUBLISHED_BUDGET_S = {"all": 600, "some": 180}
+NIGHTLY_FILES_TIMEOUT_S = 900   # build_showcase.py --write takes about 4 min
 NIGHTLY = ["powershell", "-NoProfile", "-NonInteractive", "-Command",
            "Start-ScheduledTask -TaskName 'SlayMyStats daily data check' -ErrorAction Stop"]
 PROD_OK_FILE = "slay-my-stats-prod-ok"   # written by deploy.py after a prod deploy's last step
@@ -959,6 +960,20 @@ class Run:
         update(self.repo, c, lambda cur: cur.__setitem__("published", saved))
         return saved
 
+    def refresh_nightly_files(self, c: dict) -> None:
+        """What prod's nightly job builds, written to gamma from the release checkout (gamma has no such job), so
+        the check judges files built from the rebuilt runs. A failed refresh leaves the check not run."""
+        rc, out = self.tool(c, "build_showcase.py", "--write", capture=True, timeout=NIGHTLY_FILES_TIMEOUT_S)
+        if not rc:
+            return
+        for line in out.splitlines():   # only its own lines: the rest may name players
+            if line.startswith("build_showcase:"):
+                self.say(line)
+        # no result at all, so nothing can be waived and prod stays refused
+        update(self.repo, c, lambda cur: cur.get("checks", {}).pop("published", None))
+        raise Stop(UNCHECKED, f"gamma's nightly files could not be refreshed (build_showcase.py --write exit {rc}), "
+                              "so the published numbers check was not run.")
+
     def published_proof(self, again: bool = False) -> bool:
         """The published-number rules on gamma's data. True when they ran out of time and are to be run `again`,
         once the suite is done."""
@@ -982,6 +997,8 @@ class Run:
         except Stop as e:
             record(self.repo, c, "published", "unchecked", e.why)
             raise Stop(e.code, e.why + waive, e.nxt) from e
+        if need["gate"] == "all" and not again:   # `again` follows a refresh in this same run
+            self.refresh_nightly_files(c)
         rules = "all" if need["gate"] == "all" else need["rules"]
         which = ["--all"] if rules == "all" else ["--rules", ",".join(rules)]
         rc, out = self.tool(c, "release_data_check.py", *which, "--expect-commit", c["tip"],

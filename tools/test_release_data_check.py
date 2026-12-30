@@ -4,9 +4,12 @@ import json
 import shutil
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+import build_showcase
+import build_site
 import check_published as cp
 import daily_data_check as ddc
 import release_data_check as t
@@ -14,7 +17,7 @@ import test_check_published as made
 import test_daily_data_check as daily
 import test_number_checks_page as overview
 from number_checks import page
-from number_checks.base import Skipped
+from number_checks.base import Rows, Skipped
 from test_check_published import made_up_key  # noqa: F401  (autouse)
 
 SHA = "a" * 40
@@ -182,3 +185,98 @@ def test_a_rule_whose_only_row_is_excepted_in_writing_has_not_checked_too_little
         {"rule": "gold_gained", "version": "all", "field": "held[0].n", "reason": "test data"}]}), encoding="utf-8")
     rc, out = run(tmp_path, capsys, gold(), "gold_gained")
     assert rc == t.PASSED and "checked too little" not in out, out
+
+
+def unjudging(monkeypatch, *reasons):
+    """gold_gained judging one row and leaving `reasons` not judged."""
+    rule = replace(cp.BY_NAME["gold_gained"], fn=None, least=0,
+                   finish=lambda data, partials: (1, [], list(reasons)))
+    monkeypatch.setattr(cp, "RULES", [rule if r.name == rule.name else r for r in cp.RULES])
+    monkeypatch.setattr(cp, "BY_NAME", {**cp.BY_NAME, rule.name: rule})
+
+
+def allow(quiet, **limit):
+    entry = {"rule": "gold_gained", "unjudged": "no record", "reason": "test data", **limit}
+    quiet.write_text(json.dumps({"accepted": [], "unjudged": [entry]}), encoding="utf-8")
+
+
+def test_a_row_not_judged_fails_until_an_entry_covers_its_rule_and_reason(tmp_path, capsys, monkeypatch, quiet):
+    unjudging(monkeypatch, Rows("no record (2)", 2))
+    rc, out = run(tmp_path, capsys, gold(), "gold_gained")
+    assert (rc, t.failed_rules(out)) == (t.FAILED, ["gold_gained"]), out
+    assert "FAILED, not judged, no written exception, gold_gained: no record: 2 of 3 rows (66.67%)" in out
+    for limit in ({"rows": 2}, {"share": 0.7}):
+        allow(quiet, **limit)
+        rc, out = run(tmp_path, capsys, gold(), "gold_gained")
+        assert rc == t.PASSED and "excepted in writing, gold_gained: no record: 2 of 3" in out, out
+    for limit in ({"rows": 1}, {"share": 0.5}):
+        allow(quiet, **limit)
+        rc, out = run(tmp_path, capsys, gold(), "gold_gained")
+        assert rc == t.FAILED and "over the written ceiling" in out, out
+    unjudging(monkeypatch, "no record", "something new")   # a planted reason no entry lists
+    allow(quiet, rows=5)
+    rc, out = run(tmp_path, capsys, gold(), "gold_gained")
+    assert rc == t.FAILED and "no written exception, gold_gained: something new: 1 of 3" in out, out
+
+
+@pytest.mark.parametrize("bad", [{}, {"rows": 1, "share": 0.5}, {"share": 2}, {"rows": 0}, {"rows": 1, "run": "x"}])
+def test_an_unjudged_entry_needs_exactly_one_sound_ceiling(tmp_path, capsys, quiet, bad):
+    allow(quiet, **bad)
+    assert run(tmp_path, capsys, gold(), "gold_gained")[0] == t.UNJUDGED
+
+
+def test_a_reason_is_matched_without_its_counts():
+    assert t.reason_of(Rows("figures left out (4)", 4)) == ("figures left out", 4)
+    assert t.reason_of("no record of a run (run, figure): 7") == ("no record of a run (run, figure)", 7)
+    assert t.reason_of("unreadable list: 3 (a, b (c))") == ("unreadable list", 3)
+    assert t.reason_of("no seats") == ("no seats", 1)
+
+
+def test_a_data_folder_is_judged_without_aws(tmp_path, capsys):
+    folder = tmp_path / "data"
+    for key, body in gold(1).items():
+        path = folder.joinpath(*key.split("/"))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body)
+    rc = t.main(["--rules", "gold_gained", "--data", str(folder), "--workers", "0", "--budget", "600"],
+                served=None, client=None)
+    out = capsys.readouterr().out
+    assert (rc, t.failed_rules(out)) == (t.FAILED, ["gold_gained"]), out
+
+
+class Bucket:
+    def __init__(self, refuse=""):
+        self.refuse, self.keys = refuse, []
+
+    def put(self, key, data, metadata, if_match):
+        if key == self.refuse:
+            raise RuntimeError("refused")
+        self.keys.append(key)
+
+
+@pytest.mark.parametrize("refuse", ["", "users/_hall.json.gz"])
+def test_the_nightly_files_write_fails_when_one_of_them_was_not_written(monkeypatch, refuse):
+    built = []
+    monkeypatch.setattr(build_site, "write_showcase_synergy", lambda path: built.append(Path(path).name) or True)
+    monkeypatch.setattr(build_site, "write_mod_synergy", lambda path: built.append(Path(path).name) or True)
+    keys = ["users/_fight-demand.json.gz", "users/_showcase.json.gz", "users/_op-runs.json.gz", "users/_hall.json.gz"]
+    handler = SimpleNamespace(_store=None)
+
+    def refresh(event, context):
+        for key in keys:
+            try:
+                handler._store.put(key, b"", {}, None)
+            except RuntimeError:
+                pass   # the refresh only logs most failures
+
+    benchmark = SimpleNamespace(refresh=refresh, mod_pack=SimpleNamespace(), BENCHMARK_KEY=keys[0],
+                                SHOWCASE_KEY=keys[1], OP_RUNS_KEY=keys[2], HALL_KEY=keys[3])
+    bucket = Bucket(refuse)
+    if refuse:
+        with pytest.raises(SystemExit, match=refuse):
+            build_showcase._write_bucket(bucket, benchmark, handler)
+    else:
+        build_showcase._write_bucket(bucket, benchmark, handler)
+        assert bucket.keys == keys
+    assert built == ["showcase_synergy.json", "mod_synergy.json"]
+    assert benchmark.mod_pack._ADVICE_FILE.is_file()

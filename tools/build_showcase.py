@@ -12,7 +12,9 @@ Usage:
         Gamma bucket, dry run: reads the bucket, writes nothing, prints what would be
         written and the showcase's contents.
     python tools/build_showcase.py --write
-        Same, then writes users/_fight-demand.json.gz and users/_showcase.json.gz.
+        Same, then writes what the job publishes: users/_fight-demand.json.gz, users/_showcase.json.gz,
+        users/_op-runs.json.gz, users/_hall.json.gz and the mod's snapshot. Exits non-zero unless the first
+        four were written. release.py run does this after a release rebuilds gamma's runs.
     python tools/build_showcase.py --bucket slay-my-stats-data --write
         Another bucket (prod's is refused unless you pass it explicitly).
 
@@ -40,6 +42,7 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -80,6 +83,41 @@ class _ToLocal:
 
     def list(self, prefix):
         return self._remote.list(prefix)
+
+
+class _Recording:
+    """A store that notes each key it wrote: the refresh only logs most of its failures."""
+
+    def __init__(self, store):
+        self._store = store
+        self.written = set()
+
+    def __getattr__(self, name):
+        return getattr(self._store, name)
+
+    def put(self, key, *args, **kwargs):
+        result = self._store.put(key, *args, **kwargs)
+        self.written.add(key)
+        return result
+
+
+def _write_bucket(store, benchmark, handler) -> None:
+    """The refresh into the bucket, with the files the Lambda's bundle would carry."""
+    import build_site
+    mod_pack = benchmark.mod_pack
+    if not build_site.write_showcase_synergy(_REPO_ROOT / "infra" / "lambda" / "ingest" / "showcase_synergy.json"):
+        sys.exit("build_showcase: power_data.json is missing; nothing was written.")
+    with tempfile.TemporaryDirectory() as folder:
+        # or the mod's snapshot would be published without its synergy table and advice
+        mod_pack._STATIC_FILE = Path(folder) / "mod_synergy.json"
+        build_site.write_mod_synergy(mod_pack._STATIC_FILE)
+        mod_pack._ADVICE_FILE = _REPO_ROOT / "mod_advice.json"
+        handler._store = recording = _Recording(store)
+        benchmark.refresh({}, None)
+    missing = [key for key in (benchmark.BENCHMARK_KEY, benchmark.SHOWCASE_KEY, benchmark.OP_RUNS_KEY,
+                               benchmark.HALL_KEY) if key not in recording.written]
+    if missing:
+        sys.exit(f"build_showcase: the refresh did not write {', '.join(missing)}.")
 
 
 class _LocalTelemetry:
@@ -131,6 +169,9 @@ def main() -> None:
                benchmark.HALL_KEY, benchmark.PICK_SCREENS_KEY, benchmark.mod_pack.PACK_KEY, benchmark.mod_pack.META_KEY}
         handler._store = _ToLocal(store, handler.DirStore(_REPO_ROOT / "local_data"), own)
         benchmark.refresh({}, None)
+        return
+    if args.write and not args.local:
+        _write_bucket(store, benchmark, handler)
         return
     if not args.write:
         store = _ReadOnly(store)
