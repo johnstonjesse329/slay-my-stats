@@ -68,6 +68,9 @@ ALWAYS = (
     "tools/test_number_checks_base.py",         # imports of every tools/number_checks/*.py
     "tools/test_versioned_game_data.py",        # every tools/**/*.py
 )
+# Tests of the hand-kept lists about tools/. Any change to a tool picks them, and `release.py ready` runs them
+# (tools/export_check.py).
+GUARDS = ("tools/test_select_tests.py",)
 WEB = ("js/*.js", "site/*", "dashboard.css")
 INTENT_CHECKS = "intent-checks/*.json"
 # Each PowerShell script the selector knows -> the tests of what it registers.
@@ -507,6 +510,8 @@ def select(root: Path, changed, tests: list[str], base: str | None = None) -> tu
         return set(NOT_WEB) if _match(path, WEB + (INTENT_CHECKS,)) else set()
     skip = set.intersection(*(allows(p) for p in changed)) if changed else set()
     picked = {t: "always (scans the tree)" for t in ALWAYS if t in tests and t not in skip}
+    if any(p.startswith("tools/") and p.count("/") == 1 and p.endswith(".py") for p in changed):
+        picked.update((t, "checks the lists of tools") for t in GUARDS if t in tests)
     renders = None
     if by_sight or edited is not None:
         names = page_names(root) | (_through(root, edited) if edited is not None else set())

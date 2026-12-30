@@ -613,7 +613,8 @@ full wins. A release whose changed files are all light, with no game data change
 `origin/main` commit, so only the tests its changes pick run; the selector's own reasons to run everything still
 apply, and so does the full suite when deciding fails. Any other release runs the full suite (`--base` with that
 commit, and `--all` too when game data changed). The approval file says which ran (`scoped: ...` or `full suite`).
-A file no domain owns is refused by `ready` and stops `run`: the coordinator maps it in that file. Output is in
+A file no domain owns is refused by `ready` and stops `run`: the coordinator maps it in that file. A branch that
+changes a tool also runs the tool list guards (`GUARDS` in `tools/select_tests.py`) at `ready`. Output is in
 `output/releases/<release id>.tests-<pid>.log`. The release worktree must have no uncommitted files when it starts, and one that gained any while
 it ran leaves the result unchecked. If `run` is killed, or stops on the upload check, while the suite runs on, the next
 `run` waits for it, or takes it as it is if it has finished, and reads the verdict from the log's last line
