@@ -159,12 +159,12 @@ def check_size(browser, base, slug, size, verbose):
             states[tab] = page.evaluate(STATE_JS, args)
             if verbose:
                 print(f"state {label} {tab}: {json.dumps(states[tab], ensure_ascii=True)}")
-            button = page.locator(f"#page-{tab} [id$='-who-all'][id*='{tab}']")
+            button = page.locator(f"#page-{tab} [id$='-who-all'][id*='{tab}']").last   # the table's is the last
             if not (phone and button.count() and button.is_visible() and states[tab]["sort"]):
                 continue
             key = states[tab]["sort"]["key"]
             for who, want in (("all", "g" + key[0].upper() + key[1:]), ("you", key)):
-                page.locator(f"#page-{tab} [id$='-who-{who}'][id*='{tab}']").click()
+                page.locator(f"#page-{tab} [id$='-who-{who}'][id*='{tab}']").last.click()
                 page.wait_for_timeout(500)
                 after = page.evaluate(STATE_JS, args)
                 sort = after["sort"]
