@@ -559,6 +559,17 @@ html { -webkit-tap-highlight-color: transparent; }
 /* You / All players: only where one block of figures is on screen (the desktop table shows both). A segmented
    control on its own row. */
 #cards-who, #relics-table-who { display: none; width: fit-content; margin-bottom: 0.6rem; }
+/* One block of four figure columns at a time: yours, or (the You / All players switch) all players' in its
+   place. The same width as the Relics table's (and PICK_ONE_BLOCK_MQ in js/cards-page.js). */
+@media (max-width: 900px) {
+  #cards-who:not([hidden]) { display: flex; }
+  #cards-table-main:not(.show-all) th:nth-child(n+9), #cards-table-main:not(.show-all) td:nth-child(n+9),
+  #cards-table-main.show-all th:nth-child(n+5):nth-child(-n+8), #cards-table-main.show-all td:nth-child(n+5):nth-child(-n+8) { display: none; }
+  /* The switch already says which set is showing; the column row is then the first on show, so its underlay
+     takes the upward reach. */
+  #cards-thead .cards-groups { display: none; }
+  #cards-thead .cards-groups + tr th::before { top: -4px; }
+}
 /* Rewards / Shops, above the table's caption. */
 #cards-view { margin-bottom: 0.75rem; }
 /* Seed Data, same idea: a snug list, and the picked seed's deck and relics
@@ -3927,11 +3938,6 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
   #cards-table-main { width: 100% !important; table-layout: auto; }
   #cards-table-main .relics-name { gap: 6px; overflow-wrap: anywhere; }
   #cards-table-main .relics-name { gap: 6px; }
-  #cards-who:not([hidden]) { display: flex; }
-  /* Room for four figure columns: yours, or (the You / All players switch)
-     the all-players four in their place. */
-  #cards-table-main:not(.show-all) th:nth-child(n+9), #cards-table-main:not(.show-all) td:nth-child(n+9),
-  #cards-table-main.show-all th:nth-child(n+5):nth-child(-n+8), #cards-table-main.show-all td:nth-child(n+5):nth-child(-n+8) { display: none; }
   #cards-table-main th:nth-child(n+2):nth-child(-n+4),
   #cards-table-main td:nth-child(n+2):nth-child(-n+4) { display: none; }
   #cards-table-main th { white-space: normal !important; padding: 0.3rem 0.15rem !important; font-size: var(--fs-xs) !important; letter-spacing: 0 !important; vertical-align: bottom; }
@@ -3942,10 +3948,6 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
   #cards-table-main:not(.show-all) th:nth-child(7), #cards-table-main.show-all th:nth-child(11) { width: 50px !important; }
   #cards-table-main:not(.show-all) th:nth-child(8), #cards-table-main.show-all th:nth-child(12) { width: 52px !important; }
   #cards-table-main td { padding: 0.18rem 0.15rem !important; font-size: var(--fs-xs) !important; }
-  /* The You / All players switch already says which set is showing. */
-  #cards-thead .cards-groups { display: none; }
-  /* The column row is then the first on show, so its underlay takes the upward reach. */
-  #cards-thead .cards-groups + tr th::before { top: -4px; }
   .cards-thumb-wrap { margin-right: 6px; }
   .cards-thumb { width: var(--cards-thumb-w); height: calc(var(--cards-thumb-w) * 0.75); }
   #cards-table-main td:first-child { white-space: normal !important; }

@@ -10,6 +10,29 @@ const PICK_SORT = { key: "offered", dir: -1 };
 const PICK_FIGURES = [["offered", "Offered"], ["pickRate", "Pick rate"], ["winPicked", "Win % picked"], ["winSkipped", "Win % skipped"]];
 // The same figure's column in the All players block: "offered" -> "gOffered".
 const allKey = key => "g" + key[0].toUpperCase() + key.slice(1);
+// Below this width a pick table shows one block of figures at a time, under the You / All players switch
+// (dashboard.css has the same width).
+const PICK_ONE_BLOCK_MQ = window.matchMedia("(max-width: 900px)");
+// Phones hide the text columns after the name: a sort by one would be out of sight.
+const pickSortHidden = key => PHONE_MQ.matches && ["owner", "type", "rarity"].includes(key);
+
+// Under this many all-players offers (or, for Win % obtained, times obtained) a rate is mostly luck, so it
+// can't top a sort in either direction. Rate column -> the count behind it.
+const PICK_THIN = 50;
+const PICK_RATE_COUNTS = { gPickRate: "gOffered", gWinPicked: "gOffered", gWinSkipped: "gOffered", gWinObtained: "gObtained" };
+// Sorts a pick table's rows in place by the chosen column.
+function sortPickRows(rows, key, dir) {
+  const count = PICK_RATE_COUNTS[key];
+  const thin = r => !!count && !(r[count] >= PICK_THIN);
+  const text = ["title", "owner", "type", "rarity"].includes(key);
+  return rows.sort((a, b) => {
+    if (thin(a) !== thin(b)) return thin(a) ? 1 : -1;
+    const av = a[key], bv = b[key];
+    const cmp = text ? String(av ?? "").localeCompare(String(bv ?? "")) : (av ?? -Infinity) - (bv ?? -Infinity);
+    return dir * (cmp || a.title.localeCompare(b.title));
+  });
+}
+
 // `key` moved into one audience's block, when it is one of the table's figure columns (`figures`, their keys).
 function sortKeyFor(key, showAll, figures) {
   const base = figures.find(k => k === key || allKey(k) === key);
@@ -91,8 +114,6 @@ const CARDS_VIEW_TEXT = {
   rewards: "Card rewards from fights, events and Ancients. Shop cards are under Shops.",
   shops: "Shop cards you could afford. Gold also goes to relics, potions and removals, so buy rates run low.",
 };
-const CARDS_THIN_OFFERS = 50; // under this many all-players offers a rate is mostly luck, so it can't top a sort
-const CARDS_RATE_KEYS = new Set(["gPickRate", "gWinPicked", "gWinSkipped"]);
 
 (function initCardsFilters() {
   // A choice the shared bar names on phones (cardsPagePills): redraw the page, then the bar.
@@ -289,21 +310,8 @@ function globalCardTallies() {
   return byId;
 }
 
-// Sorts the table's rows in place by the chosen column.
 function sortCardRows(rows) {
-  const STRING_COLS = new Set(["title", "owner", "type", "rarity"]);
-  const thin = r => CARDS_RATE_KEYS.has(cardsSortKey) && !(r.gOffered >= CARDS_THIN_OFFERS);
-  return rows.sort((a, b) => {
-    if (thin(a) !== thin(b)) return thin(a) ? 1 : -1;   // after all others, whichever the direction
-    const av = a[cardsSortKey], bv = b[cardsSortKey];
-    let cmp;
-    if (STRING_COLS.has(cardsSortKey)) {
-      cmp = String(av ?? "").localeCompare(String(bv ?? ""));
-    } else {
-      cmp = (av ?? -Infinity) - (bv ?? -Infinity);
-    }
-    return cardsSortDir * (cmp || a.title.localeCompare(b.title));
-  });
+  return sortPickRows(rows, cardsSortKey, cardsSortDir);
 }
 
 function renderCardsPage() {
@@ -319,7 +327,8 @@ function renderCardsTable() {
   const raw  = aggregateCards();
   const global = globalCardTallies();
   const wait = global && actPending() ? "…" : "—";
-  cardsSortKey = syncTableWho("cards-who", document.getElementById("cards-table-main"), !!global, isPhone(),
+  if (pickSortHidden(cardsSortKey)) ({ key: cardsSortKey, dir: cardsSortDir } = PICK_SORT);
+  cardsSortKey = syncTableWho("cards-who", document.getElementById("cards-table-main"), !!global, PICK_ONE_BLOCK_MQ.matches,
     cardsSortKey, PICK_FIGURES.map(([key]) => key));
   const cardData = DATA.cardData || {};
   const cardChar = DATA.cardChar || {};
@@ -412,7 +421,9 @@ function renderCardsTable() {
       colgroup = document.createElement("colgroup");
       table.insertBefore(colgroup, table.firstChild);
     }
-    colgroup.innerHTML = cols.map(c => `<col style="width:${c.width}">`).join("");
+    // With one block on show its columns line up with the first cols either way.
+    const shown = PICK_ONE_BLOCK_MQ.matches ? cols.slice(0, cols.length - (global ? figures.length : 0)) : cols;
+    colgroup.innerHTML = shown.map(c => `<col style="width:${c.width}">`).join("");
   }
   const thClass = (col) => [col.align === "right" && "cards-num", col.all && "cards-all-col", col.groupStart && "cards-all-start",
     cardsSortKey === col.key && "cards-sorted"].filter(Boolean).join(" ");
@@ -482,11 +493,13 @@ function renderCardsTable() {
   fillTableProgressively(tbody, rows, cardRowHtml);
 }
 
-// Phones show four figure columns at widths of their own (dashboard.css), so
-// the table's pinned column widths follow the breakpoint.
-PHONE_MQ.addEventListener("change", () => {
-  if (currentPage === "cards") renderCardsPage();
-});
+// Both pick tables' columns, colgroups and sort follow these widths. The tab on screen redraws now, the
+// other on its next visit.
+[PHONE_MQ, PICK_ONE_BLOCK_MQ].forEach(mq => mq.addEventListener("change", () => ["cards", "relics"].forEach(page => {
+  if (currentPage !== page) pageDirty[page] = true;
+  else if (page === "cards") renderCardsPage();
+  else renderRelicsTable();
+})));
 
 // =========================================================================
 // Favourites: the player's most picked, best win % and most bought card of

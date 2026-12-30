@@ -4,20 +4,26 @@ only: it starts its own preview server (like tools/check_overflow.py) and never 
 
     python tools/check_sibling_pages.py [--profile SLUG] [--base http://127.0.0.1:PORT] [-v]
 
-It opens both tabs of the pinned profile at 1920x1080 and 390x844 (phone). The all-players totals are a fixed
-fixture served in place of /users/_stats.json.gz, so both blocks of figures always render.
+It opens both tabs of the pinned profile at 1920x1080, 820x1180 (tablet) and 390x844 (phone). The all-players
+totals are a fixed fixture served in place of /users/_stats.json.gz, so both blocks of figures always render;
+it gives every card and relic either 100 offers or under 50.
 
 What fails (one line each, "FAIL <size> <tab> <what>: <detail>"):
   select               a native <select> on the tab
   switch control       a switch that is not the segmented control (.roster-seg, .roster-seg-btn, aria-pressed)
   switch missing       a switch the tab should have is not there
-  audience switch      a You / All players switch shows on one tab and not the other, or not on a phone
+  audience switch      a You / All players switch shows on one tab and not the other, not at or under 900px,
+                       or (the table's) over it
+  one block            (900px and under) both blocks of figures show at once
   switch row           (phone) two switches share a row, a button is under 44px, or a control has to scroll
-  sideways overflow    the page scrolls sideways
-  default sort         the two tables open sorted by different columns or directions
-  shared columns       the four shared figure columns differ in name or order, in either block
-  off screen           the sorted column, or (phone) one of the four shared headings, is not fully on screen
-  audience sort        (phone) switching to All players and back does not keep the sort on the same figure
+  sideways overflow    (phone) the page scrolls sideways
+  default sort         a table does not open sorted by Offered, descending
+  shared columns       a block of a table does not start with Offered, Pick rate, Win % picked, Win % skipped
+  off screen           the sorted column, or (900px and under) one of the four shared headings, is not fully on screen
+  audience sort        (900px and under) switching to All players and back loses the sort's figure or direction
+  thin offers          an All players rate sort, either direction, lists an item with under 50 offers above one with more
+  resize               a sort made on a wide window is out of sight, or the wrong one, after the window narrowed
+                       while the other tab was open
 
 Exit 1 on any failure, 2 when it cannot run, 0 when clean.
 """
@@ -33,7 +39,13 @@ from preview_server import ROOT, start_server, stop_server, pinned_slug, OVERFLO
 import check_overflow as co                                                                 # noqa: E402
 
 TABS = ("cards", "relics")
-SIZES = ((1920, 1080, 1, False), (390, 844, 3, True))
+SIZES = ((1920, 1080, 1, False), (820, 1180, 2, True), (390, 844, 3, True))
+ONE_BLOCK_WIDTH, PHONE_WIDTH = 900, 700
+# The figures both tables start with, and the sort they open with: fixed here, so two tables that are wrong
+# the same way still fail.
+COLUMNS = [("offered", "Offered"), ("pickRate", "Pick rate"), ("winPicked", "Win % picked"), ("winSkipped", "Win % skipped")]
+DEFAULT_SORT = ("offered", "\u25be")
+UP = "\u25b4"
 # Each switch: its name, the tabs that have it, and what finds its buttons on a tab. Found by what the buttons
 # do, not by their classes, so a switch built another way is still found and reported.
 SWITCHES = (
@@ -46,9 +58,14 @@ TABLE = {"cards": "#cards-table-main", "relics": "#relics-table"}
 
 
 def stats_fixture():
-    """Fixed all-players totals in the shape the pick tables read (handler.py's slots)."""
-    row = [40, 20, 8, 4, 100, 30, 0, 0, 10, 3]
-    kinds = {"cards": {"CARD.BASH": row}, "cardsSince": {}, "relics": {"RELIC.ANCHOR": row}}
+    """Fixed all-players totals in the shape the pick tables read (handler.py's slots). Of every four items two
+    have 100 offers and a 30% pick rate, one has 10 offers all picked and one 10 offers never picked."""
+    thick = [30, 10, 0, 0, 100, 20, 0, 0, 0, 0]
+    rows = ([10, 5, 0, 0, 10, 0, 0, 0, 0, 0], thick, [0, 0, 0, 0, 10, 3, 0, 0, 0, 0], thick)
+    ids = {kind: sorted(json.loads((ROOT / f"{kind[:-1]}_data.json").read_text(encoding="utf-8")))
+           for kind in ("cards", "relics")}
+    kinds = {kind: {id_: rows[i % 4] for i, id_ in enumerate(found)} for kind, found in ids.items()}
+    kinds["cardsSince"] = kinds["cards"]
     lane = {"chars": {"IRONCLAD": [100, 40]}, "picks": {"IRONCLAD": kinds}}
     return {"pickSlots": 7, "givenVersion": 1, "shopVersion": 1, "sinceVersion": 2,
             "solo": lane, "multi": {"chars": {}, "picks": {}}}
@@ -85,19 +102,31 @@ STATE_JS = r"""
     sort: sorted ? { key: sorted.dataset.sort, arrow: (sorted.textContent.match(/[▾▴]/) || [""])[0], onScreen: onScreen(sorted) } : null,
     you: figures(false), all: figures(true),
     clipped: shownFigures.filter(th => !onScreen(th)).map(th => th.textContent.trim()),
+    blocks: [false, true].filter(b => all.some(th => th.classList.contains("cards-num") && th.classList.contains("cards-all-col") === b && shown(th))).length,
     figuresShown: shownFigures.length,
   };
 }
 """
 
 
-def judge(label, phone, states):
+# The all-players offers of the rows drawn, top first (0 where there are none).
+OFFERS_JS = r"""
+(table) => {
+  const at = [...document.querySelector(table + " thead tr:last-child").children].findIndex(th => th.dataset.sort === "gOffered");
+  return [...document.querySelectorAll(table + " tbody tr:not(.table-more)")]
+    .map(tr => parseInt(tr.children[at].textContent.replace(/,/g, ""), 10) || 0);
+}
+"""
+
+
+def judge(label, width, states):
     """The failures of one window size, from each tab's state: [(tab, what, detail)]."""
     fails = []
+    phone, one_block = width <= PHONE_WIDTH, width <= ONE_BLOCK_WIDTH
     for tab, s in states.items():
         if s["selects"]:
             fails.append((tab, "select", f"{s['selects']} native <select> on the tab"))
-        if s["overflow"] > 1:
+        if phone and s["overflow"] > 1:
             fails.append((tab, "sideways overflow", f"{s['overflow']}px wider than the window"))
         for sw in s["switches"]:
             if not sw["expected"]:
@@ -113,67 +142,128 @@ def judge(label, phone, states):
             for a, b in zip(rows, rows[1:]):
                 if b[0] < a[1] - 1:
                     fails.append((tab, "switch row", f"{a[2]} and {b[2]} share a row"))
-        if not s["sort"]:
-            fails.append((tab, "default sort", "no column is marked as sorted"))
+        if not s["sort"] or (s["sort"]["key"], s["sort"]["arrow"]) != DEFAULT_SORT:
+            fails.append((tab, "default sort", f"opens with {s['sort']}, not Offered descending"))
         elif not s["sort"]["onScreen"]:
             fails.append((tab, "off screen", f"the sorted column {s['sort']['key']}"))
-        if phone and (s["clipped"] or s["figuresShown"] < 4):
+        if one_block and (s["clipped"] or s["figuresShown"] < 4):
             fails.append((tab, "off screen", f"shared headings: {s['figuresShown']} shown, cut: {s['clipped']}"))
-        if len(s["you"]) < 4 or len(s["all"]) < 4:
-            fails.append((tab, "shared columns", f"You has {len(s['you'])}, All players has {len(s['all'])} of 4"))
-    cards, relics = states["cards"], states["relics"]
-    if cards["sort"] and relics["sort"]:
-        a, b = ((s["sort"]["key"], s["sort"]["arrow"]) for s in (cards, relics))
-        if a != b:
-            fails.append(("relics", "default sort", f"cards {a}, relics {b}"))
-    for block in ("you", "all"):
-        if cards[block] != relics[block]:
-            a, b = ([c["label"] for c in s[block]] for s in (cards, relics))
-            fails.append(("relics", "shared columns", f"{block}: cards {a}, relics {b}"))
+        if one_block and s["blocks"] != 1:
+            fails.append((tab, "one block", f"{s['blocks']} blocks of figures on screen"))
+        for block, name in (("you", "You"), ("all", "All players")):
+            want = [(("g" + k[0].upper() + k[1:]) if block == "all" else k, label_) for k, label_ in COLUMNS]
+            got = [(c["key"], c["label"]) for c in s[block]]
+            if got != want:
+                fails.append((tab, "shared columns", f"{name}: {[c[1] for c in got]}"))
     for name, tabs, _ in SWITCHES:
         if tabs != TABS:
             continue
         seen = {tab: next(sw["visible"] for sw in s["switches"] if sw["name"] == name) for tab, s in states.items()}
-        if len(set(seen.values())) > 1 or (phone and not all(seen.values())):
+        wrong = (one_block and not all(seen.values())) or (name == "table audience" and not one_block and any(seen.values()))
+        if len(set(seen.values())) > 1 or wrong:
             fails.append(("relics", "audience switch", f"{name} visible: {seen}"))
     return [(label, *f) for f in fails]
 
 
-def check_size(browser, base, slug, size, verbose):
-    label, phone = co.size_label(size), size[3]
+def fixtures_on(page):
     totals = json.dumps(stats_fixture())
+    page.route(re.compile(r"/users/_stats\.json\.gz"),
+               lambda route: route.fulfill(status=200, content_type="application/json", body=totals))
 
-    def fixtures(page):
-        page.route(re.compile(r"/users/_stats\.json\.gz"),
-                   lambda route: route.fulfill(status=200, content_type="application/json", body=totals))
 
-    ctx, page, errors = co.open_profile(browser, base, slug, size, "#cards", False, on_page=fixtures)
+def show(page, tab):
+    page.evaluate("h => { location.hash = h; window.scrollTo(0, 0); }", "#" + tab)
+    page.wait_for_selector(f"{TABLE[tab]} thead th.cards-all-col", state="attached", timeout=30000)
+    page.wait_for_selector(f"#page-{tab}[data-ready]", state="attached", timeout=30000)
+    co.settle(page, 500)
+
+
+def read(page, tab):
+    return page.evaluate(STATE_JS, [tab, TABLE[tab], [list(sw) for sw in SWITCHES]])
+
+
+def sort_by(page, tab, key):
+    page.locator(f"{TABLE[tab]} thead th[data-sort='{key}']").click()
+    page.wait_for_timeout(300)
+
+
+def switch_to(page, tab, who):
+    page.locator(f"#page-{tab} [id$='-who-{who}'][id*='{tab}']").last.click()   # the table's is the last
+    page.wait_for_timeout(300)
+
+
+def audience_checks(page, label, tab):
+    """One block at a time: the default sort and an ascending one on another figure both survive the switch."""
+    fails = []
+    for case, (key, arrow) in (("default", DEFAULT_SORT), ("ascending", ("pickRate", UP))):
+        if case == "ascending":
+            sort_by(page, tab, key)
+            sort_by(page, tab, key)
+        for who, want in (("all", "g" + key[0].upper() + key[1:]), ("you", key)):
+            switch_to(page, tab, who)
+            s = read(page, tab)
+            sort = s["sort"]
+            if not (sort and (sort["key"], sort["arrow"]) == (want, arrow) and sort["onScreen"] and not s["clipped"]):
+                fails.append((label, tab, "audience sort", f"{case}, after {who}: sort {sort}, wanted {want} {arrow!a} on screen; cut: {s['clipped']}"))
+    return fails
+
+
+def thin_checks(page, label, tab, one_block):
+    """All players' pick rate, both directions: nothing with under 50 offers above something with more."""
+    if one_block:
+        switch_to(page, tab, "all")
+    fails = []
+    for direction in ("first click", "second click"):
+        sort_by(page, tab, "gPickRate")
+        offers = page.evaluate(OFFERS_JS, TABLE[tab])
+        thin = [n < 50 for n in offers]
+        if not offers or thin[0] or thin != sorted(thin):
+            fails.append((label, tab, "thin offers", f"{direction}: offers from the top {offers[:8]}"))
+    return fails
+
+
+def resize_checks(browser, base, slug):
+    """A sort made wide, the other tab opened, the window narrowed, then back: (sort made, width, sort wanted)."""
+    fails = []
+    for made, size, want in (("gPickRate", (820, 1180), "pickRate"), ("rarity", (390, 844), DEFAULT_SORT[0])):
+        for tab, other in (TABS, TABS[::-1]):
+            ctx, page, _ = co.open_profile(browser, base, slug, SIZES[0], "#" + tab, False, on_page=fixtures_on)
+            try:
+                show(page, tab)
+                sort_by(page, tab, made)
+                show(page, other)
+                page.set_viewport_size({"width": size[0], "height": size[1]})
+                page.wait_for_timeout(500)
+                show(page, tab)
+                sort = read(page, tab)["sort"]
+                if not (sort and sort["key"] == want and sort["onScreen"]):
+                    fails.append((f"{size[0]}x{size[1]}", tab, "resize", f"sorted by {made} when wide, now {sort}, wanted {want} on screen"))
+            finally:
+                ctx.close()
+    return fails
+
+
+def check_size(browser, base, slug, size, verbose):
+    label, width = co.size_label(size), size[0]
+    one_block = width <= ONE_BLOCK_WIDTH
+    ctx, page, errors = co.open_profile(browser, base, slug, size, "#cards", False, on_page=fixtures_on)
     states, fails = {}, []
     try:
         for tab in TABS:
-            page.evaluate("h => { location.hash = h; window.scrollTo(0, 0); }", "#" + tab)
-            page.wait_for_selector(f"{TABLE[tab]} thead th.cards-all-col", state="attached", timeout=30000)
-            page.wait_for_selector(f"#page-{tab}[data-ready]", state="attached", timeout=30000)
-            co.settle(page, 800)
-            args = [tab, TABLE[tab], [list(sw) for sw in SWITCHES]]
-            states[tab] = page.evaluate(STATE_JS, args)
+            show(page, tab)
+            states[tab] = read(page, tab)
             if verbose:
                 print(f"state {label} {tab}: {json.dumps(states[tab], ensure_ascii=True)}")
-            button = page.locator(f"#page-{tab} [id$='-who-all'][id*='{tab}']").last   # the table's is the last
-            if not (phone and button.count() and button.is_visible() and states[tab]["sort"]):
-                continue
-            key = states[tab]["sort"]["key"]
-            for who, want in (("all", "g" + key[0].upper() + key[1:]), ("you", key)):
-                page.locator(f"#page-{tab} [id$='-who-{who}'][id*='{tab}']").last.click()
-                page.wait_for_timeout(500)
-                after = page.evaluate(STATE_JS, args)
-                sort = after["sort"]
-                if not (sort and sort["key"] == want and sort["onScreen"] and not after["clipped"]):
-                    fails.append((label, tab, "audience sort", f"after {who}: sort {sort}, wanted {want} on screen; cut: {after['clipped']}"))
+            button = page.locator(f"#page-{tab} [id$='-who-all'][id*='{tab}']").last
+            switchable = one_block and button.count() and button.is_visible()
+            if switchable:
+                fails += audience_checks(page, label, tab)
+            if switchable or not one_block:
+                fails += thin_checks(page, label, tab, one_block)
         fails += [(label, "-", "script error", e) for e in errors[:3]]
     finally:
         ctx.close()
-    return judge(label, phone, states) + fails
+    return judge(label, width, states) + fails
 
 
 def main():
@@ -200,6 +290,7 @@ def main():
             try:
                 for size in SIZES:
                     fails += check_size(browser, base, slug, size, args.verbose)
+                fails += resize_checks(browser, base, slug)
             finally:
                 browser.close()
     except Exception as exc:   # no verdict: not a pass

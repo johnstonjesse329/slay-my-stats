@@ -14,7 +14,7 @@
       "viewport": [390, 844],
       "ready_when": "#relics-tbody .relics-name",
       "expect": [
-        {"selector": "#page-relics select", "absent": true, "new": true},
+        {"selector": "#page-relics select", "absent": true},
         {"selector": "#relics-rarity-starter", "count": 1, "new": true},
         {"selector": "#relics-table-who.roster-seg", "count": 1, "new": true},
         {"selector": "#relics-thead th:nth-child(3)", "text": "Offered", "new": true}

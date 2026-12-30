@@ -95,13 +95,6 @@ function globalRelicTallies() {
   return byId;
 }
 
-// Phones and tablets show one block of figure columns (yours or all players'); the CSS does the rest.
-const RELICS_ONE_BLOCK_MQ = window.matchMedia("(max-width: 900px)");
-// Phones also leave out the Rarity column, as the Cards table does (dashboard.css).
-const RELICS_NO_RARITY_MQ = window.matchMedia("(max-width: 700px)");
-[RELICS_ONE_BLOCK_MQ, RELICS_NO_RARITY_MQ].forEach(mq => mq.addEventListener("change", () => {
-  if (currentPage === "relics") renderRelicsTable();
-}));
 bindTableWho("relics-table-who", "relics-table", RELIC_FIGURES.map(([key]) => key),
   () => relicsSortKey, key => { relicsSortKey = key; }, () => renderRelicsTable());
 
@@ -165,17 +158,11 @@ function renderRelicsTable() {
   }).filter(r => (relicsActiveRarity === "all" || r.rarity.toLowerCase() === relicsActiveRarity)
     && (!relicsNameFilter || r.title.toLowerCase().includes(relicsNameFilter)));
   const table = document.getElementById("relics-table");
-  relicsSortKey = syncTableWho("relics-table-who", table, !!global, RELICS_ONE_BLOCK_MQ.matches,
+  if (pickSortHidden(relicsSortKey)) ({ key: relicsSortKey, dir: relicsSortDir } = PICK_SORT);
+  relicsSortKey = syncTableWho("relics-table-who", table, !!global, PICK_ONE_BLOCK_MQ.matches,
     relicsSortKey, RELIC_FIGURES.map(([key]) => key));
 
-  const STRING_COLS = new Set(["title", "rarity"]);
-  rows.sort((a, b) => {
-    const av = a[relicsSortKey], bv = b[relicsSortKey];
-    const cmp = STRING_COLS.has(relicsSortKey)
-      ? String(av ?? "").localeCompare(String(bv ?? ""))
-      : (av ?? -Infinity) - (bv ?? -Infinity);
-    return relicsSortDir * (cmp || a.title.localeCompare(b.title));
-  });
+  sortPickRows(rows, relicsSortKey, relicsSortDir);
 
   const scope = sharedActiveChar === "ALL" ? "all characters" : fmtCharName(sharedActiveChar);
   document.getElementById("relics-caption").textContent =
@@ -202,13 +189,13 @@ function renderRelicsTable() {
     table.insertBefore(colgroup, table.firstChild);
   }
   // With one block on show (phones), its columns line up with the first nine cols either way.
-  const shown = RELICS_ONE_BLOCK_MQ.matches ? cols.slice(0, figures.length + 2) : cols;
+  const shown = PICK_ONE_BLOCK_MQ.matches ? cols.slice(0, figures.length + 2) : cols;
   const [nameWidth, rarityWidth] = shown.length > figures.length + 2 ? [15, 8] : [20, 8];
   const figureWidth = (100 - nameWidth - rarityWidth) / (shown.length - 2);
   // The classes carry the widths dashboard.css sets on phones and tablets.
   colgroup.innerHTML = shown.map((c, k) =>
     `<col class="${k === 0 ? "relics-col-name" : k === 1 ? "relics-col-rarity" : `relics-col-figure relics-col-${figures[(k - 2) % figures.length][0]}`}" style="width:${k === 0 ? nameWidth : k === 1 ? rarityWidth : figureWidth.toFixed(2)}%">`)
-    .filter((col, k) => !(k === 1 && RELICS_NO_RARITY_MQ.matches)).join("");
+    .filter((col, k) => !(k === 1 && PHONE_MQ.matches)).join("");
   const thead = document.getElementById("relics-thead");
   thead.innerHTML = groupRow + `<tr>${cols.map(c => {
     const cls = [c.align === "right" && "cards-num", c.you && "cards-you", c.all && "cards-all-col", c.key === "rarity" && "relics-rarity", c.groupStart && "cards-all-start",
