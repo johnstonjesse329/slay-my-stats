@@ -307,6 +307,12 @@ A rule can report these besides pass and fail:
 A figure that exists only on a page (worked out in the browser, in no published file) is invisible to
 `coverage.py`. List it by hand under `figures` in `registry.json`, with its rules or a reason.
 
+**Peak damage.** `peak_damage` works out from the log the uploader's best turn and its parts, own and pet hits plus
+the losses no dealer is named for, without `records.py`. The number, the turn and the parts must match, the parts must add
+up, and it is left out when damage nobody can be named for could change it. A solo fight's HP removed must also equal the
+fight row's `removed`. A fight with an undone turn is judged only as far as the other fights bound it. Profiles parsed
+before `PEAK_PARSER` are not judged (`CHECK_PEAK_PARSER` overrides it for a trial).
+
 **Daily data check.** `tools/daily_data_check.py` runs the check above on the live data once a day: read-only AWS,
 only the files the check reads, through the S3 cache. That covers the runs, profile summaries, site-wide `users/_*`
 files, seed and co-op files and the mod pack. It also writes `listing.json` (when each `users/`, `raw/` and `mod/`

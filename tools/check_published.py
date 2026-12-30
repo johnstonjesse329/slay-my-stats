@@ -2079,6 +2079,211 @@ def _judge_owners(field, shown, removed, walk):
     return bad, walk
 
 
+# -- Peak damage --------------------------------------------------------------
+# peak_damage works out from the log the most damage one of the uploader's turns did and what it was made of:
+# own hits and pet hits (HP + Block + overkill), and the HP removed by damage no dealer is named for (in a solo
+# run all of it; in multiplayer the uploader's share, by _Owners). It keeps its own turn numbers: a turn lasts
+# until the next one's first event, so damage at the end of the enemies' turn stays with the turn that ended.
+# A fight with a sign of an undone turn is judged only as far as the fights without one bound it. In a solo run
+# the HP of each clean fight must also equal the fight row's `removed`. It judges profiles at PEAK_PARSER or later
+# (CHECK_PEAK_PARSER overrides it for a trial).
+
+PEAK_PARSER = 36
+PEAK_PARTS = ("own", "pet", "doom", "poison", "other")  # also the order that breaks a tie of remainders
+NO_HP_LOSS = "hits the log shows no HP loss for"
+PEAK_UNDONE = "the peak turn is in a fight with an undone turn"
+
+
+class _PeakOwners(_Owners):
+    """_Owners, also keeping each no-dealer loss's split: {event index: (HP per seat, source)}."""
+
+    def __init__(self, events, party):
+        self.split, self.source = {}, "other"
+        super().__init__(events, party)
+
+    def _credit(self, source, hp, shares):
+        self.source = source
+        super()._credit(source, hp, shares)
+
+    def _keep(self, i, walk):
+        before, self.source = list(self.owned), "other"
+        walk()
+        self.split[i] = [after - was for after, was in zip(self.owned, before)], self.source
+
+    def _hit(self, i, e, a):
+        if (a.get("t") != "P" and not a.get("by") and self._dealer(a) is None and _count(a.get("unb"))
+                and self.causes.get(fight_hp.ref(e)) in fight_hp.COUNTED):
+            self._keep(i, lambda: self._no_dealer(i, a, a["unb"]))
+
+    def _loss(self, i, e, a):
+        self._keep(i, lambda: super(_PeakOwners, self)._loss(i, e, a))
+
+
+def _peak_fight(events, seat, party):
+    """One fight's ({turn: {part: damage}}, {turn: damage nobody can be named for}, enemy HP removed,
+    whether a counted hit shows no HP loss)."""
+    closed = next((k + 1 for k, e in enumerate(events) if e.get("k") == "fight1"), len(events))
+    walk = _PeakOwners(events[:closed], party)
+    waiting, receipt_only = defaultdict(list), {}
+    silent = False
+    for i, e in enumerate(events[:closed]):
+        a = e.get("a") or {}
+        if e.get("k") == "hp" and a.get("c") != "P" and whole(a.get("d")) < 0:
+            waiting[_creature(a, a.get("c")), -a["d"]].append(i)
+            if walk.causes.get(fight_hp.ref(e)) == "hit":
+                receipt_only[i] = -a["d"]
+        elif e.get("k") == "hit" and a.get("t") != "P" and _count(a.get("unb")):
+            found = waiting.get((_creature(a, a.get("t")), a["unb"]))
+            if found:
+                receipt_only.pop(found.pop(), None)
+            else:
+                silent = silent or walk.causes.get(fight_hp.ref(e)) in fight_hp.COUNTED
+    turns, doubt, removed, turn = defaultdict(Counter), Counter(), 0, 1
+    seen, ended = 1, False  # the highest turn number so far, and whether the enemies have ended their turn since
+    for i, e in enumerate(events):
+        a, k = e.get("a") or {}, e.get("k")
+        mine = (a.get("sourceSlot", a.get("targetSlot")) or 0) == seat
+        number = None
+        if k in ("turn0", "erese", "extra") and (a.get("targetSlot") or 0) == seat:
+            number = a.get("turn")
+        elif k == "side0" and a.get("side") != "Enemy":
+            # in multiplayer the table's number is not the player's: count on from the turns seen
+            number = (a.get("turn") or e.get("t")) if party == 1 else seen + 1 if ended else None
+        elif k in ("play1", "draw1", "energy+") and mine:
+            number = a.get("playerTurn")
+        if k == "side1" and a.get("side") == "Enemy":
+            ended = True
+        if type(number) is int and number > 0 and i < closed:
+            turn, seen, ended = number, max(seen, number), False
+        cause = walk.causes.get(fight_hp.ref(e))
+        if k == "hit" and a.get("t") != "P":
+            if cause is not None and cause not in fight_hp.COUNTED:
+                continue
+            by, hp = a.get("by"), whole(a.get("unb"))
+            removed += hp if cause else 0
+            dealer = a.get("sourceSlot")
+            dealer = a.get("petOwnerSlot") if dealer is None else dealer
+            if by:
+                amount = whole(a.get("total")) + whole(a.get("ovk"))
+                if by == "P":
+                    if party == 1 or (a.get("sourceSlot", a.get("targetSlot")) or 0) == seat:
+                        turns[turn]["own"] += amount
+                elif party == 1 or dealer == seat:
+                    turns[turn]["pet"] += amount
+                elif dealer is None:
+                    doubt[turn] += amount
+            elif cause and hp > 0:
+                shares, source = walk.split.get(i, (None, "other"))
+                got = (hp if party == 1 or dealer == seat else 0) if dealer is not None or party == 1 \
+                    else shares[seat] if shares else 0
+                if got:
+                    turns[turn]["poison" if source == "poison" else "other"] += got
+                if party > 1 and dealer is None:
+                    doubt[turn] += hp - sum(shares or [])
+        elif k == "hp" and a.get("c") != "P" and whole(a.get("d")) < 0:
+            if not (cause in ("doom", "judgement", "unknown") or i in receipt_only):
+                continue
+            hp = -a["d"]
+            removed += hp
+            shares, _ = walk.split.get(i, (None, None))
+            got = hp if party == 1 else shares[seat] if shares else 0
+            if got:
+                turns[turn]["doom" if cause == "doom" else "other"] += got
+            if party > 1:
+                doubt[turn] += hp - sum(shares or [])
+    return turns, doubt, removed, silent
+
+
+def _peak_value(parts):
+    """(n, parts) as published: the turn rounded once, half up, then shared by the largest remainders."""
+    exact = {name: Fraction(parts.get(name, 0)) for name in PEAK_PARTS}
+    n = math.floor(sum(exact.values()) + Fraction(1, 2))
+    out = {name: math.floor(v) for name, v in exact.items()}
+    for name in sorted(PEAK_PARTS, key=lambda p: (out[p] - exact[p], PEAK_PARTS.index(p)))[:n - sum(out.values())]:
+        out[name] += 1
+    return n, {name: v for name, v in out.items() if v}
+
+
+def rule_peak_damage(run):
+    """records.damageInTurn is the most damage one turn of the uploader did, with the parts it was made of, or
+    nothing when damage nobody can be named for could have made another turn or size."""
+    if run.log is None or not run.pub.get("records"):
+        return 0, []
+    needed = int(os.environ.get("CHECK_PEAK_PARSER") or PEAK_PARSER)
+    if type(run.parser) is not int or run.parser < needed:
+        raise NotJudged(f"profile parsed before version {needed}")
+    if run.log["unjudged"]:
+        raise NotJudged(run.log["unjudged"])
+    party = max(len(run.doc.get("players") or []), 1)
+    logged = []  # (fight number, encounter, events)
+    for e in public_events(run.log["events_raw"]):
+        if e.get("k") == "fight0":
+            logged.append((e.get("f"), (e.get("a") or {}).get("enc"), [e]))
+        elif logged:
+            logged[-1][2].append(e)
+    marked = {f for (*_, flag), f in zip(run.log["gained"], run.log["numbers"]) if flag}
+    by_floor = {e["floor"] + 1: e.get("fight") or e.get("enc") for e in run.timeline
+                if type(e.get("floor")) is int and e.get("turns")}
+    rows = {r.get("floor"): r for r in run.pub.get("measured") or []}
+    clean, unclear, hp_of, dirty = {}, Counter(), {}, set()
+    for f, enc, events in logged:
+        if f in marked or fight_hp.read(events).touched or card_out_of_place(events, run.seat):
+            dirty.add(f)
+            continue
+        turns, doubt, removed, silent = _peak_fight(events, run.seat if party > 1 else 0, party)
+        for turn, parts in turns.items():
+            clean[f, turn] = _peak_value(parts)
+        for turn, hp in doubt.items():
+            if hp > 0:
+                total = sum(turns.get(turn, {}).values()) + hp
+                unclear[f, turn] = math.floor(total + Fraction(1, 2))
+        hp_of[f] = enc, removed, silent
+    bad = []
+    if party == 1:
+        for floor_number, enc in by_floor.items():
+            floors = sorted(n for n, name in by_floor.items() if name == enc)
+            fights = [f for f, name, _ in logged if name == enc]
+            row = rows.get(floor_number) or {}
+            if len(fights) != len(floors) or type(row.get("removed")) is not int:
+                continue
+            f = fights[floors.index(floor_number)]
+            if f in hp_of and hp_of[f][1] != row["removed"]:
+                tail = f", {NO_HP_LOSS}" if hp_of[f][2] else ""
+                bad.append((f"measured floor {floor_number} removed{tail}", row["removed"], hp_of[f][1]))
+    record = run.pub["records"].get("damageInTurn")
+    best = max((n for n, _ in clean.values()), default=None)
+    doubt = max(unclear.values(), default=0)
+    if record is None:
+        if best is None and not doubt:
+            if dirty:
+                raise NotJudged(PEAK_UNDONE)
+            return (1, bad) if bad else (0, [])
+        if doubt <= (best or 0):
+            if dirty:
+                raise NotJudged(PEAK_UNDONE)
+            bad.append(("records.damageInTurn.n", None, best))
+        return 1, bad
+    n, parts, at = record.get("n"), record.get("parts"), (record.get("fight"), record.get("turn"))
+    if type(parts) is not dict or sum(parts.values()) != n:
+        bad.append(("records.damageInTurn.parts add up", parts, n))
+    if "dealt" in record and record["dealt"] + record.get("overkill", 0) != n:
+        bad.append(("records.damageInTurn.dealt + overkill", record["dealt"] + record.get("overkill", 0), n))
+    if doubt > n:
+        bad.append(("records.damageInTurn.n", n, f"not recorded: unowned damage reaches {doubt}"))
+    if at[0] in dirty:
+        if best is not None and n < best:
+            bad.append(("records.damageInTurn.n", n, f"at least {best}"))
+        return (1, bad) if bad else (0, [], [PEAK_UNDONE])
+    if n != best:  # a clean fight's peak must be the best of the clean fights
+        bad.append(("records.damageInTurn.n", n, best))
+    elif clean.get(at, (None,))[0] != n:
+        ties = [list(key) for key, (value, _) in clean.items() if value == n]
+        bad.append(("records.damageInTurn.turn", list(at), ties))
+    elif clean[at][1] != parts:
+        bad.append(("records.damageInTurn.parts", parts, clean[at][1]))
+    return 1, bad
+
+
 def rule_log_coverage(run):
     """The page's note about missing fights is right: it is there when the log lacks a fight or one
     was cut off."""
@@ -3448,6 +3653,8 @@ RULES = [
     Rule("card_table", "card_shop.json", "the card data and its older values"),
     Rule("relic_rolls", "relicRolls", "slay_my_stats_mod.chests and player_stats.relic_choices", rule_relic_rolls),
     Rule("damage_owner", "measured[].damageBySlot", "log hits, power stacks and HP losses", rule_damage_owner),
+    Rule("peak_damage", "records.damageInTurn", "log hits, power stacks and HP losses", rule_peak_damage,
+         ((NO_HP_LOSS, lambda run, field, published, expected: field.endswith(NO_HP_LOSS)),) + SHORTER_COPY),
     Rule("site_totals", "users/_stats.json.gz", "a count of the published runs"),
     Rule("answer_key", "the published run", "tools/answer_key.json, read by hand"),
 ]
@@ -3902,7 +4109,7 @@ def check_player(data, account, slug, rule_names, since):
     parser = read_gz(summary).get("parser") if slug and summary.is_file() else None
     name = slug or "no-profile"
     wants_log = bool({"cards_in_turn", "energy_in_turn", "block_in_turn", "energy_balance", "energy_gained",
-                      "log_coverage", "damage_owner"} & rule_names) or any(r.log and r.name in rule_names for r in RULES)
+                      "log_coverage", "damage_owner", "peak_damage"} & rule_names) or any(r.log and r.name in rule_names for r in RULES)
     copies, logs = raw_runs(data, account, by_ts.keys() if wants_log else ()) if account else ({}, {})
 
     def note(rule, ts, build, field, published, expected, exception=None, unjudged=None, known=None):

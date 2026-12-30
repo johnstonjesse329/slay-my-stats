@@ -1,0 +1,21 @@
+{
+  "branch": "peak-damage",
+  "summary": "Peak damage in a turn counts pet, Doom and Poison damage and shows what the turn was made of",
+  "acceptance": [
+    "A peak turn with damage other than own hits has a breakdown line under its place, in the card and in the table row (underused1, run 1796288916: 428 from Doom, was 18)"
+  ],
+  "player": "underused1",
+  "rederive": true,
+  "checks": [
+    {
+      "name": "Peak damage shows its breakdown",
+      "path": "/u/{player}#detail/1796288916",
+      "viewport": [1920, 1080],
+      "ready_when": ".run-records-table",
+      "expect": [
+        {"selector": ".run-records-peak .run-records-parts", "text": "428 from Doom", "new": true},
+        {"selector": ".run-records-table tr:has-text(\"Peak damage in a turn\") .run-records-parts", "text": "428 from Doom", "new": true}
+      ]
+    }
+  ]
+}

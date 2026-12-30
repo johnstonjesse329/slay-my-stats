@@ -557,6 +557,109 @@ class TurnRecordsNameTheSeatsOwnTurn(unittest.TestCase):
         self.assertPeak(got["cardsInTurn"], 3, 0, 1)
 
 
+class PeakDamageCountsEverything(unittest.TestCase):
+    """records.damageInTurn: own and pet hits, and the losses no dealer is named for."""
+
+    @staticmethod
+    def records_of(*items, seat=0, slots=None):
+        """items: (logged t, kind, a), all in one fight."""
+        import records
+        head = {"enc": "ENCOUNTER.TOAD", **({"damageSlots": slots} if slots else {})}
+        items = [(0, "fight0", head), *items, (items[-1][0], "fight1", {})]
+        return records.records({"v": 3, "log": [{"q": q, "f": 0, "t": t, "k": k, "a": a}
+                                                for q, (t, k, a) in enumerate(items)]}, seat)
+
+    @staticmethod
+    def loss(t, n, left=50):
+        return (t, "hp", {"c": "toad", "targetId": 4, "d": -n, "hp": left})
+
+    @classmethod
+    def blow(cls, t, n, left=50, **extra):
+        return [cls.loss(t, n, left),
+                (t, "hit", {"by": "P", "t": "toad", "targetId": 4, "enemy": True, "total": n, "unb": n,
+                            "card": "CARD.BASH", **extra})]
+
+    @classmethod
+    def doomed(cls, t, n):
+        return [cls.loss(t, n, 0), (t, "doom", {"c": ["toad"]})]
+
+    @staticmethod
+    def stack(t, power, d, n, seat):
+        return (t, "pow", {"c": "toad", "targetId": 4, "p": f"POWER.{power}_POWER", "d": d, "n": n,
+                           "sourceSlot": seat})
+
+    @classmethod
+    def tick(cls, t, left, stack):
+        return [cls.loss(t, 1, left), (t, "hit", {"t": "toad", "targetId": 4, "enemy": True, "total": 1, "unb": 1}),
+                (t, "pow", {"c": "toad", "targetId": 4, "p": "POWER.POISON_POWER", "d": -1, "n": stack})]
+
+    @staticmethod
+    def seats(t, *slots):
+        return [(t, "turn0", {"targetSlot": s, "turn": t, "energy": 3}) for s in slots]
+
+    def peak(self, got):
+        row = got["damageInTurn"]
+        return row and (row["n"], row["turn"], row["parts"])
+
+    def test_a_solo_log_with_no_seats_counts_doom(self):
+        got = self.records_of((1, "turn0", {}), *self.blow(1, 5), *self.doomed(1, 20))
+        self.assertEqual(self.peak(got), (25, 1, {"own": 5, "doom": 20}))
+
+    def test_a_doom_kill_of_428(self):
+        got = self.records_of((1, "turn0", {}), *self.doomed(1, 428))
+        self.assertEqual(self.peak(got), (428, 1, {"doom": 428}))
+
+    def test_own_hits_only_is_unchanged(self):
+        got = self.records_of((1, "turn0", {}), *self.blow(1, 5, ovk=3))
+        self.assertEqual(self.peak(got), (8, 1, {"own": 8}))
+        self.assertEqual((got["damageInTurn"]["dealt"], got["damageInTurn"]["overkill"]), (5, 3))
+
+    def test_a_pet_hit_goes_to_the_seat_that_owns_the_pet(self):
+        hit = (1, "hit", {"by": "Osty", "petOwnerSlot": 2, "t": "toad", "targetId": 4, "enemy": True,
+                          "total": 9, "unb": 9})
+        items = [*self.seats(1, 0, 1, 2), self.loss(1, 9), hit]
+        self.assertEqual(self.peak(self.records_of(*items, seat=2, slots=3)), (9, 1, {"pet": 9}))
+        for other in (0, 1):
+            self.assertIsNone(self.peak(self.records_of(*items, seat=other, slots=3)))
+
+    def test_demise_after_the_enemys_turn_end_lands_in_the_turn_that_ended(self):
+        got = self.records_of(
+            (1, "turn0", {"turn": 1}), *self.blow(1, 5), self.stack(1, "DEMISE", 10, 10, 0),
+            (1, "side1", {"side": "Player"}), (1, "side0", {"side": "Enemy"}), (1, "side1", {"side": "Enemy"}),
+            self.loss(2, 10), (2, "hit", {"t": "toad", "targetId": 4, "enemy": True, "total": 10, "unb": 10}),
+            (2, "turn0", {"turn": 2}), *self.blow(2, 7))
+        self.assertEqual(self.peak(got), (15, 1, {"own": 5, "other": 10}))
+
+    def test_a_poison_tick_is_counted_once(self):
+        got = self.records_of((1, "turn0", {}), self.stack(1, "POISON", 5, 5, 0), *self.tick(1, 49, 4))
+        self.assertEqual(self.peak(got), (1, 1, {"poison": 1}))
+
+    def test_shared_ticks_round_once_per_turn(self):
+        stacks = [self.stack(1, "POISON", 2, 2 * (seat + 1), seat) for seat in range(3)]
+        ticks = [e for n in range(4) for e in self.tick(1, 49 - n, 5 - n)]
+        for seat in range(3):  # four thirds each: rounded per tick this would be 0
+            got = self.records_of(*self.seats(1, 0, 1, 2), *stacks, *ticks, seat=seat, slots=3)
+            self.assertEqual(self.peak(got), (1, 1, {"poison": 1}))
+
+    def test_an_undone_doom_turn_is_no_record(self):
+        toad = ("snap", {"creatures": [{"c": "toad", "combatId": 4, "you": False, "hp": 30, "max": 30,
+                                        "move": "BITE_MOVE"}]})
+        got = self.records_of((1, *toad), (1, "turn0", {"energy": 3}), *self.doomed(1, 30), (1, *toad))
+        self.assertIsNone(got["damageInTurn"])
+
+    def ambiguous(self, first):
+        """A lethal hit that either of two seats' stacks could have dealt, after a turn of `first` own damage."""
+        return self.records_of(
+            *self.seats(1, 0, 1), *self.blow(1, first, sourceSlot=0),
+            self.stack(1, "POISON", 30, 30, 0), self.stack(1, "DEMISE", 30, 30, 1),
+            *self.seats(2, 0, 1), self.loss(2, 20, 0),
+            (2, "hit", {"t": "toad", "targetId": 4, "enemy": True, "total": 20, "unb": 20}), slots=2)
+
+    def test_ambiguous_lethal_poison_leaves_the_peak_unknown_when_it_could_change_it(self):
+        self.assertIsNone(self.ambiguous(5)["damageInTurn"])
+        self.assertEqual(self.peak(self.ambiguous(100)), (100, 1, {"own": 100}))
+
+
 class Overkill(unittest.TestCase):
     """Overkill is a fun number: carried on the floor row, never added to any damage figure."""
 

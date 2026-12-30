@@ -116,6 +116,10 @@ PARSER_SCOPES = {
     34: {"all": "shop, event and chest relic rows can change in any run, from any upload type"},
     # 35: shop card rows are read differently (void and reward rows, copies and free cards left out of cardsOffered).
     35: {"all": "shop card rows can change in any run with a shop, from any upload type"},
+    # 36: the peak damage in a turn counts pet hits and damage with no dealer, stores what it is made of, and
+    # whole-run overkill counts pet overkill (records.py). Only a run with an event log has records, so only an
+    # upload with a "telemetry" line parses differently. handler.py is untouched.
+    36: {"label": "uploads with a fight log", "line_contains": "\"telemetry\"", "handler_unchanged": True},
 }
 
 SIDECAR_KEY = "analytics/deploy/profile-rebuild-known-ids.json.gz"

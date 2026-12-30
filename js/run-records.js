@@ -82,18 +82,32 @@ function recordsPartial(run) {
   return (run.timeline || []).some(n => keepFight(n) && !floors.has(n.floor + 1));
 }
 
-function recordsPanelHtml(entry, partial) {
+// What the peak damage turn was made of, as a second line under its place. Nothing when it was all
+// the player's own hits.
+function recordsParts(peak, pet) {
+  const parts = peak?.parts || {};
+  const names = { own: "own hits", pet, doom: "Doom", poison: "Poison", other: "other" };
+  const found = Object.keys(names).filter(key => parts[key]);
+  if (!found.some(key => key !== "own")) return "";
+  const only = found.length === 1 ? found[0] : null;
+  const text = only ? `${fmtInt(parts[only])} from ${only === "other" ? "other damage" : names[only]}`
+    : found.map(key => `${fmtInt(parts[key])} ${names[key]}`).join(", ");
+  return `<div class="run-records-where run-records-parts">${text}</div>`;
+}
+
+function recordsPanelHtml(entry, partial, pet) {
   const catalog = DATA.badgeCatalog || {};
   const r = entry.records;
+  const parts = recordsParts(r?.damageInTurn, pet);
   const peaks = !r ? "" : `
     <div class="run-records-peaks">
       <div class="run-records-peak"><span>Peak damage in a turn</span><b>${r.damageInTurn ? fmtInt(r.damageInTurn.n) : "-"}</b>
-        <div class="run-records-where">${r.damageInTurn ? recordsPlace(r.damageInTurn) : recordsNone()}</div></div>
+        <div class="run-records-where">${r.damageInTurn ? recordsPlace(r.damageInTurn) : recordsNone()}</div>${parts}</div>
       <div class="run-records-peak"><span>Peak Block in a turn</span><b>${r.blockInTurn ? fmtInt(r.blockInTurn.n) : "-"}</b>
         <div class="run-records-where">${r.blockInTurn ? recordsPlace(r.blockInTurn) : recordsNone()}</div></div>
     </div>`;
-  const row = (label, value, where) =>
-    `<tr><td>${label}</td><td>${value}${where ? `<div class="run-records-where">${where}</div>` : ""}</td></tr>`;
+  const row = (label, value, where, more = "") =>
+    `<tr><td>${label}</td><td>${value}${where ? `<div class="run-records-where">${where}</div>` : ""}${more}</td></tr>`;
   let table;
   if (!r) {
     table = `<p>${recordsNone("Not recorded: this run has no event log")}</p>`;
@@ -103,7 +117,7 @@ function recordsPanelHtml(entry, partial) {
     const over = r.mostOverkill;
     table = `<table class="run-records-table"><tbody>
       ${row("Most cards played in a turn", r.cardsInTurn ? `<b>${fmtInt(r.cardsInTurn.n)}</b>` : recordsNone(), recordsPlace(r.cardsInTurn))}
-      ${row("Peak damage in a turn", r.damageInTurn ? `<b>${fmtInt(r.damageInTurn.n)}</b>` : recordsNone(), recordsPlace(r.damageInTurn))}
+      ${row("Peak damage in a turn", r.damageInTurn ? `<b>${fmtInt(r.damageInTurn.n)}</b>` : recordsNone(), recordsPlace(r.damageInTurn), parts)}
       ${row("Largest single card hit, overkill included", hit ? `<b>${fmtInt(hit.n)}</b> ${escapeHtml(fmtCardLabel(hit.card))}` : recordsNone(),
             hit ? `${hit.overkill ? `${fmtInt(hit.dealt)} dealt + ${fmtInt(hit.overkill)} overkill, ` : ""}${recordsOn(hit)}` : "")}
       ${row("Most overkill on a single hit", over ? `<b>${fmtInt(over.n)}</b> ${escapeHtml(fmtCardLabel(over.card))}`
@@ -154,5 +168,5 @@ function renderRunRecords(run) {
     style.textContent = RECORDS_STYLE;
     document.head.appendChild(style);
   }
-  host.innerHTML = recordsPanelHtml(entry, recordsPartial(run));
+  host.innerHTML = recordsPanelHtml(entry, recordsPartial(run), run.char === "NECROBINDER" ? "Osty" : "pet");
 }
