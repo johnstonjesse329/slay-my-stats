@@ -2353,12 +2353,17 @@ def without_the_newest_build(stats, acts):
         table["TESTER"].pop("cardsSince", None)
 
 
-def test_the_newest_build_left_out_since_a_change_is_not_judged(tmp_path, shop_game):
+@pytest.mark.parametrize("days, excused", [(6, True), (8, False)])
+def test_the_newest_build_left_out_since_a_change_is_excused_only_while_new(tmp_path, shop_game, days, excused):
     stats, acts = shop_stats()
     without_the_newest_build(stats, acts)
-    bad, unjudged = shop_check(tmp_path, stats=stats, acts=acts)
-    assert bad == set()
-    assert [f["unjudged"] for f in unjudged] == ["game data for v0.2.0 is not deployed or not recounted yet"]
+    pages = shop_pages()
+    pages[1]["ts"] = TS + days * 86400  # the newest published run, this long after the build's first
+    bad, unjudged = shop_check(tmp_path, stats=stats, acts=acts, pages=pages)
+    assert [f["unjudged"] for f in unjudged] == (
+        ["game data for v0.2.0 is not deployed or not recounted yet"] if excused else [])
+    assert ("solo.picks.TESTER.cardsSince.CARD.ZAP.offers" in bad) is not excused
+    assert bad == set() or not excused
 
 
 def test_the_newest_build_left_out_beside_a_wrong_figure_fails(tmp_path, shop_game):

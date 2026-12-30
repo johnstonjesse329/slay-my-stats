@@ -66,7 +66,8 @@ timeline, a boss reward to the next act, one past the last act to none. "cardsSi
 build is at or after the card's last change in card_versions.json and has game data (a snapshot in
 game_builds, an approved mapping to one, or a build older than the first). A new build's snapshot is here
 before the site deploys it, so when the cardsSince figures differ only by every run of the newest snapshot
-build, that is listed once as not judged. A file without its givenVersion, sinceVersion or actPickVersion has
+build, that is listed once as not judged, while the first published run of that build started under
+NEW_BUILD_DAYS before the newest published run. A file without its givenVersion, sinceVersion or actPickVersion has
 the figures that version vouches for listed as not judged. A folder with no per-act file, or a file without
 its shopVersion, fails.
 
@@ -239,6 +240,7 @@ SLOTS = ("picked", "pickedWins", "bought", "boughtWins", "offers", "skipWins", "
          "shopOffers", "shopSkipWins")
 SLOT_BITS = 32  # a counted pick entry is its slots packed into one integer, which keeps the recount small
 LAST_ACT = 3
+NEW_BUILD_DAYS = 7  # a new build's cardsSince gap is excused only this long, so a broken count cannot stay green
 FIGHT_ROOMS = ("monster", "elite", "boss")  # an event's fight is a room of one of these too
 LACKS_FIGHT = "lacks a fight"  # key of the informational count, by mod version
 REPLAY = "shop replay"  # key of the price replay's counts: (REPLAY, build, what, matched)
@@ -3017,7 +3019,9 @@ def _row_slots(picked, granted, shop, reward, won):
 def add_to_totals(t, pub, slug=None):
     """One published run into a count of what the site-wide stats hold: {path: number}, and for the pick
     tables {(table, character, kind, item): packed slots}. A won run is also noted as a tuple key, a
-    candidate for the fastest win."""
+    candidate for the fastest win, and every run as ("ran", build, start), which dates the builds."""
+    if pub.get("ts"):
+        t["ran", pub.get("build"), pub["ts"]] += 1
     mods = pub.get("mods") or []
     if pub.get("floor") in (0, 1, 2) or pub.get("assisted") is True \
             or any(str(m.get("id") or "").strip().lower() in ASSISTED_MODS for m in mods):
@@ -3146,7 +3150,7 @@ def compare_totals(stats, acts, counted):
         note("_stats_acts", "actPicks", "no actPickVersion: the per-act picks are not complete")
 
     keys = set(site) | {k for k in counted if not (isinstance(k, tuple)
-                                                  and (k[0] == "fastestWin" or k[2] == "cardsSinceNewest"))}
+                                                  and (k[0] in ("fastestWin", "ran") or k[2] == "cardsSinceNewest"))}
 
     def cards_since_differ(without_newest):
         for key in keys:
@@ -3164,7 +3168,12 @@ def compare_totals(stats, acts, counted):
                 return True
         return False
 
-    if since_ok and cards_since_differ(False) and not cards_since_differ(True):
+    def build_is_new():
+        ran = [k for k in counted if isinstance(k, tuple) and k[0] == "ran"]
+        first = min((ts for _, build, ts in ran if build == data_builds()[2]), default=None)
+        return first is not None and max(ts for _, _, ts in ran) - first < NEW_BUILD_DAYS * 86400
+
+    if since_ok and cards_since_differ(False) and not cards_since_differ(True) and build_is_new():
         note("_stats", "cardsSince", f"game data for {data_builds()[2]} is not deployed or not recounted yet")
         since_ok = False
 
