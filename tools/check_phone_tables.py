@@ -19,9 +19,17 @@ What fails, one line each ("FAIL <width> <page> <view> <what>: <detail>"):
   control edge     a search box or switch above a table whose left or right edge is not the table's
   decimals         percentages in one column with different numbers of decimals
   figure weight    a pick table's figure columns in different font weights or sizes
+  figure align     a pick table figure whose right edge is not its heading's (1px), or that leaves its cell
+  figure room      a percentage column too narrow for "100.0%"
+  heading cut      a heading's text outside its cell
+  no rows          a pick table with no body rows
+  view button      a VIEWS button that is missing, hidden or not pressed after the click
   box edge         text in a Cards or Relics panel (.chart-box) closer than INSET px to the panel's side edge
   row version      a row that shows a version range or a run count under its name
   sideways scroll  the Cards table is wider than its scroller
+
+Each visible figure heading of a pick table is also clicked, and the headings read again for "sort arrow"
+(wrapped or missing) and "heading cut".
 
 --plant NAME breaks the page on purpose (PLANTS) to show the matching line appears. Exit 1 on a failure, 2 when it
 cannot run, 0 when clean.
@@ -57,7 +65,27 @@ VIEWS = {
     "cards": [(f"{v}/{w}", [f"#cards-view-{v}", f"#cards-who-{w}"]) for v in ("rewards", "shops") for w in ("you", "all")],
     "relics": [(w, [f"#relics-table-who-{w}"]) for w in ("you", "all")],
 }
+PICK_TABLES = {"cards": "cards-table-main", "relics": "relics-table"}
+
+
+def _style(css):
+    return "document.head.appendChild(Object.assign(document.createElement('style'), {textContent: '%s'}))" % css
+
+
+# Plants that must be in place before the view buttons are pressed.
+EARLY_PLANTS = {"button"}
 PLANTS = {
+    "divider": _style("#page-{page} tbody td:first-child { box-shadow: inset -1px 0 0 red !important; }"),
+    "doubled": _style("#page-{page} tbody td { box-shadow: inset 0 -1px 0 red !important; }"),
+    "arrow": _style("#page-{page} .sort-mark { white-space: normal !important; } #page-{page} .sort-arrow { display: block !important; }"),
+    "decimals": "const c = [...document.querySelectorAll('#page-{page} tbody td.relics-num')].find(td => td.getClientRects().length && /^[0-9.]+%$/.test(td.textContent.trim())); if (c) c.textContent = '12.345%'",
+    "version": "document.querySelector('#page-{page} tbody td:first-child').append(' v0.1 3 runs')",
+    "sideways": _style("#cards-table-main { min-width: 600px !important; }"),
+    "align": _style("#page-{page} table td.relics-num { padding-right: 6px !important; }"),
+    "room": _style("#page-{page} table td.relics-num { padding-inline: 1.2rem !important; }"),
+    "cut": _style("#page-{page} thead th.cards-num { white-space: nowrap !important; letter-spacing: 8px !important; }"),
+    "rows": "document.querySelectorAll('#page-{page} table tbody tr').forEach(tr => tr.remove())",
+    "button": _style("#cards-who-all, #relics-table-who-all { display: none !important; }"),
     "name": "document.querySelector('#page-{page} tbody .relics-name').childNodes.forEach(n => { if (n.nodeType === 3) n.textContent = ''; else if (n.className === 'cards-title-block') n.textContent = ''; })",
     "gap": "document.querySelectorAll('#page-{page} tbody td.cards-key span').forEach(s => { s.style.position = 'relative'; s.style.left = '-40px'; })",
     "picture": "const e = document.querySelector('#page-{page} #{page}-tbody, #{page}-tbody').querySelectorAll('tr')[2].querySelector('.cardface, .fav-pic'); e.style.width = '20px'; e.style.height = '20px'",
@@ -164,7 +192,43 @@ SCAN_JS = r"""
       const decimals = new Set(tds.map(td => td.textContent.trim().match(/^\d+(?:\.(\d+))?%$/)).filter(Boolean).map(m => (m[1] || "").length));
       if (decimals.size > 1) add("decimals", `${id} column "${th.textContent.trim()}": ${[...decimals].join(" and ")}`);
     });
+    table.querySelectorAll("thead th").forEach(th => {
+      if (!shown(th)) return;
+      const box = th.getBoundingClientRect();
+      if (inkRects(th).some(r => r.left < box.left - 1 || r.right > box.right + 1))
+        add("heading cut", `${id} "${th.textContent.trim()}": text leaves its cell`);
+    });
     if (/^(cards-table-main|relics-table)$/.test(id)) {
+      const bodyRows = rows.filter(tr => tr.parentElement.tagName === "TBODY");
+      if (!bodyRows.length) add("no rows", `${id}: no body rows`);
+      if (heads) [...heads.cells].forEach((th, c) => {
+        if (!shown(th) || !th.classList.contains("cards-num")) return;
+        const name = th.textContent.trim(), headInk = inkRects(th);
+        const headRight = Math.max(...headInk.map(r => r.right));
+        let percent = null;
+        bodyRows.forEach(tr => {
+          const td = tr.cells[c];
+          if (!shown(td)) return;
+          const ink = inkRects(td), box = td.getBoundingClientRect();
+          if (!ink.length) return;
+          const left = Math.min(...ink.map(r => r.left)), right = Math.max(...ink.map(r => r.right));
+          if (headInk.length && Math.abs(right - headRight) > 1)
+            add("figure align", `${id} column "${name}": figure ends ${(right - headRight).toFixed(1)}px from its heading`);
+          if (left < box.left - 1 || right > box.right + 1) add("figure align", `${id} cell "${name}": figure leaves its cell`);
+          if (!percent && /^[0-9.]+%$/.test(td.textContent.trim())) percent = td;
+        });
+        if (!percent) return;
+        const walk = document.createTreeWalker(percent, NodeFilter.SHOW_TEXT);
+        let node = walk.nextNode();
+        while (node && !node.textContent.includes("%")) node = walk.nextNode();
+        const was = node.textContent;
+        node.textContent = "100.0%";
+        const s = getComputedStyle(percent), box = percent.getBoundingClientRect();
+        const range = document.createRange(); range.selectNodeContents(node);
+        const need = range.getBoundingClientRect().width, have = box.width - px(s.paddingLeft) - px(s.paddingRight);
+        node.textContent = was;
+        if (need > have + 0.5) add("figure room", `${id} column "${name}": 100.0% needs ${need.toFixed(1)}px of ${have.toFixed(1)}px`);
+      });
       const styles = new Set(rows.slice(0, 40).flatMap(tr => [...tr.querySelectorAll("td.relics-num")].filter(shown))
         .map(td => { const s = getComputedStyle(td.querySelector("span") || td); return `${s.fontWeight} ${s.fontSize}`; }));
       if (styles.size > 1) add("figure weight", `${id}: ${[...styles].join(", ")}`);
@@ -220,6 +284,31 @@ def scroll_through(page):
     page.wait_for_timeout(300)
 
 
+# A click scrolls its heading into view; columns under the pinned name would read as overlaps.
+UNSCROLL_JS = "() => document.querySelectorAll('.pivot-wrap').forEach(e => { e.scrollLeft = 0; })"
+
+
+def click_headings(page, name, plant):
+    """Sort by each visible figure heading in turn; return the heading faults each sort shows."""
+    heads = page.locator(f"#{PICK_TABLES[name]} thead tr:last-child th.cards-num")
+    faults = []
+    for i in range(heads.count()):
+        if not heads.nth(i).is_visible():
+            continue
+        heads.nth(i).click()
+        page.wait_for_timeout(300)
+        page.mouse.move(0, 0)
+        page.evaluate(UNSCROLL_JS)
+        if plant and plant not in EARLY_PLANTS:
+            page.evaluate(f"() => {{ {PLANTS[plant].replace('{page}', name)} }}")
+        text = heads.nth(i).text_content().strip()
+        if not any(mark in text for mark in "\u25be\u25b4"):
+            faults.append(("sort arrow", f"{PICK_TABLES[name]}: \"{text}\" shows no arrow after a click"))
+        found = page.evaluate(SCAN_JS, [GAP, INSET])["faults"]
+        faults += [[f[0], f"sorted by {text}, {f[1]}"] for f in found if f[0] in ("sort arrow", "heading cut", "column gap")]
+    return faults
+
+
 def check_page(browser, base, slug, size, name, plant, verbose):
     path, enforced = PAGES[name]
     label = f"{size[0]}"
@@ -237,21 +326,37 @@ def check_page(browser, base, slug, size, name, plant, verbose):
         if name in VIEWS:
             page.wait_for_selector(f"#page-{name}[data-ready]", state="attached", timeout=30000)
         co.settle(page, 1200)
+        if plant in EARLY_PLANTS:
+            page.evaluate(f"() => {{ {PLANTS[plant].replace('{page}', name)} }}")
         for view, buttons in VIEWS.get(name, [("-", [])]):
             for button in buttons:
-                if page.locator(button).count() and page.locator(button).is_visible():
-                    page.locator(button).click()
-                    page.wait_for_timeout(300)
+                found_button = page.locator(button)
+                if not found_button.count() or not found_button.is_visible():
+                    fails.append((label, name, view, "view button", f"{button} is missing or hidden"))
+                    continue
+                found_button.click()
+                page.wait_for_timeout(300)
+                if found_button.get_attribute("aria-pressed") != "true":
+                    fails.append((label, name, view, "view button", f"{button} is not pressed after the click"))
             scroll_through(page)
             page.mouse.move(0, 0)
-            if plant:
+            if plant and plant not in EARLY_PLANTS:
                 page.evaluate(f"() => {{ {PLANTS[plant].replace('{page}', name)} }}")
             found = page.evaluate(SCAN_JS, [GAP, INSET])
             if verbose:
                 print(f"read {label} {name} {view}: {found['tables']} tables")
             if not found["tables"] and enforced:
                 fails.append((label, name, view, "no table", "nothing to read"))
-            fails += [(label, name, view, what, detail) for what, detail in found["faults"]]
+            faults = found["faults"]
+            if name in PICK_TABLES:
+                if not page.locator(f"#{PICK_TABLES[name]}").is_visible():
+                    faults.append(["no rows", f"{PICK_TABLES[name]}: not on screen"])
+                faults += click_headings(page, name, plant)
+            seen = set()
+            for what, detail in faults:
+                if (what, detail) not in seen:
+                    seen.add((what, detail))
+                    fails.append((label, name, view, what, detail))
         fails += [(label, name, "-", "script error", e) for e in errors[:3]]
     finally:
         ctx.close()

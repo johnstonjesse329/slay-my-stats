@@ -585,10 +585,6 @@ html { -webkit-tap-highlight-color: transparent; }
 @media (max-width: 900px) {   /* the only widths where the column is frozen */
   #relics-table thead tr:last-child th:first-child::before { box-shadow: inherit; background-image: inherit; }
 }
-/* The underlay covers a column divider drawn as a collapsed border, so these header cells draw it. */
-@media (min-width: 901px) {
-  #cards-table-main thead th.cards-all-start, #relics-table thead th.cards-all-start, #cards-table-main thead th.cards-group-all, #relics-table thead th.cards-group-all { box-shadow: inset 1px 0 0 var(--hairline), inset 0 -1px 0 var(--hairline); }
-}
 /* Only the first row reaches up: a lower row's underlay must not cover the line above it. */
 .pb-table thead tr:first-child th::before, .fav-card-table thead tr:first-child th::before, #cards-table-main thead tr:first-child th::before, #seeds-table thead tr:first-child th::before, #relics-table thead tr:first-child th::before { top: -4px; }
 .detail-run-header-row::before { content: ""; position: absolute; z-index: -1; inset: -4px 0 0; background: inherit; pointer-events: none; }
@@ -3704,7 +3700,7 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 .card-pop { display: none; position: fixed; z-index: 1001; pointer-events: none; filter: drop-shadow(0 6px 18px rgba(0,0,0,0.7)); }
 .card-pop.open { display: block; }
 .card-pop .cardface { display: block; }
-.card-pop-since { margin-top: 4px; padding: 0.25rem 0.5rem; background: var(--panel); border: 1px solid var(--panel-border); border-radius: 6px; font-size: var(--fs-xs); color: var(--text-dim); text-align: center; }
+.card-pop-since { margin-top: 4px; padding: 0.25rem 0.5rem; background: var(--panel); border: 1px solid var(--panel-border); border-radius: 6px; font-size: var(--fs-xs); color: var(--text-dim); text-align: center; box-sizing: border-box; width: 0; min-width: 100%; }
 .nt-cardface-dim { opacity: 0.55; }
 /* A shop purchase: full brightness (the rest are dimmed) and a green glow in
    the "bought" tag's colour. No text over the card. */
@@ -3943,7 +3939,7 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
   /* Cards and Relics share one phone layout: the picture above the name, and four figure columns, each as
      wide as its widest text plus the same gap (pickColgroup names the columns). */
   :is(#cards-table-main, #relics-table) :is(th, td):first-child { padding-inline: 0; }
-  :is(#cards-table-main, #relics-table) :is(th, td).cards-num { padding-inline: 0; }
+  :is(#cards-table-main, #relics-table) :is(th.cards-num, td.relics-num) { padding-inline: 0; }
   :is(#cards-table-main, #relics-table) thead th { font-size: var(--fs-xs); white-space: normal; }
   :is(#cards-table-main, #relics-table) td { padding-block: 0.3rem; font-size: var(--fs-xs); }
   :is(#cards-table-main, #relics-table) td :is(.cards-key, .cards-count, .cards-none),
@@ -3955,12 +3951,12 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
   /* Each column holds its heading's widest line, sort arrow included, so sorting moves nothing. */
   :is(#cards-table-main, #relics-table) col.col-offered { width: 3.95rem !important; }
   :is(#cards-table-main, #relics-table) col.col-pickRate { width: 3.125rem !important; }
-  :is(#cards-table-main, #relics-table) :is(col.col-winPicked, col.col-picked) { width: 3.6rem !important; }
-  :is(#cards-table-main, #relics-table) col.col-winSkipped { width: 3.6rem !important; }
+  :is(#cards-table-main, #relics-table) :is(col.col-winPicked, col.col-picked) { width: 3.8rem !important; }
+  :is(#cards-table-main, #relics-table) col.col-winSkipped { width: 3.8rem !important; }
   #cards-table-main.shops col.col-winSkipped { width: 4.4rem !important; }
   #relics-table :is(col.col-obtained, col.col-winObtained) { width: 4.95rem !important; }
   /* The relic table scrolls sideways, so its name column is stated: what the four figures and the fade leave. */
-  #relics-table col.col-title { width: max(4.75rem, calc(100vw - 19.6rem)) !important; }
+  #relics-table col.col-title { width: max(4.75rem, calc(100vw - 20rem)) !important; }
   /* Narrower than this the card table scrolls sideways instead of crushing the name. */
   #cards-table-main { min-width: 19.5rem; }
   #cards-table-main td.cards-name-cell { white-space: normal; }
