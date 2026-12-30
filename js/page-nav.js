@@ -542,6 +542,8 @@ function showPage(page) {
   if (!pageDirty[page]) {
     if (!drawInFlight[page]) {
       document.getElementById("page-" + page).setAttribute("data-ready", "");   // drawn earlier and still current
+      // detailDrawnTs: js/run-detail.js.
+      if (page === "detail" && opening && detailSelectedTs != null && detailDrawnTs === detailSelectedTs) window.SmsSpeed?.again();
       window.SmsSpeed?.shown(speedPage(page));
     }
   } else if (!drawsDeferred) {
@@ -1222,8 +1224,10 @@ window.addEventListener("storage", e => {
 document.getElementById("shared-filter-copy-link").addEventListener("click", async () => {
   const url = new URL(location.href);
   url.searchParams.set("filters", JSON.stringify(currentSharedFilterState()));
+  const copied = new URL(url);
+  copied.searchParams.delete("test");   // the test mark (site/boot.js) is not passed on
   try {
-    await navigator.clipboard.writeText(url.href);
+    await navigator.clipboard.writeText(copied.href);
     history.replaceState(null, "", url);
     showFilterStatus("Link with filters copied");
   } catch { showFilterStatus("Could not copy the link — clipboard access was blocked"); }

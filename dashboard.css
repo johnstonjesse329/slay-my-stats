@@ -4651,3 +4651,6 @@ html.profile-loading .profile-loading-note { display: flex; margin-top: 48px; }
   #cards-table-main td:first-child, #cards-table-main th:first-child { min-width: 6.25rem; }
   #cards-table-main .relics-name { flex-direction: column; align-items: flex-start; gap: 2px; }
 }
+
+/* Test variant b (site/boot.js): the page without shadows. */
+html[data-test="b"] *, html[data-test="b"] *::before, html[data-test="b"] *::after { box-shadow: none !important; text-shadow: none !important; }

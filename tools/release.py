@@ -8,7 +8,7 @@
     python tools/release.py run [<branch>...] [--also <sha>] [--continue <sha7>] [--dry-run]   # site only: the whole
                                   release with one approval stop; exit 0 done, 1 failed, 2 unchecked, 3 approval
                                   (tools/release_run.py)
-    python tools/release.py waive <upload|aws|prod> --reason "..."   # a person only, never an agent on its own
+    python tools/release.py waive <upload|published|aws|prod> --reason "..."   # a person only, never an agent on its own
     python tools/release.py merge <branch>... [--also <sha>] [--worktree <path>] [--wait-quiet <min> [--wait-max <min>]]
                                                        # the shipper only
     python tools/release.py undo <branch>... [--merge <sha7>]... [--all] [--keep <branch>] [--also <sha>] [--data-ok "<reason>"]
@@ -138,6 +138,7 @@ import argparse
 import contextlib
 import copy
 import datetime
+import difflib
 import json
 import os
 import re
@@ -623,10 +624,33 @@ def cmd_waiting(repo, what: str | None, say=print) -> int:
 
 # ---- intent checks (site only: cfg["INTENT"]; the mod repo never imports tools/intent_check.py) ----
 
-SPEC_EXAMPLE = ('{"branch": "<branch>", "summary": "one line: what changes for the user", "acceptance": ["plain-language criterion"], '
+SPEC_EXAMPLE = ('{"branch": "<branch>", "summary": "one line: what changes for the user", "acceptance": ["plain-language criterion"], "numbers": "none", '
                 '"checks": [{"name": "...", "path": "/u/{player}", "ready_when": "<selector visible once the page has loaded>", '
                 '"expect": [{"selector": "<the new element>", "min": 1, "new": true}]}]}')
 INTENT_STAGES = ("local", "gamma", "prod")
+NUMBER_REGISTRY = "tools/number_checks/registry.json"
+NUMBERS_FORMS = ('"numbers": "none" (text, layout and colour changes), or "numbers": ["<page> | <figure>", ...] naming every '
+                 f"new or changed figure as the `figures` list of {NUMBER_REGISTRY} does")
+
+
+def numbers_refusal(repo, sha: str, spec: dict, path: str) -> str:
+    """Why `ready` refuses a UI change's spec for its `numbers`, or "": every figure it names needs a rule in the
+    branch's own registry (an entry with only `open` or `reason` has none)."""
+    numbers = spec.get("numbers")
+    if numbers is None:
+        return f"{path} does not say which numbers the branch changes. Add {NUMBERS_FORMS}."
+    if numbers == "none":
+        return ""
+    figures = json.loads(git(repo, "show", f"{sha}:{NUMBER_REGISTRY}").stdout)["figures"]
+    known = {f"{f['page']} | {f['figure']}": f for f in figures}
+    bad = []
+    for label in numbers:
+        if label not in known:
+            close = difflib.get_close_matches(label, known, n=3, cutoff=0.4)
+            bad.append(f"{label!r} is not a figure" + (f" (closest: {'; '.join(close)})" if close else ""))
+        elif not known[label].get("rules"):
+            bad.append(f"{label!r} has no rule that checks it: write the rule first")
+    return f"{path} names numbers that are not checked:\n  - " + "\n  - ".join(bad) if bad else ""
 
 
 def _export_check():
@@ -694,6 +718,8 @@ def intent_ready(repo, cfg, branch: str, sha: str, say=print, step=lambda name: 
     obj, problems = ic.load_spec(git(repo, "show", f"{sha}:{path}").stdout, branch)
     if problems:
         raise Refused(f"{path} is not a valid intent spec:\n  - " + "\n  - ".join(problems))
+    if ui and (why := numbers_refusal(repo, sha, obj, path)):
+        raise Refused(why)
     rec = {"spec_blob": blob, "ui": bool(ui), "local_ok_sha": "", "baseline_sha": "", **ic.spec_stats(obj)}
     if not ui:
         say(f"intent: {path} is valid (not run: not a UI change).")
