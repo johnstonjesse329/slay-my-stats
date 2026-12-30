@@ -1448,7 +1448,8 @@ def ancient_handed_over(relics_offered: dict, char: str | None) -> dict:
 
 
 def _node_relics(*, ps: dict, ntype: str, rtype: str, enc: str, held: set, gold_before, build, blitz: bool,
-                 multiplayer: bool, chest: bool, vote, quotes, entry_gold: int, logged=None) -> list:
+                 multiplayer: bool, chest: bool, vote, quotes, entry_gold: int, logged=None,
+                 hoarder: bool = False) -> list:
     """[(relic, row flags)] for one map node: the relicsOffered rows without their place.
 
     A row is picked or not, plus at most one of "granted" (obtained with no recorded choice, so
@@ -2849,7 +2850,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
                     isinstance(r, dict) and r.get("room_type") == "treasure" for r in rooms),
                 vote=chest_votes.get(floor_idx), quotes=shop_quotes.get(floor_idx),
                 entry_gold=entry_gold,
-                logged=logged.get(floor_idx) if ntype == "shop" else None)
+                logged=logged.get(floor_idx) if ntype == "shop" else None, hoarder=hoarder)
             if split is not None:
                 # The shelf, the purchases, the reward screens and the free cards (card_shelf).
                 for cid, picked in split["rewards"]:
