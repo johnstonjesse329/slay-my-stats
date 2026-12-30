@@ -3007,3 +3007,32 @@ def test_shop_afford_walks_the_orders_of_a_courier_visit(monkeypatch):
     assert right[1:] == ([], [])
     bad = cp.rule_shop_afford(card_run(floors, record(floors, void=["CARD.CU", "CARD.CR"])))[1]
     assert [why for at, _, why in bad if "CARD.P2" in at] == ["an order of the replayed prices says otherwise"]
+
+
+def test_shop_afford_buys_in_the_order_the_run_file_lists(monkeypatch):
+    """With The Courier each purchase moves the restock draws, so the order of cards_gained is the order walked."""
+    monkeypatch.setitem(globals(), "CARD_GAME", cp.Game(
+        {**CARD_GAME.card_types, "CARD.C2": "Skill"}, CARD_GAME.known | {"CARD.C2"},
+        card_info={**CARD_GAME.card_info, "CARD.C2": ("Uncommon", "colorless")},
+        relic_rarity={"RELIC.R": "Rare", "RELIC.R2": "Rare", "RELIC.S": "Shop"}))
+    seen, walk = [], cp._settle_visit
+
+    def spy(*args):
+        try:
+            seen.append(walk(*args))
+        except cp._Unsettled as e:
+            seen.append(str(e))
+            raise
+        return seen[-1]
+
+    monkeypatch.setattr(cp, "_settle_visit", spy)
+    relics = [{"choice": r, "was_picked": False} for r in ("RELIC.R", "RELIC.R2", "RELIC.S")]
+
+    def walked(order, spent):
+        seen.clear()
+        floors = visit(bought=order, held=("RELIC.THE_COURIER",), gold=spent, spent=spent, relic_choices=relics)
+        cp.rule_shop_afford(card_run(floors, record(floors, bought=order)))
+        return seen[-1] if seen else None
+
+    order = ("CARD.A3", "CARD.C2")
+    assert any(walked(order, spent) != walked(order[::-1], spent) for spent in range(80, 300))

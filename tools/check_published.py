@@ -3649,8 +3649,16 @@ def _settle_visit(run, visit, split, replay, removals):
         nonlocal opened
         member = shop_prices_seed.MEMBERSHIP in held
         start = seen(((-1, -1, -1),) * 13, gold["start"], member)
+        # the game appends each purchase to its own list, so cards are bought in the order of cards_gained and
+        # relics in that of bought_relics; the run file does not say how the kinds interleave
+        need, queue = Counter(cards), []
+        for c in s.get("cards_gained") or []:
+            name = c.get("id") if isinstance(c, dict) else c
+            if need[name]:
+                need[name] -= 1
+                queue.append(name)
         lumps = (free,) if free else ()
-        layer = {(tuple(sorted(cards.items())), tuple(sorted(Counter(bought_relics).items())), potions, removal,
+        layer = {(tuple(queue), tuple(bought_relics), potions, removal,
                   lumps, gold["start"], member, era[3], start)}
         for _ in range(sum(cards.values()) + len(bought_relics) + potions + removal + len(lumps)):
             after = set()
@@ -3681,17 +3689,13 @@ def _settle_visit(run, visit, split, replay, removals):
                     if place is None:
                         continue
                     if slot in CARD_AT:
-                        for i, (card, n) in enumerate(want_cards):
-                            if slot in _slots(fact(card)):
-                                rest = want_cards[:i] + (((card, n - 1),) if n > 1 else ()) + want_cards[i + 1:]
-                                step(card_cost(card, slot, place[0], m), per_card, slot,
-                                     sizes["colourless" if slot > 4 else "class"], cards_=rest)
+                        if want_cards and slot in _slots(fact(want_cards[0])):
+                            step(card_cost(want_cards[0], slot, place[0], m), per_card, slot,
+                                 sizes["colourless" if slot > 4 else "class"], cards_=want_cards[1:])
                     elif slot in RELIC_AT:
-                        for i, (relic, n) in enumerate(want_relics):
-                            if relic_fits(relic, slot, place[0], fallen):
-                                rest = want_relics[:i] + (((relic, n - 1),) if n > 1 else ()) + want_relics[i + 1:]
-                                step(relic_cost(relic, slot, place[0], m), 0, slot, sizes["relic"], relics_=rest,
-                                     member_=m or relic == shop_prices_seed.MEMBERSHIP)
+                        if want_relics and relic_fits(want_relics[0], slot, place[0], fallen):
+                            step(relic_cost(want_relics[0], slot, place[0], m), 0, slot, sizes["relic"],
+                                 relics_=want_relics[1:], member_=m or want_relics[0] == shop_prices_seed.MEMBERSHIP)
                     elif want_potions:
                         step(potion_cost(slot, place[0], m), 0, slot, sizes["potion"], potions_=want_potions - 1)
             opened += len(after)
@@ -3768,7 +3772,7 @@ def rule_shop_afford(run):
     that balances the visit's gold, as far as the run file proves it. A row that an order or a fact
     contradicts fails; one that cannot be proved either way is counted and listed, never passed. A void
     "price_unknown" row claims nothing and is only counted. A row the gold bounds leave open is settled by
-    walking every order at the replayed prices (_settle_visit): it holds when it does in all of them. On a
+    walking every order the run file allows at the replayed prices (_settle_visit): it holds when it does in all of them. On a
     visit the mod's shop log covers, the log says what was affordable, and the walked orders must agree."""
     shops = _card_shops(run)
     if not shops:
