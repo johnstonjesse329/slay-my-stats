@@ -45,7 +45,6 @@ function unknownNodeIconKey(node) {
   const isShop = (node.cardsBought && node.cardsBought.length) ||
                  (node.relicsBought && node.relicsBought.length) ||
                  (node.potionsBought && node.potionsBought.length) ||
-                 (node.potionsUntold && node.potionsUntold.length) ||
                  (node.relicsForSale && node.relicsForSale.length) ||
                  (node.potionsForSale && node.potionsForSale.length);
   // The game's "?" variants, not the plain shop/treasure icons, so the
@@ -953,12 +952,11 @@ function runTotals(run) {
   const totalRemoves     = tl.reduce((n, node) => n + (node.cardsRemoved || []).length, 0);
   const totalShopRemoves = tl.reduce((n, node) => n + (node.type === "shop" ? (node.cardsRemoved || []).length : 0), 0);
   const totalPotionsBought = tl.reduce((n, node) => n + (node.potionsBought  || []).length, 0);
-  // Every potion that entered inventory: reward pickups (potionsRewarded), shop
-  // purchases (potionsBought) and shop potions that may be either (potionsUntold),
-  // i.e. all potion_choices where was_picked.
+  // Every potion that entered inventory: reward pickups (potionsRewarded) plus
+  // shop purchases (potionsBought) — i.e. all potion_choices where was_picked.
   // potion_used / potion_discarded are NOT embedded per node, so consumption
   // isn't surfaced here without a run.py data change.
-  const totalPotionsGained = tl.reduce((n, node) => n + (node.potionsRewarded || []).length + (node.potionsBought || []).length + (node.potionsUntold || []).length, 0);
+  const totalPotionsGained = tl.reduce((n, node) => n + (node.potionsRewarded || []).length + (node.potionsBought || []).length, 0);
   const totalRelicsBought  = tl.reduce((n, node) => n + (node.relicsBought   || []).length, 0);
   const cardsBoughtIds     = tl.reduce((arr, node) => arr.concat(node.cardsBought || []), []);
   const totalColorlessBought = cardsBoughtIds.filter(id => cardInfo(id)?.pool === "colorless").length;
@@ -2292,17 +2290,9 @@ function buildNodeTooltip(node, run = {}, gained = []) {
       lines.push(nodeCardRow(cardsForSale, true, cardsBought));
     }
     const shopRewards = [...(node.cardsRewarded || []), ...gained];
-    // Relics and potions handed over in the shop, not paid for. A potion that may have been either is
-    // listed with them, unhighlighted.
-    const givenChips = [
-      ...(node.relicsRewarded  || []).map(id => relicChip("nt-reward-relic", id)),
-      ...(node.potionsRewarded || []).map(id => potionChip("nt-reward-card", id)),
-      ...(node.potionsUntold   || []).map(id => potionChip("nt-reward-card", id)),
-    ];
-    if (shopRewards.length || givenChips.length) {
+    if (shopRewards.length) {
       lines.push(`<div class="nt-section">Rewards:</div>`);
-      if (shopRewards.length) lines.push(nodeCardRow(shopRewards, false, [], null, true));
-      if (givenChips.length) lines.push(itemRow(givenChips));
+      lines.push(nodeCardRow(shopRewards, false, [], null, true));
     }
     // The removal is the shop's other card purchase, so it sits right under the offers.
     pushRemoved();

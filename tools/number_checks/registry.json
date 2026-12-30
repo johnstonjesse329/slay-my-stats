@@ -28,7 +28,6 @@
   "run:eventCardsGained.*[].picked": {"rules": ["offers"]},
   "run:relicsOffered.*[].{floor,picked}": {"rules": ["offers", "relics_obtained"]},
   "run:relicRolls[].{floor,got[]}": {"rules": ["relic_rolls"]},
-  "run:shopLog.{fallback,used}": {"rules": ["shop_log"]},
   "run:maps[].{act,h,w,boss[],boss2[],nodes[][],nodes[][][][],path[][]}": {"rules": ["act_maps"]},
   "run:measured[].{arrived,taken,enemyTurns}": {"rules": ["log_taken"]},
   "run:measured[].incomingBySlot[].{blocked,taken}": {"rules": ["log_taken"]},

@@ -75,7 +75,7 @@ QUIET_CAP_S = 10.0       # a page still busy after this long is inconclusive
 # when the entry ends in "/", else as the exact path. Everything build_site.py / run.py read from the
 # repo root (or import from tools/) is either here or in UI_EXCLUDED; tools/test_intent_check.py enforces it.
 UI_PATHS = (
-    "build_site.py", "run.py", "relic_rolls.py", "shop_prices_seed.py", "shop_balance.py", "dashboard.css", "js/", "site/", "vendor/",
+    "build_site.py", "run.py", "relic_rolls.py", "shop_prices_seed.py", "dashboard.css", "js/", "site/", "vendor/",
     "badge_catalog.json", "card_versions.json", "encounter_slots.json", "event_catalog.json", "shop_prices.json",
     "relic_prices.json", "card_shop.json",
     "encounter_art/",

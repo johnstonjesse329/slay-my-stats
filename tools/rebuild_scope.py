@@ -127,11 +127,6 @@ PARSER_SCOPES = {
     # reading changed and DERIVATION_VERSION did not, so this rebuild from the raw uploads carries it.
     38: {"all": "which logs hold a second finished fight for one floor is only known by reading each run's mod log; "
                "also a multiplayer shop purchase booked as gold_lost is counted as bought, from any upload type"},
-    # 39: what is left on a shelf counts the gold left as held, older multiplayer shops replay with the uploader's
-    # ID, a row left "price_unknown" is judged from the whole visit (shop_balance.py), and in a solo run a potion
-    # or relic the shop node does not list as bought is given, not bought. A shop visit the mod logged is read
-    # from the log (mod uploads only, so "all" already covers it).
-    39: {"all": "shop card and relic rows can change in any run with a shop, from any upload type"},
 }
 
 SIDECAR_KEY = "analytics/deploy/profile-rebuild-known-ids.json.gz"

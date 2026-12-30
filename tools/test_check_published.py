@@ -12,7 +12,6 @@ from concurrent.futures.process import BrokenProcessPool
 import pytest
 
 import check_published as cp
-from number_checks import run_file as number_run_file
 from number_checks.registry import all_rules
 
 ACCOUNT, SLUG, TS = "1001", "made-up-player", 1790000000
@@ -138,9 +137,8 @@ def test_a_right_page_passes_every_rule(tmp_path):
     checked, passed, found = cp.check(folder(tmp_path), GAME, ORIGINAL)
     assert found == []
     rules = ORIGINAL - {"choice_gain", "relic_rolls", "relics_afford", "relics_vote", "shop_replay", "shop_verdict",
-                        "card_replay", "card_rows", "card_verdict", "shop_afford", "shop_bought", "shop_for_sale", "shop_potions", "shop_log",
-                        "card_source", "card_table",
-                        "damage_owner", "damage_leader"}  # no chest or shop log on the made-up run
+                        "card_replay", "card_rows", "card_verdict", "card_source", "card_table",
+                        "damage_owner", "damage_leader"}  # no chest log on the made-up run
     ledger = {(cp.LEDGER, "turns balanced"), (cp.LEDGER, "spend missing")}
     counted = {k for k in checked if not (isinstance(k, tuple) and k[0] == cp.SECONDS)}
     assert counted == rules | ledger and passed == {rule: checked[rule] for rule in rules}
@@ -1760,8 +1758,7 @@ def floor(room, gold, got=(), **stats):
 def rows(*entries):
     """relicsOffered from (floor, relic, what)."""
     kinds = {"picked": {"picked": True}, "skipped": {"picked": False}, "granted": {"picked": True, "granted": True},
-             "gold": {"picked": False, "void": "gold"}, "vote": {"picked": False, "void": "vote"},
-             "price_unknown": {"picked": False, "void": "price_unknown"}}
+             "gold": {"picked": False, "void": "gold"}, "vote": {"picked": False, "void": "vote"}}
     out = {}
     for n, relic, what in entries:
         out.setdefault(relic, []).append({"floor": n, **kinds[what]})
@@ -1818,7 +1815,7 @@ def leave(floors, *relics):
     (shop(300, ["RELIC.U"], spent=75, after=80), "picked", None),  # card removal in spent, the relic in lost
     (shop(190), "skipped", "under the lowest price"),
     (shop(191), "skipped", None),
-    (shop(160, after=200, gold_gained=40), "skipped", None),  # gold gained on the floor counts
+    (shop(160, gold_gained=40), "skipped", None),  # gold gained on the floor counts
     (shop(259), "gold", "highest price covered"),
     (shop(258), "gold", None),
     (shop(190), "gold", None),
@@ -1827,8 +1824,7 @@ def leave(floors, *relics):
     (shop(94, before=["RELIC.MEMBERSHIP_CARD"]), "skipped", "under the lowest price"),
     (shop(130, before=["RELIC.MEMBERSHIP_CARD"]), "gold", "highest price covered"),  # highest 129
     (shop(160, before=["RELIC.THE_COURIER"]), "skipped", None),  # lowest 152
-    (shop(900, before=["RELIC.LORDS_PARASOL"]), "price_unknown", None),
-    (shop(900, before=["RELIC.LORDS_PARASOL"]), "gold", "Parasol shop"),
+    (shop(900, before=["RELIC.LORDS_PARASOL"]), "gold", None),
     (shop(900, before=["RELIC.LORDS_PARASOL"]), "skipped", "Parasol shop"),
     (shop(900, ["RELIC.U"], before=["RELIC.LORDS_PARASOL"]), "picked", "Parasol shop"),
     (shop(900, ["RELIC.U"], before=["RELIC.LORDS_PARASOL"], bought_relics=["RELIC.U"]), "granted", None),
@@ -1845,80 +1841,6 @@ def test_shop_rows_follow_the_gold(floors, what, failure):
 def test_a_shop_with_nothing_listed_as_bought_keeps_the_pick(bought):
     floors = shop(300, ["RELIC.U"], spent=220, **({} if bought is None else {"bought_relics": bought}))
     assert not judged(cp.rule_relics_afford, floors, rows((1, "RELIC.U", "picked")))[1]
-
-
-def bought_run(timeline, offered=None, players=1, parser=39, **stats):
-    """shop_bought over one shop node where a relic and a potion were obtained."""
-    got = {"relic_choices": [{"choice": "RELIC.U", "was_picked": True}],
-           "potion_choices": [{"choice": "POTION.X", "was_picked": True}] * 2}
-    doc = {"players": [{}] * players, "map_point_history": [[node("shop", 50, **got, **stats)]]}
-    run = cp.Run({"timeline": [timeline], "relicsOffered": offered or {}}, doc, 0, None, RELIC_GAME, parser=parser)
-    return cp.rule_shop_bought(run)
-
-
-@pytest.mark.parametrize("timeline, offered, stats, fails", [
-    ({"potionsBought": ["POTION.X"]}, None, {"bought_potions": ["POTION.X"]}, False),
-    ({"potionsBought": ["POTION.X"]}, None, {}, True),  # the planted mistake: a given potion published as bought
-    ({"potionsBought": ["POTION.X", "POTION.X"]}, None, {"bought_potions": ["POTION.X"]}, True),
-    ({"relicsBought": ["RELIC.U"]}, None, {"bought_relics": ["RELIC.U"]}, False),
-    ({"relicsBought": ["RELIC.U"]}, None, {"bought_relics": ["RELIC.C"]}, True),
-    ({"relicsBought": ["RELIC.U"]}, None, {}, True),
-    ({"potionsBought": ["POTION.X"]}, rows((0, "RELIC.U", "picked")), {"bought_potions": ["POTION.X"]}, True),
-])
-def test_shop_bought_counts_only_listed_purchases(timeline, offered, stats, fails):
-    assert bool(bought_run(timeline, offered, **stats)[1]) is fails
-
-
-def test_shop_bought_leaves_multiplayer_and_old_parsers():
-    assert bought_run({"potionsBought": ["POTION.X"]}, players=2) == (0, [])
-    with pytest.raises(cp.NotJudged):
-        bought_run({"potionsBought": ["POTION.X"]}, parser=36)
-
-
-@pytest.mark.parametrize("timeline, stats, checked, fails", [
-    ({"potionsBought": ["POTION.X"]}, {"bought_potions": ["POTION.X"]}, 1, False),
-    ({"potionsBought": ["POTION.X", "POTION.X"]}, {"bought_potions": ["POTION.X"]}, 1, True),  # planted mistake
-    ({"relicsBought": ["RELIC.U"]}, {"bought_relics": ["RELIC.C"]}, 1, True),
-    ({"relicsBought": ["RELIC.U"]}, {"bought_potions": ["POTION.X"]}, 0, False),  # no relic list: unknown
-    ({"potionsBought": ["POTION.X"]}, {"bought_potions": []}, 0, False),
-])
-def test_shop_bought_judges_a_list_a_multiplayer_node_has(timeline, stats, checked, fails):
-    count, bad = bought_run(timeline, players=2, **stats)
-    assert (count, bool(bad)) == (checked, fails)
-
-
-def for_sale_run(published, taken=2, players=1, parser=39, after=True, relics=("RELIC.CAULDRON",), extra=(), **stats):
-    """shop_for_sale over a shop where `taken` of Cauldron's five potions were taken, the rest declined, and the
-    shelf's three were left."""
-    potions = [{"choice": f"POTION.T{i}", "was_picked": True} for i in range(taken)] + [
-        {"choice": p, "was_picked": False} for p in
-        [f"POTION.D{i}" for i in range(5 - taken)] + ["POTION.S1", "POTION.S2", "POTION.S3", *extra]]
-    got = [{"choice": r, "was_picked": True} for r in relics]
-    nodes = [node("shop", 50, potion_choices=potions, relic_choices=got, **stats)]
-    if after:
-        nodes.append(node("monster", 50))
-    run = cp.Run({"timeline": [{"potionsForSale": published}]},
-                 {"players": [{}] * players, "map_point_history": [nodes]}, 0, None, RELIC_GAME, parser=parser)
-    return cp.rule_shop_for_sale(run)
-
-
-POTION_SHELF = ["POTION.S1", "POTION.S2", "POTION.S3"]
-
-
-def test_shop_for_sale_takes_declined_offers_off_the_shelf():
-    assert for_sale_run(POTION_SHELF)[:2] == (1, [])
-    # the planted mistake: the three declined potions published as for sale
-    assert for_sale_run(["POTION.D0", "POTION.D1", "POTION.D2", *POTION_SHELF])[1]
-    assert for_sale_run(POTION_SHELF[:2])[1]                     # a shelf potion dropped
-    assert for_sale_run(POTION_SHELF, taken=1)[:2] == (1, [])
-
-
-def test_shop_for_sale_lists_what_it_cannot_tell():
-    checked, bad, unjudged = for_sale_run(POTION_SHELF, extra=("POTION.S4",))   # another mod's larger shelf
-    assert (checked, bad, len(unjudged)) == (0, [], 1)
-    assert for_sale_run(POTION_SHELF, players=2) == (0, [])
-    with pytest.raises(cp.NotJudged):
-        for_sale_run(POTION_SHELF, parser=36)
 
 
 @pytest.mark.parametrize("build, spent, excepted", [
@@ -1960,20 +1882,8 @@ def test_a_blitz_shop_offers_nothing():
 
 def test_a_shelf_relic_with_no_known_price_is_not_judged():
     floors = leave(shop(0), "RELIC.MODDED")
-    n, bad, unjudged = judged(cp.rule_relics_afford, floors, rows((1, "RELIC.MODDED", "price_unknown")))
+    n, bad, unjudged = judged(cp.rule_relics_afford, floors, rows((1, "RELIC.MODDED", "skipped")))
     assert not bad and unjudged == ["shelf relic with no known price"]
-
-
-@pytest.mark.parametrize("floors, relic", [
-    (shop(100, after=10), "RELIC.U"),  # gold that does not add up
-    (shop(100, before=["RELIC.MAW_BANK"]), "RELIC.U"),  # Maw Bank's 12 never arrived
-    (shop(300, before=["RELIC.LUCKY_FYSH"], cards_gained=[{"id": "CARD.P"}]), "RELIC.U"),
-    (shop(900), "RELIC.MODDED"),  # another mod's relic has no price
-])
-@pytest.mark.parametrize("void", ["price_unknown", "gold", "skipped"])
-def test_a_shop_that_proves_nothing_shows_no_verdict(floors, relic, void):
-    bad = judged(cp.rule_relics_afford, leave(floors, relic), rows((1, relic, void)))[1]
-    assert bool(bad) is (void != "price_unknown"), bad  # the planted mistake: a verdict nothing proves
 
 
 def test_a_game_relic_on_a_shelf_with_no_price_fails():
@@ -2539,18 +2449,6 @@ def test_rows_before_the_last_pick_are_reward_screens_when_no_shelf_fits():
     assert card_judged(floors, record(floors, bought=(), rewards=["CARD.BASIC"], unknown=["CARD.A1", "CARD.A3"]))[1]
 
 
-@pytest.mark.parametrize("kwargs", [
-    dict(held=["RELIC.LORDS_PARASOL"], spent=0, after=900),
-    dict(after=1),  # gold that does not add up
-    dict(held=["RELIC.MAW_BANK"]),  # Maw Bank's 12 never arrived
-])
-def test_a_card_left_where_nothing_is_proven_is_price_unknown(kwargs):
-    floors = visit(bought=(), gold=900, **{"spent": 0, **kwargs})
-    assert cp.rule_card_verdict(card_run(floors, record(floors, bought=(), unknown=SHELF)))[1] == []
-    for void in ((), SHELF):  # the planted mistake: "skipped" or void "gold" published
-        assert cp.rule_card_verdict(card_run(floors, record(floors, bought=(), void=void)))[1]
-
-
 def test_lords_parasol_sells_nothing():
     floors = visit(bought=(), gained=SHELF, shelf=(), held=["RELIC.LORDS_PARASOL"], spent=0)
     assert card_judged(floors, record(floors, bought=(), granted=list(SHELF)))[:2] == ([], [])
@@ -2608,8 +2506,8 @@ def test_a_courier_shelf_is_all_seven_slots_and_a_restock_is_judged_on_the_gold_
     assert card_judged(floors, right) == ([], [], [])
     assert card_judged(floors, record(floors, void=["CARD.A1"]))[1]     # an original: its price is replayed
     assert card_judged(floors, record(floors, void=["CARD.P"]))[1]      # a restock the gold left covers
-    poor = visit(bought=(), shelf=shelf, held=held, gold=100, gained=["CARD.P"], spent=60, after=40)
-    for state in ({"void": ["CARD.P"]}, {"unknown": ["CARD.P"]}, {}):   # 40 left: nothing to disprove
+    poor = visit(bought=(), shelf=shelf, held=held, gold=100, gained=["CARD.P"], spent=60, after=30)
+    for state in ({"void": ["CARD.P"]}, {"unknown": ["CARD.P"]}, {}):   # 30 left: nothing to disprove
         bad = card_judged(poor, record(poor, bought=["CARD.P"], **state))[1]
         assert not [b for b in bad if "CARD.P " in b[0]]
 
@@ -3025,317 +2923,6 @@ def test_too_many_unproven_card_verdicts_fail_the_full_check():
         assert failed == fails and ("too many rows unproven" in text) == fails
 
 
-# shop_afford: a relic left on a shelf, Uncommon, asked between 191 and 259 (bounds; the made-up seed is
-# not replayed here because a saved "old" seed has no stream)
-def relic_run(floors, offered):
-    doc = {"build_id": "v0.114.0", "seed": "old", "players": [{}], "map_point_history": [floors]}
-    return cp.Run({"relicsOffered": offered}, doc, 0, None, RELIC_GAME, parser=35)
-
-
-def afford(state, gold, got=(), before=(), spent=0, gained=0, after=None, lost=0, **stats):
-    """The counts and failures of shop_afford for RELIC.U left in a shop entered with `gold`."""
-    left = gold + gained - spent - lost if after is None else after
-    floors = [floor("monster", gold, before),
-              floor("shop", left, got, gold_spent=spent, gold_gained=gained, gold_lost=lost, **stats)]
-    floors = leave(floors, "RELIC.U")
-    run = relic_run(floors, rows((1, "RELIC.U", state)))
-    bad = cp.rule_shop_afford(run)[1]
-    result = next(k for k in ("proved", "failed", "unproved") if run.tally[cp.AFFORD, k])
-    assert bool(bad) == (result != "proved")
-    assert [why.startswith("unproved: ") for _, _, why in bad] == [result == "unproved"] * len(bad)
-    return result
-
-
-THROWN = {"potion_used": ["POTION.FOUL_POTION"]}
-
-
-@pytest.mark.parametrize("state, visit_, want", [
-    # right verdicts
-    ("skipped", dict(gold=259), "proved"),
-    ("gold", dict(gold=190), "proved"),
-    # never affordable, published as a skip; affordable, published as out of reach
-    ("skipped", dict(gold=190), "failed"),
-    ("gold", dict(gold=259), "failed"),
-    # the price range straddles the gold
-    ("skipped", dict(gold=220), "unproved"),
-    ("gold", dict(gold=220), "unproved"),
-    # card removal and other spending: the gold before it counts
-    ("skipped", dict(gold=300, spent=200), "proved"),
-    ("gold", dict(gold=300, spent=200), "failed"),
-    # a thrown Foul Potion, before or after the purchases: the orders disagree, so neither is settled
-    ("skipped", dict(gold=180, spent=100, gained=100, **THROWN), "failed"),
-    ("gold", dict(gold=180, spent=100, gained=100, **THROWN), "failed"),
-    ("gold", dict(gold=100, gained=100, **THROWN), "unproved"),
-    ("skipped", dict(gold=180, gained=100, **THROWN), "proved"),  # carried out with 280
-    ("skipped", dict(gold=80, gained=100, **THROWN), "failed"),  # 180 at most
-    # a gain nothing explains has no known time
-    ("skipped", dict(gold=180, spent=100, gained=100), "unproved"),
-    ("gold", dict(gold=180, spent=100, gained=100), "unproved"),
-    # Maw Bank pays on entering, so it is there for every order
-    ("skipped", dict(gold=250, gained=12, spent=200, before=["RELIC.MAW_BANK"]), "proved"),
-    ("gold", dict(gold=250, gained=12, spent=200, before=["RELIC.MAW_BANK"]), "failed"),
-    # Lucky Fysh pays while the card is being bought: nothing else can be bought with it then
-    ("skipped", dict(gold=180, spent=100, gained=15, before=["RELIC.LUCKY_FYSH"],
-                     cards_gained=[{"id": "CARD.P"}]), "failed"),
-    ("skipped", dict(gold=170, spent=100, gained=15, before=["RELIC.LUCKY_FYSH"],
-                     cards_gained=[{"id": "CARD.P"}]), "failed"),
-    ("gold", dict(gold=80, spent=50, gained=15, before=["RELIC.LUCKY_FYSH"],
-                  cards_gained=[{"id": "CARD.P"}]), "proved"),
-    # Bowler Hat: a thrown potion pays 125
-    ("gold", dict(gold=140, spent=100, gained=125, before=["RELIC.BOWLER_HAT"], **THROWN), "failed"),
-    # Membership Card halves the price from the moment it is held, here bought in the visit
-    ("gold", dict(gold=250, spent=100, got=["RELIC.MEMBERSHIP_CARD"]), "failed"),
-    ("skipped", dict(gold=250, spent=100, got=["RELIC.MEMBERSHIP_CARD"]), "proved"),  # 150 left, price 129 at most
-    ("skipped", dict(gold=100, spent=80, got=["RELIC.MEMBERSHIP_CARD"]), "failed"),
-    ("skipped", dict(gold=100, before=["RELIC.MEMBERSHIP_CARD"]), "unproved"),
-    ("gold", dict(gold=130, before=["RELIC.MEMBERSHIP_CARD"]), "failed"),
-    # The Courier: after a relic was bought the one left may be a restock
-    ("gold", dict(gold=300, spent=100, got=["RELIC.C"], before=["RELIC.THE_COURIER"]), "unproved"),
-    ("skipped", dict(gold=300, spent=100, got=["RELIC.C"], before=["RELIC.THE_COURIER"]), "unproved"),
-    ("gold", dict(gold=400, spent=100, got=["RELIC.C"], before=["RELIC.THE_COURIER"]), "failed"),
-    # gold that does not add up proves nothing
-    ("skipped", dict(gold=300, after=10), "unproved"),
-])
-def test_shop_afford_judges_every_order_that_balances(state, visit_, want):
-    assert afford(state, **visit_) == want
-
-
-def test_the_order_walk_buys_nothing_with_gold_held_during_a_purchase(monkeypatch):
-    """Every row is left to the walk, on a shelf of cards only. The card asked about is 5 over the gold the
-    shop was entered with."""
-    monkeypatch.setattr(cp, "_judge_afford", lambda *a: ("unproved", "left to the walk"))
-    monkeypatch.setattr(cp, "RELIC_AT", ())
-    bought = SHELF[prices().index(min(prices()))]
-    asked = max((c for c in SHELF if c != bought), key=lambda c: prices()[SHELF.index(c)])
-    gold, paid = prices()[SHELF.index(asked)] - 5, min(prices())
-    floors = visit(bought=(bought,), gold=gold, spent=paid, after=gold - paid + 15, held=["RELIC.LUCKY_FYSH"],
-                   gold_gained=15)
-    void = [c for c in SHELF if c != bought and prices()[SHELF.index(c)] > gold]
-    run = card_run(floors, record(floors, bought=(bought,), void=void))
-    assert cp.rule_shop_afford(run)[1] == []
-
-
-def test_the_bound_leaves_out_what_a_card_purchase_paid_back():
-    shop = {"s": {"gold_gained": 15, "cards_gained": [{"id": "CARD.P"}], "current_gold": 90}, "gold_before": 100,
-            "entering": Counter({"RELIC.LUCKY_FYSH": 1}), "maw": False, "courier": False, "got": []}
-    assert cp._arrival_gold(shop, (1, 1)) == (100, 100)
-
-
-def test_one_purchase_with_copies_cancels_and_raises_by_its_one_price():
-    """Hoarder: one card bought, three in the deck, 45 gold from Lucky Fysh against one price."""
-    held = Counter({"RELIC.LUCKY_FYSH": 1})
-    shop = {"s": {"gold_gained": 45, "cards_gained": [{"id": "CARD.P"}] * 3, "current_gold": 90, "gold_spent": 55},
-            "gold_before": 100, "entering": held, "got": [], "maw": False, "courier": False, "n": 1}
-    run = cp.Run({}, {"modifiers": HOARDER, "players": [{}], "map_point_history": [[]]}, 0, None, CARD_GAME)
-    assert cp._copies(run, shop) == (3, 3)
-    assert cp._arrival_gold(shop, (3, 3)) == (100, 100 + 45 - cp.CHEAPEST_CARD)
-    gold = cp._visit_gold(run, shop)
-    assert (gold["bump"], gold["most"]) == (45 - cp.CHEAPEST_CARD // 2, 100 + 45 - cp.CHEAPEST_CARD // 2)
-
-
-def test_shop_afford_counts_price_unknown_and_judges_cards():
-    unknown = {"RELIC.U": [{"floor": 1, "picked": False, "void": "price_unknown"}]}
-    run = relic_run(leave([floor("monster", 500), floor("shop", 500, gold_spent=0)], "RELIC.U"), unknown)
-    assert cp.rule_shop_afford(run)[:2] == (0, []) and run.tally[cp.AFFORD, "price_unknown"] == 1
-    for gold, void, fails in ((0, (), True), (0, SHELF, False), (900, (), False), (900, SHELF, True)):
-        floors = visit(bought=(), gold=gold, spent=0)
-        found = cp.rule_shop_afford(card_run(floors, record(floors, bought=(), void=void), seed="old"))[1]
-        assert bool(found) is fails, (gold, void, found)
-
-
-@pytest.mark.parametrize("state, visit_, want", [
-    # held Membership Card: at most 129, so 150 at entry covered it though 50 was carried out
-    ("skipped", dict(gold=150, spent=100, before=["RELIC.MEMBERSHIP_CARD"]), "proved"),
-    # Ectoplasm: Maw Bank pays nothing, so no gain is missing
-    ("skipped", dict(gold=259, before=["RELIC.MAW_BANK", "RELIC.ECTOPLASM"]), "proved"),
-])
-def test_shop_afford_held_relics_change_prices_and_gains(state, visit_, want):
-    assert afford(state, **visit_) == want
-
-
-def test_shop_afford_judges_a_card_at_its_replayed_price():
-    gold = median_gold()
-    floors = visit(bought=(), gold=gold, spent=0)
-    out_of_reach = [c for c, p in zip(SHELF, prices()) if p > gold]
-    assert out_of_reach and len(out_of_reach) < len(SHELF)
-    assert not cp.rule_shop_afford(card_run(floors, record(floors, bought=(), void=out_of_reach)))[1]
-    for void in ((), SHELF):
-        assert cp.rule_shop_afford(card_run(floors, record(floors, bought=(), void=void)))[1]
-
-
-@pytest.mark.parametrize("held, fails", [((), True), (("RELIC.THE_COURIER",), False)])
-def test_shop_afford_a_courier_card_of_a_bought_type_may_be_a_restock(held, fails):
-    """Entered with enough for any Attack, left with less: out of reach is wrong unless it came later."""
-    floors = visit(bought=("CARD.A1",), held=held, gold=200, spent=180)
-    bad = cp.rule_shop_afford(card_run(floors, record(floors, bought=("CARD.A1",), void=("CARD.A2",)), seed="old"))[1]
-    why = next(why for at, _, why in bad if "CARD.A2" in at)  # a restock is never proved, so it fails as that
-    assert why.startswith("unproved: may be a restock") is not fails
-
-
-def test_shop_afford_one_gold_short_of_the_replayed_price_is_no_skip():
-    """The price bounds allow a sale, so only the replayed price disproves this skip."""
-    floors = visit(bought=(), gold=prices()[0] - 1, spent=0)
-    bad = cp.rule_shop_afford(card_run(floors, record(floors, bought=())))[1]
-    assert any("CARD.A1" in at for at, _, _ in bad)
-
-
-# The page's shop rewards: what was picked up there and not bought (Cauldron's potions, a relic's gift).
-def cauldron_items(row, players=1):
-    got = {"potion_choices": [{"choice": f"POTION.T{i}", "was_picked": True} for i in range(3)],
-           "relic_choices": [{"choice": "RELIC.U", "was_picked": True}, {"choice": "RELIC.C", "was_picked": True}],
-           "bought_potions": ["POTION.T0"], "bought_relics": ["RELIC.U"]}
-    doc = {"players": [{}] * players, "map_point_history": [[node("shop", 50, **got)]]}
-    run = cp.Run({"timeline": [row]}, doc, 0, None, RELIC_GAME, parser=39)
-    return [field for field, _, _ in number_run_file.rule_floor_items(run)[1]]
-
-
-def test_a_multiplayer_list_makes_the_rest_rewards():
-    right = {"potionsBought": ["POTION.T0"], "potionsRewarded": ["POTION.T1", "POTION.T2"],
-             "relicsBought": ["RELIC.U"], "relicsRewarded": ["RELIC.C"]}
-    for kind in ("potions", "relics"):
-        assert not [f for f in cauldron_items(right, players=2) if f.endswith((f"{kind}Rewarded", f"{kind}Bought"))]
-        planted = {**right, f"{kind}Rewarded": []}  # planted mistake: the given items shown as not rewarded
-        assert [f for f in cauldron_items(planted, players=2) if f.endswith(f"{kind}Rewarded")]
-
-
-@pytest.mark.parametrize("gold, taken, bought, rewarded", [
-    (0, 3, 0, 3),     # no gold out: all given
-    (200, 3, 0, 0),   # paid for something: which of the three is not told
-    (200, 6, 1, 0),   # a sixth copy cannot be the Cauldron's
-])
-def test_a_multiplayer_cauldron_with_no_potion_list_counts_only_proven_potions(gold, taken, bought, rewarded):
-    got = {"potion_choices": [{"choice": "POTION.T", "was_picked": True}] * taken, "gold_spent": gold,
-           "relic_choices": [{"choice": "RELIC.CAULDRON", "was_picked": True}]}
-    doc = {"players": [{}, {}], "map_point_history": [[node("shop", 50, **got)]]}
-    failed = lambda row: [f for f, _, _ in number_run_file.rule_floor_items(
-        cp.Run({"timeline": [row]}, doc, 0, None, RELIC_GAME, parser=39))[1] if "potions" in f]
-    right = {"potionsBought": ["POTION.T"] * bought, "potionsRewarded": ["POTION.T"] * rewarded,
-             "potionsUntold": ["POTION.T"] * (taken - bought - rewarded)}
-    assert not failed(right)
-    if right["potionsUntold"]:
-        assert failed({**right, "potionsUntold": []})                  # planted mistake: untold potions dropped
-    assert failed({**right, "potionsBought": ["POTION.T"] * taken})    # planted mistake: all shown as bought
-
-
-@pytest.mark.parametrize("players", [1, 2])
-def test_every_potion_picked_up_at_a_shop_is_published(players):
-    got = {"potion_choices": [{"choice": "POTION.T", "was_picked": True}] * 3}
-    doc = {"players": [{}] * players, "map_point_history": [[node("shop", 50, **got)]]}
-    judge = lambda row: cp.rule_shop_potions(cp.Run({"timeline": [row]}, doc, 0, None, RELIC_GAME, parser=39))
-    row = {"potionsBought": ["POTION.T"], "potionsRewarded": ["POTION.T"], "potionsUntold": ["POTION.T"]}
-    assert judge(row) == (1, [])
-    assert judge({**row, "potionsUntold": []})[1]      # planted mistake: a potion dropped
-
-
-def test_cauldron_potions_and_given_relics_are_rewards_not_purchases():
-    right = {"potionsBought": ["POTION.T0"], "potionsRewarded": ["POTION.T1", "POTION.T2"],
-             "relicsBought": ["RELIC.U"], "relicsRewarded": ["RELIC.C"]}
-    for kind in ("potions", "relics"):
-        assert not [f for f in cauldron_items(right) if f.endswith(f"{kind}Rewarded")]
-        planted = {**right, f"{kind}Rewarded": []}
-        assert [f for f in cauldron_items(planted) if f.endswith(f"{kind}Rewarded")]
-
-
-@pytest.mark.parametrize("kind", ["potion", "relic"])
-@pytest.mark.parametrize("parser, excused", [(38, True), (39, False)])
-def test_given_items_shown_as_bought_are_excused_only_on_old_records(kind, parser, excused):
-    got = {f"{kind}_choices": [{"choice": "X", "was_picked": True}]}
-    run = cp.Run({}, {"players": [{}], "map_point_history": [[node("shop", 50, **got)]]}, 0, None, RELIC_GAME,
-                 parser=parser)
-    proven = number_run_file.unpaid_shown_bought(kind)
-    assert proven(run, f"timeline[0].{kind}sBought", ["X"], []) is excused
-
-
-def test_shop_bought_judges_a_logged_multiplayer_visit(monkeypatch):
-    monkeypatch.setattr(cp.Run, "logged_buys", lambda self, seat=None: {0: Counter({"POTION.X": 1})})
-    assert bought_run({"potionsBought": ["POTION.X"]}, players=2) == (1, [])
-    assert bought_run({"potionsBought": ["POTION.X", "POTION.X"]}, players=2)[1]
-    assert bought_run({"relicsBought": ["RELIC.U"]}, players=2)[1]
-
-
-def test_too_many_refused_log_entries_fail_with_the_reasons():
-    tally = Counter({(cp.SHOPLOG, "used"): 10, (cp.SHOPLOG, "not used"): 5,
-                     (cp.SHOPLOG, "refused", "the gold does not add up"): 5})
-    assert "the gold does not add up: 5" in cp.shop_log_findings(tally)[0]["published"]
-    assert not cp.shop_log_findings(Counter({(cp.SHOPLOG, "used"): 200, (cp.SHOPLOG, "not used"): 3}))
-    assert cp.shop_log_findings(Counter({(cp.SHOPLOG, "not used"): 1}))
-
-
-def test_a_shop_verdict_that_cannot_be_proved_fails_with_its_reason():
-    floors = leave([floor("monster", 220), floor("shop", 220, gold_spent=0)], "RELIC.U")
-    bad = cp.rule_shop_afford(relic_run(floors, rows((1, "RELIC.U", "skipped"))))[1]
-    assert [why for _, _, why in bad] == ["unproved: the price is not one number and the gold falls inside its range; "
-                                          "the prices cannot be replayed"]
-
-
-@pytest.mark.parametrize("gold, could, want", [
-    (190, 1, ["contradiction: the shop log says it holds, but never affordable"]),  # the run file disproves the skip
-    (259, 0, ["contradiction: the run file proves it, but the shop log says otherwise"]),
-    (220, 1, []),  # unproved: the log settles it
-    (220, 0, ["the shop log says otherwise"]),
-])
-def test_the_shop_log_settles_only_unproved_rows(monkeypatch, gold, could, want):
-    logged = {1: {"left": Counter({"RELIC.U": 1}), "affordable": Counter({"RELIC.U": could})}}
-    monkeypatch.setattr(cp, "_logged", lambda run: (logged,))
-    floors = leave([floor("monster", gold), floor("shop", gold, gold_spent=0)], "RELIC.U")
-    run = relic_run(floors, rows((1, "RELIC.U", "skipped")))
-    assert [why for _, _, why in cp.rule_shop_afford(run)[1]] == want
-
-
-def test_the_order_walk_gives_no_bought_card_the_gold_of_a_handed_over_one(monkeypatch):
-    """Two cards gained, one bought: the other came from a screen (as Orrery's do)."""
-    monkeypatch.setattr(cp, "_judge_afford", lambda *a: ("unproved", "left to the walk"))
-    floors = visit(gained=["CARD.P", "CARD.A3"], screens=[("CARD.A3", True)], held=["RELIC.LUCKY_FYSH"],
-                   gold_gained=30, after=median_gold() - prices()[4] + 30)
-    bad = cp.rule_shop_afford(card_run(floors, record(floors, rewards=["CARD.A3"])))[1]
-    assert bad and all("times their copies" in why for _, _, why in bad)
-
-
-def test_shop_afford_walks_the_orders_of_a_courier_visit(monkeypatch):
-    """The gold bounds cannot tell a restock from the first shelf; walking the purchase can."""
-    relics = ("RELIC.R", "RELIC.R2", "RELIC.S")
-    monkeypatch.setitem(globals(), "CARD_GAME", cp.Game(
-        {**CARD_GAME.card_types, "CARD.P2": "Power"}, CARD_GAME.known | {"CARD.P2"},
-        card_info={**CARD_GAME.card_info, "CARD.P2": ("Common", "TESTER")},
-        relic_rarity=dict(zip(relics, ("Rare", "Rare", "Shop")))))
-    paid = prices(discount=0.8)[4]  # all the gold held, spent on the one Power
-    floors = visit(shelf=[*SHELF[:4], "CARD.P2", *SHELF[5:]], held=("RELIC.THE_COURIER",), gold=paid, spent=paid,
-                   relic_choices=[{"choice": r, "was_picked": False} for r in relics])
-    right = cp.rule_shop_afford(card_run(floors, record(floors, void=["CARD.P2", "CARD.CU", "CARD.CR"])))
-    assert right[1] == []
-    bad = cp.rule_shop_afford(card_run(floors, record(floors, void=["CARD.CU", "CARD.CR"])))[1]
-    assert [why for at, _, why in bad if "CARD.P2" in at] == ["an order of the replayed prices says otherwise"]
-
-
-def test_shop_afford_buys_in_the_order_the_run_file_lists(monkeypatch):
-    """With The Courier each purchase moves the restock draws, so the order of cards_gained is the order walked."""
-    monkeypatch.setitem(globals(), "CARD_GAME", cp.Game(
-        {**CARD_GAME.card_types, "CARD.C2": "Skill"}, CARD_GAME.known | {"CARD.C2"},
-        card_info={**CARD_GAME.card_info, "CARD.C2": ("Uncommon", "colorless")},
-        relic_rarity={"RELIC.R": "Rare", "RELIC.R2": "Rare", "RELIC.S": "Shop"}))
-    seen, walk = [], cp._settle_visit
-
-    def spy(*args):
-        try:
-            seen.append(walk(*args))
-        except cp._Unsettled as e:
-            seen.append(str(e))
-            raise
-        return seen[-1]
-
-    monkeypatch.setattr(cp, "_settle_visit", spy)
-    relics = [{"choice": r, "was_picked": False} for r in ("RELIC.R", "RELIC.R2", "RELIC.S")]
-
-    def walked(order, spent):
-        seen.clear()
-        floors = visit(bought=order, held=("RELIC.THE_COURIER",), gold=spent, spent=spent, relic_choices=relics)
-        cp.rule_shop_afford(card_run(floors, record(floors, bought=order)))
-        return seen[-1] if seen else None
-
-    order = ("CARD.A3", "CARD.C2")
-    assert any(walked(order, spent) != walked(order[::-1], spent) for spent in range(80, 300))
-
-
 @pytest.mark.parametrize("turns, row_of, failed", [((4, 6), 6, False), ((4, 6), 4, True), ((6, 6), 6, True),
                                                    ((4, 5), 4, True)],
                          ids=["the file's fight", "planted: the other attempt", "no telling which", "no fight fits"])
@@ -3469,48 +3056,3 @@ def test_showcase_peaks_of_a_floor_with_two_fights_are_not_judged():
     run.raw_log = events
     from number_checks import site_files
     assert site_files.log_peaks(run, False) == (None, None)
-
-
-# card_verdict and shop_verdict accept a void "price_unknown" only where shop_afford's judgment proves neither verdict
-def courier_relics(states, covered=False):
-    """The failures of shop_verdict and shop_afford on a Courier shelf entered with the first relic's replayed
-    price, or with its highest possible price (covered). The orders cannot be walked (no cards are listed), so only
-    the price bounds can prove a verdict, and at the replayed price they straddle the gold."""
-    seed = rolled_seed()
-    era, u = rolls_of(seed)
-    bases = cp.shop_prices_seed.BASES
-    gold = cp.shop_prices_seed.price(bases["Common"], u[era[4]], 0.8)
-    highest = int(round(bases["Common"] * 1.15) * 0.8 + 1e-9)
-    assert gold < highest
-    gold = highest if covered else gold
-    shelf = ["RELIC.C", "RELIC.U", "RELIC.S"]
-    floors = [floor("monster", gold, ["RELIC.THE_COURIER"]),
-              floor("shop", gold, gold_spent=0)]
-    floors[1]["player_stats"][0]["relic_choices"] = [{"choice": c, "was_picked": False} for c in shelf]
-    offered = rows(*[(1, relic, what) for relic, what in zip(shelf, states)])
-    return [judged(rule, floors, offered, seed=seed, parser=35)[1]
-            for rule in (cp.rule_shop_verdict, cp.rule_shop_afford)]
-
-
-def test_shop_verdict_accepts_price_unknown_only_where_neither_verdict_can_be_proved():
-    unknown = ["price_unknown", "gold", "gold"]
-    verdicts, afford_ = courier_relics(unknown)
-    assert not [f for f in verdicts if "RELIC.C" in f[0]]
-    assert not [f for f in afford_ if "RELIC.C" in f[0]]
-    for shown in ("skipped", "gold"):  # a verdict shown that nothing proves still fails
-        assert [f for f in courier_relics([shown, "gold", "gold"])[1] if "RELIC.C" in f[0]]
-    # planted mistake: gold that covers any price proves the skip, so "price_unknown" is refused
-    assert [f for f in courier_relics(unknown, covered=True)[0] if "RELIC.C" in f[0]]
-
-
-@pytest.mark.parametrize("proves", [False, True])
-def test_card_verdict_accepts_price_unknown_only_where_neither_verdict_can_be_proved(monkeypatch, proves):
-    floors = visit()
-    card = next(c for c in SHELF if c != "CARD.P" and c not in dear(median_gold()))
-    pub = record(floors, void=dear(median_gold()), unknown=[card])
-    if not proves:
-        def stuck(*args):
-            raise cp._Unsettled("planted")
-        monkeypatch.setattr(cp, "_judge_afford", lambda *args: ("unproved", "planted"))
-        monkeypatch.setattr(cp, "_settle_visit", stuck)
-    assert bool(cp.rule_card_verdict(card_run(floors, pub))[1]) is proves

@@ -6,7 +6,6 @@ Part of the [README](../README.md) docs.
 slay-my-stats/
 ├── run.py                   Reads .run files into dashboard data. The upload Lambdas parse with it.
 ├── shop_prices_seed.py      What each shop asked for its relics, replayed from the run's seed (run.py uses it).
-├── shop_balance.py          Whether what was left on a shop shelf could be afforded, from the whole visit's gold (run.py uses it).
 ├── relic_rolls.py           Checks the mod's log of multiplayer relic chests and their rock paper scissors rolls (run.py and the upload Lambdas)
 ├── build_site.py            Builds dist/ for the site: index.html, app.js, catalog.json
 ├── dashboard.css            Dashboard styles

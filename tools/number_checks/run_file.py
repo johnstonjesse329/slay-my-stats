@@ -201,18 +201,11 @@ def same(published, expected):
     return published == sorted(expected, key=repr)
 
 
-UNPAID_UNTIL = 39  # the first parser that shows a potion or relic given at a shop as rewarded
-
-
 def unpaid_shown_bought(kind):
-    """Everything picked up at a shop is shown as bought, the purchases among it, and nothing as rewarded: records
-    parsed before UNPAID_UNTIL only."""
+    """Everything picked up at a shop is shown as bought, the purchases among it."""
     def proven(run, field, published, expected):
-        if type(run.parser) is not int or run.parser >= UNPAID_UNTIL:
-            return False
         picked = picks(floor_at(run, field), f"{kind}_choices", True)
-        right_side = same(published, picked) if field.endswith("Bought") else published == []
-        return right_side and not Counter(expected) - Counter(picked)
+        return same(published, picked) and not Counter(expected) - Counter(published)
     return proven
 
 
@@ -255,15 +248,9 @@ UNPAID_RELIC = "a relic obtained without paying (a relic bag or Orrery) is shown
 COMPASS_MAP = "the Golden Compass replaced the act map after the mod captured it"
 MODDED_MAP = "another mod changed the act map after ours captured it"
 
-def unpaid_fields(kind):
-    """The unpaid_shown_bought fault in both lists it spoils."""
-    parts = [only(f".{kind}s{side}", unpaid_shown_bought(kind)) for side in ("Bought", "Rewarded")]
-    return lambda *row: any(part(*row) for part in parts)
-
-
-RELIC_FAULT = (UNPAID_RELIC, unpaid_fields("relic"))
+RELIC_FAULT = (UNPAID_RELIC, only(".relicsBought", unpaid_shown_bought("relic")))
 ITEM_FAULTS = (
-    (UNPAID_POTION, unpaid_fields("potion")),
+    (UNPAID_POTION, only(".potionsBought", unpaid_shown_bought("potion"))),
     RELIC_FAULT,
 )
 MAP_FAULTS = ((COMPASS_MAP, only(".route", compass_swapped)),
@@ -399,20 +386,6 @@ def shop_cards(run, seat, index, c, at, row, s):
         c.bag(at + "cardsSkipped", row.get("cardsSkipped"), skipped)
 
 
-def cauldron_unlisted(run, s):
-    """(bought, rewarded) potions a multiplayer shop that got a Cauldron and lists no bought_potions can show, or
-    None for any other shop. Five of the potions picked up there may be its free rewards, so only a copy past five
-    of one potion was surely paid for; all were surely free when less gold went out than the cheapest potion (19: a
-    Common at its lowest roll under Membership Card and The Courier)."""
-    if (solo(run) or run.doc.get("game_mode") == "blitz" or any(s.get("bought_potions") or [])
-            or "RELIC.CAULDRON" not in picks(s, "relic_choices", True)):
-        return None
-    taken = Counter(picks(s, "potion_choices", True))
-    if sum(s.get(k) or 0 for k in ("gold_spent", "gold_lost", "gold_stolen")) < 19:
-        return Counter(), taken
-    return Counter({potion: n - 5 for potion, n in taken.items() if n > 5}), Counter()
-
-
 def shop_items(run, c, at, row, s, kind, listed):
     """Relics or potions bought at a shop: the game's own list of purchases."""
     bought = [x for x in s.get(listed) or [] if x]
@@ -425,41 +398,7 @@ def shop_items(run, c, at, row, s, kind, listed):
         c.bag(at + name, row.get(name), [])
 
 
-def shop_shelf(run, seat, index, s):
-    """(potions, relics) still on the shelf when the player left the shop on floor `index`, or None for potions
-    when the file cannot say. A solo, non-Blitz shop only; Blitz records its own shelf apart, so it has neither.
-
-    The game writes a declined reward as soon as its screen closes and the shelf only on leaving the room, so the
-    shelf is the tail of the unpicked list. Its length is three potions less those bought, or three with The
-    Courier, which restocks. Cauldron, the one relic sold that raises a reward screen there, offers five potions:
-    those not taken were declined. A run's last floor may never have been left."""
-    if run.doc.get("game_mode") == "blitz":
-        return [], []
-    potions, relics = picks(s, "potion_choices", False), picks(s, "relic_choices", False)
-    taken = picks(s, "potion_choices", True)
-    if "RELIC.CAULDRON" not in picks(s, "relic_choices", True):
-        return potions, relics
-    stats = seat_stats(run, seat)
-    held = set()
-    for earlier in stats[:index]:
-        if earlier is not None:
-            held |= set(picks(earlier, "relic_choices", True))
-            held -= set(earlier.get("relics_removed") or [])
-    bought = len(s.get("bought_potions") or [])
-    on_shelf = 3 if "RELIC.THE_COURIER" in held else 3 - bought
-    last = index == len(stats) - 1
-    if "RELIC.SOZU" in held:       # an offer "taken" under Sozu is written nowhere
-        told = not last and 0 <= len(potions) - on_shelf <= 5
-    else:
-        declined = 5 - (len(taken) - bought)
-        if last and len(potions) == declined:
-            on_shelf = 0
-        told = 0 <= declined and len(potions) == declined + on_shelf
-    return (potions[len(potions) - on_shelf:] if told else None), relics
-
-
 def items(run, seat, timeline, prefix, c, teammate=False):
-    logged = run.logged_buys(seat)
     for floor, s, row in zip(floors(run), seat_stats(run, seat), timeline):
         if s is None:
             if not teammate:
@@ -472,28 +411,9 @@ def items(run, seat, timeline, prefix, c, teammate=False):
         potions, potions_left = split_picks(s, "potion_choices")
         if shop:
             shop_cards(run, seat, floor.index, c, at, row, s)
-            # What was picked up and not bought is a reward (Cauldron's potions, a relic's gift). The game's
-            # purchase lists say which in a solo run, the mod's shop log on a multiplayer visit it covers and
-            # otherwise a list the node has; with none of those a multiplayer shop shows no reward.
-            for kind in ("relic", "potion"):
-                buys = logged.get(floor.index)
-                if solo(run) or buys is None:
-                    shop_items(run, c, at, row, s, kind, f"bought_{kind}s")
-                    bought = s.get(f"bought_{kind}s") or []
-                else:
-                    bought = [x for x in buys.elements() if x.startswith(kind.upper() + ".")]
-                    c.bag(f"{at}{kind}sBought", row.get(f"{kind}sBought"), bought)
-                got = Counter(picks(s, f"{kind}_choices", True)) - Counter(x for x in bought if x)
-                given = got if solo(run) or buys is not None or any(bought) else Counter()
-                unlisted = cauldron_unlisted(run, s) if kind == "potion" and buys is None else None
-                if unlisted:
-                    c.bag(at + "potionsBought (Cauldron)", row.get("potionsBought"), unlisted[0].elements())
-                    given = unlisted[1]
-                c.bag(f"{at}{kind}sRewarded", row.get(f"{kind}sRewarded"), given.elements())
-                if kind == "potion":
-                    taken = Counter(picks(s, "potion_choices", True))
-                    c.bag(at + "potionsUntold", row.get("potionsUntold"),
-                          (taken - unlisted[0] - unlisted[1]).elements() if unlisted else [])
+            shop_items(run, c, at, row, s, "relic", "bought_relics")
+            shop_items(run, c, at, row, s, "potion", "bought_potions")
+            c.lists(at, row, (("relicsRewarded", []), ("potionsRewarded", [])))
         else:
             flagged, skipped = split_cards(s)
             if is_screen(run, floor, s):
@@ -506,18 +426,10 @@ def items(run, seat, timeline, prefix, c, teammate=False):
             else:
                 c.lists(at, row, (("cardsRewarded", flagged),))
             c.lists(at, row, (("cardsBought", []), ("cardsSkipped", skipped), ("relicsRewarded", relics),
-                              ("potionsRewarded", potions), ("relicsBought", []), ("potionsBought", []),
-                              ("potionsUntold", [])))
+                              ("potionsRewarded", potions), ("relicsBought", []), ("potionsBought", [])))
         rest = s.get("rest_site_choices")
         c.eq(at + "restChoice", row.get("restChoice"), rest[0] if rest else None)
-        if not shop:
-            potions_left = []
-        elif solo(run):
-            potions_left, relics_left = shop_shelf(run, seat, floor.index, s)
-            if potions_left is None:
-                c.cannot("a Cauldron shop whose potion counts do not add up: the shelf cannot be told")
-                potions_left = row.get("potionsForSale") or []
-        c.lists(at, row, (("relicsForSale", relics_left), ("potionsForSale", potions_left),
+        c.lists(at, row, (("relicsForSale", relics_left), ("potionsForSale", potions_left if shop else []),
                           ("upgradedCards", s.get("upgraded_cards") or []),
                           ("cardsRemoved", ids(s["cards_removed"]) if "cards_removed" in s else [])))
         # The headline pick is the first of the lists checked above.
@@ -1021,7 +933,7 @@ def mark(value):
 GROUPS = (("hp", ("hpAfter", "maxHp", "dmg", "healed", "hpKnown", "hpBefore")), ("gold", ("gold", "goldGained")),
           ("cards", ("cardsRewarded", "cardsBought", "cardPicked")), ("skipped cards", ("cardsSkipped",)),
           ("relics", ("relicsRewarded", "relicsBought", "relicPicked", "relicsForSale")),
-          ("potions", ("potionsRewarded", "potionsBought", "potionsUntold", "potionsForSale")), ("rest", ("restChoice",)),
+          ("potions", ("potionsRewarded", "potionsBought", "potionsForSale")), ("rest", ("restChoice",)),
           ("upgrades", ("upgradedCards",)), ("removals", ("cardsRemoved",)),
           ("room", ("floor", "act", "type", "enc", "fight", "turns")))
 
@@ -1156,7 +1068,7 @@ def party_finish(data, partials):
     return n, bad, unjudged
 
 
-_NEEDS = ("run.py", "shop_prices_seed.py", "shop_balance.py", "infra/lambda/ingest/handler.py", "tools/game_data_resolver.py",
+_NEEDS = ("run.py", "shop_prices_seed.py", "infra/lambda/ingest/handler.py", "tools/game_data_resolver.py",
           "game_builds/*.json", "tools/game_builds_policy.json")
 
 RULES = [

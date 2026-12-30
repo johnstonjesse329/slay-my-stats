@@ -19,8 +19,8 @@ from number_checks.registry import all_rules
 from test_check_published import made_up_key  # noqa: F401  (autouse)
 
 RAW = f"raw/{made.ACCOUNT}/20200101T000000Z-a.ndjson.gz"
-# The relic and shop rules need what the shared made-up run lacks: a shop with gold, a bought potion, a shelf of
-# cards and three priced relics on a build and seed the prices can be replayed from, and a multiplayer chest with a logged vote. Both floors
+# The relic and shop rules need what the shared made-up run lacks: a shop with gold, a shelf of cards and three
+# priced relics on a build and seed the prices can be replayed from, and a multiplayer chest with a logged vote. Both floors
 # follow its boss.
 BUILD = "v0.114.0"
 SEED = made.rolled_seed()  # rolls a Common then an Uncommon on the first two slots
@@ -30,9 +30,8 @@ CARDS = {"CARD.ANGER": ("Attack", "Common", "TESTER"), "CARD.ARROW_STAB": ("Atta
          "CARD.ANTICIPATE": ("Skill", "Common", "TESTER"), "CARD.ARMAMENTS": ("Skill", "Common", "TESTER"),
          "CARD.ACCURACY": ("Power", "Uncommon", "TESTER"), "CARD.AUTOMATION": ("Skill", "Uncommon", "colorless"),
          "CARD.ALCHEMIZE": ("Skill", "Rare", "colorless")}
-POTION, POTION_PRICE = "POTION.ATTACK_POTION", 50
 GAME = cp.Game({**made.GAME.card_types, **{card: kind for card, (kind, _, _) in CARDS.items()}},
-               made.GAME.known | {*SHELF, *CARDS, "RELIC.VOTED", "RELIC.PASSED", POTION}, relic_rarity=SHELF,
+               made.GAME.known | {*SHELF, *CARDS, "RELIC.VOTED", "RELIC.PASSED"}, relic_rarity=SHELF,
                card_info={card: (rarity, pool) for card, (_, rarity, pool) in CARDS.items()})
 NEW_RELICS = ("RELIC.BOUGHT", "RELIC.VOTED")
 
@@ -44,10 +43,9 @@ def run_file():
     doc["players"][0]["relics"] += [{"id": relic} for relic in NEW_RELICS]
     floors = doc["map_point_history"][0]
     floors[-1]["player_stats"][0]["current_gold"] = 300  # held on entering the shop
-    spent = made.shelf_prices(SEED)[1] + POTION_PRICE
+    spent = made.shelf_prices(SEED)[1]
     # 310 to buy with: the 300 held and the floor's 10. It covers each relic left on the shelf.
     shop = made.node("shop", 50, current_gold=310 - spent, gold_spent=spent, bought_relics=["RELIC.BOUGHT"],
-                     potion_choices=[{"choice": POTION, "was_picked": True}], bought_potions=[POTION],
                      relic_choices=[{"choice": relic, "was_picked": relic == "RELIC.BOUGHT"}
                                     for relic in ("RELIC.BOUGHT", "RELIC.LEFT", "RELIC.SHELF")],
                      card_choices=[{"card": {"id": card}, "was_picked": False} for card in CARDS])
@@ -77,7 +75,7 @@ def parsed_shop():
     relics, cards = ({name: [row for row in parsed[table][name] if row["type"] == "shop"] for name in names}
                      for table, names in [("relicsOffered", SHELF), ("cardsOffered", CARDS)])
     floor = next(f for f in parsed["timeline"] if f["type"] == "shop")
-    return relics, cards, {k: v for k, v in floor.items() if k.startswith(("cards", "potions", "relics"))}
+    return relics, cards, {k: v for k, v in floor.items() if k.startswith("cards")}
 
 
 def page():
@@ -121,9 +119,8 @@ def key():
 
 # The tiny run can't feed the number_checks rules, which have their own planted-mistake tests. votes stays:
 # it shows that what this tool writes reaches a rule.
-# damage_leader needs a multiplayer run and shop_for_sale a solo one (this run is multiplayer); the tests of
-# shop_for_sale are in test_check_published.py
-ELSEWHERE = {r.name for r in all_rules()} - {"votes"} | {"damage_leader", "shop_for_sale"}
+# damage_leader needs a multiplayer run; its own tests are in test_check_published.py
+ELSEWHERE = {r.name for r in all_rules()} - {"votes"} | {"damage_leader"}
 NOTE = "feedback/1700000000-" + "a" * 32 + ".json"
 
 
@@ -190,7 +187,7 @@ def bucket(pub=None):
     return {RAW: packed({**run_file(), "telemetry": {"log": log()}}),
             f"ids/{made.ACCOUNT}.json.gz": packed({"slug": made.SLUG}),
             f"users/{made.SLUG}/2026-09.json.gz": packed({"runs": [pub or page()]}),
-            f"users/{made.SLUG}.json.gz": packed({"parser": max(cp.PEAK_PARSER, cp.CARD_VOID_PARSER, cp.SHOP_BOUGHT_PARSER)}),
+            f"users/{made.SLUG}.json.gz": packed({"parser": max(cp.PEAK_PARSER, cp.CARD_VOID_PARSER)}),
             "users/_stats.json.gz": packed(totals()),
             # the made-up run's offers sit on floors with no act, so no act holds any
             "users/_stats_acts.json.gz": packed({"v": 1, "actPickVersion": 1, "shopVersion": 1, "solo": {"actPicks": {}},

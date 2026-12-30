@@ -370,7 +370,7 @@ FLOOR_LISTS = (("cardsSkipped", "card_skipped"), ("cardsBought", "card_bought"),
                ("cardsRemoved", "card_removed"), ("relicsForSale", "relic_for_sale"),
                ("relicsBought", "relic_bought"), ("relicsRewarded", "relic_rewarded"),
                ("potionsForSale", "potion_for_sale"), ("potionsBought", "potion_bought"),
-               ("potionsRewarded", "potion_rewarded"), ("potionsUntold", "potion_untold"))
+               ("potionsRewarded", "potion_rewarded"))
 
 # Bump when parse_run / the tables change what a given input file produces: every database built before is
 # then rebuilt in full (the schema is hashed in as well, so a column change needs no bump).

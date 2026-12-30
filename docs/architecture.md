@@ -303,8 +303,6 @@ The same key carries `logHealth` from mod v0.0.19: the recorder's own account of
 
 A Custom Run (the game's `game_mode` of `custom`) carries `modifiers`, the ids of its rule changes (Sealed Deck, Hoarder, ...), kept as plain ids. Its header shows a gold "Custom" tag listing them on hover, and the shared filter bar's Modes checkboxes (Standard, Daily, Blitz, Dread, Custom) have a Custom box, unticked by default like Blitz; a box shows only once you have a run in that mode, and the Players buttons (All / Solo / Multi) split by party size. Saved filters from before the split map onto the new pair. Dread is on by default beside Standard, and a Dread run shows the game's Dread gem in the run list's Asc column in place of "A10", and the run header spells it out with a Dread tag instead. In the Ascension filter and the per-ascension tables Dread is its own rung after A10 (the gem beside its checkbox), so A10 no longer includes Dread runs. Custom runs stay on their own page of the run list and out of every site-wide pool (the home-page totals and the fight-demand cuts), since their rules make them poor comparisons to normal games.
 
-The same key can carry `shops` (mod v0.0.23 and later; format in the mod repo's `docs/shop-log.md`): for each shop floor and player, the shelf with the prices shown, the gold, and each purchase in order. It stays in the `raw/` object like the rest of the upload, under the same size cap. `run.py` reads an entry instead of replaying prices when it has no `gap`, adds up, and agrees with the run file (a shop floor, the gold, the purchases and what was left on the shelf); see `shop_balance.logged_visits`. A card or relic left is then skipped when the player held its price between purchases while it was on the shelf, and void "gold" when not. Other entries are ignored and the replay covers that shop. A run with such entries gets `shopLog` (`used`, `fallback`), and `tools/check_published.py` (`shop_log`) compares the logged prices with the replayed ones and the published rows with the log.
-
 #### Upload config (what the mod uploads)
 
 The mod keeps its settings in `config.json` in `%APPDATA%\SlayTheSpire2\SlayMyStats` (the same file that holds `carry_progress`). The mod creates it with
@@ -434,13 +432,11 @@ and nothing reads them). Picks from an offer are obtained minus granted; a "void
 afford or whose price is not known closely enough to tell, or a multiplayer chest vote for a relic not got) is counted nowhere. A shop card counts as
 offered only when the player could have bought it: `run.py` picks the shelf out of the shop's card list by the slot
 pattern (with `card_shop.json`, shipped beside it) and marks an unaffordable card, or one it cannot judge, "void" the
-same way. Without the mod's shop log, a Lord's Parasol shop (nothing was for sale), a visit whose gold does not add up
-or is less than the relics held pay, and another mod's relic get no verdict (`price_unknown`), and the whole-visit
-searches of one run share one work budget (`shop_balance.MAX_RUN_WORK`). A run file written on another player's PC books a purchase as a picked row with the gold in `gold_lost`.
+same way. A run file written on another player's PC books a purchase as a picked row with the gold in `gold_lost`.
 It counts as a buy when the run is not modded, nothing else on the floor hands out cards and that gold covers the lowest
 price of what was taken (`shop_prices_seed.lost_gold_buys`). A card reward screen opened in a shop (Orrery) is marked `reward`: offered and picked count, a buy does not.
 Free copies (Dolly's Mirror, Bing Bong, Hoarder) are in `eventCardsGained` only. A shop relic
-left on the shelf is judged against the price it was asked at, taken from the mod's shop log where there is one (see [Mod uploads](#mod-uploads)) and otherwise replayed from the run's seed by `shop_prices_seed.py`
+left on the shelf is judged against the price it was asked at, replayed from the run's seed by `shop_prices_seed.py`
 (shipped beside `run.py` in the ingest Lambda); where a shop cannot be replayed, against the lowest and highest price
 the relic can be asked at. The file's `pickSlots` stays 7, the layout open tabs check for (a
 file counted before offers were kept has none, and the page then leaves those columns out until

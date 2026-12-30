@@ -29,7 +29,7 @@ FIELDS = {
     "gold": ("goldGained",), "colorlessBought": ("cardsBought",), "otherCardsBought": ("cardsBought",),
     "relicsBought": ("relicsBought",), "removes": ("cardsRemoved",), "shopRemoves": ("cardsRemoved",),
     "fights": (".type", ".turns"), "dmg": (".dmg",), "healed": (".healed",),
-    "potions": ("potionsBought", "potionsRewarded", "potionsUntold"), "potionsBought": ("potionsBought",),
+    "potions": ("potionsBought", "potionsRewarded"), "potionsBought": ("potionsBought",),
     "skipped": ("cardsSkipped", "cardsRewarded"), "events": (".type", ".turns", ".enc"),
     "rests": (".type",), "shops": (".type",), "cardRarity": ("finalDeck",), "relicRarity": ("finalRelics",),
     "HP line": ("hpAfter",), "max HP line": ("maxHp",), "gold line": (".gold",),
@@ -134,7 +134,7 @@ def file_view(doc, seat, pub_timeline, splits=None):
             bought_relics = [x for x in s.get("bought_relics") or [] if x]
             potions_bought, relics_bought = bought_potions, len(bought_relics)
             if not own_shop and got_potions and not bought_potions:
-                cannot["potionsBought"] = "a multiplayer or Blitz shop records no potion purchases"
+                cannot["potions"] = cannot["potionsBought"] = "a multiplayer or Blitz shop records no potion purchases"
             if not own_shop and got_relics and not bought_relics:
                 cannot["relicsBought"] = "a multiplayer or Blitz shop records no relic purchases"
             visit = (splits or {}).get(i)
@@ -164,7 +164,7 @@ def file_view(doc, seat, pub_timeline, splits=None):
             "hp_in": pub_timeline[i].get("hpBefore") if i < len(pub_timeline) else None,
             "removed": len(removed), "bought": bought, "relicsBought": relics_bought,
             "potionsBought": len(potions_bought),
-            "potions": len(got_potions), "skip": skip,
+            "potions": len(potions_bought if kind == "shop" else got_potions), "skip": skip,
             "upgraded": s.get("upgraded_cards") or [],
         })
     def written_twice(i):
@@ -198,7 +198,7 @@ def pub_view(pub, build=None):
             "gold": n.get("gold"), "hp": n.get("hpAfter"), "maxHp": n.get("maxHp"), "hp_in": n.get("hpBefore"),
             "removed": len(n.get("cardsRemoved") or []), "bought": n.get("cardsBought") or [],
             "relicsBought": len(n.get("relicsBought") or []), "potionsBought": len(n.get("potionsBought") or []),
-            "potions": sum(len(n.get(k) or []) for k in ("potionsBought", "potionsRewarded", "potionsUntold")),
+            "potions": len(n.get("potionsBought") or []) + len(n.get("potionsRewarded") or []),
             "skip": kind != "shop" and bool(n.get("cardsSkipped")) and not n.get("cardsRewarded"),
             "upgraded": n.get("upgradedCards") or [],
         })
