@@ -187,6 +187,7 @@
   "seeds:runs[].x[].gameplay": {"rules": ["player_files"]},
   "_op-runs:runs[].rec.blockInTurn.{fight,turn}": {"rules": ["player_files"]},
   "_op-runs:runs[].rec.damageInTurn.{dealt,fight,overkill,turn}": {"rules": ["player_files"]},
+  "_op-runs:runs[].rec.damageInTurn.parts.{own,pet,doom,poison,other}": {"rules": ["player_files"]},
   "_op-runs:runs[].rec.energyInTurn.{fight,turn,start,fromCards}": {"rules": ["player_files"]},
   "_op-runs:runs[].rec.energyInTurn.mostFromCards.{fight,n,turn}": {"rules": ["player_files"]}
  },
