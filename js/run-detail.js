@@ -2284,9 +2284,15 @@ function buildNodeTooltip(node, run = {}, gained = []) {
       lines.push(nodeCardRow(cardsForSale, true, cardsBought));
     }
     const shopRewards = [...(node.cardsRewarded || []), ...gained];
-    if (shopRewards.length) {
+    // Relics and potions handed over in the shop, not paid for.
+    const givenChips = [
+      ...(node.relicsRewarded  || []).map(id => relicChip("nt-reward-relic", id)),
+      ...(node.potionsRewarded || []).map(id => potionChip("nt-reward-card", id)),
+    ];
+    if (shopRewards.length || givenChips.length) {
       lines.push(`<div class="nt-section">Rewards:</div>`);
-      lines.push(nodeCardRow(shopRewards, false, [], null, true));
+      if (shopRewards.length) lines.push(nodeCardRow(shopRewards, false, [], null, true));
+      if (givenChips.length) lines.push(itemRow(givenChips));
     }
     // The removal is the shop's other card purchase, so it sits right under the offers.
     pushRemoved();

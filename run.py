@@ -682,18 +682,31 @@ def extract_timeline(data: dict, local_idx: int = 0, *, strict_seat: bool = Fals
                 cards_rewarded += screen_picks(node, ps, blitz_start=blitz and floor_idx == 0, hoarder=hoarder)
             card_picked = cards_rewarded[0] if cards_rewarded else (cards_bought[0] if cards_bought else None)
 
+            listed_potions = _listed_buys(data, ps, "bought_potions") if ntype == "shop" else None
+            listed_relics = _listed_buys(data, ps, "bought_relics") if ntype == "shop" else None
+
+            def paid_for(listed, item):
+                """Whether a picked item of a shop node is one of its purchases (each listed one counts once)."""
+                if listed is None:
+                    return True
+                if not isinstance(item, str):
+                    return False
+                listed[item] -= 1
+                return listed[item] >= 0
+
             relics_bought   = []
             relics_rewarded = []
             relics_for_sale = []
             for rc in shop_prices_seed.relic_rows(ps):
                 rid = rc["choice"]
                 if rc.get("was_picked"):
-                    (relics_bought if ntype == "shop" else relics_rewarded).append(rid)
+                    (relics_bought if ntype == "shop" and paid_for(listed_relics, rid) else relics_rewarded).append(rid)
                 else:
                     relics_for_sale.append(rid)
             relic_picked = relics_rewarded[0] if relics_rewarded else (relics_bought[0] if relics_bought else None)
 
-            # potion_choices.was_picked fires at shop nodes (a purchase) AND at
+            # potion_choices.was_picked fires for every potion obtained: a purchase, one a relic hands over in
+            # the shop (Cauldron), and at
             # fight/treasure/event nodes (a reward pickup) — keep these separate so
             # run-level totals don't mislabel reward potions as "bought".
             potions_bought    = []
@@ -704,7 +717,7 @@ def extract_timeline(data: dict, local_idx: int = 0, *, strict_seat: bool = Fals
                 if not pid:
                     continue
                 if pc.get("was_picked"):
-                    if ntype == "shop":
+                    if ntype == "shop" and paid_for(listed_potions, pid):
                         potions_bought.append(pid)
                     else:
                         potions_rewarded.append(pid)
@@ -954,6 +967,8 @@ def parse_run(path: Path) -> dict:
 # the ID in the file), and what is left on a shelf counts the gold left as held.
 # A shelf card or relic the bounds leave "price_unknown" is also judged from the whole visit, every order its
 # purchases could have been made in (shop_balance.py).
+# A potion or relic obtained at a shop in a solo run counts as bought only when bought_potions / bought_relics lists
+# it; otherwise it was given (_listed_buys).
 # v37 affects: a run with a shop.
 PARSER_VERSION = 37
 
@@ -1448,11 +1463,13 @@ def _node_relics(*, ps: dict, ntype: str, rtype: str, enc: str, held: set, gold_
             gold = None if left_with is None or gold is None else (left_with, gold[1])
         discount = (0.5 if "RELIC.MEMBERSHIP_CARD" in held else 1) * (0.8 if courier else 1)
         # bought_relics names what was paid for; a relic obtained beyond it (Orrery bought here hands some
-        # over) is granted. A save that lists nothing keeps every obtained relic as bought.
+        # over) is granted. The game leaves the list out when nothing was bought, so alone that means every obtained
+        # relic was given. A multiplayer save can lack the list after a purchase, so there a shop that lists nothing
+        # keeps every obtained relic as bought.
         listed = ps.get("bought_relics")
         bought = Counter(r for r in listed if isinstance(r, str)) if isinstance(listed, list) else Counter()
         for rid in obtained.elements():
-            picked(rid, granted=bool(bought) and done[rid] >= bought[rid])
+            picked(rid, granted=(not multiplayer or bool(bought)) and done[rid] >= bought[rid])
         for i, rc in enumerate(relic_rows):
             if rc.get("was_picked"):
                 continue
@@ -2196,11 +2213,22 @@ def _ids(value):
     return [v for v in _list(value) if isinstance(v, str) and v]
 
 
+def _listed_buys(data, ps, key):
+    """The purchases a shop node of a solo run lists under `key` (bought_potions or bought_relics), as a Counter: the
+    game adds to it at each purchase and leaves it out when empty, so a potion or relic obtained there and not listed
+    was given. None in a multiplayer run, where saves lack the lists after purchases and every obtained item is
+    read as bought."""
+    if len(_list(data.get("players"))) > 1:
+        return None
+    return Counter(_ids(ps.get(key)))
+
+
 def _shop_buys(data, local_idx, picked_at):
     """{floor: {"ids": [...], "potionsSure": bool}} of what the local player's run node shows bought at each shop, by the
-    mod's floor numbering (the node's index + 1): the cards in `picked_at` (_help_run_picks), bought_relics (else the
-    relic_choices picked), bought_potions (else the potion_choices picked) and "CARD_REMOVAL" when a card was removed.
-    "potionsSure" is True when the potions are from bought_potions, so none can be a pickup relic's."""
+    mod's floor numbering (the node's index + 1): the cards in `picked_at` (_help_run_picks), bought_relics,
+    bought_potions and "CARD_REMOVAL" when a card was removed. A multiplayer node that lists no relics or no potions
+    gives the relic_choices or potion_choices picked instead (_listed_buys).
+    "potionsSure" is True when the potions are purchases only, so none can be a pickup relic's."""
     buys, floor = {}, 0
     for act in data.get("map_point_history", []):
         if not isinstance(act, list):
@@ -2213,11 +2241,13 @@ def _shop_buys(data, local_idx, picked_at):
 
             def picked(key):
                 return _ids([c.get("choice") for c in _list(ps.get(key)) if isinstance(c, dict) and c.get("was_picked")])
-            relics = _ids(ps.get("bought_relics")) or picked("relic_choices")
+            solo = _listed_buys(data, ps, "bought_potions") is not None
+            relics = _ids(ps.get("bought_relics")) or ([] if solo else picked("relic_choices"))
             bought_potions = _ids(ps.get("bought_potions"))
             removal = ["CARD_REMOVAL"] if ps.get("cards_removed") else []
-            ids = _ids(picked_at.get(floor)) + relics + (bought_potions or picked("potion_choices")) + removal
-            buys[floor] = {"ids": list(dict.fromkeys(ids)), "potionsSure": bool(bought_potions)}
+            potions = bought_potions or ([] if solo else picked("potion_choices"))
+            ids = _ids(picked_at.get(floor)) + relics + potions + removal
+            buys[floor] = {"ids": list(dict.fromkeys(ids)), "potionsSure": solo or bool(bought_potions)}
     return buys
 
 

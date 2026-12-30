@@ -859,6 +859,7 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
                                   "cards_gained": [{"id": "CARD.A"}, {"id": "CARD.C"}],
                                   "relic_choices": [{"choice": "RELIC.X", "was_picked": True}],
                                   "potion_choices": [{"choice": "POTION.Y", "was_picked": True}],
+                                  "bought_relics": ["RELIC.X"], "bought_potions": ["POTION.Y"],
                                   "current_gold": 53, "gold_spent": 332}]}
         shop = lambda ids: {"kind": "shop", "floor": 1, "asked": False, "taken": [],
                             "options": [{"id": i, "mark": "yellow"} if i != "CARD.B" else i for i in ids]}
@@ -898,13 +899,15 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
 
     def test_help_empty_mod_list_with_purchases_is_a_warning(self):
         entry, lines = self.shop_visit([], cards_gained=[{"id": "CARD.A"}], relic_choices=[{"choice": "RELIC.X", "was_picked": True}],
-                                       cards_removed=[{"id": "CARD.STRIKE"}], potion_choices=[{"choice": "POTION.Y", "was_picked": True}])
+                                       cards_removed=[{"id": "CARD.STRIKE"}], potion_choices=[{"choice": "POTION.Y", "was_picked": True}],
+                                       bought_relics=["RELIC.X"], bought_potions=["POTION.Y"])
         self.assertEqual(entry["modTaken"], [])
         line, = lines
         self.assertIn("['CARD.A', 'RELIC.X', 'POTION.Y', 'CARD_REMOVAL']", line)
 
     def test_help_pickup_relic_items_are_not_purchases(self):
-        gained = {"cards_gained": [{"id": "CARD.A"}], "potion_choices": [{"choice": "POTION.Y", "was_picked": True}]}
+        gained = {"cards_gained": [{"id": "CARD.A"}], "potion_choices": [{"choice": "POTION.Y", "was_picked": True}],
+                  "bought_potions": ["POTION.Y"]}
         _, lines = self.shop_visit(["RELIC.ORRERY", "POTION.Y"], bought_relics=["RELIC.ORRERY"], **gained)
         self.assertEqual(lines, [])
         _, lines = self.shop_visit([], bought_relics=["RELIC.ORRERY"], **gained)
@@ -923,7 +926,7 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         bad = {"map_point_type": "shop", "player_stats": [{"relic_choices": [5, {"choice": {}, "was_picked": True}],
                                                            "potion_choices": 5}]}
         self.assertEqual(handler.run._shop_buys({"map_point_history": [[bad]]}, 0, {1: [["x"], 4]}),
-                         {1: {"ids": [], "potionsSure": False}})
+                         {1: {"ids": [], "potionsSure": True}})
 
     def test_help_a_fault_in_the_comparison_is_a_warning_and_the_run_parses(self):
         with mock.patch.object(handler.run, "help_disagreements", side_effect=TypeError("boom")):
@@ -1274,6 +1277,31 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
                              floors=[[("CARD.A", True), ("CARD.B", False)]])
         self.assertEqual(entry["taken"], ["CARD.A"])
         self.assertNotIn("followed", entry)
+
+    def test_a_shop_item_not_listed_as_bought_was_given(self):
+        """Solo: of what was obtained at a shop only what bought_potions / bought_relics lists is bought (a
+        Cauldron's potions are not). A multiplayer save can lack the lists, so there all of it reads as bought."""
+        got = lambda *ids: [{"choice": i, "was_picked": True} for i in ids]
+        node = {"map_point_type": "shop", "rooms": [{"room_type": "shop"}], "player_stats": [
+            {"relic_choices": got("RELIC.CAULDRON", "RELIC.X"),
+             "potion_choices": got("POTION.A", "POTION.A", "POTION.B"),
+             "bought_relics": ["RELIC.CAULDRON"], "bought_potions": ["POTION.A"]}]}
+        none = {**node, "player_stats": [{k: v for k, v in node["player_stats"][0].items() if "bought" not in k}]}
+        read = lambda n, players=1: handler.run.extract_timeline(
+            {"players": [{}] * players, "map_point_history": [[n]]})[0]
+        fields = ("relicsBought", "relicsRewarded", "potionsBought", "potionsRewarded")
+        self.assertEqual([read(node)[f] for f in fields],
+                         [["RELIC.CAULDRON"], ["RELIC.X"], ["POTION.A"], ["POTION.A", "POTION.B"]])
+        self.assertEqual([read(none)[f] for f in fields],
+                         [[], ["RELIC.CAULDRON", "RELIC.X"], [], ["POTION.A", "POTION.A", "POTION.B"]])
+        self.assertEqual([read(none, players=2)[f] for f in fields],
+                         [["RELIC.CAULDRON", "RELIC.X"], [], ["POTION.A", "POTION.A", "POTION.B"], []])
+        buys = lambda n, players=1: handler.run._shop_buys(
+            {"players": [{}] * players, "map_point_history": [[n]]}, 0, {})[1]
+        self.assertEqual(buys(node), {"ids": ["RELIC.CAULDRON", "POTION.A"], "potionsSure": True})
+        self.assertEqual(buys(none), {"ids": [], "potionsSure": True})
+        self.assertEqual(buys(none, players=2), {"ids": ["RELIC.CAULDRON", "RELIC.X", "POTION.A", "POTION.B"],
+                                                 "potionsSure": False})
 
     def test_help_shop_buys_come_from_the_run(self):
         entry, = self.helped([{"kind": "shop", "floor": 1, "options": [
@@ -4212,7 +4240,7 @@ class RelicChoiceParsingTests(unittest.TestCase):
     def test_shop_shelf_is_a_real_choice(self):
         shop = {"map_point_type": "shop", "rooms": [{"room_type": "shop"}], "player_stats": [{"relic_choices": [
             {"choice": "RELIC.ANCHOR", "was_picked": True}, {"choice": "RELIC.LANTERN", "was_picked": False}],
-            "current_gold": 300}]}
+            "bought_relics": ["RELIC.ANCHOR"], "current_gold": 300}]}
         got = self.parse([shop])
         self.assertEqual((self.flags(got, "ANCHOR"), self.flags(got, "LANTERN")), ([(True, False)], [(False, False)]))
 
@@ -4335,6 +4363,8 @@ class RelicRowTests(unittest.TestCase):
         return self.node("elite", relic_choices=self.choices(relics), current_gold=gold, **ps)
 
     def shop(self, got=(), left=(), **ps):
+        """A shop node; `got` was bought unless bought_relics says otherwise."""
+        ps.setdefault("bought_relics", [f"RELIC.{r}" for r in got])
         return self.node("shop", relic_choices=self.choices(got, left), current_gold=ps.pop("after", 0), **ps)
 
     def event(self, event, *options, got=(), page="INITIAL"):
@@ -4356,6 +4386,11 @@ class RelicRowTests(unittest.TestCase):
                 what = l.get("void") or ("granted" if l.get("granted") else "picked" if l["picked"] else "skipped")
                 out.setdefault(rid.removeprefix("RELIC."), []).append(what)
         return out
+
+    def test_a_solo_shop_listing_nothing_as_bought_gave_the_relic(self):
+        shop = self.shop(got=["ANCHOR"], bought_relics=[])
+        self.assertEqual(self.rows(shop)["ANCHOR"], ["granted"])
+        self.assertEqual(self.rows(shop, players=2)["ANCHOR"], ["picked"])
 
     def shelf(self, gold, *held, build="v0.111.0", got=(), **ps):
         """What the unbought Anchor (175) is on a shop reached with `gold`."""
@@ -4412,11 +4447,6 @@ class RelicRowTests(unittest.TestCase):
     def test_a_relic_obtained_beyond_bought_relics_was_handed_over(self):
         got = self.rows(self.have(gold=500), self.shop(["ORRERY", "LANTERN"], bought_relics=["RELIC.ORRERY"]))
         self.assertEqual((got["ORRERY"], got["LANTERN"]), (["picked"], ["granted"]))
-
-    def test_an_empty_or_missing_bought_relics_keeps_the_obtained_relic_bought(self):
-        for ps in ({}, {"bought_relics": []}):
-            with self.subTest(ps):
-                self.assertEqual(self.rows(self.have(gold=500), self.shop(["LANTERN"], **ps))["LANTERN"], ["picked"])
 
     def test_gold_gained_in_the_shop_may_have_come_after_the_choice(self):
         # Arrival gold alone proves it affordable; arrival plus everything gained proves it was not.

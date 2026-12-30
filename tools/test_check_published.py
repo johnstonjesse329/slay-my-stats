@@ -137,7 +137,7 @@ def test_a_right_page_passes_every_rule(tmp_path):
     checked, passed, found = cp.check(folder(tmp_path), GAME, ORIGINAL)
     assert found == []
     rules = ORIGINAL - {"choice_gain", "relic_rolls", "relics_afford", "relics_vote", "shop_replay", "shop_verdict",
-                        "card_replay", "card_rows", "card_verdict", "shop_afford", "card_source", "card_table",
+                        "card_replay", "card_rows", "card_verdict", "shop_afford", "shop_bought", "card_source", "card_table",
                         "damage_owner"}  # no chest log on the made-up run
     ledger = {(cp.LEDGER, "turns balanced"), (cp.LEDGER, "spend missing")}
     counted = {k for k in checked if not (isinstance(k, tuple) and k[0] == cp.SECONDS)}
@@ -1658,6 +1658,34 @@ def test_shop_rows_follow_the_gold(floors, what, failure):
 def test_a_shop_with_nothing_listed_as_bought_keeps_the_pick(bought):
     floors = shop(300, ["RELIC.U"], spent=220, **({} if bought is None else {"bought_relics": bought}))
     assert not judged(cp.rule_relics_afford, floors, rows((1, "RELIC.U", "picked")))[1]
+
+
+def bought_run(timeline, offered=None, players=1, parser=37, **stats):
+    """shop_bought over one shop node where a relic and a potion were obtained."""
+    got = {"relic_choices": [{"choice": "RELIC.U", "was_picked": True}],
+           "potion_choices": [{"choice": "POTION.X", "was_picked": True}] * 2}
+    doc = {"players": [{}] * players, "map_point_history": [[node("shop", 50, **got, **stats)]]}
+    run = cp.Run({"timeline": [timeline], "relicsOffered": offered or {}}, doc, 0, None, RELIC_GAME, parser=parser)
+    return cp.rule_shop_bought(run)
+
+
+@pytest.mark.parametrize("timeline, offered, stats, fails", [
+    ({"potionsBought": ["POTION.X"]}, None, {"bought_potions": ["POTION.X"]}, False),
+    ({"potionsBought": ["POTION.X"]}, None, {}, True),  # the planted mistake: a given potion published as bought
+    ({"potionsBought": ["POTION.X", "POTION.X"]}, None, {"bought_potions": ["POTION.X"]}, True),
+    ({"relicsBought": ["RELIC.U"]}, None, {"bought_relics": ["RELIC.U"]}, False),
+    ({"relicsBought": ["RELIC.U"]}, None, {"bought_relics": ["RELIC.C"]}, True),
+    ({"relicsBought": ["RELIC.U"]}, None, {}, True),
+    ({"potionsBought": ["POTION.X"]}, rows((0, "RELIC.U", "picked")), {"bought_potions": ["POTION.X"]}, True),
+])
+def test_shop_bought_counts_only_listed_purchases(timeline, offered, stats, fails):
+    assert bool(bought_run(timeline, offered, **stats)[1]) is fails
+
+
+def test_shop_bought_leaves_multiplayer_and_old_parsers():
+    assert bought_run({"potionsBought": ["POTION.X"]}, players=2) == (0, [])
+    with pytest.raises(cp.NotJudged):
+        bought_run({"potionsBought": ["POTION.X"]}, parser=36)
 
 
 @pytest.mark.parametrize("build, spent, excepted", [

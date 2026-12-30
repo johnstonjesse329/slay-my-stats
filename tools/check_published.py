@@ -55,6 +55,9 @@ A figure or record left out of such a fight or run is listed each time, neither 
 A record published in such a run must also reach the highest as-logged value of every fight whose measured row
 leaves `gained` out: the site cannot say what stood there, so it may publish no record that fight could beat.
 
+shop_bought: in a solo run, a potion or relic published as bought at a shop is one the run file lists in
+bought_potions or bought_relics. Multiplayer saves lack those lists after purchases, so they are not judged.
+
 card_source says where a card row came from: its type is "shop" exactly when the raw run file's node on that
 floor is a shop room, and "reward" (a reward screen's pick inside a shop) appears only there. Every
 cardsOffered row is judged, void ones too; Blitz runs are left out, as in the other card rules.
@@ -184,6 +187,7 @@ UNCOUNTED_MODES = ("daily", "blitz", "custom")  # site totals count these in all
 # Relics and events whose own screen offers cards (game source: Models/Relics/LeadPaperweight.cs,
 # HeftyTablet.cs, MassiveScroll.cs; Models/Events/RoomFullOfCheese.cs, BrainLeech.cs).
 CARD_VOID_PARSER = 35  # the first parser that writes "void" and "reward" card rows as the card rules read them
+SHOP_BOUGHT_PARSER = 37  # the first parser that reads a potion or relic given at a shop as given
 CARD_SHOP = ROOT / "card_shop.json"  # what the site prices cards from; only card_table reads it
 # Shop card list prices (game source: Entities/Merchant/MerchantCardEntry.cs, Factories/CardFactory.cs); a
 # colourless card costs 1.15 of it. The shop rolls 0.95 to 1.05 of the list price.
@@ -3546,6 +3550,32 @@ def rule_shop_afford(run):
     return int(bool(proved or bad)), bad, unjudged
 
 
+def rule_shop_bought(run):
+    """Solo runs: every potion and relic published as bought at a shop (timeline potionsBought and relicsBought, and
+    relicsOffered rows picked and not granted) is one the run file's node lists in bought_potions or bought_relics,
+    no more often than listed. Multiplayer runs are not judged: their saves lack the lists after purchases."""
+    shops = [(n, s) for n, (node, s) in enumerate(zip(run.nodes, run.stats))
+             if node.get("map_point_type") == "shop" or _is_room(node, "shop")]
+    if not shops or len(run.doc.get("players") or []) > 1:
+        return 0, []
+    if type(run.parser) is not int or run.parser < SHOP_BOUGHT_PARSER:
+        raise NotJudged(f"parsed before v{SHOP_BOUGHT_PARSER}: given items are published as bought")
+    rows = _relic_rows(run)
+    checked, bad = 0, []
+    for n, s in shops:
+        floor = run.timeline[n] if n < len(run.timeline) else {}
+        offered = [relic for relic, row in rows.get(n, []) if row.get("picked") and not row.get("granted")]
+        for field, published, listed in (("potionsBought", floor.get("potionsBought"), "bought_potions"),
+                                         ("relicsBought", floor.get("relicsBought"), "bought_relics"),
+                                         ("relicsOffered", offered, "bought_relics")):
+            published = Counter(published or [])
+            checked += bool(published)
+            for item, extra in sorted((published - Counter(s.get(listed) or [])).items()):
+                bad.append((f"floor {n} shop {field} {item} not in {listed}", published[item],
+                            published[item] - extra))
+    return int(checked > 0), bad
+
+
 def rule_card_source(run):
     """A card row's type is "shop" exactly when the run file's node on that floor is a shop room, and only a row
     there is marked "reward"."""
@@ -3923,6 +3953,8 @@ RULES = [
          rule_card_verdict),
     Rule("shop_afford", "cardsOffered and relicsOffered skipped and void gold shelf rows",
          "the visit's gold in every order that balances", rule_shop_afford),
+    Rule("shop_bought", "timeline[].potionsBought and relicsBought, relicsOffered picked shop rows",
+         "bought_potions and bought_relics, solo runs", rule_shop_bought),
     Rule("card_source", "cardsOffered rows' source", "the raw run file's room type and card_choices",
          rule_card_source),
     Rule("card_table", "card_shop.json", "the card data and its older values"),
