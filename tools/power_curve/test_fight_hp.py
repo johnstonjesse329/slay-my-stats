@@ -2,6 +2,7 @@
 import sys
 import time
 import unittest
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -405,6 +406,116 @@ class Owners(unittest.TestCase):
         log = log_of(snapshot(creature("A", 1)), poison(6, 0, 6), *blow(1, 6), TICK)
         _, f = read(log)
         self.assertEqual((f["damageBySlot"], f["enemy_lost"]), (None, 6))
+
+
+def given(p, giver, holder, d, n):
+    return ("pow", {"c": "P", "p": f"POWER.{p}_POWER", "d": d, "n": n, "sourceSlot": giver, "targetSlot": holder})
+
+
+def concoct(giver, holder, d=3, n=None):
+    return given("CONCOCT", giver, holder, d, d if n is None else n)
+
+
+def added(holder, d, held, action=7):
+    more = {} if action is None else {"action": action}
+    return power("A", 1, "POISON", d, held, holder, card="", **more)
+
+
+def swung(holder, unb=5, action=7, card="CARD.STRIKE_SILENT"):
+    more = {} if action is None else {"action": action}
+    return ("hit", {"by": "P", "t": "A", "targetId": 1, "enemy": True, "unb": unb, "sourceSlot": holder,
+                    "card": card, **more})
+
+
+def tick(n):
+    return [*blow(1, n), power("A", 1, "POISON", -1, n - 1)]
+
+
+class Concoct(unittest.TestCase):
+    def counted(self, *items, slots=2, build="v0.115.0"):
+        log = log_of(*items)
+        left = {}
+        for e in log:
+            a = e["a"]
+            if e["k"] == "hp" and a.get("hp", 0) is None:
+                a["hp"] = left[a["targetId"]] = left.get(a["targetId"], 1000) + a["d"]
+        how = Counter()
+        got, _ = fight_hp.owners(log, fight_hp.read(log), slots, concoct_count=how, build=build)
+        return got, dict(how)
+
+    def test_the_poison_is_the_concoct_players(self):
+        got = self.counted(concoct(0, 1), swung(1), added(1, 3, 3), *tick(3))
+        self.assertEqual(got, ([3, 0], {"proven": 1}))
+
+    def test_the_hit_can_be_logged_after_the_poison(self):
+        got = self.counted(concoct(0, 1), added(1, 3, 3), swung(1), *tick(3))
+        self.assertEqual(got, ([3, 0], {"proven": 1}))
+
+    def test_one_poison_for_each_hit(self):
+        got = self.counted(concoct(0, 1), swung(1), added(1, 3, 3), added(1, 3, 6), *tick(6))
+        self.assertEqual(got, ([3, 3], {"proven": 1, "amount_only": 1}))
+
+    def test_without_the_hit_or_an_action_id_nothing_moves(self):
+        for items in ([added(1, 3, 3)], [added(1, 3, 3), swung(1, unb=0)], [added(1, 3, 3), swung(1, action=8)],
+                      [added(1, 3, 3), swung(1, card="")], [added(1, 3, 3, action=None), swung(1, action=None)]):
+            with self.subTest(items=items):
+                got = self.counted(concoct(0, 1), *items, *tick(3))
+                self.assertEqual(got, ([0, 3], {"amount_only": 1}))
+
+    def test_envenom_of_the_same_amount_and_corrosive_wave_prove_nothing(self):
+        for other in (given("ENVENOM", 1, 1, 3, 3), given("CORROSIVE_WAVE", 1, 1, 2, 2)):
+            with self.subTest(other=other):
+                got = self.counted(concoct(0, 1), other, swung(1), added(1, 3, 3), *tick(3))
+                self.assertEqual(got, ([0, 3], {"amount_only": 1}))
+
+    def test_envenom_of_another_amount_stays_the_attackers(self):
+        got = self.counted(concoct(0, 1), given("ENVENOM", 1, 1, 1, 1), swung(1), added(1, 1, 1), added(1, 3, 4),
+                           *tick(4))
+        self.assertEqual(got, ([3, 1], {"not_tied": 1, "proven": 1}))
+
+    def test_two_givers_share_by_amount(self):
+        got = self.counted(concoct(0, 2), concoct(1, 2, 4, 7), swung(2), added(2, 7, 7), *tick(7), slots=3)
+        self.assertEqual(got, ([3, 4, 0], {"proven": 1}))
+
+    def test_snecko_skull_adds_one_only_when_the_holder_is_known_to_have_it(self):
+        skull = ("snap", {"creatures": [], "you": [{"slot": 1, "relics": [{"id": "RELIC.SNECKO_SKULL"}]}]})
+        got = self.counted(skull, concoct(0, 1), swung(1), added(1, 4, 4), *tick(4))
+        self.assertEqual(got, ([4, 0], {"proven": 1}))
+        got = self.counted(concoct(0, 1), swung(1), added(1, 4, 4), *tick(4))
+        self.assertEqual(got, ([0, 4], {"not_tied": 1}))
+
+    def test_both_checked_versions_credit_it(self):
+        for build in ("v0.114.0", "v0.115.0"):
+            with self.subTest(build=build):
+                got = self.counted(concoct(0, 1), swung(1), added(1, 3, 3), *tick(3), build=build)
+                self.assertEqual(got, ([3, 0], {"proven": 1}))
+
+    def test_an_unchecked_version_leaves_it_with_the_attacker(self):
+        for build in ("v0.113.1", "v0.116.0", None, ["v0.115.0"]):
+            with self.subTest(build=build):
+                got = self.counted(concoct(0, 1), swung(1), added(1, 3, 3), *tick(3), build=build)
+                self.assertEqual(got, ([0, 3], {"unchecked_version": 1}))
+
+    def test_concoct_ends_with_the_enemies_turn(self):
+        got = self.counted(concoct(0, 1), side("side1", "Enemy"), swung(1), added(1, 3, 3), *tick(3))
+        self.assertEqual(got, ([0, 3], {}))
+
+    def test_each_power_ends_at_its_own_side_end(self):
+        """Corrosive Wave goes as its owner's turn ends, Concoct only as the enemies' does: in an extra turn
+        only Concoct is left."""
+        wave = given("CORROSIVE_WAVE", 1, 1, 2, 2)
+        got = self.counted(concoct(0, 1), wave, side("side1", "Player"), swung(1), added(1, 3, 3), *tick(3))
+        self.assertEqual(got, ([3, 0], {"proven": 1}))
+        got = self.counted(wave, side("side1", "Enemy"), concoct(0, 1), swung(1), added(1, 3, 3), *tick(3))
+        self.assertEqual(got, ([0, 3], {"amount_only": 1}))
+
+    def test_the_total_is_unchanged_and_a_solo_log_is_left_alone(self):
+        items = [poison(2, 0, 2), concoct(0, 1), swung(1), added(1, 3, 5), *tick(5)]
+        got, _ = self.counted(*items)
+        plain, _ = self.counted(*[x for x in items if x[1].get("p") != "POWER.CONCOCT_POWER"])
+        self.assertEqual((got, plain), ([5, 0], [2, 3]))
+        self.assertEqual(sum(got), sum(plain))
+        self.assertEqual(self.counted(concoct(0, 0), swung(0), added(0, 3, 3), *tick(3), slots=1), ([3], {}))
 
 
 if __name__ == "__main__":

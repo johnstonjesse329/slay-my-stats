@@ -1,0 +1,23 @@
+{
+  "notes": {
+    "v0.114.0": "PoisonPower.cs differs from v0.115.0 only in CalculateTotalDamageNextTurn (the on-screen preview), which the credit does not use."
+  },
+  "versions": {
+    "v0.114.0": {
+      "Models/Powers/ConcoctPower.cs": "66deeaa6e00c92b0dde84a543070f498994cf30202bcfd13d66ad278d8aec3f3",
+      "Models/Powers/PoisonPower.cs": "a6f4b8c2b9d4ed6ebf0e78edb36e72599fd4dee137c397c84b3245b7d0caeaf8",
+      "Models/Powers/CorrosiveWavePower.cs": "948e6c0e9a55a17f2b4fa5caa3057a55ef53574fe25087a6ef20d5706619cc97",
+      "Models/Powers/EnvenomPower.cs": "b5b1b6854fd8e97583c88467579831803c4fb4ab9265256a52d8f42f531e01c7",
+      "Models/Relics/SneckoSkull.cs": "b1d34437d3a275e596e4c86d11578b5e0690d6d5f89e7b900a463d05f419ea59",
+      "Models/Cards/Concoct.cs": "feae907c6a4a673abfec62740f4664417c6dc21abce03388585ce28f870308ba"
+    },
+    "v0.115.0": {
+      "Models/Powers/ConcoctPower.cs": "66deeaa6e00c92b0dde84a543070f498994cf30202bcfd13d66ad278d8aec3f3",
+      "Models/Powers/PoisonPower.cs": "50bb969b9f20906c48d300fb84cf92d073778a7104030d1e9f25a04325267168",
+      "Models/Powers/CorrosiveWavePower.cs": "948e6c0e9a55a17f2b4fa5caa3057a55ef53574fe25087a6ef20d5706619cc97",
+      "Models/Powers/EnvenomPower.cs": "b5b1b6854fd8e97583c88467579831803c4fb4ab9265256a52d8f42f531e01c7",
+      "Models/Relics/SneckoSkull.cs": "b1d34437d3a275e596e4c86d11578b5e0690d6d5f89e7b900a463d05f419ea59",
+      "Models/Cards/Concoct.cs": "feae907c6a4a673abfec62740f4664417c6dc21abce03388585ce28f870308ba"
+    }
+  }
+}

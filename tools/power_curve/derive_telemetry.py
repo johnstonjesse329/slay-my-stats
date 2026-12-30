@@ -461,7 +461,8 @@ def derive(log, moves, build=None, junk=None):
             cause, is_ally, undone, _ = reading
             if fight["damageBySlot"] is not None:
                 # What no seat is named for, where the log shows whose it was; seated hits are added below.
-                fight["damageBySlot"], _ = fight_hp.owners(own, reading, len(fight["damageBySlot"]))
+                fight["damageBySlot"], _ = fight_hp.owners(own, reading, len(fight["damageBySlot"]),
+                                                           build=build or log.get("build"))
             fight["attempt"] = _attempt(a)
             fight["abandoned"] = False
             fights.append(fight)

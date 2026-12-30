@@ -281,7 +281,8 @@ def _read_log(cleaned: dict, r: dict):
     final = handler._final_log(cleaned, r)
     rows = handler._measured_rows(cleaned, r, strict=True, cut=cut, final=final)
     return rows, handler._slot_records(cleaned, r.get("partySlot") or 0, strict=True, timeline=r.get("timeline"),
-                                        log_health=r.get("logHealth"), final=final), cut
+                                        log_health=r.get("logHealth"), final=final,
+                                        build=r.get("build")), cut
 
 
 def rederive_measured(store, steam_id: str, slug: str, dry_run: bool = False, redo: bool = False) -> dict:
