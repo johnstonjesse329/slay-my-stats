@@ -41,6 +41,7 @@ def fast_import(repo, stream):
     p = subprocess.run(["git", "fast-import", "--quiet", "--force"], cwd=repo, input=stream,
                        capture_output=True, env={**os.environ, **GIT_ENV})
     assert p.returncode == 0, p.stderr.decode()
+    return p.stdout.decode().strip()
 
 
 _TEMPLATE = []
@@ -139,19 +140,20 @@ class Env(unittest.TestCase):
 
         The commits are written with git fast-import (identical stream into the work clone and, when pushing, into
         the bare origin, so both hold the same objects) instead of an add/commit/push round trip per call."""
-        sh(self.work, "git", "checkout", "-q", "-B", name, frm)
-        parent = sh(self.work, "git", "rev-parse", "HEAD")
+        parent = sh(self.work, "git", "rev-parse", f"{frm}^{{commit}}")
         stamp = int(time.time()) + 100 * next(_STAMP)
         commits = b""
         for i, (f, text) in enumerate(files.items()):
             msg, data = f"{name}: {f}".encode(), text.encode()
-            commits += (f"commit refs/heads/{name}\ncommitter t <t@t> {stamp + i} +0000\ndata {len(msg)}\n".encode()
+            commits += (f"commit refs/heads/{name}\nmark :1\ncommitter t <t@t> {stamp + i} +0000\ndata {len(msg)}\n".encode()
                         + msg + ((f"\nfrom {parent}" if not i else "") + f"\nM 100644 inline {f}\ndata {len(data)}\n").encode() + data + b"\n")
-        fast_import(self.work, commits + (f"reset refs/remotes/origin/{name}\nfrom refs/heads/{name}\n".encode() if push else b""))
+        refs = f"reset refs/remotes/origin/{name}\nfrom refs/heads/{name}\n".encode() if push else b""
+        # get-mark prints the tip's sha, so it needs no rev-parse of its own
+        tip = fast_import(self.work, commits + refs + b"get-mark :1\n")
         if push:
             fast_import(self.origin, commits)
-        sh(self.work, "git", "reset", "-q", "--hard")
-        return sh(self.work, "git", "rev-parse", "HEAD")
+        sh(self.work, "git", "checkout", "-q", "-f", name)
+        return tip
 
     def ready(self, name, **kw):
         return release.cmd_ready(self.work, name, "summary " + name, kw.pop("with_", []), say=self.sayfn, **kw)
@@ -247,6 +249,18 @@ class ReadyBase(Env):
         self.branch("combo", {"c.txt": "c"})
         sh(self.work, "git", "merge", "-q", "--no-ff", "-m", "Merge " + with_merge, "origin/" + with_merge)
         sh(self.work, "git", "push", "-q", "-f", "origin", "combo")
+
+
+class ChangedFiles(Env):
+    def test_only_two_full_shas_are_kept(self):
+        base = sh(self.work, "git", "rev-parse", "origin/main")
+        first = self.branch("a", {"a.txt": "a"}, push=False)
+        self.assertEqual(release.changed_files(self.work, base, "refs/heads/a"), ["a.txt"])
+        self.assertEqual(release.changed_files(self.work, base, first), ["a.txt"])
+        self.branch("a", {"b.txt": "b"}, frm="a", push=False)
+        self.assertEqual(release.changed_files(self.work, base, "refs/heads/a"), ["a.txt", "b.txt"])
+        with mock.patch.object(release, "git", side_effect=AssertionError("asked git again")):
+            self.assertEqual(release.changed_files(self.work, base, first), ["a.txt"])
 
 
 class DataVersions(Env):

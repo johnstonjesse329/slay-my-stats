@@ -66,6 +66,19 @@ class DigestBudget(unittest.TestCase):
                 "arn:", {"Ref": "AWS::Partition"}, f":budgets::111111111111:budget/{name}"]]})
 
 
+class RebuildHeadroom(unittest.TestCase):
+    def test_the_coordinator_stays_under_the_worker_limit(self):
+        from test_secrets_not_in_lambda_env import synth_templates, stack
+        for stage, template in synth_templates().items():
+            with self.subTest(stage=stage):
+                functions = {r["Properties"].get("Handler"): r["Properties"] for r in template["Resources"].values()
+                             if r["Type"] == "AWS::Lambda::Function"}
+                limit = functions["handler.rebuild_worker_handler"]["ReservedConcurrentExecutions"]
+                value = functions["handler.rebuild_handler"]["Environment"]["Variables"]["REBUILD_PARALLEL"]
+                self.assertEqual(value, str(limit - stack.REBUILD_HEADROOM))
+                self.assertTrue(0 < stack.REBUILD_HEADROOM < limit)
+
+
 class UploadCheckAccount(unittest.TestCase):
     """gammaUploadCheckSteamId reaches gamma's upload function only, and only if it is a synthetic allowed ID."""
 
@@ -124,6 +137,14 @@ class BenchmarkSelfInvoke(unittest.TestCase):
                   for stmt in r["Properties"]["PolicyDocument"]["Statement"]
                   if stmt["Action"] == "lambda:InvokeFunction" and stmt["Resource"] == {"Fn::GetAtt": [name, "Arn"]}]
         self.assertIn([{"Ref": fn["Role"]["Fn::GetAtt"][0]}], grants)
+
+
+class BenchmarkMemory(unittest.TestCase):
+    def test_the_benchmark_has_3008_mb(self):
+        from test_secrets_not_in_lambda_env import synth_templates
+        [fn] = [r["Properties"] for r in synth_templates()["prod"]["Resources"].values()
+                if r["Type"] == "AWS::Lambda::Function" and r["Properties"].get("Handler") == "benchmark.refresh"]
+        self.assertEqual(fn["MemorySize"], 3008)
 
 
 def digest_policy(resources, digest):

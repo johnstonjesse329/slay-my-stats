@@ -426,7 +426,9 @@ DATA_BUCKET_ALARM_BYTES = 3 * 2**30
 PROCESS_CONCURRENCY = 10  # processing uploads: 1 GB, up to 5 minutes each, the costly one
 MOD_CONCURRENCY = 20  # the game mod's uploads
 INGEST_CONCURRENCY = 20  # the website's uploads
-REBUILD_WORKERS = 60  # profile rebuild workers in flight at once (tools/rebuild.py)
+REBUILD_WORKERS = 60  # the rebuild worker's cap (tools/rebuild.py)
+REBUILD_HEADROOM = 5  # the coordinator stays this far under it: calls right at the limit get throttled
+assert 0 < REBUILD_HEADROOM < REBUILD_WORKERS
 KILL_SWITCH_SERVICES = ["AWS Lambda", "AmazonCloudWatch", "Amazon Simple Storage Service"]
 
 KILL_SWITCH_CODE = """
@@ -982,9 +984,9 @@ class SlayMyStatsStack(Stack):
             environment={
                 "DATA_BUCKET": data_bucket.bucket_name,
                 "REBUILD_WORKER_FUNCTION": rebuild_worker_fn.function_name,
-                # Workers in flight at once: as many as the worker function's own reserved
+                # Workers in flight at once: a few under the worker function's own reserved
                 # concurrency, which is the hard ceiling and leaves uploads' caps untouched.
-                "REBUILD_PARALLEL": str(REBUILD_WORKERS),
+                "REBUILD_PARALLEL": str(REBUILD_WORKERS - REBUILD_HEADROOM),
             },
         )
         data_bucket.grant_read_write(rebuild_fn)
@@ -1213,9 +1215,11 @@ class SlayMyStatsStack(Stack):
                 code=ingest_code,
                 # A run with an empty cache (first deploy, or after a parsing change) reads every
                 # upload, which took over 5 minutes at 512 MB on 2026-12-01. Such a run holds every
-                # upload's parsed runs at once and ran out of memory at 1024 MB on 2026-12-06.
+                # upload's parsed runs at once and ran out of memory at 1024 MB on 2026-12-06. A full
+                # read peaked at 810 MB at 20,400 runs on 2026-12-30, and a linear estimate reaches
+                # 2048 MB near 50,000 runs.
                 timeout=Duration.minutes(15),
-                memory_size=2048,
+                memory_size=3008,
                 environment={"DATA_BUCKET": data_bucket.bucket_name},
             )
             benchmark_fn.add_to_role_policy(iam.PolicyStatement(

@@ -2689,7 +2689,9 @@ function renderDetailMaps(run) {
     card.drawMap = draws[i];
     card.addEventListener("click", event => {
       if (event.target.closest(".act-map-route")) return;
-      if (event.pointerType === "touch" && event.target.closest("[data-encounter-tip]")) return;
+      // A finger on a fight wants its tip. The click itself can't say it was a finger (WebKit's reads as a
+      // mouse's), so ask how the press began (tooltip.js).
+      if (pressWasTouch && event.target.closest("[data-encounter-tip]")) return;
       openActMap(card);
     });
     if (!observer || drawn[i]) tryDrawActMap(card);

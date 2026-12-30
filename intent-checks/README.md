@@ -22,6 +22,7 @@ branch's own build and on the `origin/main` baseline; `ship.py` runs it again on
       "name": "...",
       "path": "/u/{player}",             {player} is replaced by "player" (default splitswigs)
       "viewport": [1920, 1080],          optional
+      "engine": "webkit",                optional: "chromium" (default) or "webkit" (Safari's engine); see "Engine" below
       "touch": true,                     optional: a touchscreen context (needed for tap)
       "ready_when": "css selector",      required; visible only once the page has loaded its data
       "patch_runs": {"mod": "SpeedX", "which": "newest"},   optional; see "Patched runs" below
@@ -79,6 +80,13 @@ branch's own build and on the `origin/main` baseline; `ship.py` runs it again on
   redraws.
 - Write the user-visible delta: counts per mode, per-character cards for a named character, the legacy element gone,
   exact text. A positive loaded state always comes before a negative assertion.
+
+## Engine
+
+Checks run in Chromium. A check for behaviour only Safari's engine shows carries `"engine": "webkit"`; with
+`"touch": true` and a phone `viewport` it stands in for an iPhone. A `tap` step is a finger's; a `click` step is a
+mouse's, in a touch check too. `swipe` is Chromium only. An engine that will not start fails the run, never passes it
+(`playwright install webkit`).
 
 ## Re-derived data
 

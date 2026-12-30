@@ -5,12 +5,14 @@ r"""Tests for the Lambda rebuild: recount_stats, the worker and the coordinator.
 The coordinator's call to the worker function (handler._invoke_worker) is replaced
 by a fake, so nothing here touches AWS.
 """
+import io
 import json
 import os
 import sys
 import threading
 import time
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -185,6 +187,76 @@ class WorkerTests(Uploads, unittest.TestCase):
             self.assertEqual(set(out["timings"]), {"read_summary", "read_months", "links", "total"})
             missing = handler.rebuild_worker_handler({"steamId": OTHER_ID, "links": True}, None)
         self.assertEqual(missing["error"], "no_profile")
+
+
+class ParallelLimitTests(Uploads, unittest.TestCase):
+    """Calls block until LIMIT of them are in flight, then wait a moment for one too many."""
+    LIMIT = 3
+    TARGETS = 8
+
+    def setUp(self):
+        super().setUp()
+        self.cond = threading.Condition()
+        self.live, self.peak = {}, {}
+        self.ids = [f"765611980000001{i:02d}" for i in range(self.TARGETS)]
+        self.store.put(handler.INDEX_KEY, handler._pack({"players": [{"slug": f"s{i}"} for i in range(self.TARGETS)]}),
+                       {}, None)
+        client = type("Client", (), {"invoke": staticmethod(self.invoke)})
+        for p in (patch.object(handler, "_get_store", return_value=self.store),
+                  patch.object(handler, "known_ids", return_value={"x"}),
+                  patch.object(handler, "_worker_client", lambda parallel: client),
+                  patch.dict(os.environ, {"REBUILD_PARALLEL": str(self.LIMIT), "REBUILD_WORKER_FUNCTION": "worker"})):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def invoke(self, FunctionName, InvocationType, Payload):
+        event = json.loads(Payload)
+        kind = "stats" if event.get("stats") else "links" if event.get("links") else "full"
+        with self.cond:
+            self.live[kind] = self.live.get(kind, 0) + 1
+            self.peak[kind] = max(self.peak.get(kind, 0), self.live[kind])
+            self.cond.notify_all()
+            self.cond.wait_for(lambda: self.peak[kind] >= self.LIMIT, timeout=2)
+            self.cond.wait_for(lambda: self.peak[kind] > self.LIMIT, timeout=0.2)
+            self.live[kind] -= 1
+        out = {"slug": event.get("slug"), "missing": True} if kind == "stats" else {"slug": "p", "runs": 1}
+        return {"Payload": io.BytesIO(json.dumps(out).encode())}
+
+    def check(self, event, *kinds):
+        handler.rebuild_handler(event, None)
+        self.assertEqual(self.peak, {kind: self.LIMIT for kind in kinds})
+
+    def test_full_pass(self):
+        self.check({"steamIds": self.ids, "passes": 1, "stats": False}, "full")
+
+    def test_links_only_pass(self):
+        self.check({"steamIds": self.ids, "passes": 2, "stats": False}, "full", "links")
+
+    def test_stats_recount_after_a_rebuild(self):
+        self.check({"steamIds": self.ids, "passes": 1}, "full", "stats")
+
+    def test_stats_only(self):
+        self.check({"statsOnly": True}, "stats")
+
+
+class ParallelValueTests(unittest.TestCase):
+    def read(self, value):
+        env = {} if value is None else {"REBUILD_PARALLEL": value}
+        out = io.StringIO()
+        with patch.dict(os.environ, env), redirect_stdout(out):
+            if value is None:
+                os.environ.pop("REBUILD_PARALLEL", None)
+            return handler._rebuild_parallel(), out.getvalue()
+
+    def test_missing_or_invalid_warns_and_gives_one(self):
+        for value in (None, "", "lots", "2.5", "0", "-4"):
+            with self.subTest(value=value):
+                got, printed = self.read(value)
+                self.assertEqual(got, 1)
+                self.assertIn("WARNING: REBUILD_PARALLEL", printed)
+
+    def test_a_valid_value_is_used_quietly(self):
+        self.assertEqual(self.read("55"), (55, ""))
 
 
 class CoordinatorTests(Uploads, unittest.TestCase):

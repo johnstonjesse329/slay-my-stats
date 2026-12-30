@@ -15,7 +15,8 @@ watcher does not kill the deploy. Its full output goes to
 local_data/deploy-logs/ship-live-<stage>-<time>.log of the main checkout, like ship.py's (pid in <log>.pid while it runs);
 only the lines worth acting on are printed here. A "[y/N]" prompt with no newline is
 reported as STUCK at once. The exit code is ship.py's. After the watcher itself was
-killed, `--attach <log>` follows the log until that pid ends.
+killed, `--attach <log>` follows the log until that pid ends. It exits 0 only when the log shows the ship
+finished: the deploy run itself is detached and can outlive that pid.
 
 Hidden options for tests: --ship-script <path>, --log-dir <dir> (before ship args).
 """
@@ -120,6 +121,19 @@ def last_ship_line(text):
     return last
 
 
+def verdict(text):
+    """0 only when the log shows a finished, successful ship."""
+    last = last_ship_line(text)
+    if BAD_END.search(last) or "ship: INTENT CHECK FAILED" in text:
+        return 1
+    checking = "ship: verifying that " in text and "ship: intent check finished" not in text
+    if checking or not re.search(r"^Deployed [0-9a-f]{7,40}\.\s*$", text, re.M):
+        say("ship_live: the log does not show that the ship finished. It may still be running: "
+            "run the ship command again to follow it.")
+        return 1
+    return 0
+
+
 def attach(log):
     log = Path(log)
     pidfile = Path(str(log) + ".pid")
@@ -135,7 +149,7 @@ def attach(log):
         if last:
             say(last)
         say("ship_live: not running")
-        return 1 if (BAD_END.search(last) or not last) else 0
+        return verdict(text)
     say(f"ship_live: attached to {log} pid {pid}")
     pos = 0
     pending = ""
@@ -158,9 +172,8 @@ def attach(log):
             break
         time.sleep(1)
     text = log.read_text(errors="replace") if log.exists() else ""
-    last = last_ship_line(text)
     say("ship_live: done, ship.py ended")
-    return 1 if BAD_END.search(last) else 0
+    return verdict(text)
 
 
 def main(argv):

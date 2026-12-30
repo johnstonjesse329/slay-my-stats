@@ -6,6 +6,7 @@ tools/deploy.py answers an empty POST to the ingest URL (any status under 500 pa
 silence fails the deploy) and lets production take only the commit gamma last passed.
 """
 import contextlib
+import hashlib
 import os
 import shutil
 import subprocess
@@ -1960,7 +1961,7 @@ class ArtDeploy(unittest.TestCase):
         with mock.patch("boto3.client", return_value=self.s3), mock.patch.object(deploy, "run", fake_build), \
                 mock.patch.object(deploy, "SRC", src), \
                 mock.patch.object(deploy, "art_digests", return_value=self.art), \
-                mock.patch.object(deploy, "upload_changed_dist", lambda: stamps.append(read_build_stamp(src)) or []), \
+                mock.patch.object(deploy, "upload_changed_dist", lambda pending: stamps.append(read_build_stamp(src)) or []), \
                 mock.patch.object(deploy, "upload_art_object", calls.upload), \
                 mock.patch.object(deploy, "invalidate", calls.invalidate):
             self.s3.attach_mock(calls, "deploy")
@@ -1981,7 +1982,7 @@ class ArtDeploy(unittest.TestCase):
         with mock.patch("boto3.client", return_value=self.s3), mock.patch.object(deploy, "run", fake_build), \
                 mock.patch.object(deploy, "SRC", src), \
                 mock.patch.object(deploy, "art_digests", return_value=self.art), \
-                mock.patch.object(deploy, "upload_changed_dist", lambda: stamps.append(read_build_stamp(src)) or dist), \
+                mock.patch.object(deploy, "upload_changed_dist", lambda pending: stamps.append(read_build_stamp(src)) or dist), \
                 mock.patch.object(deploy, "upload_art_object"), \
                 mock.patch.object(deploy, "invalidate", invalidate):
             deploy.validate_site(stage)
@@ -1999,6 +2000,109 @@ class ArtDeploy(unittest.TestCase):
     def test_hashed_files_are_not_invalidated(self):
         invalidate = self._deploy_site("prod", ["app.3fa91c20ab.js", "dashboard.0123456789.css", "index.html"])
         invalidate.assert_called_once_with(["/" + self.key, "/index.html"])
+
+
+class SiteUpload(unittest.TestCase):
+    """The upload order, and the invalidation a dead deploy still owes. upload_changed_dist is the real one."""
+    HASHED = "app.0123456789.js"
+    FILES = ("about.html", HASHED, "asset-manifest.json", "index.html", "zz.png")
+
+    def setUp(self):
+        src, git = tempfile.TemporaryDirectory(), tempfile.TemporaryDirectory()
+        self.addCleanup(src.cleanup)
+        self.addCleanup(git.cleanup)
+        self.src = Path(src.name)
+        (self.src / "dist").mkdir()
+        for name in self.FILES:
+            (self.src / "dist" / name).write_text(name)
+        self.remote, self.sent, self.invalidations = {}, [], []
+        self.fail_upload = self.fail_invalidation = None
+        for name, value in (("SRC", self.src), ("run", self.run_aws), ("invalidate", self.invalidate),
+                            ("_git_common", lambda: Path(git.name)), ("art_digests", mock.Mock(return_value={})),
+                            ("read_art_manifest", mock.Mock(return_value=({}, "e")))):
+            p = mock.patch.object(deploy, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        for p in (mock.patch("boto3.client"), mock.patch("sys.stdout", io.StringIO())):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def run_aws(self, args, **kw):
+        if args[1] == "s3api":
+            return mock.Mock(stdout=json.dumps([[k, f'"{v}"'] for k, v in self.remote.items()] or None))
+        key = args[4].split("/", 3)[3]
+        if key == self.fail_upload:
+            raise deploy.DeployError("upload died")
+        self.sent.append(key)
+        self.remote[key] = hashlib.md5(Path(args[3]).read_bytes()).hexdigest()
+
+    def invalidate(self, paths):
+        if self.fail_invalidation:
+            raise deploy.DeployError("invalidation died")
+        self.invalidations.append(sorted(paths))
+
+    def deploy(self, commit="a", stage="prod"):
+        self.sent.clear()
+        deploy.deploy_site(stage, commit * 40)
+
+    def pending(self, stage="prod"):
+        return deploy._pending_invalidation_file(stage)
+
+    def test_pages_go_after_what_they_point_to_and_build_json_last(self):
+        self.deploy()
+        self.assertEqual(self.sent, [self.HASHED, "zz.png", "about.html", "asset-manifest.json", "index.html",
+                                     "build.json"])
+
+    def test_index_html_goes_after_every_other_page(self):
+        keys = ["build.json", "index.html", "page-runs.html", "zz.html", self.HASHED]
+        self.assertEqual(sorted(keys, key=deploy.upload_order),
+                         [self.HASHED, "page-runs.html", "zz.html", "index.html", "build.json"])
+
+    OWED = ["/about.html", "/asset-manifest.json", "/build.json", "/index.html", "/zz.png"]
+
+    def test_a_failed_invalidation_is_owed_to_the_next_deploy_until_it_succeeds(self):
+        self.fail_invalidation = True
+        with self.assertRaises(deploy.DeployError):
+            self.deploy()
+        self.fail_invalidation = False
+        self.deploy("b")
+        self.assertEqual(self.sent, ["build.json"])
+        self.assertEqual(self.invalidations, [self.OWED])
+        self.assertFalse(self.pending().exists())
+        self.deploy("c")
+        self.assertEqual(self.invalidations[-1], ["/build.json"])
+
+    def test_a_deploy_that_dies_mid_upload_still_owes_what_it_sent(self):
+        self.fail_upload = "index.html"
+        with self.assertRaises(deploy.DeployError):
+            self.deploy()
+        self.assertIn("about.html", self.sent)
+        self.fail_upload = None
+        self.deploy("b")
+        self.assertNotIn("about.html", self.sent)
+        self.assertEqual(self.invalidations, [self.OWED])
+
+    def test_an_unreadable_record_invalidates_everything(self):
+        self.pending().write_text("[\"ind", encoding="utf-8")
+        self.deploy()
+        self.assertEqual(self.invalidations, [["/*"]])
+        self.assertFalse(self.pending().exists())
+
+    def test_gamma_keeps_no_record_and_leaves_prods_alone(self):
+        deploy.note_pending_invalidation(self.pending(), ["index.html"])
+        self.deploy(stage="gamma")
+        self.assertEqual(self.invalidations, [])
+        self.assertFalse(self.pending("gamma").exists())
+        self.assertEqual(deploy.read_pending_invalidation(self.pending()), ["index.html"])
+
+    def test_art_is_sent_again_after_a_failed_invalidation(self):
+        self.fail_invalidation = True
+        with mock.patch.object(deploy, "art_digests", return_value={"card_final/a.webp": "ab"}), \
+                mock.patch.object(deploy, "upload_art_object"), \
+                mock.patch.object(deploy, "save_art_manifest") as save:
+            with self.assertRaises(deploy.DeployError):
+                self.deploy()
+        save.assert_not_called()
 
 
 class IngestTestGate(unittest.TestCase):

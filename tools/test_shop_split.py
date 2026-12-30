@@ -88,7 +88,7 @@ const fs = require('fs'), vm = require('vm');
 const read = f => fs.readFileSync(%r + '/' + f, 'utf8');
 const cut = (src, from, to) => { const a = src.indexOf(from), b = src.indexOf(to, a); if (a < 0 || b < 0) throw new Error('marker ' + from); return src.slice(a, b); };
 const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-const ctx = { console, DATA: { cardLastChange: { 'CARD.A': 'v0.113.0' }, cardChar: { 'CARD.A': 'IRONCLAD', 'CARD.S': 'SILENT' },
+const ctx = { console, window: { matchMedia: () => ({ matches: false }) }, PHONE_MQ: { matches: false }, DATA: { cardLastChange: { 'CARD.A': 'v0.113.0' }, cardChar: { 'CARD.A': 'IRONCLAD', 'CARD.S': 'SILENT' },
     builds: [], ascensions: [] },
   filterRuns: () => input.runs, offerAct: (run, floor) => run.timeline[floor].act, buildBefore: (a, b) => a < b,
   runCountsSince: () => true, sharedActiveChar: 'ALL', sharedActiveModes: new Set(['standard', 'dread']),
@@ -99,6 +99,7 @@ vm.createContext(ctx);
 const load = src => vm.runInContext(src.replace(/^(let|const) /gm, 'var '), ctx);
 const page = read('js/cards-page.js');
 load(cut(read('js/data.js'), 'const countedRelicCache', '\nDATA.runsData.forEach(run => { if (run.relicsOffered)'));
+load(cut(page, '// Both pick tables open sorted', '// ---- The Cards page itself'));
 load(cut(page, 'let cardsSortKey', '(function initCardsFilters'));
 load(cut(page, 'function aggregateCards', 'function renderCardsPage'));
 load(cut(page, 'const FAV_MIN_SHARE', '// { picks: { char'));

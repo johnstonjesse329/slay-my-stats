@@ -10,7 +10,8 @@ row and never stops the email or the others.
 The checks:
   quiet_failures    upload code that catches an error and only logs it (a log line with a key
                     ending "_failed", or a "warning" key), counted over the last day in the
-                    Lambda log groups.
+                    Lambda log groups. The nightly benchmark job's time and memory warnings come
+                    from the same scan and get their own "Nightly stats job" rows instead.
   upload_stall_rows pages of the upload page that stopped by themselves (counted from the
                     {"upload_stall": reason} lines of /auth/upload-report); never flagged.
   budget_rows       actual and forecast monthly spend against the upload kill switch; it is the
@@ -46,6 +47,7 @@ BUDGET_TRIES = 3
 BUDGET_HELP = ("Find what drove it: the S3 access logs (log bucket, s3-data/, kept 14 days) and Cost Explorer "
                "by service and usage type, for the days since the 1st")
 BUDGET_ACTUAL_FLAG = Decimal("0.70")      # flag actual spend at this share of the budget's limit
+BUDGET_FORECAST_FLAG = Decimal("0.80")    # flag the month's forecast at this share of it
 MOD_MIN_RUNS = 5               # a mod version needs this many runs before its share is judged
 MOD_BAD_SHARE = 0.10
 DIGEST_MISSED_AFTER_S = 30 * 3600
@@ -154,16 +156,66 @@ def parse_groups(spec: str) -> list[tuple[str, str]]:
     return out
 
 
+# benchmark.py's early warnings, shown as their own plain rows rather than as key names.
+NIGHTLY_TIME_KEY = "benchmark_time_high_failed"
+NIGHTLY_MEMORY_KEY = "benchmark_memory_high_failed"
+NIGHTLY_LABEL = "Nightly stats job"
+NIGHTLY_MAX_RESUMES = 8       # benchmark.MAX_RESUMES; a test keeps them equal (the log line has no limit)
+NIGHTLY_STALE = "If it runs out, home page and Hall of Fame numbers go stale."
+
+
+def _amount(v) -> bool:
+    """A logged figure that can be shown: a positive number of a believable size."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v < 1e9
+
+
+def nightly_rows(warnings: list[dict]) -> list[dict]:
+    """One flagged row per kind of nightly job warning among the parsed log lines, with the largest
+    value logged. A line with a missing or unusable figure gives the row without numbers."""
+    publish = [w for w in warnings if w.get(NIGHTLY_TIME_KEY) == "publish"]
+    resumes = [w for w in warnings if w.get(NIGHTLY_TIME_KEY) == "resumes"]
+    other = [w for w in warnings if NIGHTLY_TIME_KEY in w and w not in publish and w not in resumes]
+    memory = [w for w in warnings if NIGHTLY_MEMORY_KEY in w]
+    texts = []
+    if publish:
+        timed = [(w["publish_s"], w["reserve_s"]) for w in publish
+                 if _amount(w.get("publish_s")) and _amount(w.get("reserve_s"))]
+        if timed:
+            took, has = max(timed)
+            texts.append(f"its last step took {took / 60:.1f} of the {has / 60:.1f} minutes it has")
+        else:
+            texts.append("its last step is close to running out of time")
+    if resumes:
+        counts = [w["resume"] for w in resumes if _amount(w.get("resume")) and isinstance(w["resume"], int)]
+        if counts:
+            texts.append(f"it had to restart itself {max(counts)} of the {NIGHTLY_MAX_RESUMES} times it can")
+        else:
+            texts.append("it is close to the most times it can restart itself")
+    if other:
+        texts.append("it is close to running out of time")
+    if memory:
+        used = [(w["peak_mb"], w["limit_mb"]) for w in memory
+                if _amount(w.get("peak_mb")) and _amount(w.get("limit_mb"))]
+        if used:
+            peak, limit = max(used)
+            texts.append(f"it used {_n(round(peak))} of its {_n(round(limit))} MB of memory")
+        else:
+            texts.append("it is close to running out of memory")
+    return [row(NIGHTLY_LABEL, f"{CHECK} - {t}. {NIGHTLY_STALE}", True) for t in texts]
+
+
 def quiet_failures(client, groups: list[tuple[str, str]], now: float, pages: int = LOG_PAGES_PER_GROUP,
                    budget_s: float = LOG_BUDGET_S, clock=time.monotonic) -> list[dict]:
     """Counts of quiet failures over the last 24 hours in the Lambda log groups, as
-    "name x count (where)". `client` is a CloudWatch Logs client. A group that can't be read, or a
+    "name x count (where)", then the nightly job's own rows (nightly_rows), whose two keys are
+    not counted. `client` is a CloudWatch Logs client. A group that can't be read, or a
     scan that ran out of pages or time, is said so: a count that might be short is never shown
     as the whole truth."""
     start, end = int((now - DAY_S) * 1000), int(now * 1000)
     counts = collections.Counter()
     where = collections.defaultdict(set)
     problems = []
+    nightly = []
     deadline = clock() + budget_s
     for label, group in groups:
         token, read, stopped = None, 0, False
@@ -178,7 +230,12 @@ def quiet_failures(client, groups: list[tuple[str, str]], now: float, pages: int
                 page = client.filter_log_events(**args)
                 read += 1
                 for event in page.get("events", []):
-                    for key in failure_keys(event.get("message", "")):
+                    keys = failure_keys(event.get("message", ""))
+                    if NIGHTLY_TIME_KEY in keys or NIGHTLY_MEMORY_KEY in keys:
+                        nightly.append(json.loads(event["message"].strip()))
+                    for key in keys:
+                        if key in (NIGHTLY_TIME_KEY, NIGHTLY_MEMORY_KEY):
+                            continue
                         counts[key] += 1
                         where[key].add(label)
                 token = page.get("nextToken")
@@ -198,7 +255,7 @@ def quiet_failures(client, groups: list[tuple[str, str]], now: float, pages: int
         rows.append(row("Failed quietly", "none in the last 24 hours"))
     for p in problems:
         rows.append(row("Failed quietly", f"{CHECK} - {p}", True))
-    return rows
+    return rows + nightly_rows(nightly)
 
 
 STALL_PATTERN = "{ $.upload_stall = * }"
@@ -260,7 +317,7 @@ def upload_stall_rows(client, groups: list[tuple[str, str]], now: float, pages: 
 def budget_rows(account: str, name: str, client=None, tries: int = BUDGET_TRIES, sleep=time.sleep) -> list[dict]:
     """The kill-switch budget's actual and forecast spend against its limit (budgets:DescribeBudget,
     us-east-1). Run first in the Health section, with a few quick tries, so the slower log checks
-    can never starve it. Flags at BUDGET_ACTUAL_FLAG of the limit actual or the forecast at the limit,
+    can never starve it. Flags at BUDGET_ACTUAL_FLAG of the limit actual or BUDGET_FORECAST_FLAG of it forecast,
     and flags a call that fails, a missing actual or an unusable limit. Only a spend flag adds the
     BUDGET_HELP line; the other flags are about the check itself, not about spend. Billing figures
     lag by up to a day, and the text says so."""
@@ -303,7 +360,7 @@ def budget_rows(account: str, name: str, client=None, tries: int = BUDGET_TRIES,
     text = f"${actual:.2f} of ${limit:.2f} ({actual / limit:.0%})"
     text += f", forecast ${forecast:.2f}" if forecast is not None else ", no forecast yet"
     text += " (figures lag by up to a day)"
-    flag = actual >= limit * BUDGET_ACTUAL_FLAG or (forecast is not None and forecast >= limit)
+    flag = actual >= limit * BUDGET_ACTUAL_FLAG or (forecast is not None and forecast >= limit * BUDGET_FORECAST_FLAG)
     if flag:
         text = (f"{CHECK} - {text}. Past the limit, uploads, mod uploads and run processing stop on prod "
                 "until the functions' concurrency is restored (undo steps: docs/architecture.md).\n" + BUDGET_HELP)
