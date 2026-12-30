@@ -174,30 +174,34 @@ def _dying_seat(unreceived, fight):
     return over
 
 
-def turns_of(events):
-    """How many of the player's turns a fight's events hold, by the game's turn number (every seat
-    counts its own, so the highest seat's numbers cover the others). The run file's turns_taken is
-    that number when the combat ended (CombatManager.cs, TurnNumber)."""
+def turns_of(events, seat=None):
+    """How many of the player's turns a fight's events hold, by the game's turn number. The run file's
+    turns_taken is the file writer's TurnNumber when the combat ended (CombatManager.cs), and a seat
+    with extra turns counts further than the others, so pass the writer's `seat` (turn0's targetSlot)."""
     return len({n for e in events if e.get("k") == "turn0"
+                and (seat is None or (e.get("a") or {}).get("targetSlot", seat) == seat)
                 for n in [(e.get("a") or {}).get("turn")] if type(n) is int})
 
 
 def unproven_fights(fights, pairs, timeline):
-    """id() of the paired fights whose floor cannot be shown to be theirs: the log holds more finished
-    fights of the encounter than the run file has floors, and the turn count does not single one out
-    (none, or more than the floors, have the file's turns_taken)."""
+    """id() of the paired fights whose floor cannot be shown to be theirs: the log holds more fights of
+    the encounter (finished ones, and an open last fight) than the run file has floors, and the turn
+    count does not single one out (none, or more than the floors, have the file's turns_taken)."""
     enc_of = lambda node: node.get("fight") or node.get("enc")
     nodes = [n for n in timeline
              if n.get("turns") or str(n.get("enc") or "").startswith("ENCOUNTER.")]
     out = set()
     for fight, node in pairs:
         enc, turns = enc_of(node), node.get("turns")
-        finished = [f for f in fights if f.get("enc") == enc and f.get("closed")]
+        # an open last fight is a candidate too: the run may have ended in it, replaying a finished one
+        finished = [f for f in fights if f.get("enc") == enc and (f.get("closed") or f is fights[-1])]
         floors = [n for n in nodes if enc_of(n) == enc]
         if len(finished) <= len(floors):
             continue
         matching = sum(f.get("rounds") == turns for f in finished)
-        if (not turns or not fight.get("closed") or fight.get("rounds") != turns
+        # a recorder error on any of them leaves its turn count unreliable
+        if (any(f.get("recorderError") for f in finished)
+                or not turns or not fight.get("closed") or fight.get("rounds") != turns
                 or matching > sum(n.get("turns") == turns for n in floors)):
             out.add(id(fight))
     return out
@@ -407,7 +411,7 @@ def public_log(log):
     return out
 
 
-def derive(log, moves, build=None, junk=None):
+def derive(log, moves, build=None, junk=None, seat=None):
     """{"fights": [...], "restart_problems": [...]} for one run's log object.
 
     A fight the player quit and replayed is kept, marked `abandoned` and closed by its
@@ -496,7 +500,7 @@ def derive(log, moves, build=None, junk=None):
                 fight["damageBySlot"], _ = fight_hp.owners(own, reading, len(fight["damageBySlot"]),
                                                            build=build or log.get("build"))
             fight["attempt"] = _attempt(a)
-            fight["rounds"] = turns_of(own)
+            fight["rounds"] = turns_of(own, seat)
             fight["abandoned"] = False
             fights.append(fight)
             unreceived.clear()  # a hit left unanswered by another attempt is not this fight's killing blow

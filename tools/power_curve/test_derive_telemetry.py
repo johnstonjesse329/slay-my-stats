@@ -1122,6 +1122,24 @@ class TurnsPickTheFight(unittest.TestCase):
         self.assertEqual(dt.unproven_fights(fights, dt.align_fights(fights, nodes), nodes), set())
 
 
+    def test_an_open_last_fight_counts_when_deciding_doubt(self):
+        fights = self.fights(5, 3)
+        fights[1]["closed"] = False
+        node = {"enc": "ENCOUNTER.A", "turns": 3}   # a won fight, then a replay that ended in death
+        pairs = dt.align_fights(fights, [node])
+        self.assertEqual(dt.unproven_fights(fights, pairs, [node]), {id(pairs[0][0])})
+
+    def test_only_the_writers_seat_counts_turns(self):
+        events = [{"k": "turn0", "a": {"turn": n, "targetSlot": seat}} for seat, n in [(0, 1), (1, 1), (1, 2)]]
+        self.assertEqual([dt.turns_of(events, seat) for seat in (0, 1, None)], [1, 2, 2])
+
+    def test_a_recorder_error_on_any_attempt_leaves_the_floor_unproven(self):
+        fights = self.fights(4, 6)
+        fights[0]["recorderError"] = True
+        pairs = dt.align_fights(fights, [self.NODE])
+        self.assertEqual(len(dt.unproven_fights(fights, pairs, [self.NODE])), 1)
+
+
 def attempt(q0, f, enc="ENCOUNTER.X", number=1, finish=True, hp1=71):
     """One attempt of a fight, as the mod logs it: `fight` renumbered to start at q0, on fight
     index f. An unfinished one stops mid player-turn (what a quit leaves)."""

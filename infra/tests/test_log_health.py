@@ -24,6 +24,7 @@ sys.path[:0] = [str(REPO / "infra" / "tests"), str(REPO), str(REPO / "infra" / "
 import handler  # noqa: E402
 import log_health_report as report  # noqa: E402
 import measured  # noqa: E402
+import records  # noqa: E402
 import run  # noqa: E402
 import test_derive_telemetry as t  # noqa: E402
 from test_ingest import STEAM_ID, minimal_run  # noqa: E402
@@ -323,6 +324,34 @@ class UnprovenFloor(unittest.TestCase):
             self.assertEqual((floors, cut.get("floor")), ([1], 3))
         finally:
             measured.dt.unproven_fights = real
+
+
+class OtherAttempts(unittest.TestCase):
+    """Two finished fights for one floor: run records and rows read only the one the run file's turns name."""
+
+    def two(self, turns, error=False):
+        first, second = t.attempt(0, 0, hp1=71), t.attempt(100, 1)
+        next(e for e in first if e["k"] == "hit")["a"].update(total=50, unb=50, card="A")   # the bigger hit is the first's
+        next(e for e in second if e["k"] == "hit")["a"]["card"] = "A"
+        second.insert(-1, {**next(e for e in second if e["k"] == "turn0"), "q": 125.5,
+                           "a": {"turn": 2, "energy": 3}})
+        if error:
+            second.insert(-1, {"q": 125.7, "f": 1, "t": 2, "k": "err", "a": {}})
+        tl = [{"floor": 0, "turns": turns, "enc": "ENCOUNTER.X"}]
+        log = log_of(first, second)
+        return records.records(log, 0, tl), read(log, tl)[0]
+
+    def test_the_discarded_attempt_counts_toward_no_record(self):
+        found, floors = self.two(2)
+        self.assertEqual((found["largestHit"]["n"], floors), (9, [1]))
+
+    def test_an_unplaced_attempt_leaves_the_records_it_could_beat_unknown(self):
+        found, floors = self.two(7)
+        self.assertEqual((found["largestHit"], floors), (None, []))
+
+    def test_a_recorder_error_leaves_the_floor_unproven(self):
+        found, floors = self.two(1, error=True)
+        self.assertEqual(floors, [])
 
 
 if __name__ == "__main__":

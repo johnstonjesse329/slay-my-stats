@@ -209,10 +209,34 @@ def incomplete_fights(raw_events, log_health):
 # One run's log read once for everything that adds it up: `projected` is dt.public_log's result,
 # `events` the final version of its events, `whys` final_log's, and `solved` and `unsure` the fight
 # numbers (`f`) with an undo left out and of unsettled fights.
-Final = namedtuple("Final", "projected events whys solved unsure")
+Final = namedtuple("Final", "projected events whys solved unsure discarded doubtful")
 
 
-def read_final(log, timeline, log_health=None):
+def other_attempts(public, timeline, seat=None):
+    """(q of the events of attempts no floor took, numbers `f` of fights that cannot be placed), for the
+    encounters the log holds more fights of than the run file has floors (dt.unproven_fights)."""
+    attempts = list(party_fights(public))
+    stands = [{"enc": (a[0].get("a") or {}).get("enc"), "closed": a[-1].get("k") == "fight1", "turns": True,
+               "rounds": dt.turns_of(a, seat), "recorderError": any(e.get("k") == "err" for e in a)}
+              for a in attempts]
+    pairs = align(stands, timeline or [])
+    unproven = dt.unproven_fights(stands, pairs, timeline or [])
+    floors = Counter(node.get("fight") or node.get("enc") for node in timeline or []
+                     if node.get("turns") or str(node.get("enc") or "").startswith("ENCOUNTER."))
+    held = Counter(s["enc"] for i, s in enumerate(stands) if s["closed"] or i == len(stands) - 1)
+    crowded = {enc for enc, n in held.items() if enc and floors[enc] and n > floors[enc]}
+    doubted = {s["enc"] for s in stands if id(s) in unproven}
+    placed = {id(s) for s, _ in pairs}
+    discarded, doubtful = set(), set()
+    for attempt, s in zip(attempts, stands):
+        if s["enc"] in doubted:
+            doubtful.add(attempt[0].get("f"))
+        elif s["enc"] in crowded and id(s) not in placed:
+            discarded.update(e.get("q") for e in attempt)
+    return discarded, doubtful
+
+
+def read_final(log, timeline, log_health=None, seat=None):
     """The Final of a log, to be passed to measured() and records() so the search runs once a run."""
     projected = dt.public_log(log)
     public = projected.get("log") or []
@@ -221,7 +245,8 @@ def read_final(log, timeline, log_health=None):
     if events is not public:
         solved = set(Counter(e.get("f") for e in public) - Counter(e.get("f") for e in events))
     numbers = [f[0].get("f") for f in _segments(public)[1]] if whys else []
-    return Final(projected, events, whys, solved, {numbers[i] for i in whys})
+    return Final(projected, events, whys, solved, {numbers[i] for i in whys},
+                 *other_attempts(public, timeline, seat))
 
 
 def party_fights(events):
@@ -651,7 +676,8 @@ def measured(log, timeline, *, run=None, build=None, log_health=None, cut=None, 
         projected = {**final.projected, "log": events}
     # `{}` on purpose: published numbers never read the move table (it feeds `intent`, what an enemy was about to do).
     # A Waterfall Giant's explosion turn still gets intent, from the log itself; intent is never published either way.
-    derived = dt.derive(projected, {}, build=build, junk=junk)
+    derived = dt.derive(projected, {}, build=build, junk=junk,
+                        seat=(run or {}).get("partySlot"))  # the file writer's turns
     support_recorded = any(e.get("k") == "fight0" and (e.get("a") or {}).get("support") == 1 for e in public)
     if support_recorded or run is not None:
         # `action0` and `energy+` shipped together. It also distinguishes a
@@ -680,6 +706,8 @@ def measured(log, timeline, *, run=None, build=None, log_health=None, cut=None, 
     # An attempt the player quit and replayed is never public, and goes before alignment so
     # it cannot take the floor the finished attempt belongs to.
     # Two finished fights for one floor that the turn count cannot tell apart: no row for either.
+    for f, fe in zip(derived["fights"], public_fights):
+        f["recorderError"] = any(e.get("k") == "err" for e in fe)
     unproven = dt.unproven_fights(dt.eligible_fights(derived["fights"]), aligned, timeline or [])
     for fight, node in aligned:
         if not fight["turns"]:

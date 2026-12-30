@@ -2988,3 +2988,21 @@ def test_a_proven_purchases_shelf_copy_is_not_counted_as_skipped():
 def test_lost_gold_that_does_not_cover_the_card_proves_nothing():
     run_ = card_run(booked_as_lost(lost=1), {})
     assert [cp._lost_buys(run_, v) for v, _ in cp._card_shops(run_)] == [[]]
+
+
+def test_a_row_from_a_won_fight_that_was_replayed_to_death_fails():
+    """A won 5 turn fight, then an open last fight of the file's 3 turns: the won fight's row is wrong."""
+    items = []
+    for f, n in enumerate((5, 3)):
+        items += [(f, "fight0", {"enc": "ENCOUNTER.TWICE"})] if f else []
+        for turn in range(1, n + 1):
+            items += [turn0(turn, f=f), (f, "side0", {"side": "Enemy"})]
+        items += [] if f else [(f, "fight1", {})]
+    events = seat_log(*items)
+    events[0]["a"]["enc"] = "ENCOUNTER.TWICE"
+    pub = {"measured": [{"floor": 1, "enemyTurns": 5, "removed": 0}], "timeline": []}
+    doc = {"players": [{}], "map_point_history": [[{"rooms": [{"model_id": "ENCOUNTER.TWICE", "turns_taken": 3}]}]]}
+    run = cp.Run(pub, doc, 0, cp.log_facts(events, 0, solo=True), GAME)
+    run.raw_log = events
+    from number_checks import mod_log
+    assert mod_log.rule_fight_turns(run)[1]

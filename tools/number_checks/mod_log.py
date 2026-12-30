@@ -621,11 +621,12 @@ def rule_fight_turns(run):
     fight with the file's turns_taken."""
     run = page_run(run)
     encs = Counter(floor_encounter(run, n) for n in range(1, len(run.nodes) + 1))
+    fights, seat = fights_of(run), run.seat if party_of(run) > 1 else None
     bad, unjudged, checked = [], [], 0
     for row in run.pub.get("measured") or []:
         floor = row.get("floor")
         enc = floor_encounter(run, floor)
-        finished = [f for f in fights_of(run) if f.enc == enc and f.closed]
+        finished = [f for f in fights if f.enc == enc and (f.closed or f is fights[-1])]
         if enc is None or len(finished) <= encs[enc]:
             checked += 1  # one finished fight a floor at most: nothing to mix up
             continue
@@ -634,7 +635,9 @@ def rule_fight_turns(run):
             unjudged.append("the floor's fights cannot be compared by turns")
             continue
         matching = [f for f in finished if len({(e.get("a") or {}).get("turn") for e in f.events
-                                               if e.get("k") == "turn0"}) == turns]
+                                               if e.get("k") == "turn0"
+                                               and (seat is None or (e.get("a") or {}).get("targetSlot", seat) == seat)
+                                               }) == turns]
         same = sum(floor_encounter(run, n) == enc and _turns_of_floor(run, n) == turns
                    for n in range(1, len(run.nodes) + 1))
         checked += 1
