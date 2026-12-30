@@ -194,14 +194,16 @@ only the badges.
 
 | What | The game's rule | Where in the game | The site |
 | --- | --- | --- | --- |
-| Damage dealt | HP taken off an enemy by a hit whose dealer is a player. No Block, no overkill. | `CreatureCmd.Damage` | Differs: also counts pet, Poison, Doom and other damage, so it matches what the players' cards did. |
+| Damage dealt | HP taken off an enemy by a hit whose dealer is a player. No Block, no overkill. | `CreatureCmd.Damage` | Differs: a fight's split also counts pet, Poison, Doom and other damage. Best turn counts those too, plus Block and overkill on own and pet hits. |
 | Osty and other pets | Not counted: the dealer is the pet, not a player. | `CreatureCmd.Damage` | Differs: a pet's hits are its owner's. |
 | Poison tick, including extra ones from Accelerant or Outbreak | No dealer is passed, so no one is credited. | `PoisonPower.Trigger` | Differs: shared by whose Poison is on the enemy. |
 | Doom kill | A plain kill, not damage: no damage is recorded or credited. | `DoomPower.DoomKill`, `CreatureCmd.Kill` | Differs: shared by whose Doom is on the enemy. |
 | Time's Up | An ordinary attack by the player who played it; the enemy's Doom sets its size, then Vulnerable, Weak and the like apply. | `TimesUp`, `CreatureCmd.Damage` | Follows: all to the player who played it. |
 | Concoct's Poison | The attacking ally is its applier. Its ticks are Poison: no one. | `ConcoctPower.AfterDamageGiven` | Follows for the applier: the attacker. |
-| Debuffs applied | One per time a player puts a debuff on someone else, whatever the amount. Temporary powers don't count. | `DebufferModel.AfterPowerAmountChanged` | Not shown. |
-| Damage Leader badge | The highest `damage_dealt`; multiplayer only. | `Models/Badges/DamageLeader` | Shown as the game awarded it. |
+| Debuffs applied | One per time a player puts a debuff on someone else, whatever the amount. A temporary power itself isn't counted, but the Strength loss it applies is. | `DebufferModel.AfterPowerAmountChanged` | Not shown. |
+| Damage Leader badge | The highest `damage_dealt` (first player on a tie); multiplayer only, and only if Act 1's history has at least 5 map points. | `Models/Badges/DamageLeader` | Shown as the game awarded it. |
+
+Where the log can't show who applied a stack, that share goes to no one on the site.
 
 Checked against stored runs (2026-12-30): of 299 multiplayer runs with a usable log, 18 have a different top
 player with and without Poison and Doom. The badge agreed with the count without them in all 18.
