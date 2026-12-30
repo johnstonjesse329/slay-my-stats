@@ -5,8 +5,8 @@
       tools/release_data_check_accepted.json (only for an empty list: the baseline is written once)
 
 A "cannot judge" row has nothing to compare it against. A "differs" or "unexplained" one gets an entry marked
-"open": true, capped at the measured level; the check counts those rows as not proven. A reason with no entry fails,
-and one not in CLASSES is "unexplained". A ceiling is only ever lowered; raising one needs a "raised because" field."""
+"open": true, capped at the measured level. The ceilings are report only: the check counts every row not judged as
+not proven, and lists those over a ceiling or with no entry without failing. One not in CLASSES is "unexplained". A ceiling is only ever lowered; raising one needs a "raised because" field."""
 import argparse
 import json
 import math
@@ -18,7 +18,7 @@ ACCEPTED = ROOT / "tools" / "release_data_check_accepted.json"
 DOC = ROOT / "docs" / "release-check-unjudged.md"
 CANNOT, DIFFERS, UNEXPLAINED = "cannot judge", "differs", "unexplained"
 BASELINE = "Measured baseline from 2026-12-30 data, not individually reviewed."
-LINE = re.compile(r"^(?:FAILED, not judged, [^,]+(?:, [^,]*?rows)?|not judged, excepted in writing), "
+LINE = re.compile(r"^(?:FAILED, )?not judged, [^,]+(?:, [^,]*?rows)?, "
                   r"(\w+): (.*): (\d+) of (\d+) rows \([\d.]+%\)$")
 
 # (pattern the whole reason must match, class, why in plain words)
@@ -147,8 +147,8 @@ def document(found: list) -> str:
     lines = ["# Rows the release data check could not judge", "",
              "Made by `python tools/release_check_unjudged.py <full run log>`; do not edit by hand. Baseline from",
              "2026-12-30 data, not individually reviewed. Each row's ceiling is in",
-             "`tools/release_data_check_accepted.json`. \"differs\" and \"unexplained\" entries are open: the check",
-             "counts their rows as not proven.", "",
+             "`tools/release_data_check_accepted.json`. The ceilings are report only: a row not judged never fails",
+             "the check, which counts all of them as not proven and lists those over a ceiling.", "",
              f"Judged rows (rules listed here only): {sum(judged.values())}. Cannot judge: {totals[CANNOT]}. "
              f"Differs: {totals[DIFFERS]}. Unexplained: {totals[UNEXPLAINED]}.", "",
              "| Rule | Reason | Rows | Total rows | Class | Why |", "| --- | --- | ---: | ---: | --- | --- |"]

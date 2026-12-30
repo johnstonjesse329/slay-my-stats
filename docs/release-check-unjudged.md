@@ -2,8 +2,8 @@
 
 Made by `python tools/release_check_unjudged.py <full run log>`; do not edit by hand. Baseline from
 2026-12-30 data, not individually reviewed. Each row's ceiling is in
-`tools/release_data_check_accepted.json`. "differs" and "unexplained" entries are open: the check
-counts their rows as not proven.
+`tools/release_data_check_accepted.json`. The ceilings are report only: a row not judged never fails
+the check, which counts all of them as not proven and lists those over a ceiling.
 
 Judged rows (rules listed here only): 6596030. Cannot judge: 115949. Differs: 538. Unexplained: 207344.
 

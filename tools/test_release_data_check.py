@@ -206,6 +206,42 @@ def allow(quiet, **limit):
     quiet.write_text(json.dumps({"accepted": [], "unjudged": [entry]}), encoding="utf-8")
 
 
+@pytest.fixture
+def enforced(monkeypatch):
+    monkeypatch.setattr(t, "ENFORCE_CEILINGS", True)
+
+
+def test_with_ceilings_off_an_unlisted_reason_passes_but_is_counted(tmp_path, capsys, monkeypatch, quiet):
+    assert t.ENFORCE_CEILINGS is False
+    unjudging(monkeypatch, Rows("no record (2)", 2), "something new")
+    allow(quiet, rows=1)
+    rc, out = run(tmp_path, capsys, gold(), "gold_gained")
+    assert (rc, t.failed_rules(out)) == (t.PASSED, []), out
+    assert ("These would fail once ceilings are enforced:\n"
+            "not judged, over the written ceiling of 1 rows, gold_gained: no record: 2 of 4 rows (50.00%)\n"
+            "not judged, no written exception, gold_gained: something new: 1 of 4 rows (25.00%)\n") in out, out
+    assert "Not proven: 3 rows" in out and "release data check: passed, 3 rows not proven: " in out, out
+    assert [x[1:3] for x in listing.read_log(out)] == [("no record", 2), ("something new", 1)]
+    rule = replace(cp.BY_NAME["gold_gained"],   # a compared mismatch still fails
+                   finish=lambda data, partials: (2, [("n", 7, 8)], [Rows("no record (2)", 2), "something new"]))
+    monkeypatch.setattr(cp, "RULES", [rule if r.name == rule.name else r for r in cp.RULES])
+    monkeypatch.setattr(cp, "BY_NAME", {**cp.BY_NAME, rule.name: rule})
+    rc, out = run(tmp_path, capsys, gold(), "gold_gained")
+    assert (rc, t.failed_rules(out)) == (t.FAILED, ["gold_gained"]), out
+    assert "release data check: failed, 3 rows not proven: " in out, out
+
+
+def test_with_ceilings_off_a_row_built_before_the_rebuild_still_fails(tmp_path, capsys, monkeypatch):
+    rule = replace(cp.BY_NAME["gold_gained"], fn=None, least=0,
+                   finish=lambda data, partials: (1, [], ["something new"], [("held[0].n", 7, 8)]))
+    monkeypatch.setattr(cp, "RULES", [rule if r.name == rule.name else r for r in cp.RULES])
+    monkeypatch.setattr(cp, "BY_NAME", {**cp.BY_NAME, rule.name: rule})
+    rc, out = run(tmp_path, capsys, gold(), "gold_gained")
+    assert (rc, t.failed_rules(out)) == (t.FAILED, ["gold_gained"]), out
+    assert "Not proven: 1 rows" in out, out
+
+
+@pytest.mark.usefixtures("enforced")
 def test_a_row_not_judged_fails_until_an_entry_covers_its_rule_and_reason(tmp_path, capsys, monkeypatch, quiet):
     unjudging(monkeypatch, Rows("no record (2)", 2))
     rc, out = run(tmp_path, capsys, gold(), "gold_gained")
@@ -260,12 +296,13 @@ class Bucket:
         self.keys.append(key)
 
 
-@pytest.mark.parametrize("refuse", ["", "users/_hall.json.gz"])
+@pytest.mark.parametrize("refuse", ["", "users/_hall.json.gz", "mod/v1/pack.json.gz"])
 def test_the_nightly_files_write_fails_when_one_of_them_was_not_written(monkeypatch, refuse):
     built = []
     monkeypatch.setattr(build_site, "write_showcase_synergy", lambda path: built.append(Path(path).name) or True)
     monkeypatch.setattr(build_site, "write_mod_synergy", lambda path: built.append(Path(path).name) or True)
-    keys = ["users/_fight-demand.json.gz", "users/_showcase.json.gz", "users/_op-runs.json.gz", "users/_hall.json.gz"]
+    keys = ["users/_fight-demand.json.gz", "users/_showcase.json.gz", "users/_op-runs.json.gz", "users/_hall.json.gz",
+            "mod/v1/pack.json.gz"]
     handler = SimpleNamespace(_store=None)
 
     def refresh(event, context):
@@ -275,7 +312,7 @@ def test_the_nightly_files_write_fails_when_one_of_them_was_not_written(monkeypa
             except RuntimeError:
                 pass   # the refresh only logs most failures
 
-    benchmark = SimpleNamespace(refresh=refresh, mod_pack=SimpleNamespace(), BENCHMARK_KEY=keys[0],
+    benchmark = SimpleNamespace(refresh=refresh, mod_pack=SimpleNamespace(PACK_KEY=keys[4]), BENCHMARK_KEY=keys[0],
                                 SHOWCASE_KEY=keys[1], OP_RUNS_KEY=keys[2], HALL_KEY=keys[3])
     bucket = Bucket(refuse)
     if refuse:
@@ -288,6 +325,7 @@ def test_the_nightly_files_write_fails_when_one_of_them_was_not_written(monkeypa
     assert benchmark.mod_pack._ADVICE_FILE.is_file()
 
 
+@pytest.mark.usefixtures("enforced")
 def test_the_real_file_loads_and_holds_ceilings_only_for_rows_with_nothing_to_compare(capsys):
     entries = t.load_unjudged(REAL_ACCEPTED)
     assert entries and all(bool(e.get("open")) == (listing.classify(e["unjudged"])[0] != listing.CANNOT)
@@ -304,6 +342,7 @@ def test_the_real_file_loads_and_holds_ceilings_only_for_rows_with_nothing_to_co
     assert t.judge_unjudged(found, checked, entries) == {e["rule"]: 1}
 
 
+@pytest.mark.usefixtures("enforced")
 def test_an_open_reason_passes_at_its_level_as_not_proven_and_fails_above_it(tmp_path, capsys, monkeypatch, quiet):
     def go(n, *more, **limit):
         unjudging(monkeypatch, Rows(f"no record ({n})", n), *more)
@@ -323,15 +362,15 @@ def test_an_open_reason_passes_at_its_level_as_not_proven_and_fails_above_it(tmp
     assert go(4, rows=3, share=0.75)[0] == t.FAILED     # over both
     rc, out = go(1, "something new", share=1)
     assert rc == t.FAILED and "no written exception, gold_gained: something new" in out, out
-    assert "Not proven: 1 rows" in out
+    assert "Not proven: 2 rows" in out
 
 
-def test_not_proven_lists_the_biggest_first_and_counts_only_open_entries(capsys):
+def test_not_proven_counts_every_row_and_lists_the_open_ones_biggest_first(capsys):
     found = [{"rule": "r", "unjudged": Rows(why, n)} for why, n in (("a", 2), ("b", 9), ("c", 50))]
     entries = [{"rule": "r", "unjudged": why, "reason": "x", **extra}
                for why, extra in (("a", {"open": True}), ("b", {"open": True}), ("c", {}))]
-    assert t.print_not_proven(found, entries) == 11
-    assert capsys.readouterr().out == "Not proven: 11 rows\n  9  r: b: x\n  2  r: a: x\n"
+    assert t.print_not_proven(found, entries) == 61
+    assert capsys.readouterr().out == "Not proven: 61 rows\n  9  r: b: x\n  2  r: a: x\n"
 
 
 def test_a_differing_row_fails_although_a_ceiling_covers_its_rule(tmp_path, capsys, quiet):

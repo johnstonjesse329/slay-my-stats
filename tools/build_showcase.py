@@ -13,8 +13,8 @@ Usage:
         written and the showcase's contents.
     python tools/build_showcase.py --write
         Same, then writes what the job publishes: users/_fight-demand.json.gz, users/_showcase.json.gz,
-        users/_op-runs.json.gz, users/_hall.json.gz and the mod's snapshot. Exits non-zero unless the first
-        four were written. release.py run does this after a release rebuilds gamma's runs.
+        users/_op-runs.json.gz, users/_hall.json.gz and the mod's snapshot (mod/v1/pack.json.gz). Exits
+        non-zero unless all five were written. release.py run does this after a release rebuilds gamma's runs.
     python tools/build_showcase.py --bucket slay-my-stats-data --write
         Another bucket (prod's is refused unless you pass it explicitly).
 
@@ -115,7 +115,7 @@ def _write_bucket(store, benchmark, handler) -> None:
         handler._store = recording = _Recording(store)
         benchmark.refresh({}, None)
     missing = [key for key in (benchmark.BENCHMARK_KEY, benchmark.SHOWCASE_KEY, benchmark.OP_RUNS_KEY,
-                               benchmark.HALL_KEY) if key not in recording.written]
+                               benchmark.HALL_KEY, mod_pack.PACK_KEY) if key not in recording.written]
     if missing:
         sys.exit(f"build_showcase: the refresh did not write {', '.join(missing)}.")
 
