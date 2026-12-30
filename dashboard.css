@@ -291,17 +291,7 @@ html { -webkit-tap-highlight-color: transparent; }
   .pb-bar { width: min(78%, 7rem); }
 }
 
-/* Favorites (Cards page): the player's table and all players' side by side,
-   on the same rows and columns, so the same slot sits at the same spot. */
-.fav-panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 560px), 1fr)); gap: 1rem 1.5rem; }
-/* The two panels are the same table, so colour says whose figures they are:
-   gold for yours, a cool blue for everybody's. */
-.fav-panel { padding: 0.5rem 0.6rem 0.3rem; border: 1px solid transparent; border-radius: 8px; }
-.fav-panel h3 { margin: 0 0 0.25rem; font-size: var(--fs-md); font-weight: 800; }
-.fav-panel-you { background: rgba(224, 196, 104, 0.05); border-color: rgba(224, 196, 104, 0.3); }
-.fav-panel-you h3 { color: var(--gold); }
-.fav-panel-all { background: rgba(157, 184, 240, 0.07); border-color: rgba(157, 184, 240, 0.3); }
-.fav-panel-all h3 { color: #9db8f0; }
+/* Favorites (Cards and Relics pages). */
 .pivot.fav-table { width: 100%; min-width: 0; table-layout: fixed; }
 .fav-table th:first-child { width: 5.5rem; }
 .fav-table tbody th { text-align: left; color: var(--text-dim); font-weight: 600; border-bottom: 1px solid var(--hairline); }
@@ -318,8 +308,7 @@ html { -webkit-tap-highlight-color: transparent; }
   .fav-table .fav-item { --fav-face-w: 34px; grid-template-columns: auto auto; column-gap: 0.4rem; min-height: 48px; }
   .fav-table .fav-name, .fav-table .fav-won, .fav-table .fav-count { display: none; }
 }
-/* All characters: one row per character, with favorites grouped by rarity. */
-.fav-panels.fav-panels-bychar { display: block; }
+/* The favorites grid, with favorites grouped by rarity. */
 .fav-bychar-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1.25rem; margin-bottom: 0.6rem; }
 .fav-bychar-bar .fav-metric { margin: 0; }
 .fav-bychar-wrap { max-height: none; }

@@ -4,7 +4,8 @@ only: it starts its own preview server (like tools/check_overflow.py) and never 
 
     python tools/check_sibling_pages.py [--profile SLUG] [--base http://127.0.0.1:PORT] [-v]
 
-It opens both tabs of the pinned profile at 1920x1080, 820x1180 (tablet) and 390x844 (phone). The all-players
+It opens both tabs of the pinned profile at 1920x1080, 820x1180 (tablet) and 390x844 (phone), with every
+character and then with Ironclad alone (the Favorites checks). The all-players
 totals are a fixed fixture served in place of /users/_stats.json.gz, so both blocks of figures always render;
 it gives every card and relic either 100 offers or under 50.
 
@@ -21,6 +22,9 @@ What fails (one line each, "FAIL <size> <tab> <what>: <detail>"):
   shared columns       a block of a table does not start with Offered, Pick rate, Win % picked, Win % skipped
   off screen           the sorted column, or (900px and under) one of the four shared headings, is not fully on screen
   audience sort        (900px and under) switching to All players and back loses the sort's figure or direction
+  favorites structure  with Ironclad picked, a tab's Favorites are not the one grid (.fav-card-table) with You and
+                       All players in each cell
+  one character        with Ironclad picked, the Favorites do not come to show Ironclad alone
   thin offers          an All players rate sort, either direction, lists an item with under 50 offers above one with more
   resize               a sort made on a wide window is out of sight, or the wrong one, after the window narrowed
                        while the other tab was open
@@ -117,6 +121,43 @@ OFFERS_JS = r"""
     .map(tr => parseInt(tr.children[at].textContent.replace(/,/g, ""), 10) || 0);
 }
 """
+
+
+# What the Favorites are built from: the grid, any table besides it, and each cell's halves.
+FAVS_JS = r"""
+(tab) => {
+  const box = document.getElementById(tab + "-favorites");
+  const cells = [...box.querySelectorAll(".fav-card-table tbody td")];
+  return {
+    grids: box.querySelectorAll("table.fav-card-table").length,
+    others: box.querySelectorAll("table:not(.fav-card-table)").length,
+    cells: cells.length,
+    paired: cells.filter(td => [...td.children].map(e => e.className.match(/fav-half-(you|all)/)?.[1]).join() === "you,all").length,
+    audience: [...box.querySelectorAll("[data-fav-who]")].some(b => b.getClientRects().length > 0),
+  };
+}
+"""
+
+
+def favorites_checks(page, label):
+    """One character picked (by its button's own handler): both tabs' Favorites are the same grid."""
+    fails, seen = [], {}
+    page.evaluate("() => document.querySelector(\".char-btn[data-char='IRONCLAD']\").click()")
+    for tab in TABS:
+        show(page, tab)
+        try:   # every row of the grid is one character's, so no other character's row is left
+            page.wait_for_function("""tab => { const box = document.getElementById(tab + "-favorites");
+                const names = [...box.querySelectorAll("th.fav-char")].map(th => th.textContent);
+                return box.querySelector("table") && !names.some(n => /Silent|Defect|Regent|Necrobinder/.test(n)); }""",
+                arg=tab, timeout=10000)
+        except Exception:
+            fails.append((label, tab, "one character", "Favorites still show other characters"))
+        s = seen[tab] = page.evaluate(FAVS_JS, tab)
+        if s["grids"] != 1 or s["others"] or not s["cells"] or s["paired"] != s["cells"]:
+            fails.append((label, tab, "favorites structure", f"{s}"))
+    if seen["cards"]["audience"] != seen["relics"]["audience"]:
+        fails.append((label, "cards", "audience switch", f"favorites with Ironclad: { {t: s['audience'] for t, s in seen.items()} }"))
+    return fails
 
 
 def judge(label, width, states):
@@ -260,6 +301,7 @@ def check_size(browser, base, slug, size, verbose):
                 fails += audience_checks(page, label, tab)
             if switchable or not one_block:
                 fails += thin_checks(page, label, tab, one_block)
+        fails += favorites_checks(page, label)
         fails += [(label, "-", "script error", e) for e in errors[:3]]
     finally:
         ctx.close()

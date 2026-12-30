@@ -1,0 +1,25 @@
+{
+  "branch": "claude/project-thread-ar9sue-favorites",
+  "summary": "With one character picked, the Cards favorites use the same grid as Relics: one row per choice, a column per rarity, You above All players",
+  "acceptance": [
+    "With one character picked, Cards favorites are one grid with Most picked, Best win % and Most bought rows",
+    "The separate You and All players panels are gone"
+  ],
+  "numbers": "none",
+  "checks": [
+    {
+      "name": "Cards favorites with Ironclad picked",
+      "path": "/u/{player}#cards",
+      "viewport": [1920, 1080],
+      "ready_when": "#cards-favorites table",
+      "steps": [
+        {"click": "#shared-filter-summary"},
+        {"click": ".char-btn[data-char='IRONCLAD']"}
+      ],
+      "expect": [
+        {"selector": "#cards-favorites .fav-card-table tbody tr", "count": 3, "new": true},
+        {"selector": "#cards-favorites .fav-panel", "absent": true, "new": true}
+      ]
+    }
+  ]
+}

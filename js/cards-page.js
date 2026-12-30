@@ -696,11 +696,6 @@ function favPicksFor(tallies, slot, chars) {
 // opens on hover or tap as a floating tooltip (bound in renderCardFavorites),
 // like the card table below: one hidden inside the cell would still widen a
 // phone's page.
-function favCellHtml(kind, item, winPct, detail) {
-  if (!item) return `<td class="fav-cell fav-empty">—</td>`;
-  return `<td class="fav-cell">${favItemHtml(kind, item, winPct, detail)}</td>`;
-}
-
 function favItemHtml(kind, item, winPct, detail, { cohort = "", comparison = null } = {}) {
   const isCard = kind === "cards";
   const label = isCard ? fmtCardLabel(item.id) : fmtRelicLabel(item.id);
@@ -726,30 +721,10 @@ function favItemHtml(kind, item, winPct, detail, { cohort = "", comparison = nul
   </span>`;
 }
 
-function favPanelHtml(title, tallies, chars) {
-  const picks = n => `${fmtInt(n)} pick${n !== 1 ? "s" : ""}`;
-  const rows = favSlots().map(slot => {
-    const f = favPicksFor(tallies, slot, chars);
-    const p = f.picked, w = f.win, b = f.bought;
-    return `<tr><th>${slot.label}</th>
-      ${favCellHtml(slot.kind, p, p && favMetricFigures("picked", p)[0], p && picks(p.real))}
-      ${favCellHtml(slot.kind, w, w && w.winPct, w && `${fmtInt(w.wins)} of ${fmtInt(w.picks)}`)}
-      ${favCellHtml(slot.kind, b, b && b.buyWins / b.buys * 100, b && `${fmtInt(b.buys)} bought`)}
-    </tr>`;
-  }).join("");
-  return `<div class="fav-panel ${title === "You" ? "fav-panel-you" : "fav-panel-all"}">
-    <h3>${title}</h3>
-    <table class="pivot fav-table">
-      <thead><tr><th></th><th>Most picked</th><th>Best win %</th><th>Most bought</th></tr></thead>
-      <tbody>${rows}</tbody>
-    </table>
-  </div>`;
-}
-
-// With every character in view, one row per character instead of one pool
-// for all of them: the columns are the slots (the rarities, and Multi), and a
-// switch picks which of the three choices (most picked, best win %, most
-// bought) fills them. Each rarity compares the two favorites in the same cell.
+// The favorites grid: the columns are the slots (the rarities, and Multi) and each cell compares the two
+// favorites. With every character in view there is one row per character and a switch picks which of the
+// three choices (most picked, best win %, most bought) fills them; with one character there is one row per
+// choice.
 let favByCharMetric = "picked";
 const FAV_METRICS = [
   { key: "picked", label: "Most picked" },
@@ -758,7 +733,7 @@ const FAV_METRICS = [
 ];
 
 // The figures one metric shows for its item: the win rate and the count
-// behind it, as in the panels.
+// behind it.
 function favMetricFigures(metric, it) {
   if (!it) return [null, null];
   const picks = n => `${fmtInt(n)} pick${n !== 1 ? "s" : ""}`;
@@ -769,8 +744,9 @@ function favMetricFigures(metric, it) {
 
 // One character's row of the favorites grid (Cards and Relics): the character, then per column a
 // cell with You above All players. cellsFor("you" | "all") gives each column's item markup ("" for none).
-function favCharRowHtml(char, n, hasAll, cellsFor) {
-  const head = `<th scope="row" class="fav-char">${charLabelHtml(char)}<span class="fav-runs">${fmtInt(n)} run${n !== 1 ? "s" : ""}</span></th>`;
+// A `title` heads the row in place of the character and their run count.
+function favCharRowHtml(char, n, hasAll, cellsFor, title = "") {
+  const head = `<th scope="row" class="fav-char">${title ? `<span class="char-label">${title}</span>` : `${charLabelHtml(char)}<span class="fav-runs">${fmtInt(n)} run${n !== 1 ? "s" : ""}</span>`}</th>`;
   const label = hasAll ? `<th scope="row" class="fav-who-label"><span class="fav-who-you">You</span><span class="fav-who-all">All players</span></th>` : "";
   // A character with no runs of yours keeps its You row, showing a dash rather than a blank band.
   const half = (who, item) => `<div class="fav-half fav-half-${who}${item ? "" : " fav-empty"}">${item || (who === "you" && !n ? "—" : "")}</div>`;
@@ -779,22 +755,29 @@ function favCharRowHtml(char, n, hasAll, cellsFor) {
   return `<tr class="fav-row">${head}${label}${cells}</tr>`;
 }
 
-function favByCharHtml(you, all) {
+function favGridHtml(you, all) {
+  const single = sharedActiveChar !== "ALL";
   // Characters with runs in either set, in the site's roster order.
-  const chars = DATA.characters.filter(c => you.runs[c] || (all && all.runs[c]));
+  const chars = single ? [sharedActiveChar] : DATA.characters.filter(c => you.runs[c] || (all && all.runs[c]));
   const slots = favSlots();
-  // One row per character; each cell holds You above All players, the same figures for each, and
-  // a rarity nobody has a favorite for stays blank.
-  const cellsFor = (char, tallies) => slots.map(slot => {
-    const it = favPicksFor(tallies, slot, [char])[favByCharMetric];
-    return it ? favItemHtml(slot.kind, it, ...favMetricFigures(favByCharMetric, it)) : "";
-  });
-  const rows = chars.map(char => favCharRowHtml(char, you.runs[char] || 0, !!all, who => cellsFor(char, who === "you" ? you : all))).join("");
-  const switcher = `<div class="roster-seg fav-metric" role="group" aria-label="Favorites">${FAV_METRICS.map(m =>
+  // Each cell holds You above All players, the same figures for each, and a rarity nobody has a favorite for
+  // stays blank.
+  const rowsFor = (char, metrics) => {
+    const picksFor = tallies => slots.map(slot => favPicksFor(tallies, slot, [char]));
+    const picks = { you: picksFor(you), all: all && picksFor(all) };
+    return metrics.map(m => favCharRowHtml(char, you.runs[char] || 0, !!all, who => picks[who].map((f, i) => {
+      const it = f[m.key];
+      return it ? favItemHtml(slots[i].kind, it, ...favMetricFigures(m.key, it)) : "";
+    }), single ? m.label : "")).join("");
+  };
+  const metrics = single ? FAV_METRICS : FAV_METRICS.filter(m => m.key === favByCharMetric);
+  const rows = chars.map(char => rowsFor(char, metrics)).join("");
+  const switcher = single ? "" : `<div class="roster-seg fav-metric" role="group" aria-label="Favorites">${FAV_METRICS.map(m =>
     `<button type="button" class="roster-seg-btn" aria-pressed="${m.key === favByCharMetric}" data-fav-metric="${m.key}">${m.label}</button>`).join("")}</div>`;
   const who = all ? favWhoHtml(favByCharShowAll) : "";
+  const bar = switcher || who ? `<div class="fav-bychar-bar${single ? " fav-bar-who" : ""}">${switcher}${who}</div>` : "";
   return `<div class="fav-bychar">
-    <div class="fav-bychar-bar">${switcher}${who}</div>
+    ${bar}
     <div class="pivot-wrap fav-bychar-wrap"><table class="pivot fav-table fav-bychar-table fav-card-table${favByCharShowAll && all ? " show-all" : ""}">
       <thead><tr><th class="fav-char-head"></th>${all ? `<th class="fav-who-head"></th>` : ""}${slots.map(slot => `<th scope="col">${slot.label}</th>`).join("")}</tr></thead><tbody>${rows}</tbody>
     </table></div>
@@ -811,21 +794,15 @@ function renderCardFavorites() {
   const all = actPending() ? null : favTalliesAll(act);
   const box = document.getElementById("cards-favorites");
   const caption = document.getElementById("cards-fav-caption");
-  if (sharedActiveChar === "ALL") {
-    box.classList.add("fav-panels-bychar");
-    box.innerHTML = favByCharHtml(favTalliesYou(act), all);
-    if (caption) caption.textContent = `Each character's ${FAV_METRICS.find(m => m.key === favByCharMetric).label.toLowerCase()} card of each rarity${favCoopNote()}${all ? ", yours beside all players'" : ""}. Every card shows its win rate, with the count behind it underneath.`;
-    box.querySelectorAll("[data-fav-metric]").forEach(btn => btn.addEventListener("click", () => {
-      favByCharMetric = btn.dataset.favMetric;
-      renderCardFavorites();
-    }));
-    bindFavWho(box, showAll => { favByCharShowAll = showAll; });
-  } else {
-    box.classList.remove("fav-panels-bychar");
-    const chars = [sharedActiveChar];
-    box.innerHTML = favPanelHtml("You", favTalliesYou(act), chars) + (all ? favPanelHtml("All players", all, chars) : "");
-    if (caption) caption.textContent = `Your most-picked, best win rate and most-bought card of each rarity${favCoopNote()}${all ? ", beside the same for all players" : ""}. Every card shows its win rate, with the count behind it underneath.`;
-  }
+  box.innerHTML = favGridHtml(favTalliesYou(act), all);
+  if (caption) caption.textContent = sharedActiveChar === "ALL"
+    ? `Each character's ${FAV_METRICS.find(m => m.key === favByCharMetric).label.toLowerCase()} card of each rarity${favCoopNote()}${all ? ", yours beside all players'" : ""}. Every card shows its win rate, with the count behind it underneath.`
+    : `Your most-picked, best win rate and most-bought card of each rarity${favCoopNote()}${all ? ", beside the same for all players" : ""}. Every card shows its win rate, with the count behind it underneath.`;
+  box.querySelectorAll("[data-fav-metric]").forEach(btn => btn.addEventListener("click", () => {
+    favByCharMetric = btn.dataset.favMetric;
+    renderCardFavorites();
+  }));
+  bindFavWho(box, showAll => { favByCharShowAll = showAll; });
   box.querySelectorAll(".fav-item[data-fav-id]").forEach(el => {
     // A card with a baked face opens the shared card pop from its art (the
     // markup carries it); a relic, or a card without the bake, opens the tooltip.
