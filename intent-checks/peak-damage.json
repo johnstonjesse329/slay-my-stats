@@ -1,5 +1,5 @@
 {
-  "branch": "peak-damage",
+  "branch": "claude/project-thread-ehrjbf",
   "summary": "Peak damage in a turn counts pet, Doom and Poison damage and shows what the turn was made of",
   "acceptance": [
     "A peak turn with damage other than own hits has a breakdown line under its place, in the card and in the table row (underused1, run 1796288916: 428 from Doom, was 18)"
