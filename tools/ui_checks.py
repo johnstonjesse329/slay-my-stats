@@ -144,6 +144,7 @@ CHECKS = (
     Check("layout_shift", "check_layout_shift.py", pages=("solo-run", "op-runs", "players", "home"), usual_s=25),
     Check("charts", "check_charts.py", pages=("overview", "solo-run", "multi-run"), usual_s=30),
     Check("daily_only", "check_daily_only.py", pages=("overview",), usual_s=5),
+    Check("portraits", "check_portraits.py", pages=("overview",), usual_s=20),
     Check("nav_overlap", "check_nav_overlap.py", pages=("home", "about"), usual_s=15),
     Check("numbers", "check_numbers.py",
           pages=("overview", "runs", "solo-run", "partners", "cards", "relics", "events", "seeds", "players", "op-runs",
