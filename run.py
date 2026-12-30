@@ -660,7 +660,15 @@ def extract_timeline(data: dict, local_idx: int = 0, *, strict_seat: bool = Fals
             if split is not None:
                 cards_bought = list(split["bought"])
                 cards_rewarded = [c for c, p in split["rewards"] if p] + split["granted"]
-                cards_skipped = [cid for cid, p in entries if not p]
+                sold = Counter(split.get("listed") or ())    # a proven purchase's shelf copy was not skipped
+                cards_skipped = []
+                for cid, p in entries:
+                    if p:
+                        continue
+                    if sold[cid]:
+                        sold[cid] -= 1
+                    else:
+                        cards_skipped.append(cid)
             else:
                 claimed = [False] * len(entries)
                 for k, e in enumerate(entries):         # flagged picks claim first
@@ -1063,6 +1071,10 @@ def _shop_splits(data: dict, local_idx: int, walk: tuple | None = None) -> dict:
     info = _card_info(build)
     hoarder = "MODIFIER.HOARDER" in _run_modifiers(data)
     nodes = [n for act in data.get("map_point_history", []) if isinstance(act, list) for n in act]
+    # a modded run can hand out cards in ways nothing here knows, so none of its purchases is proven
+    modded = bool(_run_modifiers(data)) or shop_prices_seed._gameplay_mod(data) or any(
+        isinstance(c, dict) and info(c.get("id")) is None
+        for p in data.get("players") or [] if isinstance(p, dict) for c in p.get("deck") or [])
     out, held = {}, set()
     for index, node in enumerate(nodes):
         stats = node.get("player_stats")
@@ -1073,10 +1085,13 @@ def _shop_splits(data: dict, local_idx: int, walk: tuple | None = None) -> dict:
         if _node_type(node, "") == "shop":
             dolly = next((quotes[index][i] for i, r in enumerate(relics)
                           if index in quotes and r["choice"] == shop_prices_seed.DOLLY and r.get("was_picked")), None)
+            screen = screen_picks(node, ps, hoarder=hoarder)
+            buys = [] if modded else shop_prices_seed.lost_gold_buys(
+                ps, held, got, version, info, lambda rid: relic_shop_rarity(rid, build), screen)
             out[index] = shop_prices_seed.card_shelf(
                 ps, held, got, hoarder, version, info, rolls=rolls.get(index),
                 relic_paid=next(iter(dolly)) if dolly and len(dolly) == 1 else None,
-                screen=screen_picks(node, ps, hoarder=hoarder))
+                screen=screen, buys=buys)
         held = held | got
         held.difference_update(r for r in ps.get("relics_removed", []) if r)
     return out
@@ -2744,7 +2759,8 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
                 relics_offered.setdefault(rid, []).append({**loc, **flags})
             held_relics.update(rc["choice"] for rc in shop_prices_seed.relic_rows(ps) if rc.get("was_picked"))
             held_relics.difference_update(r for r in ps.get("relics_removed", []) if r)
-            if "RELIC.MAW_BANK" in held_relics and _plain_number(ps.get("gold_spent")) > 0 and (
+            if "RELIC.MAW_BANK" in held_relics and (
+                    _plain_number(ps.get("gold_spent")) > 0 or (split or {}).get("buys")) and (
                     "shop" in (ntype, rtype) or enc == "EVENT.FAKE_MERCHANT"):
                 maw_spent = True
             gold_before = ps.get("current_gold")

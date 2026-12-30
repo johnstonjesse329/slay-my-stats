@@ -686,7 +686,8 @@ def measured(log, timeline, *, run=None, build=None, log_health=None, cut=None, 
             continue
         why = by_fight.get(id(fight)) or ("unproven" if id(fight) in unproven else None)
         if why:
-            if cut is not None and "floor" not in cut:
+            # "unproven" is one floor without a row: later floors have theirs, so the run is not cut there
+            if cut is not None and "floor" not in cut and why != "unproven":
                 cut.update(floor=node["floor"] + 1, reason=why)
             continue
         row = {"floor": node["floor"] + 1}
