@@ -41,9 +41,11 @@ NOT_ON_GAMMA = {
                 "be judged and the rule always looks thin",
 }
 # A written exception for gamma only (this tool reads nothing else; the nightly check of prod does not use it).
-# Remove it once the profile is deleted from gamma.
+# Each entry goes once its test data is deleted from gamma.
 EXCEPTIONS = [{"player": "jessejustfixit", "expected": "uploader not in the run",
-               "reason": "a test profile whose 735 runs were copied from another player; it is not in 79 of them"}]
+               "reason": "a test profile whose 735 runs were copied from another player; it is not in 79 of them"},
+              {"player": "uploadchecktest", "rule": "relic_rolls", "runs": (1798563291, 1798565237, 1798565879, 1798566215),
+               "reason": "made-up uploads whose chest log holds junk on purpose, which the site rightly drops"}]
 PROD_RUNS = 22_291  # what each rule's `least` was sized on
 SHOWN = 20
 SUMMARY = "release data check:"
@@ -67,9 +69,10 @@ def count_runs(data: Path) -> int:
 
 
 def excepted(f: dict):
-    """The written exception a finding falls under, or None: the profile and the kind of failure must both match."""
+    """The written exception a finding falls under, or None: everything an entry names must match."""
     return next((e for e in EXCEPTIONS if str(f["run"]).split(".")[0] == e["player"]
-                 and str(f["expected"]) == e["expected"]), None)
+                 and ("expected" not in e or str(f["expected"]) == e["expected"])
+                 and ("rule" not in e or f["rule"] == e["rule"]) and ("runs" not in e or f["ts"] in e["runs"])), None)
 
 
 def short(value) -> str:

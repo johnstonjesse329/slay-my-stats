@@ -117,6 +117,13 @@ def test_the_exception_is_not_the_live_sites(tmp_path, monkeypatch, capsys):
     assert rc == 1 and last["failures_by_rule"], capsys.readouterr().out
 
 
+def test_the_upload_testers_exception_is_one_rule_on_named_runs():
+    found = {"player": None, "rule": "relic_rolls", "run": "uploadchecktest", "ts": 1798563291, "expected": 0}
+    assert t.excepted(found)
+    for change in ({"run": "someone-else"}, {"ts": 1798563292}, {"rule": "gold_gained"}):
+        assert not t.excepted({**found, **change}), change
+
+
 def overview_bucket():
     pubs = [pub for _, pub in copy.deepcopy(overview.RUNS)]
     docs = [doc for doc, _ in copy.deepcopy(overview.RUNS)]
