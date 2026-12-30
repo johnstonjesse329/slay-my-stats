@@ -1359,8 +1359,16 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
                          [["RELIC.CAULDRON"], ["RELIC.X"], ["POTION.A"], ["POTION.A", "POTION.B"]])
         self.assertEqual([read(none)[f] for f in fields],
                          [[], ["RELIC.CAULDRON", "RELIC.X"], [], ["POTION.A", "POTION.A", "POTION.B"]])
+        # multiplayer, a Cauldron and no potion list: with no gold out every potion was given, and with gold out
+        # none of these three is told, so none is shown as bought or given
         self.assertEqual([read(none, players=2)[f] for f in fields],
-                         [["RELIC.CAULDRON", "RELIC.X"], [], ["POTION.A", "POTION.A", "POTION.B"], []])
+                         [["RELIC.CAULDRON", "RELIC.X"], [], [], ["POTION.A", "POTION.A", "POTION.B"]])
+        paid = lambda *ids: {**node, "player_stats": [{"relic_choices": got("RELIC.CAULDRON"), "gold_spent": 200,
+                                                       "potion_choices": got(*ids)}]}
+        self.assertEqual([read(paid("POTION.A", "POTION.B"), players=2)[f] for f in fields],
+                         [["RELIC.CAULDRON"], [], [], []])
+        self.assertEqual([read(paid(*["POTION.A"] * 6), players=2)[f] for f in fields],
+                         [["RELIC.CAULDRON"], [], ["POTION.A"], []])
         self.assertEqual([read(node, players=2)[f] for f in fields],
                          [["RELIC.CAULDRON"], ["RELIC.X"], ["POTION.A"], ["POTION.A", "POTION.B"]])
         potions_only = {**node, "player_stats": [{k: v for k, v in node["player_stats"][0].items()
@@ -1371,8 +1379,7 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
             {"players": [{}] * players, "map_point_history": [[n]]}, 0, {})[1]
         self.assertEqual(buys(node), {"ids": ["RELIC.CAULDRON", "POTION.A"], "potionsSure": True})
         self.assertEqual(buys(none), {"ids": [], "potionsSure": True})
-        self.assertEqual(buys(none, players=2), {"ids": ["RELIC.CAULDRON", "RELIC.X", "POTION.A", "POTION.B"],
-                                                 "potionsSure": False})
+        self.assertEqual(buys(none, players=2), {"ids": ["RELIC.CAULDRON", "RELIC.X"], "potionsSure": True})
         self.assertEqual(buys(potions_only, players=2),
                          {"ids": ["RELIC.CAULDRON", "RELIC.X", "POTION.A"], "potionsSure": True})
 

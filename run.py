@@ -703,8 +703,11 @@ def extract_timeline(data: dict, local_idx: int = 0, *, strict_seat: bool = Fals
             visit = logged.get(floor_idx) if ntype == "shop" else None
             listed_potions = _listed_buys(data, ps, "bought_potions") if ntype == "shop" else None
             listed_relics = _listed_buys(data, ps, "bought_relics") if ntype == "shop" else None
+            cauldron = None
             if visit is not None:
                 listed_potions, listed_relics = Counter(visit.potions), Counter(visit.relics)
+            elif ntype == "shop" and (cauldron := _cauldron_potions(data, ps)) is not None:
+                listed_potions = Counter(cauldron[0])
 
             def paid_for(listed, item):
                 """Whether a picked item of a shop node is one of its purchases (each listed one counts once)."""
@@ -740,7 +743,7 @@ def extract_timeline(data: dict, local_idx: int = 0, *, strict_seat: bool = Fals
                 if pc.get("was_picked"):
                     if ntype == "shop" and paid_for(listed_potions, pid):
                         potions_bought.append(pid)
-                    else:
+                    elif cauldron is None or cauldron[1]:     # else bought or given, which is not told
                         potions_rewarded.append(pid)
                 elif ntype == "shop":
                     potions_for_sale.append(pid)
@@ -1017,6 +1020,8 @@ def parse_run(path: Path) -> dict:
 # A potion or relic obtained at a shop in a solo run counts as bought only when bought_potions / bought_relics lists
 # it; otherwise it was given. A multiplayer node is read the same way for each of the two lists it has; with a list
 # absent there, everything obtained of that kind reads as bought (_listed_buys).
+# A multiplayer shop that got a Cauldron and lists no bought_potions counts no potion as bought that the run file
+# does not prove (_cauldron_potions).
 # A potion a solo shop's Cauldron offered and the player declined, or a Blitz shop's declined reward potion or
 # relic, is not listed as for sale there (_shop_declined).
 # A shop visit the mod logged ("slay_my_stats_mod"."shops") is read from the log where it agrees with the run
@@ -2334,6 +2339,26 @@ def _listed_buys(data, ps, key):
     return listed
 
 
+# The least a shop can ask for a potion: a Common at 0.95, under Membership Card and The Courier together.
+CHEAPEST_POTION = 19
+
+
+def _cauldron_potions(data, ps):
+    """For a multiplayer shop node that got a Cauldron and lists no bought_potions: (bought, given), what is proven
+    of the potions obtained there; None for any other node. The Cauldron's five are free rewards (Cauldron.cs) that
+    the run file does not tell from purchases, so only a copy past five of one potion is proven bought (bought, a
+    Counter), and all are proven given (given) when less gold went out than any potion costs."""
+    if len(_list(data.get("players"))) <= 1 or data.get("game_mode") == "blitz" or _ids(ps.get("bought_potions")):
+        return None
+    if not any(r["choice"] == "RELIC.CAULDRON" and r.get("was_picked") for r in shop_prices_seed.relic_rows(ps)):
+        return None
+    taken = Counter(_ids([c.get("choice") for c in _list(ps.get("potion_choices"))
+                          if isinstance(c, dict) and c.get("was_picked")]))
+    out = sum(_plain_number(ps.get(key)) for key in ("gold_spent", "gold_lost", "gold_stolen"))
+    given = out < CHEAPEST_POTION
+    return (Counter() if given else taken - Counter(dict.fromkeys(taken, 5))), given
+
+
 def _shop_declined(data, ps, held, *, last):
     """(potions, relics): how many of a solo shop node's first unpicked rows are reward screen offers the player
     declined, not items left on the shelf; relics is True when no unpicked relic was on a shelf.
@@ -2385,11 +2410,12 @@ def _shop_buys(data, local_idx, picked_at):
                 listed = _listed_buys(data, ps, key)
                 return picked(choices) if listed is None else _ids(ps.get(key))
             relics = bought("bought_relics", "relic_choices")
-            potions = bought("bought_potions", "potion_choices")
+            cauldron = _cauldron_potions(data, ps)
+            potions = bought("bought_potions", "potion_choices") if cauldron is None else list(cauldron[0])
             removal = ["CARD_REMOVAL"] if ps.get("cards_removed") else []
             ids = _ids(picked_at.get(floor)) + relics + potions + removal
             buys[floor] = {"ids": list(dict.fromkeys(ids)),
-                           "potionsSure": _listed_buys(data, ps, "bought_potions") is not None}
+                           "potionsSure": cauldron is not None or _listed_buys(data, ps, "bought_potions") is not None}
     return buys
 
 

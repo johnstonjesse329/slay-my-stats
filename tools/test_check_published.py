@@ -3197,6 +3197,22 @@ def test_a_multiplayer_list_makes_the_rest_rewards():
         assert [f for f in cauldron_items(planted, players=2) if f.endswith(f"{kind}Rewarded")]
 
 
+@pytest.mark.parametrize("gold, taken, bought, rewarded", [
+    (0, 3, 0, 3),     # no gold out: all given
+    (200, 3, 0, 0),   # paid for something: which of the three is not told
+    (200, 6, 1, 0),   # a sixth copy cannot be the Cauldron's
+])
+def test_a_multiplayer_cauldron_with_no_potion_list_counts_only_proven_potions(gold, taken, bought, rewarded):
+    got = {"potion_choices": [{"choice": "POTION.T", "was_picked": True}] * taken, "gold_spent": gold,
+           "relic_choices": [{"choice": "RELIC.CAULDRON", "was_picked": True}]}
+    doc = {"players": [{}, {}], "map_point_history": [[node("shop", 50, **got)]]}
+    failed = lambda row: [f for f, _, _ in number_run_file.rule_floor_items(
+        cp.Run({"timeline": [row]}, doc, 0, None, RELIC_GAME, parser=39))[1] if "potions" in f]
+    right = {"potionsBought": ["POTION.T"] * bought, "potionsRewarded": ["POTION.T"] * rewarded}
+    assert not failed(right)
+    assert failed({**right, "potionsBought": ["POTION.T"] * taken})    # planted mistake: all shown as bought
+
+
 def test_cauldron_potions_and_given_relics_are_rewards_not_purchases():
     right = {"potionsBought": ["POTION.T0"], "potionsRewarded": ["POTION.T1", "POTION.T2"],
              "relicsBought": ["RELIC.U"], "relicsRewarded": ["RELIC.C"]}

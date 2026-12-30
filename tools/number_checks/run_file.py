@@ -399,6 +399,20 @@ def shop_cards(run, seat, index, c, at, row, s):
         c.bag(at + "cardsSkipped", row.get("cardsSkipped"), skipped)
 
 
+def cauldron_unlisted(run, s):
+    """(bought, rewarded) potions a multiplayer shop that got a Cauldron and lists no bought_potions can show, or
+    None for any other shop. Five of the potions picked up there may be its free rewards, so only a copy past five
+    of one potion was surely paid for; all were surely free when less gold went out than the cheapest potion (19: a
+    Common at its lowest roll under Membership Card and The Courier)."""
+    if (solo(run) or run.doc.get("game_mode") == "blitz" or any(s.get("bought_potions") or [])
+            or "RELIC.CAULDRON" not in picks(s, "relic_choices", True)):
+        return None
+    taken = Counter(picks(s, "potion_choices", True))
+    if sum(s.get(k) or 0 for k in ("gold_spent", "gold_lost", "gold_stolen")) < 19:
+        return Counter(), taken
+    return Counter({potion: n - 5 for potion, n in taken.items() if n > 5}), Counter()
+
+
 def shop_items(run, c, at, row, s, kind, listed):
     """Relics or potions bought at a shop: the game's own list of purchases."""
     bought = [x for x in s.get(listed) or [] if x]
@@ -471,6 +485,10 @@ def items(run, seat, timeline, prefix, c, teammate=False):
                     c.bag(f"{at}{kind}sBought", row.get(f"{kind}sBought"), bought)
                 got = Counter(picks(s, f"{kind}_choices", True)) - Counter(x for x in bought if x)
                 given = got if solo(run) or buys is not None or any(bought) else Counter()
+                unlisted = cauldron_unlisted(run, s) if kind == "potion" and buys is None else None
+                if unlisted:
+                    c.bag(at + "potionsBought (Cauldron)", row.get("potionsBought"), unlisted[0].elements())
+                    given = unlisted[1]
                 c.bag(f"{at}{kind}sRewarded", row.get(f"{kind}sRewarded"), given.elements())
         else:
             flagged, skipped = split_cards(s)
