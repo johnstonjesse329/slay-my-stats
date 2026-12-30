@@ -71,6 +71,7 @@ NOT_DRAWN = {  # plumbing inside a drawn box, or an output
     "BenchmarkSchedule": "the daily timing is noted in the benchmark box",
     "ThrottleWatchSchedule": "the 5 minute timing is noted in the throttle watch box",
     "ProdThrottlesFilter": "an alarm's metric, drawn inside the CloudWatch box (alarms)",
+    "ProdThrottlesFirstDatapoint": "a one-off call at deploy that gives the throttle alarm its first datapoint",
     "BenchmarkSelfInvoke": "a permission on the benchmark box: it invokes itself to finish a long rebuild",
     "SiteUploadRefusalsFilter": "an alarm, drawn inside the CloudWatch box (alarms)",
     "SiteUploadRefusalsAlarm": "an alarm, drawn inside the CloudWatch box (alarms)",

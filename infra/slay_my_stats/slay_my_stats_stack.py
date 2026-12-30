@@ -28,6 +28,7 @@ from aws_cdk import (
     aws_sns as sns,
     aws_sns_subscriptions as subscriptions,
     aws_ssm as ssm,
+    custom_resources as cr,
 )
 import contextlib
 import hashlib
@@ -414,7 +415,7 @@ PROD_LAMBDA_ERROR_TERMS = ("Traceback (most recent call last)", "Status: error",
                       "Task timed out", "Runtime.", "Runtime exited")
 PROD_ERRORS_METRIC = "ProdLambdaErrors"
 # Throttled calls to prod functions (ingest/throttle_watch.py): the count it logs, the metric the
-# filter makes of it and where it keeps its watermark.
+# filter makes of it and where it keeps its state.
 PROD_THROTTLES_KEY = "prod_throttles"
 PROD_THROTTLES_METRIC = "ProdThrottles"
 THROTTLE_WATCH_PARAM_NAME = "/slay-my-stats/throttle-watch/watermark"
@@ -1451,10 +1452,11 @@ class SlayMyStatsStack(Stack):
         # that leaves no log (a function that never ran, say), which Errors would have counted.
         # LambdaThrottles can't use Lambda's region-wide metric either, and a throttled call never
         # runs, so it leaves nothing in a log to count: every 5 minutes ThrottleWatch reads each
-        # prod function's own Throttles and logs the count, 0 included. To go back to Lambda's own Errors metric,
-        # git revert the commit that added this and redeploy. The alarm depends on every filter, so
-        # CloudFormation creates the filters first; on a rollback the alarm reverts first and the
-        # filters are deleted after it.
+        # prod function's own Throttles and logs the count, 0 included. To put either alarm, LambdaErrors or
+        # LambdaThrottles, back on Lambda's own region-wide metric, git revert the commit that moved
+        # that alarm off it (the log filters for LambdaErrors, the throttle watch for LambdaThrottles)
+        # and redeploy. Each alarm depends on its filters, so CloudFormation creates the filters first;
+        # on a rollback the alarm reverts first and the filters are deleted after it.
         if not gamma:
             five = Duration.minutes(5)
             watch_log_group = logs.LogGroup(
@@ -1470,7 +1472,7 @@ class SlayMyStatsStack(Stack):
                 timeout=Duration.seconds(60),
                 memory_size=128,
                 log_group=watch_log_group,
-                reserved_concurrent_executions=1,  # one watermark, one run at a time
+                reserved_concurrent_executions=1,  # one state, one run at a time
                 # The next run makes up for a missed one.
                 retry_attempts=0,
                 max_event_age=Duration.minutes(5),
@@ -1484,7 +1486,7 @@ class SlayMyStatsStack(Stack):
                 resources=[self.format_arn(service="ssm", resource="parameter",
                                            resource_name=THROTTLE_WATCH_PARAM_NAME.lstrip("/"))],
             ))
-            scheduler.Schedule(
+            throttle_schedule = scheduler.Schedule(
                 self, "ThrottleWatchSchedule",
                 schedule=scheduler.ScheduleExpression.rate(five),
                 target=scheduler_targets.LambdaInvoke(watch_fn, retry_attempts=0),
@@ -1495,6 +1497,23 @@ class SlayMyStatsStack(Stack):
                 filter_pattern=logs.FilterPattern.number_value(f"$.{PROD_THROTTLES_KEY}", ">=", 0),
                 metric_value=f"$.{PROD_THROTTLES_KEY}",
                 metric_namespace=name_prefix, metric_name=PROD_THROTTLES_METRIC,
+            )
+            throttle_schedule.node.add_dependency(throttled)  # no run before its count is picked up
+            # The alarm counts missing data as breaching: give it one 0 when it is created, so
+            # the first deploy doesn't email before the watch has run.
+            first_datapoint = cr.AwsCustomResource(
+                self, "ProdThrottlesFirstDatapoint",
+                install_latest_aws_sdk=False,
+                on_create=cr.AwsSdkCall(
+                    service="CloudWatch", action="putMetricData",
+                    parameters={"Namespace": name_prefix,
+                                "MetricData": [{"MetricName": PROD_THROTTLES_METRIC, "Value": 0}]},
+                    physical_resource_id=cr.PhysicalResourceId.of("prod-throttles-first-datapoint"),
+                ),
+                policy=cr.AwsCustomResourcePolicy.from_statements([iam.PolicyStatement(
+                    actions=["cloudwatch:PutMetricData"], resources=["*"],  # it takes no resource
+                    conditions={"StringEquals": {"cloudwatch:namespace": name_prefix}},
+                )]),
             )
             prod_log_groups = (ingest_log_group, mod_log_group, process_log_group, failure_log_group,
                                rebuild_log_group, rebuild_worker_log_group, kill_switch_log_group,
@@ -1544,7 +1563,7 @@ class SlayMyStatsStack(Stack):
                     for f in prod_failures:
                         alarm.node.add_dependency(f)
                 if name == "LambdaThrottles":
-                    alarm.node.add_dependency(throttled)
+                    alarm.node.add_dependency(throttled, first_datapoint)
 
             # The dashboard: adoption and page views (from the morning digest), usage, and every alarm.
             day = Duration.days(1)

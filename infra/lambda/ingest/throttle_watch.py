@@ -9,20 +9,26 @@ clean run prints 0, and the alarm counts missing data as breaching, so it also f
 function stops running, is throttled itself or keeps failing.
 
 FUNCTION_NAMES is filled in by the stack: every Lambda function of the prod stack but this one.
-A watermark in Parameter Store says up to where the minutes were examined. Each run reads
-[watermark, now - 3 minutes), so a minute is counted once, a missed or failed run is made up by
-the next one (24 hours at most), and the watermark moves only when every query succeeded.
+Parameter Store holds where the minutes were examined up to and what was already counted:
+{"end": epoch, "seen": {hash of the function's name: {minute: count}}}. CloudWatch can add to a
+minute after it was first read, so each run reads again from 10 minutes before "end" (24 hours
+back at most) up to a minute ago and counts only the increase over "seen". "end" moves only when
+every query succeeded. A failed query is retried by the next run, and raises once "end" is more
+than 10 minutes old.
 
 {"self_test": true} prints a count of 1 without reading anything, to check the alarm's email.
 """
+import hashlib
 import json
 import os
 from datetime import datetime, timezone
 
 COUNT_KEY = "prod_throttles"
-LAG_S = 3 * 60          # CloudWatch may still be adding to a younger minute
-FIRST_S = 10 * 60       # how far back the first run looks
-MAX_BACK_S = 24 * 3600  # and the furthest a later one does: 1,440 one-minute datapoints
+LAG_S = 60              # the minute still being written is left to the next run
+LOOKBACK_S = 10 * 60    # read again this far behind "end": late datapoints (and the first run)
+MAX_BACK_S = 24 * 3600  # the furthest a run reads: 1,440 one-minute datapoints
+STALE_S = 10 * 60       # a failed query raises once "end" is older than this
+MAX_STATE = 4096        # what a standard SSM parameter holds
 
 
 def _clients():
@@ -36,21 +42,49 @@ def _report(found: dict, **extra) -> None:
     print(json.dumps({COUNT_KEY: sum(found.values()), "functions": found, **extra}))
 
 
-def watch(names, parameter: str, cloudwatch, ssm, now: float) -> dict:
-    """Examine the minutes not yet examined, print the count and move the watermark. A function
-    whose query fails doesn't stop the others: what was found is printed (nothing if that is
-    nothing, so a lasting failure goes silent), then it raises without moving the watermark."""
-    end = int(now - LAG_S) // 60 * 60
+def _key(name: str) -> str:
+    return hashlib.sha1(name.encode()).hexdigest()[:8]
+
+
+def _load(parameter: str, ssm):
+    """(end, {key: {minute: count}}), or (None, {}) when there is no readable state."""
     try:
-        start = int(ssm.get_parameter(Name=parameter)["Parameter"]["Value"])
+        value = ssm.get_parameter(Name=parameter)["Parameter"]["Value"]
     except ssm.exceptions.ParameterNotFound:
-        start = end - FIRST_S
-    start = max(start, end - MAX_BACK_S)
-    if start >= end:  # run again within the same minute: nothing new to read
-        _report({})
-        return {}
-    found, failed = {}, []
+        return None, {}
+    try:
+        state = json.loads(value)
+        seen = {key: {int(m): int(n) for m, n in minutes.items()} for key, minutes in state["seen"].items()}
+        return int(state["end"]), seen
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return None, {}
+
+
+def _dump(end: int, seen: dict) -> str:
+    """The state as JSON, the oldest minutes dropped until it fits."""
+    while True:
+        value = json.dumps({"end": end, "seen": {k: v for k, v in seen.items() if v}}, separators=(",", ":"))
+        if len(value) <= MAX_STATE:
+            return value
+        oldest = min(m for minutes in seen.values() for m in minutes)
+        for minutes in seen.values():
+            minutes.pop(oldest, None)
+
+
+def watch(names, parameter: str, cloudwatch, ssm, now: float) -> dict:
+    """Count what is new, print it and save the state. A positive count is printed before the
+    save, the zero line only after it, so a state that can't be written goes silent. A function
+    whose query fails doesn't stop the others, keeps its "seen" and holds "end" back."""
+    end = int(now - LAG_S) // 60 * 60
+    previous, old = _load(parameter, ssm)
+    if previous is None:
+        previous = end
+    start = max(previous - LOOKBACK_S, end - MAX_BACK_S)
+    found, seen, failed = {}, {}, []
     for name in names:
+        key = _key(name)
+        counted = old.get(key, {})
+        seen[key] = dict(counted)
         try:
             points = cloudwatch.get_metric_statistics(
                 Namespace="AWS/Lambda", MetricName="Throttles",
@@ -61,14 +95,28 @@ def watch(names, parameter: str, cloudwatch, ssm, now: float) -> dict:
         except Exception as e:  # noqa: BLE001
             failed.append(f"{name} ({type(e).__name__})")
             continue
-        total = int(sum(p["Sum"] for p in points))
-        if total:
-            found[name] = total
-    if found or not failed:
+        new = 0
+        for p in points:
+            minute, count = int(p["Timestamp"].timestamp()), int(p["Sum"])
+            before = counted.get(minute, 0)
+            if count > before:
+                new += count - before
+                seen[key][minute] = count
+        if new:
+            found[name] = new
+    stored = previous if failed else end
+    seen = {key: {m: n for m, n in minutes.items() if m >= stored - LOOKBACK_S}
+            for key, minutes in seen.items()}
+    if found:
         _report(found)
-    if failed:
+    ssm.put_parameter(Name=parameter, Value=_dump(stored, seen), Type="String", Overwrite=True)
+    if not failed:
+        if not found:
+            _report(found)
+    elif now - previous > STALE_S:
         raise RuntimeError("could not read Throttles for " + ", ".join(failed))
-    ssm.put_parameter(Name=parameter, Value=str(end), Type="String", Overwrite=True)
+    else:
+        print(json.dumps({"throttle_watch_retry": failed}))
     return found
 
 

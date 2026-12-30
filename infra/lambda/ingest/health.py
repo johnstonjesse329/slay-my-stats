@@ -21,7 +21,8 @@ The checks:
   rebuild_rows      the last profile rebuild (handler.rebuild_handler keeps its record).
   digest_missed     the digest keeps the time of each run; the next one notices a missed day.
   freshness_rows    a job that writes a timestamped file the digest can see (the pick model).
-  gamma_rows        the test site's throttled calls and function errors; never flagged.
+  gamma_rows        the test site's throttled calls and function errors; flagged only if
+                    the read fails.
 
 No new alarms: this is read in the digest, not reacted to.
 """
@@ -494,13 +495,16 @@ def _day_sum(client, metric: str, name: str, now: float) -> int:
 
 def gamma_rows(client, prefix: str, now: float, budget_s: float = METRICS_BUDGET_S,
                clock=time.monotonic) -> list[dict]:
-    """One line, never flagged: the test site's throttled calls and function errors over the last
-    day, summed over the functions whose names start with `prefix`. Nothing emails about them."""
+    """One line: the test site's throttled calls and function errors over the last day, summed over
+    the functions whose names start with `prefix`. The counts are never flagged and nothing emails
+    about them; a read that fails or runs past `budget_s` raises, which run_check flags."""
     deadline = clock() + budget_s
     totals = {}
     for metric in ("Throttles", "Errors"):
         names, token = set(), None
         while True:
+            if clock() > deadline:
+                raise TimeoutError("gamma metrics took too long")
             args = {"Namespace": "AWS/Lambda", "MetricName": metric}
             if token:
                 args["NextToken"] = token

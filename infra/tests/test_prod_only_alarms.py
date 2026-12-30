@@ -5,6 +5,7 @@
 """
 import contextlib
 import functools
+from datetime import datetime, timezone
 import io
 import json
 import sys
@@ -33,7 +34,7 @@ class FakeSSM:
         ParameterNotFound = NotFound
 
     def __init__(self):
-        self.value = None
+        self.value, self.broken = None, False
 
     def get_parameter(self, Name):
         assert Name == PARAM, Name
@@ -43,6 +44,9 @@ class FakeSSM:
 
     def put_parameter(self, Name, Value, Type, Overwrite):
         assert (Name, Type, Overwrite) == (PARAM, "String", True)
+        assert len(Value) <= 4096, len(Value)
+        if self.broken:
+            raise OSError("no write")
         self.value = Value
 
 
@@ -56,7 +60,8 @@ class FakeCloudWatch:
         [dim] = Dimensions
         if dim["Value"] in self.broken:
             raise OSError("boom")
-        return {"Datapoints": [{"Sum": float(n)} for name, t, n in self.throttles
+        return {"Datapoints": [{"Sum": float(n), "Timestamp": datetime.fromtimestamp(t, timezone.utc)}
+                               for name, t, n in self.throttles
                                if name == dim["Value"] and StartTime.timestamp() <= t < EndTime.timestamp()]}
 
 
@@ -69,6 +74,10 @@ def run(names, cloudwatch, ssm, now):
         except RuntimeError as e:
             error = e
     return [json.loads(line) for line in out.getvalue().splitlines()], error
+
+
+def state(end):
+    return json.dumps({"end": end, "seen": {}})
 
 
 def resources(template, kind):
@@ -127,6 +136,16 @@ class Templates(unittest.TestCase):
         [(filter_id, f)] = [(k, r["Properties"]) for k, r in resources(self.prod, "AWS::Logs::MetricFilter").items()
                             if r["Properties"]["MetricTransformations"][0]["MetricName"] == stack.PROD_THROTTLES_METRIC]
         self.assertIn(filter_id, alarm["DependsOn"])
+        [(first_id, first)] = [(k, r["Properties"]) for k, r in resources(self.prod, "Custom::AWS").items()
+                               if k.startswith("ProdThrottlesFirstDatapoint")]
+        self.assertIn(first_id, alarm["DependsOn"])
+        call = json.loads(first["Create"])
+        self.assertEqual(call["parameters"], {"Namespace": "slay-my-stats", "MetricData": [
+            {"MetricName": stack.PROD_THROTTLES_METRIC, "Value": 0}]})
+        self.assertNotIn("Update", first)
+        [schedule] = [r for k, r in resources(self.prod, "AWS::Scheduler::Schedule").items()
+                      if k.startswith("ThrottleWatchSchedule")]
+        self.assertIn(filter_id, schedule["DependsOn"])
         self.assertEqual(f["LogGroupName"], self.watch["LoggingConfig"]["LogGroup"])
         self.assertEqual(f["FilterPattern"], "{ $.prod_throttles >= 0 }")
         [t] = f["MetricTransformations"]
@@ -191,7 +210,7 @@ class Watch(unittest.TestCase):
         lines, error = run(self.names, FakeCloudWatch(), ssm, NOW)
         self.assertIsNone(error)
         self.assertEqual(lines, [{"prod_throttles": 0, "functions": {}}])
-        self.assertEqual(ssm.value, str(NOW - 180))
+        self.assertEqual(json.loads(ssm.value), {"end": NOW - 60, "seen": {}})
 
     def test_a_throttle_on_any_one_function_is_counted(self):
         for name in self.names:
@@ -211,24 +230,59 @@ class Watch(unittest.TestCase):
 
     def test_missed_runs_are_made_up_up_to_a_day(self):
         name, ssm = self.names[0], FakeSSM()
-        ssm.value = str(NOW - 7200)
+        ssm.value = state(NOW - 7200)
         lines, _ = run(self.names, FakeCloudWatch([(name, NOW - 7200, 4)]), ssm, NOW)
         self.assertEqual(lines[0]["prod_throttles"], 4)
-        ssm.value = str(NOW - 3 * 86400)
+        ssm.value = state(NOW - 3 * 86400)
         cw = FakeCloudWatch([(name, NOW - 2 * 86400, 7), (name, NOW - 86000, 1)])
         self.assertEqual(run(self.names, cw, ssm, NOW)[0][0]["prod_throttles"], 1)
 
     def test_a_failed_query_prints_only_what_was_found_and_does_not_advance(self):
         first, last = self.names[0], self.names[-1]
         ssm = FakeSSM()
-        ssm.value = str(NOW - 600)
+        ssm.value = state(NOW - 900)
         lines, error = run(self.names, FakeCloudWatch(broken=[first]), ssm, NOW)
         self.assertEqual(lines, [])  # silent, so a lasting failure breaches on missing data
         self.assertIn(first, str(error))
         lines, error = run(self.names, FakeCloudWatch([(last, NOW - 360, 1)], broken=[first]), ssm, NOW)
         self.assertEqual(lines, [{"prod_throttles": 1, "functions": {last: 1}}])
         self.assertIsNotNone(error)
-        self.assertEqual(ssm.value, str(NOW - 600))
+        self.assertEqual(json.loads(ssm.value)["end"], NOW - 900)
+        # that one was already counted, though "end" did not move
+        lines, _ = run(self.names, FakeCloudWatch([(last, NOW - 360, 1)]), ssm, NOW + 60)
+        self.assertEqual(lines, [{"prod_throttles": 0, "functions": {}}])
+
+    def test_one_failed_query_only_logs_a_retry(self):
+        first = self.names[0]
+        ssm = FakeSSM()
+        ssm.value = state(NOW - 360)
+        lines, error = run(self.names, FakeCloudWatch(broken=[first]), ssm, NOW)
+        self.assertIsNone(error)
+        self.assertEqual(lines, [{"throttle_watch_retry": [f"{first} (OSError)"]}])
+        self.assertEqual(json.loads(ssm.value)["end"], NOW - 360)
+        _, error = run(self.names, FakeCloudWatch(broken=[first]), ssm, NOW + 300)
+        self.assertIsNotNone(error)
+
+    def test_a_late_datapoint_is_counted_once(self):
+        name, ssm, cw = self.names[0], FakeSSM(), FakeCloudWatch()
+        run(self.names, cw, ssm, NOW)
+        cw.throttles.append((name, NOW - 120, 2))  # behind "end" when it shows up
+        counts = [run(self.names, cw, ssm, NOW + 300 * i)[0][0]["prod_throttles"] for i in (1, 2, 3)]
+        self.assertEqual(counts, [2, 0, 0])
+
+    def test_a_failed_state_write_prints_no_zero_line(self):
+        ssm, out = FakeSSM(), io.StringIO()
+        ssm.broken = True
+        with contextlib.redirect_stdout(out), self.assertRaises(OSError):
+            throttle_watch.watch(self.names, PARAM, FakeCloudWatch(), ssm, NOW)
+        self.assertEqual(out.getvalue(), "")
+
+    def test_an_old_integer_state_is_a_first_run_and_the_state_stays_small(self):
+        ssm = FakeSSM()
+        ssm.value = str(NOW - 7200)
+        cw = FakeCloudWatch([(n, NOW - 60 * m, 1000) for n in self.names * 4 for m in range(2, 12)])
+        self.assertTrue(run(self.names * 4, cw, ssm, NOW)[0])
+        self.assertLessEqual(len(ssm.value), 4096)
 
     def test_self_test_prints_a_count_without_reading_anything(self):
         out = io.StringIO()
