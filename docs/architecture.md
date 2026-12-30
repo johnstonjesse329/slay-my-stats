@@ -434,7 +434,9 @@ and nothing reads them). Picks from an offer are obtained minus granted; a "void
 afford or whose price is not known closely enough to tell, or a multiplayer chest vote for a relic not got) is counted nowhere. A shop card counts as
 offered only when the player could have bought it: `run.py` picks the shelf out of the shop's card list by the slot
 pattern (with `card_shop.json`, shipped beside it) and marks an unaffordable card, or one it cannot judge, "void" the
-same way. A card reward screen opened in a shop (Orrery) is marked `reward`: offered and picked count, a buy does not.
+same way. Without the mod's shop log, a Lord's Parasol shop (nothing was for sale), a visit whose gold does not add up
+or is less than the relics held pay, and another mod's relic get no verdict (`price_unknown`), and the whole-visit
+searches of one run share one work budget (`shop_balance.MAX_RUN_WORK`). A card reward screen opened in a shop (Orrery) is marked `reward`: offered and picked count, a buy does not.
 Free copies (Dolly's Mirror, Bing Bong, Hoarder) are in `eventCardsGained` only. A shop relic
 left on the shelf is judged against the price it was asked at, taken from the mod's shop log where there is one (see [Mod uploads](#mod-uploads)) and otherwise replayed from the run's seed by `shop_prices_seed.py`
 (shipped beside `run.py` in the ingest Lambda); where a shop cannot be replayed, against the lowest and highest price
