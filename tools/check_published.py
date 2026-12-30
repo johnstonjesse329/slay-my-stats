@@ -2806,7 +2806,8 @@ def _arrival_gold(shop, restock=True):
     gain = number(s.get("gold_gained")) or 0
     # Lucky Fysh pays for a card only during the purchase that brings it, so net of that price: no more than
     # the cheapest price is certain to cancel it
-    each = min(FYSH_GOLD, int(CHEAPEST_CARD * _discount(shop) * 0.5))
+    member = 0.5 if shop_prices_seed.MEMBERSHIP in shop["got"] else 1.0
+    each = min(FYSH_GOLD, int(CHEAPEST_CARD * _discount(shop) * member))
     later = each * len(s.get("cards_gained") or []) if "RELIC.LUCKY_FYSH" in shop["entering"] else 0
     entry = min(12, gain) if shop["maw"] else 0  # Models/Relics/MawBank.cs pays on entering the room
     low, high = start + entry, start + gain - min(later, gain - entry)
