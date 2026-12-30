@@ -126,6 +126,19 @@ class BenchmarkSelfInvoke(unittest.TestCase):
         self.assertIn([{"Ref": fn["Role"]["Fn::GetAtt"][0]}], grants)
 
 
+class RebuildHeadroom(unittest.TestCase):
+    def test_the_coordinator_stays_under_the_worker_limit(self):
+        from test_secrets_not_in_lambda_env import synth_templates, stack
+        for stage, template in synth_templates().items():
+            with self.subTest(stage=stage):
+                functions = {r["Properties"].get("Handler"): r["Properties"] for r in template["Resources"].values()
+                             if r["Type"] == "AWS::Lambda::Function"}
+                limit = functions["handler.rebuild_worker_handler"]["ReservedConcurrentExecutions"]
+                value = functions["handler.rebuild_handler"]["Environment"]["Variables"]["REBUILD_PARALLEL"]
+                self.assertEqual(value, str(limit - stack.REBUILD_HEADROOM))
+                self.assertTrue(0 < stack.REBUILD_HEADROOM < limit)
+
+
 def digest_policy(resources, digest):
     """The statements of the digest Lambda's role policy."""
     role = digest["Role"]["Fn::GetAtt"][0]

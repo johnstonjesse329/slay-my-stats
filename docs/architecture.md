@@ -507,7 +507,7 @@ downloaded logs.
 
 `python tools/rebuild.py --env gamma|prod` rebuilds every profile and recounts the stats in AWS, in the rebuild
 Lambda. A second pass only refreshes every player's multiplayer links (nothing is re-parsed): the links of games with
-ambiguous copies use the clock gaps learned from the games the first pass linked (`--passes 1` skips it) (60 players at a time, the rebuild worker's own cap, so uploads keep theirs; the stats recount is also split across the workers, one player each, and merged in the coordinator; it prints the five slowest players with their per-step timings); `--steam-id <id>` limits it
+ambiguous copies use the clock gaps learned from the games the first pass linked (`--passes 1` skips it) (55 players at a time, 5 under the rebuild worker's own cap of 60 so no call is turned away, and uploads keep theirs; the stats recount is also split across the workers, one player each, and merged in the coordinator; it prints the five slowest players with their per-step timings); `--steam-id <id>` limits it
 to one player, `--stats-only` skips the rebuild, `--dry-run` writes nothing. It runs the code deployed on that stage.
 The tools below are the offline fallback: they work on `local_data/` (the dev server's store), or on the live bucket
 with `--bucket slay-my-stats-data` (needs AWS credentials). Each has `--dry-run`.
