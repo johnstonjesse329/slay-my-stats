@@ -174,8 +174,38 @@ def _dying_seat(unreceived, fight):
     return over
 
 
+def turns_of(events):
+    """How many of the player's turns a fight's events hold, by the game's turn number (every seat
+    counts its own, so the highest seat's numbers cover the others). The run file's turns_taken is
+    that number when the combat ended (CombatManager.cs, TurnNumber)."""
+    return len({n for e in events if e.get("k") == "turn0"
+                for n in [(e.get("a") or {}).get("turn")] if type(n) is int})
+
+
+def unproven_fights(fights, pairs, timeline):
+    """id() of the paired fights whose floor cannot be shown to be theirs: the log holds more finished
+    fights of the encounter than the run file has floors, and the turn count does not single one out
+    (none, or more than the floors, have the file's turns_taken)."""
+    enc_of = lambda node: node.get("fight") or node.get("enc")
+    nodes = [n for n in timeline
+             if n.get("turns") or str(n.get("enc") or "").startswith("ENCOUNTER.")]
+    out = set()
+    for fight, node in pairs:
+        enc, turns = enc_of(node), node.get("turns")
+        finished = [f for f in fights if f.get("enc") == enc and f.get("closed")]
+        floors = [n for n in nodes if enc_of(n) == enc]
+        if len(finished) <= len(floors):
+            continue
+        matching = sum(f.get("rounds") == turns for f in finished)
+        if (not turns or not fight.get("closed") or fight.get("rounds") != turns
+                or matching > sum(n.get("turns") == turns for n in floors)):
+            out.add(id(fight))
+    return out
+
+
 def align_fights(fights, timeline):
-    """Match encounters in order, favoring completed attempts when a floor was retried."""
+    """Match encounters in order, favoring completed attempts when a floor was retried, then the
+    attempt whose turn count is the run file's turns_taken."""
     combats = [n for n in timeline if n.get("turns") or str(n.get("enc") or "").startswith("ENCOUNTER.")]
     fight_ids = [f.get("enc") for f in fights]
     node_ids = [n.get("fight") or n.get("enc") for n in combats]
@@ -183,12 +213,14 @@ def align_fights(fights, timeline):
     # An extra matched floor outweighs any number of completed attempts. Matching
     # a readable, completed attempt breaks ties between alignments of equal length.
     n, m = len(fights), len(combats)
-    weights = [2 * (m + 1 + bool(f.get("closed") and f.get("turns"))) for f in fights]
+    weights = [(m + 1) * (m + 1 + bool(f.get("closed") and f.get("turns"))) for f in fights]
 
     def match_weight(i, j):
         # If repeated encounters leave a tie, keep the unfinished final fight
         # on the final combat floor instead of using an earlier abandoned attempt.
-        return weights[i] + (i == n - 1 and j == m - 1 and not fights[i].get("closed"))
+        turns = combats[j].get("turns")
+        same_turns = bool(turns) and fights[i].get("rounds") == turns
+        return 2 * (weights[i] + same_turns) + (i == n - 1 and j == m - 1 and not fights[i].get("closed"))
 
     table = [[0] * (m + 1) for _ in range(n + 1)]
     for i in range(n - 1, -1, -1):
@@ -464,6 +496,7 @@ def derive(log, moves, build=None, junk=None):
                 fight["damageBySlot"], _ = fight_hp.owners(own, reading, len(fight["damageBySlot"]),
                                                            build=build or log.get("build"))
             fight["attempt"] = _attempt(a)
+            fight["rounds"] = turns_of(own)
             fight["abandoned"] = False
             fights.append(fight)
             unreceived.clear()  # a hit left unanswered by another attempt is not this fight's killing blow

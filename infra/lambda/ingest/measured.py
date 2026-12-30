@@ -184,7 +184,7 @@ def final_log(events, timeline, incomplete=frozenset()):
     `incomplete` holds the fight0 `q` of fights the mod's logHealth lists (incomplete_fights)."""
     before, fights = _segments(events)
     pseudo = [{"enc": (f[0].get("a") or {}).get("enc"), "closed": any(e.get("k") == "fight1" for e in f),
-               "turns": True} for f in fights]
+               "turns": True, "rounds": dt.turns_of(f)} for f in fights]
     turns = {id(fight): node.get("turns") for fight, node in align(pseudo, timeline or [])}
     out, whys, changed = list(before), {}, False
     for i, (fight, stand_in) in enumerate(zip(fights, pseudo)):
@@ -624,7 +624,8 @@ def measured(log, timeline, *, run=None, build=None, log_health=None, cut=None, 
     Empty for a log in an older shape, or one nothing could be read from. Card costs and junk come from the
     run's own game build (`build`, else the run's, else the log's); for a build with no game data the rows
     leave out what needs them (listPrice, junk, ...) and carry "unknownBuild": true.
-    A fight whose log was cut off gets no row (withheld_fights). `log_health` is the mod's logHealth for the run
+    A fight whose log was cut off gets no row (withheld_fights), and neither does one whose floor cannot be
+    told from another attempt's (dt.unproven_fights, reason "unproven"). `log_health` is the mod's logHealth for the run
     (default: the run's own); when `cut` is a dict and a fight was withheld it gets {"floor", "reason"} of the
     first (lowest-floor) one. `final` is read_final's result for this log, when the caller has it."""
     if not isinstance(log, dict) or log.get("v") != 3 or not log.get("log"):
@@ -678,10 +679,12 @@ def measured(log, timeline, *, run=None, build=None, log_health=None, cut=None, 
     unsure = {id(derived["fights"][i]) for i in unsettled if i < len(derived["fights"])}
     # An attempt the player quit and replayed is never public, and goes before alignment so
     # it cannot take the floor the finished attempt belongs to.
+    # Two finished fights for one floor that the turn count cannot tell apart: no row for either.
+    unproven = dt.unproven_fights(dt.eligible_fights(derived["fights"]), aligned, timeline or [])
     for fight, node in aligned:
         if not fight["turns"]:
             continue
-        why = by_fight.get(id(fight))
+        why = by_fight.get(id(fight)) or ("unproven" if id(fight) in unproven else None)
         if why:
             if cut is not None and "floor" not in cut:
                 cut.update(floor=node["floor"] + 1, reason=why)

@@ -2921,3 +2921,24 @@ def test_too_many_unproven_card_verdicts_fail_the_full_check():
         assert cp.unchecked({"card_verdict"}, checked, check_least=True) == (["card_verdict"] if fails else [])
         text, failed = cp.report({"card_verdict"}, checked, Counter(), [], check_least=True)
         assert failed == fails and ("too many rows unproven" in text) == fails
+
+
+@pytest.mark.parametrize("turns, row_of, failed", [((4, 6), 6, False), ((4, 6), 4, True), ((6, 6), 6, True),
+                                                   ((4, 5), 4, True)],
+                         ids=["the file's fight", "planted: the other attempt", "no telling which", "no fight fits"])
+def test_a_row_read_from_the_other_attempt_fails(turns, row_of, failed):
+    """Two finished fights for one floor (the file says 6 turns): the row must be the 6 turn one's."""
+    items = []
+    for f, n in enumerate(turns):
+        items += [(f, "fight0", {"enc": "ENCOUNTER.TWICE"})] if f else []
+        for turn in range(1, n + 1):
+            items += [turn0(turn, f=f), (f, "side0", {"side": "Enemy"})]
+        items.append((f, "fight1", {}))
+    events = seat_log(*items)
+    events[0]["a"]["enc"] = "ENCOUNTER.TWICE"
+    pub = {"measured": [{"floor": 1, "enemyTurns": row_of, "removed": 0}], "timeline": []}
+    doc = {"players": [{}], "map_point_history": [[{"rooms": [{"model_id": "ENCOUNTER.TWICE", "turns_taken": 6}]}]]}
+    run = cp.Run(pub, doc, 0, cp.log_facts(events, 0, solo=True), GAME)
+    run.raw_log = events
+    from number_checks import mod_log
+    assert bool(mod_log.rule_fight_turns(run)[1]) is failed

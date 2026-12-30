@@ -952,7 +952,10 @@ def parse_run(path: Path) -> dict:
 # v37: in multiplayer the Poison that Concoct adds is credited to who played Concoct, not to the attacking ally,
 # where the log proves it was Concoct's (tools/power_curve/fight_hp.py owners()).
 # v37 affects: a multiplayer run whose mod log holds Concoct's power.
-PARSER_VERSION = 37
+# v38: a floor the log holds more finished fights for than the run file does is read from the fight
+# whose turn count is the file's turns_taken; where that cannot decide, the floor gets no row and "logCut".
+# v38 affects: a run whose mod log holds two finished fights of one encounter for one floor.
+PARSER_VERSION = 38
 
 # What the ancient's pick upgrades the starter relic into (Touch of Orobas).
 TOUCH_UPGRADES = {

@@ -1096,6 +1096,32 @@ class Joining(unittest.TestCase):
                          ["ENCOUNTER.A", "ENCOUNTER.C"])
 
 
+class TurnsPickTheFight(unittest.TestCase):
+    """Two finished fights for one floor: the run file's turns_taken says which one the floor is."""
+    NODE = {"enc": "ENCOUNTER.A", "turns": 6}
+
+    def fights(self, *rounds):
+        return [{"enc": "ENCOUNTER.A", "closed": True, "turns": [0] * n, "rounds": n} for n in rounds]
+
+    def pick(self, *rounds):
+        fights = self.fights(*rounds)
+        pairs = dt.align_fights(fights, [self.NODE])
+        return pairs[0][0]["rounds"], bool(dt.unproven_fights(fights, pairs, [self.NODE]))
+
+    def test_the_fight_with_the_files_turns_is_taken_in_either_order(self):
+        self.assertEqual(self.pick(4, 6), (6, False))
+        self.assertEqual(self.pick(6, 4), (6, False))
+
+    def test_two_that_fit_or_none_is_unproven_but_still_paired(self):
+        self.assertEqual(self.pick(6, 6), (6, True))
+        self.assertEqual(self.pick(4, 5), (4, True))
+
+    def test_a_single_fight_is_never_doubted_and_two_floors_take_one_each(self):
+        self.assertEqual(self.pick(4), (4, False))
+        fights, nodes = self.fights(6, 6), [self.NODE, self.NODE]
+        self.assertEqual(dt.unproven_fights(fights, dt.align_fights(fights, nodes), nodes), set())
+
+
 def attempt(q0, f, enc="ENCOUNTER.X", number=1, finish=True, hp1=71):
     """One attempt of a fight, as the mod logs it: `fight` renumbered to start at q0, on fight
     index f. An unfinished one stops mid player-turn (what a quit leaves)."""
