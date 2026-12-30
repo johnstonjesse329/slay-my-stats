@@ -2890,16 +2890,25 @@ def test_shop_afford_judges_every_order_that_balances(state, visit_, want):
 
 
 def test_the_order_walk_buys_nothing_with_gold_held_during_a_purchase(monkeypatch):
-    """Every row is left to the walk. The card asked about is 5 over the gold the shop was entered with."""
+    """Every row is left to the walk, on a shelf of cards only. The card asked about is 5 over the gold the
+    shop was entered with."""
     monkeypatch.setattr(cp, "_judge_afford", lambda *a: ("unproved", "left to the walk"))
+    monkeypatch.setattr(cp, "RELIC_AT", ())
     bought = SHELF[prices().index(min(prices()))]
     asked = max((c for c in SHELF if c != bought), key=lambda c: prices()[SHELF.index(c)])
     gold, paid = prices()[SHELF.index(asked)] - 5, min(prices())
     floors = visit(bought=(bought,), gold=gold, spent=paid, after=gold - paid + 15, held=["RELIC.LUCKY_FYSH"],
                    gold_gained=15)
     void = [c for c in SHELF if c != bought and prices()[SHELF.index(c)] > gold]
-    bad = cp.rule_shop_afford(card_run(floors, record(floors, bought=(bought,), void=void)))[1]
-    assert bad == []
+    run = card_run(floors, record(floors, bought=(bought,), void=void))
+    _, bad, unjudged = cp.rule_shop_afford(run)
+    assert (bad, unjudged) == ([], [])
+
+
+def test_the_bound_leaves_out_what_a_card_purchase_paid_back():
+    shop = {"s": {"gold_gained": 15, "cards_gained": [{"id": "CARD.P"}], "current_gold": 90}, "gold_before": 100,
+            "entering": Counter({"RELIC.LUCKY_FYSH": 1}), "maw": False, "courier": False, "got": []}
+    assert cp._arrival_gold(shop) == (100, 100)
 
 
 def test_shop_afford_counts_price_unknown_and_judges_cards():
