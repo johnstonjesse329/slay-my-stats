@@ -2564,8 +2564,7 @@ def rule_relics_afford(run):
                     # only what was there without it proves the relic affordable. A Courier sale is judged on
                     # the gold taken out of the shop, less what Lucky Fysh paid for the cards bought.
                     if "RELIC.THE_COURIER" in entering and _obtained(run, n):
-                        later = 15 * len(s.get("cards_gained") or []) if "RELIC.LUCKY_FYSH" in entering else 0
-                        there = after - later
+                        there = after  # Lucky Fysh paid in before each card was paid for
                     else:
                         there = after - gained
                     if there >= high:
@@ -2806,12 +2805,13 @@ def _arrival_gold(shop, restock=True):
     gain = number(s.get("gold_gained")) or 0
     later = 15 * len(s.get("cards_gained") or []) if "RELIC.LUCKY_FYSH" in shop["entering"] else 0
     entry = min(12, gain) if shop["maw"] else 0  # Models/Relics/MawBank.cs pays on entering the room
-    low, high = start + entry, start + gain - min(later, gain - entry)
+    # the first card's Lucky Fysh gold is held before that card is paid for
+    low, high = start + entry, start + gain - min(max(later - 15, 0), gain - entry)
     left = number(s.get("current_gold"))
     if restock and shop["courier"] and shop["got"]:
         if left is None:
             return None
-        low = min(low, left - later)
+        low = min(low, left)
     if left is not None:
         low, high = max(low, left), max(high, left)
     return low, high
@@ -3331,8 +3331,7 @@ def _left_verdicts(run, visit, split):
             # the card may be a restock or, in the other slot of its type, the first one and on sale
             low, high = card_bounds(facts, discount)
             left = number(s.get("current_gold"))
-            later = 15 * len(s.get("cards_gained") or []) if "RELIC.LUCKY_FYSH" in visit["entering"] else 0
-            mine = None if gold is None or left is None else (min(gold[0], left - later), gold[1])
+            mine = None if gold is None or left is None else (min(gold[0], left), gold[1])
         elif visit["rolls"]:
             prices = [_prices_of(run, visit, [card], [a[i]], discount)[0] for a in found]
             low, high, replayed = min(prices), max(prices), True
@@ -3428,7 +3427,11 @@ def _visit_gold(visit):
                                 and FOUL not in [name(x) for x in s.get("bought_potions") or []])
     # a card cheaper than what Fysh pays back would raise the gold above the start between purchases
     cheap = int(CHEAPEST_CARD * _discount(visit) * 0.5)
-    return {"start": before + maw, "most": before + maw + fysh + free, "left": left, "free": free,
+    # with nothing but cards bought, the first card's Lucky Fysh gold is held on top of the start
+    other = s.get("cards_removed") or any(c.get("was_picked") for key in ("relic_choices", "potion_choices")
+                                          for c in s.get(key) or [])
+    first = int(FYSH_GOLD * times) if cards and out and not other else 0
+    return {"first": first, "start": before + maw, "most": before + maw + fysh + free, "left": left, "free": free,
             "movable": movable, "out": out, "bump": cards * max(0, fysh // cards - cheap) if cards else 0}
 
 
@@ -3440,17 +3443,17 @@ def _judge_afford(state, gold, price, restock):
     start, left = gold["start"], gold["left"]
     held_at_end = left >= high_end
     if state == "skipped":
-        if held_at_end or not restock and start >= high:
+        if held_at_end or not restock and start + gold["first"] >= high:
             return "proved", None
         if gold["most"] < low_end:
             return "failed", "never affordable"
         # purchases first, gains after: legal when the start covered everything that went
-        if (gold["movable"] and gold["out"] <= start and start + gold["bump"] < low and left < low_end):
+        if (gold["movable"] and gold["out"] <= start and start + max(gold["bump"], gold["first"]) < low and left < low_end):
             return "failed", "an order that balances never affords it"
     elif state == "void gold":
         if gold["most"] < low_end:
             return "proved", None
-        if held_at_end or not restock and start >= high:
+        if held_at_end or not restock and start + gold["first"] >= high:
             return "failed", "affordable"
         # gains first: more gold earlier never blocks a purchase
         if not restock and gold["movable"] and start + gold["free"] >= high:
@@ -3655,14 +3658,15 @@ def _settle_visit(run, visit, split, replay, removals):
 
                 def step(cost, gain=0, slot=None, size=0, cards_=want_cards, relics_=want_relics,
                          potions_=want_potions, removal_=want_removal, member_=m):
-                    if cost > money:
+                    held_now = money + gain  # Lucky Fysh pays before the card is paid for
+                    if cost > held_now:
                         return
-                    shelf, at = slots, pos
+                    shelf, at = seen(slots, held_now, m) if gain else slots, pos
                     if slot is not None:
-                        shelf, at = restocked(slots, slot, pos, size)
+                        shelf, at = restocked(shelf, slot, pos, size)
                         if shelf is None:
                             return
-                    now = money - cost + gain
+                    now = held_now - cost
                     after.add((cards_, relics_, potions_, removal_, lump, now, member_, at,
                                seen(shelf, now, member_)))
 
@@ -3737,6 +3741,24 @@ def _settle_visit(run, visit, split, replay, removals):
             names = [("card", c) for _, left in fits for c in left] + [("relic", r) for r in left_relics]
             return {key: (low[key], high[key]) for key in set(names)}
     raise _Unsettled("no order of the replayed prices adds up to the visit's gold")
+
+
+# Some rows cannot be proved: a price range around the gold, a restock the walk cannot place, a gain with no
+# known time. Past this share the check is no longer judging shop verdicts, so it fails and lists the reasons.
+AFFORD_UNPROVED_MOST = 0.10
+AFFORD_UNPROVED_FEW = 10  # a handful of rows says nothing about the share
+
+
+def shop_afford_findings(checked):
+    """A failure where more affordability rows are left unproved than the ceiling allows, with why."""
+    unproved = checked[AFFORD, "unproved"]
+    rows = unproved + checked[AFFORD, "proved"] + checked[AFFORD, "failed"]
+    if unproved <= max(AFFORD_UNPROVED_FEW, AFFORD_UNPROVED_MOST * rows):
+        return []
+    why = sorted((k[2], n) for k, n in checked.items() if isinstance(k, tuple) and k[:2] == (AFFORD, "why"))
+    return [{"rule": "shop_afford", "run": "_shop_shelves", "ts": None, "version": "all", "field": "rows unproved",
+             "published": f"{unproved} of {rows}: " + "; ".join(f"{w}: {n}" for w, n in why),
+             "expected": f"at most {AFFORD_UNPROVED_MOST:.0%}", "exception": None, "unjudged": None}]
 
 
 def rule_shop_afford(run):
@@ -5380,7 +5402,7 @@ def check(data, game=None, rule_names=None, since=None, workers=0, budget=None):
         totals.update(t)
         partials.update(v)
     left = {r.name for r in RULES if r.name in names and r.finish}
-    left |= names & {"shop_replay", "card_replay", "shop_log", "card_table", "answer_key", "site_totals"}
+    left |= names & {"shop_replay", "card_replay", "shop_log", "shop_afford", "card_table", "answer_key", "site_totals"}
     if late:
         left = names  # no rule has seen every player
     else:
@@ -5406,6 +5428,10 @@ def check(data, game=None, rule_names=None, since=None, workers=0, budget=None):
                     with _guarded(checked, "shop_log"):
                         found += shop_log_findings(checked)
                     left.discard("shop_log")
+                if "shop_afford" in names:
+                    with _guarded(checked, "shop_afford"):
+                        found += shop_afford_findings(checked)
+                    left.discard("shop_afford")
                 if "card_table" in names:
                     with _guarded(checked, "card_table"):
                         if CARD_SHOP.is_file():

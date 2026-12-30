@@ -2850,8 +2850,10 @@ THROWN = {"potion_used": ["POTION.FOUL_POTION"]}
     # Maw Bank pays on entering, so it is there for every order
     ("skipped", dict(gold=250, gained=12, spent=200, before=["RELIC.MAW_BANK"]), "proved"),
     ("gold", dict(gold=250, gained=12, spent=200, before=["RELIC.MAW_BANK"]), "failed"),
-    # Lucky Fysh pays only with a card bought: it is not there before one
+    # Lucky Fysh pays before the card is paid for: that much more is held, and no more
     ("skipped", dict(gold=180, spent=100, gained=15, before=["RELIC.LUCKY_FYSH"],
+                     cards_gained=[{"id": "CARD.P"}]), "unproved"),
+    ("skipped", dict(gold=170, spent=100, gained=15, before=["RELIC.LUCKY_FYSH"],
                      cards_gained=[{"id": "CARD.P"}]), "failed"),
     ("gold", dict(gold=80, spent=50, gained=15, before=["RELIC.LUCKY_FYSH"],
                   cards_gained=[{"id": "CARD.P"}]), "proved"),
