@@ -1162,6 +1162,22 @@ def _gold_range(ps: dict, gold_before, entry_gold: int, held=(), hoarder: bool =
     return start + entry, start + gain - min(later, gain - entry)
 
 
+def _gold_told(ps: dict, gold_before, entry_gold: int, held) -> bool:
+    """Whether a visit's recorded gold can carry a verdict at all: it adds up from the floor before, and no less
+    was gained than the relics held pay. gold_before is None on the first floor, which has nothing to add up."""
+    have = ps.get("current_gold")
+    if have is None:
+        return False
+    gained = _plain_number(ps.get("gold_gained"))
+    out = sum(_plain_number(ps.get(key)) for key in ("gold_spent", "gold_lost", "gold_stolen"))
+    if gold_before is not None and gold_before + gained - out != have:
+        return False
+    pays = shop_balance._gain(12, held) if entry_gold else 0
+    if "RELIC.LUCKY_FYSH" in held:
+        pays += shop_balance._gain(15, held) * len(ps.get("cards_gained") or [])
+    return gained >= pays
+
+
 def _sure_of_end(gold, ps: dict):
     """_gold_range with the gold the player left with counted as held: what is left was still on the shelf."""
     have = ps.get("current_gold")
@@ -1536,7 +1552,7 @@ def _node_relics(*, ps: dict, ntype: str, rtype: str, enc: str, held: set, gold_
                 continue
             listed_at = relic_list_price(rc["choice"], build)
             if listed_at is None:      # another mod's relic: no price to judge it by
-                passed(rc["choice"], "gold")
+                passed(rc["choice"], "price_unknown")
                 continue
             prices = (quotes and quotes[i]) or shop_prices_seed.bounds(listed_at, discount)
             passed(rc["choice"], _judged(gold, min(prices), max(prices)))
@@ -2862,6 +2878,14 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
                     voids, node_relics = _balance_voids(
                         data, ps, split, voids, node_relics, held=held_relics, rolls=walk[1].get(floor_idx),
                         removals=shop_removals, maw=entry_gold > 0, hoarder=hoarder, gold_before=gold_before)
+                # Lord's Parasol leaves nothing for sale, and gold that does not add up proves nothing: no
+                # verdict either way. What the mod's shop log saw stands.
+                if floor_idx not in logged and ("RELIC.LORDS_PARASOL" in held_relics
+                                                or not _gold_told(ps, gold_before, entry_gold, held_relics)):
+                    voids = ["price_unknown"] * len(voids)
+                    node_relics = [
+                        (rid, flags if flags.get("picked") else {"picked": False, "void": "price_unknown"})
+                        for rid, flags in node_relics]
                 for left, void in zip(split["left"], voids):
                     cards_offered.setdefault(left.card, []).append(
                         {**loc, "picked": False, **({"void": void} if void else {})})

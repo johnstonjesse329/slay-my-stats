@@ -269,6 +269,34 @@ class ShopPriceBound(unittest.TestCase):
         self.assertEqual(run._gold_range(ps, 255, 0, {"RELIC.LUCKY_FYSH"}), (255, 300))
 
 
+class ShopWithNoVerdict(unittest.TestCase):
+    def voids(self, held, before, ps, relic="RELIC.ANCHOR"):
+        first = {"map_point_type": "elite", "rooms": [{"room_type": "elite"}], "player_stats": [
+            {"current_gold": before, "relic_choices": [{"choice": r, "was_picked": True} for r in held]}]}
+        shop = {"map_point_type": "shop", "rooms": [{"room_type": "shop"}], "player_stats": [
+            {**ps, "card_choices": [{"card": {"id": "CARD.BASH"}, "was_picked": False}],
+             "relic_choices": [{"choice": relic, "was_picked": False}]}]}
+        parsed = run.parse_run_data({"start_time": 1, "build_id": "v0.116.0", "ascension": 0,
+                                     "players": [{"character": "CHARACTER.IRONCLAD"}],
+                                     "map_point_history": [[first, shop]]})
+        return [parsed["cardsOffered"]["CARD.BASH"][0].get("void"),
+                parsed["relicsOffered"][relic][0].get("void")]
+
+    def test_no_verdict_where_the_gold_or_the_shelf_proves_none(self):
+        unknown = ["price_unknown", "price_unknown"]
+        for name, got in (
+                ("Parasol", self.voids(["RELIC.LORDS_PARASOL"], 500, {"current_gold": 500})),
+                ("unbalanced", self.voids([], 500, {"current_gold": 900})),
+                ("unpaid relic gold", self.voids(["RELIC.LUCKY_FYSH"], 500, {
+                    "current_gold": 500, "cards_gained": [{"id": "CARD.ANGER"}]}))):
+            with self.subTest(name):
+                self.assertEqual(got, unknown)
+
+    def test_another_mods_relic_has_no_price_to_judge(self):
+        got = self.voids([], 500, {"current_gold": 500}, relic="RELIC.SOMEONE_ELSES")
+        self.assertEqual(got[1], "price_unknown")
+
+
 class VerifyOpenIdTests(unittest.TestCase):
     def verify(self, params, post=None):
         return handler.verify_openid(params, ALLOWED, now=NOW, post=post or steam_says())
@@ -4290,6 +4318,21 @@ class RelicChoiceParsingTests(unittest.TestCase):
         self.assertEqual((self.flags(got, "ANCHOR"), self.flags(got, "LANTERN")), ([(True, False)], [(False, False)]))
 
 
+def balanced(nodes):
+    """The nodes, each shop given the gold_spent (or gold_gained) its fixture left out, so its gold adds up from
+    the floor before, as a real save's does."""
+    out, before = [], None
+    for node in nodes:
+        ps = node["player_stats"][0]
+        if node["map_point_type"] == "shop" and before is not None and "gold_spent" not in ps:
+            spent = before + ps.get("gold_gained", 0) - ps.get("gold_lost", 0) - ps.get("current_gold", 0)
+            paid = {"gold_spent": spent} if spent >= 0 else {"gold_gained": ps.get("gold_gained", 0) - spent}
+            node = {**node, "player_stats": [{**ps, **paid}, *node["player_stats"][1:]]}
+        out.append(node)
+        before = ps.get("current_gold")
+    return out
+
+
 class CardRowTests(unittest.TestCase):
     """Parser v35: a shop's cardsOffered rows are the choices there were. See shop_prices_seed.card_shelf."""
 
@@ -4304,7 +4347,7 @@ class CardRowTests(unittest.TestCase):
             {"card_choices": rows, "cards_gained": [{"id": c} for c in got], **ps}]}
 
     def parse(self, *nodes, **extra):
-        raw = minimal_run(1700000000, map_point_history=[list(nodes)], build_id="v0.116.0", **extra)  # no replay
+        raw = minimal_run(1700000000, map_point_history=[balanced(nodes)], build_id="v0.116.0", **extra)  # no replay
         return run.parse_run_data(raw)
 
     @staticmethod
@@ -4461,7 +4504,7 @@ class RelicRowTests(unittest.TestCase):
 
     def rows(self, *nodes, players=1, **extra):
         """{relic: ["picked" | "granted" | "skipped" | "gold" | "price_unknown" | "vote", ...]}"""
-        raw = minimal_run(1700000000, map_point_history=[list(nodes)], **{
+        raw = minimal_run(1700000000, map_point_history=[balanced(nodes)], **{
             "players": [{"character": "CHARACTER.IRONCLAD", "deck": [], "relics": []}] * players,
             "build_id": "v0.111.0", **extra})
         out = {}
@@ -4553,7 +4596,7 @@ class RelicRowTests(unittest.TestCase):
 
     def test_a_relic_with_no_known_price_is_a_choice_only_when_bought(self):
         got = self.rows(self.have(gold=999), self.shop(["MODDED_A"], ["MODDED_B"]))
-        self.assertEqual((got["MODDED_A"], got["MODDED_B"]), (["picked"], ["gold"]))
+        self.assertEqual((got["MODDED_A"], got["MODDED_B"]), (["picked"], ["price_unknown"]))
 
     def test_a_missing_price_file_raises(self):
         with patch.object(run, "_RELIC_PRICES_FILE", REPO / "no_such_prices.json"), \
@@ -4562,11 +4605,13 @@ class RelicRowTests(unittest.TestCase):
                 self.shelf(999)
 
     def test_lords_parasol_and_blitz_shops_are_no_choice(self):
-        for name, got in (
-                ("parasol", self.rows(self.have("LORDS_PARASOL", gold=999), self.shop(["LANTERN"], ["ANCHOR"]))),
-                ("blitz", self.rows(self.have(gold=999), self.shop(["LANTERN"], ["ANCHOR"]), game_mode="blitz"))):
+        for name, void, got in (
+                ("parasol", "price_unknown",
+                 self.rows(self.have("LORDS_PARASOL", gold=999), self.shop(["LANTERN"], ["ANCHOR"]))),
+                ("blitz", "gold",
+                 self.rows(self.have(gold=999), self.shop(["LANTERN"], ["ANCHOR"]), game_mode="blitz"))):
             with self.subTest(name):
-                self.assertEqual((got["LANTERN"], got["ANCHOR"]), (["granted"], ["gold"]))
+                self.assertEqual((got["LANTERN"], got["ANCHOR"]), (["granted"], [void]))
 
     def test_an_unpicked_relic_anywhere_else_gives_no_row(self):
         got = self.rows(self.node("elite", relic_choices=self.choices(["VAJRA"], ["PEAR"])))
