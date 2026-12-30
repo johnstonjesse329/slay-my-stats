@@ -155,3 +155,17 @@ def test_a_page_script_with_a_total_off_by_one_fails(tmp_path, capsys, monkeypat
     rc, out = run(tmp_path, capsys, overview_bucket(), "page_overview")
     assert (rc, t.failed_rules(out)) == (t.FAILED, ["page_overview"]), out
     assert "gold" in out
+
+
+def test_a_row_the_check_cannot_judge_fails_unless_excepted_in_writing(tmp_path, capsys, monkeypatch, quiet):
+    rule = replace(cp.BY_NAME["gold_gained"], fn=None, least=0,
+                   finish=lambda data, partials: (1, [], [], [("held[0].n", 7, 8)]))
+    monkeypatch.setattr(cp, "RULES", [rule if r.name == rule.name else r for r in cp.RULES])
+    monkeypatch.setattr(cp, "BY_NAME", {**cp.BY_NAME, rule.name: rule})
+    rc, out = run(tmp_path, capsys, gold(), "gold_gained")
+    assert (rc, t.failed_rules(out)) == (t.FAILED, ["gold_gained"])
+    assert "FAILED, could not judge (built before the data was rebuilt), gold_gained: held[0].n" in out
+    quiet.write_text(json.dumps({"accepted": [
+        {"rule": "gold_gained", "version": "all", "field": "held[0].n", "reason": "test data"}]}), encoding="utf-8")
+    rc, out = run(tmp_path, capsys, gold(), "gold_gained")
+    assert rc == t.PASSED and "excepted in writing, could not judge" in out, out

@@ -143,6 +143,11 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, served=served
             shutil.rmtree(scratch, ignore_errors=True)
             lock.drop()
 
+        unproven = cp.stale(found)
+        for f in unproven:
+            word = "excepted in writing" if ddc.accepted(f, entries) else "FAILED"
+            print(f"{word}, could not judge ({cp.STALE_WHY}), {f['rule']}: {short(f['field'])}: "
+                  f"shown {short(f['published'])}, expected {short(f['expected'])}")
         unaccepted = [f for f in cp.failures(found) if not ddc.accepted(f, entries)]
         bad = [f for f in unaccepted if not excepted(f)]
         for e in EXCEPTIONS:
@@ -170,7 +175,8 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, served=served
         for f in sorted(bad, key=lambda f: (f["rule"], str(f["run"]), str(f["ts"]), f["field"]))[:SHOWN]:
             print(f"FAILED, {f['rule']} [{f['version']}]: run {f['run']} {f['ts']}: {short(f['field'])}: "
                   f"shown {short(f['published'])}, expected {short(f['expected'])}")
-        by_rule = Counter(x[0] for x in {ddc.item(f) for f in bad})
+        by_rule = Counter(x[0] for x in {ddc.item(f) for f in
+                                        [*bad, *(f for f in unproven if not ddc.accepted(f, entries))]})
         by_rule.update({rule: 1 for rule in (*empty, *crashed) if rule not in by_rule})
         code = FAILED if by_rule else OUT_OF_TIME if unfinished else UNJUDGED if idle else PASSED
         if code == UNJUDGED:
