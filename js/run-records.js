@@ -91,7 +91,7 @@ function recordsParts(peak, pet) {
   if (!found.some(key => key !== "own")) return "";
   const only = found.length === 1 ? found[0] : null;
   const text = only ? `${fmtInt(parts[only])} from ${only === "other" ? "other damage" : names[only]}`
-    : found.map(key => `${fmtInt(parts[key])} ${names[key]}`).join(", ");
+    : found.map(key => `${names[key][0].toUpperCase()}${names[key].slice(1)} ${fmtInt(parts[key])}`).join(", ");
   return `<div class="run-records-where run-records-parts">${text}</div>`;
 }
 
