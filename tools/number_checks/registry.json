@@ -27,7 +27,7 @@
   "run:eventCardsGained.*[].floor": {"rules": ["offers", "choice_gain"]},
   "run:eventCardsGained.*[].picked": {"rules": ["offers"]},
   "run:relicsOffered.*[].{floor,picked}": {"rules": ["offers", "relics_obtained"]},
-  "run:relicRolls[].{floor,round,got[],votes[],rolls[].relic,rolls[].who[]}": {"rules": ["relic_rolls"]},
+  "run:relicRolls[].{floor,got[]}": {"rules": ["relic_rolls"]},
   "run:maps[].{act,h,w,boss[],boss2[],nodes[][],nodes[][][][],path[][]}": {"rules": ["act_maps"]},
   "run:measured[].{arrived,taken,enemyTurns}": {"rules": ["log_taken"]},
   "run:measured[].incomingBySlot[].{blocked,taken}": {"rules": ["log_taken"]},
@@ -190,6 +190,7 @@
   "_op-runs:runs[].rec.energyInTurn.mostFromCards.{fight,n,turn}": {"rules": ["player_files"]}
  },
  "open": {
+  "run:relicRolls[].{round,blitz,votes[],rolls[].relic,rolls[].who[]}": {"open": "compared by relic_rolls with the mod's chest log only: the run file records no vote, roll or Blitz round"},
   "run:relicsOffered.*[].granted": {"open": "granted is judged in shops (relics_afford), multiplayer chests (relics_vote) and solo fight and chest rooms (run_marks), not on event or Ancient rows"},
   "run:measured[].damageBySlot[]": {"open": "the per-player split of multiplayer damage has no rule yet"},
   "run:records.truncated": {"open": "no rule compares it with the truncated flag of the log the records were read from"},
