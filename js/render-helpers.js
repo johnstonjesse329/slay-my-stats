@@ -807,8 +807,10 @@ function fadeMoreRight(scroller) {
   if (scroller._markMore) return scroller._markMore();
   const wrap = scroller.parentElement;
   let table = null;
-  const toggle = () =>
+  const toggle = () => {
     wrap.classList.toggle("more-right", scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - 2);
+    wrap.classList.toggle("scrolled-x", scroller.scrollLeft > 1);
+  };
   const refresh = () => {
     const now = scroller.querySelector("table");
     if (now !== table) {

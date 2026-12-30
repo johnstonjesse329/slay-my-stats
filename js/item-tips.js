@@ -233,7 +233,9 @@ function cardPopShow(trigger) {
     cardPopEl.setAttribute("aria-hidden", "true");
     document.body.appendChild(cardPopEl);
   }
-  cardPopEl.innerHTML = face;
+  // A table row's counted versions and runs (data-card-since) read under the face.
+  const since = trigger.dataset.cardSince;
+  cardPopEl.innerHTML = since ? `${face}<div class="card-pop-since">${since}</div>` : face;
   cardPopEl.style.visibility = "hidden";
   cardPopEl.classList.add("open");
   const anchor = trigger.querySelector("img") || trigger;
