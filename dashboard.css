@@ -836,10 +836,13 @@ html { -webkit-tap-highlight-color: transparent; }
   #asc-tracker-cards .asc-card:not(.asc-open) .asc-mode { height: 64px; }
   #asc-tracker-cards .asc-card:not(.asc-open) .asc-big.asc-none { display: none; }
   #asc-tracker-cards .asc-card:not(.asc-open) .asc-sub-none { display: flex; height: 44px; align-items: center; justify-content: center; }
-  #asc-tracker-cards .asc-card.asc-open { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: 64px; row-gap: 8px; }
+  #asc-tracker-cards .asc-card.asc-open { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: 64px 8px; row-gap: 0; }
   #asc-tracker-cards .asc-card.asc-open .asc-toggle { grid-area: 1 / 1 / 2 / -1; }
-  #asc-tracker-cards .asc-card.asc-open .asc-mode { grid-area: 2 / 1; align-self: start; text-align: left; overflow-wrap: anywhere; }
-  #asc-tracker-cards .asc-card.asc-open .asc-mode + .asc-mode { grid-area: 2 / 2; }
+  /* The two sides share the card's rows (label, figure, caption, steps, record, Dread, milestones), so each
+     starts level however the other side's text wraps. */
+  #asc-tracker-cards .asc-card.asc-open .asc-mode { display: grid; grid-template-rows: subgrid; grid-row: 3 / span 7; grid-column: 1; justify-items: stretch; text-align: left; overflow-wrap: anywhere; }
+  #asc-tracker-cards .asc-card.asc-open .asc-mode + .asc-mode { grid-column: 2; }
+  #asc-tracker-cards .asc-card.asc-open .asc-milestone-open { justify-self: start; align-self: start; min-width: 0; padding-inline: 0; text-align: left; }
   /* The milestone table fits the screen: cells wrap rather than scroll sideways. */
   .asc-milestone-dialog { padding: 1rem 0.6rem; }
   .asc-milestone-dialog .asc-milestone-scroll th, .asc-milestone-dialog .asc-milestone-scroll td { white-space: normal; }

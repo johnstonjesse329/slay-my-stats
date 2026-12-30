@@ -4,7 +4,8 @@
 
 WebKit as an iPhone, at four widths: every row's portrait and caret is measured from its own card's top left
 corner before the row opens, open, after a redraw while open, after the phone is turned and back, and closed
-again, and all must be the same. Closed rows must all be the same height with their Solo and Multi labels level.
+again, and all must be the same. Closed rows must all be the same height with their Solo and Multi labels level. In an open row each line of the Solo side starts level with its Multi
+side, and both sides' "View milestones" text starts on the same edge as their label.
 Starts its own preview of
 the built dist/ (python build_site.py first). Exits 1 on a failure, 2 when it cannot run.
 """
@@ -51,6 +52,27 @@ def differences(label, want, got, is_open):
     return out
 
 
+# Open rows: the two sides' lines top by top, and how far each milestones link's text is from its label's left.
+SIDES = """() => [...document.querySelectorAll('#asc-tracker-cards .asc-card.asc-open')].map(card => {
+  const text = el => { const r = document.createRange(); r.selectNodeContents(el); return r.getBoundingClientRect(); };
+  const sides = [...card.querySelectorAll('.asc-mode')];
+  return {name: card.querySelector('.asc-name').textContent.trim(),
+          tops: sides.map(m => [...m.children].map(e => Math.round(e.getBoundingClientRect().top))),
+          indent: sides.map(m => Math.round(text(m.querySelector('.asc-milestone-open')).left
+                                             - text(m.querySelector('.asc-mode-label')).left))};
+})"""
+
+
+def crooked(label, cards):
+    out = [] if cards else [f"{label}: no open rows"]
+    for card in cards:
+        if card["tops"][0] != card["tops"][1]:
+            out.append(f"{label} {card['name']}: sides not level, Solo {card['tops'][0]} Multi {card['tops'][1]}")
+        if any(card["indent"]):
+            out.append(f"{label} {card['name']}: View milestones indented {card['indent']}")
+    return out
+
+
 def uneven(label, rows):
     """Closed rows of different heights, or with Solo and Multi labels not level."""
     out = [f"{label} {r['name']}: Solo and Multi labels at {r['labels']}" for r in rows if len(set(r["labels"])) != 1]
@@ -66,6 +88,7 @@ def measure(page, width):
     toggle_all(page)
     out = uneven(f"{width}px", before)
     out += differences(f"{width}px open", before, page.evaluate(PLACES), True)
+    out += crooked(f"{width}px", page.evaluate(SIDES))
     page.evaluate("() => updateAll(filterRuns())")
     out += differences(f"{width}px redrawn while open", before, page.evaluate(PLACES), True)
     # Turned to landscape (past the phone layout) and back with the rows still open, then closed.
