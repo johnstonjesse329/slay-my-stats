@@ -791,7 +791,11 @@ function drawRunThrough(id) {
   const more = () => !id || queue.steps.some(step => step.ids.includes(id));
   while (runQueue === queue && more()) drawRunStep(queue, more);
 }
-window.addEventListener("beforeprint", () => drawRunThrough());
+window.addEventListener("beforeprint", () => {
+  drawRunThrough();
+  // Paper doesn't scroll: the maps not yet near the screen are drawn too.
+  document.querySelectorAll("#detail-maps .act-map").forEach(tryDrawActMap);
+});
 
 function stopRunQueue() {
   runQueue?.note.remove();
@@ -1267,6 +1271,8 @@ function fillRunCopy(run, owner, note, players) {
   ];
   if (!inPlace) {
     // Nothing of the run before stays under this header.
+    const mapsBox = document.getElementById("detail-maps");
+    if (mapsBox) dropMapObserver(mapsBox);
     for (const { ids } of steps.slice(0, -1)) ids.forEach(id => { document.getElementById(id).innerHTML = ""; });
     chartsBox.hidden = true;
     const present = runSectionsPresent(run);
@@ -2447,6 +2453,9 @@ function unknownRoom(t) {
   return null;
 }
 
+// The map's opening tag, also the empty picture that holds its place until it is drawn.
+const ACT_MAP_SVG_OPEN = '<svg viewBox="-763.5 -2139 1527 3210" role="img" aria-label="Act map with the route taken">';
+
 // Drawn the way the game's map screen draws it (NMapScreen, NMapBg), in its units, origin at
 // the map's centre: the act's whole scroll; the nodes spread 1050 wide and 2325 tall, each
 // nudged as the game nudged it that run and tilted a little; a dot every 22 units along each
@@ -2556,7 +2565,7 @@ function actMapSvg(m, act, bossKeys, floors, seed, coatedPath = new Set()) {
   // One path per kind, not an element per dot: on an iPhone each inserted picture costs about 1 ms,
   // and a long run's maps have nearly two thousand dots.
   const dotPath = (kind, color) => dots[kind].length ? `<path class="act-map-dots" fill="#${color}" d="${dots[kind].join("")}"/>` : "";
-  return `<svg viewBox="-763.5 -2139 1527 3210" role="img" aria-label="Act map with the route taken">${defs}` +
+  return ACT_MAP_SVG_OPEN + defs +
     img(art["scroll_" + act], -763.5, -2160, 1527, 3240) +
     dotPath("todo", hex[1]) + dotPath("walked", hex[2]) + body + rings + `</svg>`;
 }
@@ -2632,31 +2641,80 @@ function renderDetailMaps(run) {
   const box = document.getElementById("detail-maps");
   if (!box) return;
   const maps = run.maps || [];
+  // A map's picture is costly to insert on a phone, so each is drawn only as its card nears the
+  // screen. A party player switch redraws in place: maps already drawn are drawn again at once,
+  // so none blinks blank. For another run the box was emptied first.
+  const drawn = Array.from(box.querySelectorAll(".act-map"), card => !card.drawMap);
+  dropMapObserver(box);
+  const draws = [];
   // Each map has a fixed size in CSS pixels, so browser zoom scales them with the rest of the
   // page. Clicking one opens it large.
   box.innerHTML = maps.length ? `<div class="chart-box act-maps"><h2>Act maps</h2><div class="act-maps-row">` + maps.map(sent => {
     const floors = (run.timeline || []).filter(n => n.act === sent.act + 1);
     const m = mapAsWalked(sent, floors);
     const visited = m.path.length;
-    const act = (actName(m.act + 1, run.timeline || []) || "overgrowth").toLowerCase();
-    // The mod names the act's bosses (rolled at the start of the run, so known even when the
-    // run ended first); older uploads only know the ones fought.
-    const fought = floors.filter(n => n.type === "boss").map(n => n.enc);
-    const bossKeys = [m.bossEnc || fought[0], m.boss2Enc || fought[1]].filter(Boolean);
-    const coated = floors.length === m.path.length ? furCoatNodes(run, run.timeline || [], null) : new Set();
-    const coatedPath = new Set(floors.flatMap((n, i) => coated.has(run.timeline.indexOf(n)) ? [i] : []));
+    draws.push(() => {
+      const act = (actName(m.act + 1, run.timeline || []) || "overgrowth").toLowerCase();
+      // The mod names the act's bosses (rolled at the start of the run, so known even when the
+      // run ended first); older uploads only know the ones fought.
+      const fought = floors.filter(n => n.type === "boss").map(n => n.enc);
+      const bossKeys = [m.bossEnc || fought[0], m.boss2Enc || fought[1]].filter(Boolean);
+      const coated = floors.length === m.path.length ? furCoatNodes(run, run.timeline || [], null) : new Set();
+      const coatedPath = new Set(floors.flatMap((n, i) => coated.has(run.timeline.indexOf(n)) ? [i] : []));
+      return actMapSvg(m, act, bossKeys, floors, run.seed, coatedPath);
+    });
     const route = m === sent ? actRouteComparison(m) : null;
-    return `<section class="act-map"><button type="button" class="act-map-head" title="Open this map large">${ACT_LABELS[m.act + 1] || `Act ${m.act + 1}`}${furCoatBadge(run, m.act)}<small>Ascended ${visited} floor${visited === 1 ? "" : "s"}</small><svg class="act-map-zoom" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M12.5 12.5 18 18M6 8.5h5M8.5 6v5"/></svg></button>${route ? route.styles + route.table : ""}<div class="act-map-body">${actMapSvg(m, act, bossKeys, floors, run.seed, coatedPath)}</div></section>`;
+    return `<section class="act-map"><button type="button" class="act-map-head" title="Open this map large">${ACT_LABELS[m.act + 1] || `Act ${m.act + 1}`}${furCoatBadge(run, m.act)}<small>Ascended ${visited} floor${visited === 1 ? "" : "s"}</small><svg class="act-map-zoom" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M12.5 12.5 18 18M6 8.5h5M8.5 6v5"/></svg></button>${route ? route.styles + route.table : ""}<div class="act-map-body">${ACT_MAP_SVG_OPEN}</svg></div></section>`;
   }).join("") + `</div></div>` : "";
-  for (const card of box.querySelectorAll(".act-map")) card.addEventListener("click", event => {
-    if (event.target.closest(".act-map-route")) return;
-    if (event.pointerType === "touch" && event.target.closest("[data-encounter-tip]")) return;
-    openActMap(card);
-  });
+  const observer = maps.length && window.IntersectionObserver ? new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      observer.unobserve(entry.target);
+      tryDrawActMap(entry.target);
+    }
+  }, { rootMargin: "1000px 0px" }) : null;
+  box.mapObserver = observer;
+  let i = 0;
+  for (const card of box.querySelectorAll(".act-map")) {
+    card.drawMap = draws[i];
+    card.addEventListener("click", event => {
+      if (event.target.closest(".act-map-route")) return;
+      if (event.pointerType === "touch" && event.target.closest("[data-encounter-tip]")) return;
+      openActMap(card);
+    });
+    if (!observer || drawn[i]) tryDrawActMap(card);
+    else observer.observe(card);
+    i++;
+  }
+}
+
+// The observer holds the cards, and they hold their run.
+function dropMapObserver(box) {
+  box.mapObserver?.disconnect();
+  box.mapObserver = null;
+}
+
+// Puts a card's picture in, once. A throw leaves it pending, so opening it large tries again.
+function drawActMap(card) {
+  const draw = card.drawMap;
+  if (!draw) return;
+  card.querySelector(".act-map-body").innerHTML = draw();
+  card.drawMap = null;
+}
+
+// For drawing several: one map that throws is reported and the rest still draw.
+function tryDrawActMap(card) {
+  try {
+    drawActMap(card);
+  } catch (err) {
+    if (window.reportError) window.reportError(err);
+    else setTimeout(() => { throw err; });
+  }
 }
 
 // One act's map over the page, as tall as the window allows. Click outside it, or Escape, to close.
 function openActMap(card) {
+  drawActMap(card);
   const ov = document.createElement("div");
   ov.className = "act-map-overlay";
   ov.innerHTML = `<div class="act-map-large"><div class="act-map-large-head">${card.querySelector(".act-map-head").innerHTML.replace(/<svg class="act-map-zoom".*<\/svg>/, "")}<button type="button" aria-label="Close">×</button></div>${card.querySelector(".act-map-styles")?.outerHTML || ""}${card.querySelector(".act-map-body").innerHTML}</div>`;
