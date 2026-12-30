@@ -37,7 +37,6 @@ import export_check
 import local_game_data
 import progress
 import release
-import release_data_check
 import ship
 import upload_check
 import worktree_setup
@@ -48,6 +47,7 @@ CMD = "python tools/release.py run"
 STACK = "SlayMyStatsStack"
 RETRY_AFTER_S = 65   # the upload check's account has a 60 s cooldown, which the gamma smoke test also starts
 CHECKS = ("upload", "published", "aws", "prod")
+PUBLISHED_OUT_OF_TIME = 3   # release_data_check.py's exit code (not imported: the page rules' needs follow imports)
 PUBLISHED_WORKERS = 5   # the suite beside it uses 6
 PUBLISHED_BUDGET_S = {"all": 600, "some": 180}
 NIGHTLY = ["powershell", "-NoProfile", "-NonInteractive", "-Command",
@@ -350,7 +350,10 @@ def rebuild_inputs(wt: Path) -> dict:
 def page_rules(files: list) -> list[str]:
     """The page rules (registry.BRANCH_CODE) that list one of `files`, or all of them when the checks' own code
     changed. Not registry.select: it runs every rule for a file no rule lists."""
-    import check_published  # noqa: F401  (puts what the rules import on sys.path)
+    here = Path(__file__).resolve().parent
+    for folder in (here.parent, here, here / "power_curve"):   # what the rules import
+        if str(folder) not in sys.path:
+            sys.path.append(str(folder))
     from number_checks import registry
     if any(registry.checks_changed(f) and not f.endswith(".json") for f in files):
         return sorted(registry.BRANCH_CODE)
@@ -948,12 +951,12 @@ class Run:
             self.say("run: published numbers check: done.")
             return False
         waive = ' A person may accept that with `release.py waive published --reason "..."`.'
-        self.job.step("published")
         try:
             need = self.published_answer(c)
             if need["gate"] == "none":
                 self.say("run: published numbers: not needed.")
                 return False
+            self.job.step("published")
             wt = self.game_data(c)
             # the deploy only writes the marker after a rebuild, and a failed one is just a warning there
             if need["gate"] == "all" and ship.read_rebuild_marker("gamma") != rebuild_inputs(wt):
@@ -970,13 +973,14 @@ class Run:
                             capture=True)
         for text in out.splitlines():
             self.say(text)
-        if rc == release_data_check.OUT_OF_TIME and not again:
+        if rc == PUBLISHED_OUT_OF_TIME and not again:
             self.say("run: the published numbers check ran out of time: it runs once more after the test suite.")
             return True
         verdict = {0: "passed", 1: "failed"}.get(rc, "unchecked")
         record(self.repo, c, "published", verdict, f"release_data_check.py exit {rc}", rules=rules)
         if verdict == "failed":
-            named = ", ".join(release_data_check.failed_rules(out)) or "see the lines above"
+            last = next((x for x in reversed(out.splitlines()) if x.startswith("release data check:")), "")
+            named = ", ".join(re.findall(r"(\w+)=", last.partition("; failed: ")[2])) or "see the lines above"
             raise Stop(FAILED, f"the published numbers check FAILED on gamma: {named}.")
         if verdict == "unchecked":
             raise Stop(UNCHECKED, "the published numbers check could not judge." + waive)

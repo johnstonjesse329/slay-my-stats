@@ -37,6 +37,8 @@ WORDS = {PASSED: "passed", FAILED: "failed", UNJUDGED: "could not judge", OUT_OF
 ACCEPTED = ROOT / "tools" / "release_data_check_accepted.json"
 NOT_ON_GAMMA = {
     "votes": "it compares the stored counters with the vote rows, and only the nightly's votes (prod's) are counted",
+    "mod_pack": "gamma has no nightly refresh, so its mod pack is older than its rebuilt data: most figures cannot "
+                "be judged and the rule always looks thin",
 }
 PROD_RUNS = 22_291  # what each rule's `least` was sized on
 SHOWN = 20

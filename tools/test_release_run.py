@@ -631,7 +631,7 @@ class Suite(World):
     def test_runs_alongside_gamma_and_is_listed(self):
         self.add({"run.py": "x = 1\n"})
         self.assertEqual(self.go("a"), 3, self.out())
-        self.assertEqual(self.fake.calls[2:7], ["tests start", "ship gamma", "upload", "cdk", "tests wait"])
+        self.assertEqual(self.fake.calls[2:8], ["tests start", "ship gamma", "upload", "published", "cdk", "tests wait"])
         cmd = self.fake.tests_cmds[0]
         base = sh(self.work, "git", "rev-parse", "origin/main")
         self.assertEqual(cmd[2:], ["--workers", "6", "--deadline", "1500", "--base", base])
