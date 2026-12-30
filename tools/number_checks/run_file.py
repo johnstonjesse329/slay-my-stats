@@ -201,9 +201,15 @@ def same(published, expected):
     return published == sorted(expected, key=repr)
 
 
+UNPAID_UNTIL = 37  # the first parser that shows a potion or relic given at a shop as rewarded
+
+
 def unpaid_shown_bought(kind):
-    """Everything picked up at a shop is shown as bought, the purchases among it."""
+    """Everything picked up at a shop is shown as bought, the purchases among it: records parsed before
+    UNPAID_UNTIL only."""
     def proven(run, field, published, expected):
+        if type(run.parser) is not int or run.parser >= UNPAID_UNTIL:
+            return False
         picked = picks(floor_at(run, field), f"{kind}_choices", True)
         return same(published, picked) and not Counter(expected) - Counter(published)
     return proven
@@ -430,6 +436,7 @@ def shop_shelf(run, seat, index, s):
 
 
 def items(run, seat, timeline, prefix, c, teammate=False):
+    logged = run.logged_buys(seat)
     for floor, s, row in zip(floors(run), seat_stats(run, seat), timeline):
         if s is None:
             if not teammate:
@@ -442,9 +449,20 @@ def items(run, seat, timeline, prefix, c, teammate=False):
         potions, potions_left = split_picks(s, "potion_choices")
         if shop:
             shop_cards(run, seat, floor.index, c, at, row, s)
-            shop_items(run, c, at, row, s, "relic", "bought_relics")
-            shop_items(run, c, at, row, s, "potion", "bought_potions")
-            c.lists(at, row, (("relicsRewarded", []), ("potionsRewarded", [])))
+            # What was picked up and not bought is a reward (Cauldron's potions, a relic's gift). The game's
+            # purchase lists say which in a solo run, the mod's shop log on a multiplayer visit it covers;
+            # without either a multiplayer shop shows no reward.
+            for kind in ("relic", "potion"):
+                buys = logged.get(floor.index)
+                if solo(run) or buys is None:
+                    shop_items(run, c, at, row, s, kind, f"bought_{kind}s")
+                    bought = s.get(f"bought_{kind}s") or []
+                else:
+                    bought = [x for x in buys.elements() if x.startswith(kind.upper() + ".")]
+                    c.bag(f"{at}{kind}sBought", row.get(f"{kind}sBought"), bought)
+                got = Counter(picks(s, f"{kind}_choices", True)) - Counter(x for x in bought if x)
+                given = got if solo(run) or buys is not None else Counter()
+                c.bag(f"{at}{kind}sRewarded", row.get(f"{kind}sRewarded"), given.elements())
         else:
             flagged, skipped = split_cards(s)
             if is_screen(run, floor, s):

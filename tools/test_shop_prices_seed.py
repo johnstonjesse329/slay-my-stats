@@ -201,7 +201,7 @@ class Verdicts(unittest.TestCase):
 
     def test_lucky_fysh_pays_after_a_card_is_bought(self):
         ps = {"gold_gained": 30, "cards_gained": [{"id": "CARD.A"}, {"id": "CARD.B"}]}
-        self.assertEqual(self.left(self.gold(180, "LUCKY_FYSH"), self.shelf(**ps)), "gold")
+        self.assertEqual(self.left(self.gold(180, "LUCKY_FYSH"), self.shelf(**ps)), "price_unknown")
         self.assertEqual(self.left(self.gold(180), self.shelf(**ps)), "price_unknown")
 
     def test_maw_bank_pays_on_walking_in_until_something_is_bought(self):

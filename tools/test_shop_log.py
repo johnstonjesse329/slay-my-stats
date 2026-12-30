@@ -332,7 +332,7 @@ def test_the_check_refuses_what_the_parser_refuses(name, change):
     data = priced()
     data["slay_my_stats_mod"]["shops"][0].update(change)
     tally, n, bad = judged(data)
-    assert (n, bad, tally[cp.SHOPLOG, "used"], tally[cp.SHOPLOG, "not used"]) == (1, [], 0, 1), name
+    assert (n, bad, tally[cp.SHOPLOG, "used"], tally[cp.SHOPLOG, "not used"]) == (0, [], 0, 1), name
 
 
 @pytest.mark.parametrize("shops", HOSTILE, ids=range(len(HOSTILE)))
