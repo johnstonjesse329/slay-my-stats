@@ -959,8 +959,6 @@ function renderActFilter(groupId, rerender) {
   const group = document.getElementById(groupId);
   const gone = siteActStats === false;
   group.hidden = gone;
-  const bar = group.closest("[data-act-bar]");
-  if (bar) bar.hidden = gone;
   if (gone) return;
   const now = activeAct();
   group.innerHTML = `<span class="filter-label">Act</span>` + [0, 1, 2, 3].map(a =>

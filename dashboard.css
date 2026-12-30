@@ -437,25 +437,24 @@ html { -webkit-tap-highlight-color: transparent; }
     background-image: linear-gradient(rgba(255,255,255,0.06), rgba(255,255,255,0.06));
   }
 }
-/* The name column has to hold the longest word of any relic name (tools/check_overflow.py tries every one). Phones
-   narrow it, and narrow the figure columns to match, so two still show beside it. */
-@media (max-width: 409px) {
-  #relics-table col.relics-col-name { width: 9.5rem !important; }
-  #relics-table .relics-name { gap: 0.35rem; }
-  #relics-table .relics-name .fav-pic { width: 26px; height: 26px; }
+/* Phones: the four figures both pick tables start with all show beside the name, so the figure columns are
+   as narrow as their headings and the art sits above the name, which keeps the name column compact. The name
+   column still holds the longest word of any relic name (tools/check_overflow.py tries every one). */
+@media (max-width: 700px) {
+  #relics-table th.cards-num, #relics-table td.relics-num { padding-inline: 0.1rem; }
+  #relics-table .cards-key { font-size: var(--fs-xs); }
+  #relics-table col.relics-col-name { width: 7rem !important; }
+  #relics-table col.relics-col-offered { width: 3.75rem !important; }
+  #relics-table col.relics-col-pickRate { width: 3rem !important; }
+  #relics-table col.relics-col-winPicked { width: 3.4rem !important; }
+  #relics-table col.relics-col-winSkipped { width: 3.7rem !important; }
+  #relics-table th:first-child, #relics-table td:first-child { padding-inline: 0.2rem; }
+  #relics-table .relics-name { flex-direction: column; align-items: flex-start; gap: 0.15rem; font-size: var(--fs-xs); }
 }
-/* Narrow phones: a smaller name column, so two figure columns still show beside it. */
-@media (max-width: 380px) {
-  #relics-table col.relics-col-name { width: 8.75rem !important; }
-  #relics-table .relics-name { gap: 0.35rem; font-size: var(--fs-sm); }
-  #relics-table .relics-name .fav-pic { width: 22px; height: 22px; }
-}
-/* The narrowest phones: the art sits above the name, so two figure columns show before any scrolling. */
+/* The narrowest phones: a narrower name column still. */
 @media (max-width: 340px) {
   #relics-table col.relics-col-name { width: 5.875rem !important; }
-  #relics-table th:first-child, #relics-table td:first-child { padding-inline: 0.2rem; }
   #relics-table tbody td:first-child { padding-inline: 0.1rem; }
-  #relics-table .relics-name { flex-direction: column; align-items: flex-start; gap: 0.15rem; font-size: var(--fs-xs); }
 }
 /* Seeds: the same table treatment, filling its pane. */
 #seeds-table th { font-size: var(--fs-xs); font-weight: 700; color: var(--text-dim); padding: 0.6rem 0.75rem; }
@@ -475,8 +474,7 @@ html { -webkit-tap-highlight-color: transparent; }
 .fav-blocks-table td.fav-empty { color: var(--text-dim); }
 .fav-blocks-table .fav-item { border-left: 0; padding-left: 0; }
 /* On narrower screens one distinct favorite per rarity is visible at a time. */
-#relics-who, .fav-bychar-bar .fav-who { display: none; margin-bottom: 0.6rem; }
-.fav-bychar-bar .fav-who { margin: 0; }
+.fav-bychar-bar .fav-who, .fav-bychar-bar.fav-bar-who { display: none; }
 .pivot.fav-card-table { min-width: 0; }
 /* The slot headers follow the table down the page: the wrap must not clip or
    scroll, or the sticky head would stick to it instead of the viewport. */
@@ -513,7 +511,7 @@ html { -webkit-tap-highlight-color: transparent; }
 .fav-card-table .fav-count { display: block; font-size: var(--fs-xs); }
 .fav-card-table .fav-empty { padding-left: 0.5rem; }
 @media (max-width: 1620px) {
-  .fav-bychar-bar .fav-who { display: flex; }
+  .fav-bychar-bar .fav-who, .fav-bychar-bar.fav-bar-who { display: flex; }
   /* One of You / All players at a time, chosen by the switch above the table. */
   .fav-card-table:not(.show-all) .fav-half-all, .fav-card-table.show-all .fav-half-you,
   .fav-card-table:not(.show-all) .fav-who-all, .fav-card-table.show-all .fav-who-you { display: none; }
@@ -523,7 +521,6 @@ html { -webkit-tap-highlight-color: transparent; }
   .fav-card-table .fav-who-label, .fav-card-table .fav-who-head { display: none; }
 }
 @media (max-width: 1120px) {
-  #relics-who:not([hidden]) { display: flex; }
   .pivot.fav-bychar-table.fav-blocks-table { min-width: 0; }
   .fav-blocks-table .fav-groups { display: none; }
   .fav-blocks-table:not(.show-all) .fav-all, .fav-blocks-table.show-all .fav-you { display: none; }
@@ -559,8 +556,9 @@ html { -webkit-tap-highlight-color: transparent; }
 .cards-title-block { display: flex; flex-direction: column; min-width: 0; }
 .cards-since { font-size: var(--fs-xs); font-weight: 400; color: var(--text-faint); }
 .cards-coop-tag { display: inline-block; margin-left: 0.4rem; padding: 0 0.35rem; border: 1px solid rgba(157, 184, 240, 0.45); border-radius: 4px; color: #9db8f0; font-size: var(--fs-xs); line-height: 1.4; vertical-align: 1px; }
-/* You / All players: phones only (the desktop table shows both). */
-#cards-who, #relics-table-who { display: none; margin-bottom: 0.6rem; }
+/* You / All players: only where one block of figures is on screen (the desktop table shows both). A segmented
+   control on its own row. */
+#cards-who, #relics-table-who { display: none; width: fit-content; margin-bottom: 0.6rem; }
 /* Rewards / Shops, above the table's caption. */
 #cards-view { margin-bottom: 0.75rem; }
 /* Seed Data, same idea: a snug list, and the picked seed's deck and relics
@@ -4522,12 +4520,14 @@ html:not(:has(body[data-page]:not([data-page="overview"]))) { scroll-padding-top
   #shared-filter-bar .filter-pills .pill, #filter-page-slot .run-tag-btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
   #filter-page-slot .tag-filter-tags { min-width: 0; max-width: 100%; }
 
-  /* The Favorites switches as selects on the heading's line; the button groups stay as their state. */
+  /* A button group as a select on the heading's line (Seeds). */
   .fav-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin-bottom: 0.25rem; }
   .chart-box .fav-head h2 { flex: 1; margin: 0; }
   .fav-selects { display: flex; gap: 0.4rem; }
   .fav-selects select { box-sizing: border-box; height: 44px; max-width: 100%; padding: 0 0.3rem; background: var(--inset); color: var(--text); border: 1px solid var(--line); border-radius: var(--r-ctl); font: inherit; font-size: var(--fs-sm); field-sizing: content; }
-  .fav-bychar .fav-bychar-bar, .chart-box > #relics-who.relics-who { display: none; }
+  /* The Cards and Relics switches: each on its own row, narrow enough for three choices side by side. */
+  .fav-bychar-bar { flex-direction: column; align-items: flex-start; }
+  .fav-bychar-bar .roster-seg-btn { padding-inline: 8px; font-size: var(--fs-sm); }
 
   /* Events: the search and Expand all share one row (the act chips are in the panel). */
   .events-filter { flex-wrap: nowrap; gap: 0.4rem; }
@@ -4646,8 +4646,8 @@ html.profile-loading .profile-loading-note { display: flex; margin-top: 48px; }
 @media (max-width: 900px) { html.profile-loading .profile-loading-note { margin-top: 32px; } }
 .help-tip-sub { color: var(--text-faint); }
 
-/* The narrowest phones: the card sits above its name, so the three figure columns still fit. */
-@media (max-width: 360px) {
+/* Narrow phones: the card sits above its name, so all four figure columns show. */
+@media (max-width: 409px) {
   #cards-table-main td:first-child, #cards-table-main th:first-child { min-width: 6.25rem; }
   #cards-table-main .relics-name { flex-direction: column; align-items: flex-start; gap: 2px; }
 }

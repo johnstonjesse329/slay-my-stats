@@ -99,6 +99,7 @@ vm.createContext(ctx);
 const load = src => vm.runInContext(src.replace(/^(let|const) /gm, 'var '), ctx);
 const page = read('js/cards-page.js');
 load(cut(read('js/data.js'), 'const countedRelicCache', '\nDATA.runsData.forEach(run => { if (run.relicsOffered)'));
+load(cut(page, '// Both pick tables open sorted', '// ---- The Cards page itself'));
 load(cut(page, 'let cardsSortKey', '(function initCardsFilters'));
 load(cut(page, 'function aggregateCards', 'function renderCardsPage'));
 load(cut(page, 'const FAV_MIN_SHARE', '// { picks: { char'));

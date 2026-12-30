@@ -1,0 +1,24 @@
+{
+  "branch": "claude/cards-relics-match",
+  "summary": "The Cards and Relics tabs use the same switches, shared figure columns and sorting, and Relics gets a Rarity filter",
+  "acceptance": [
+    "The switches on Cards and Relics are the same segmented control at every width",
+    "Both tables start with Offered, Pick rate, Win % picked and Win % skipped",
+    "Relics has a Rarity filter"
+  ],
+  "numbers": "none",
+  "checks": [
+    {
+      "name": "Relics on a phone: segmented switches, shared columns first, rarity chips",
+      "path": "/u/{player}#relics",
+      "viewport": [390, 844],
+      "ready_when": "#relics-tbody .relics-name",
+      "expect": [
+        {"selector": "#page-relics select", "absent": true, "new": true},
+        {"selector": "#relics-rarity-starter", "count": 1, "new": true},
+        {"selector": "#relics-table-who.roster-seg", "count": 1, "new": true},
+        {"selector": "#relics-thead th:nth-child(3)", "text": "Offered", "new": true}
+      ]
+    }
+  ]
+}
