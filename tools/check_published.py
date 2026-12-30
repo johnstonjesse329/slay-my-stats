@@ -3595,9 +3595,9 @@ def _settle_visit(run, visit, split, replay, removals):
     left_relics = [c["choice"] for c in s.get("relic_choices") or [] if c.get("choice") and not c.get("was_picked")]
     removal = 1 if s.get("cards_removed") else 0
 
-    times = 0 if held["RELIC.ECTOPLASM"] > 0 else 1.25 if held["RELIC.BOWLER_HAT"] > 0 else 1
-    gained = len(s.get("cards_gained") or []) if held["RELIC.LUCKY_FYSH"] > 0 else 0
-    fysh = int(FYSH_GOLD * times)
+    payout = _fysh(held)
+    gained = len(s.get("cards_gained") or []) if payout else 0
+    fewest, most = _copies(run, visit)
 
     facts = {}
 
@@ -3750,13 +3750,11 @@ def _settle_visit(run, visit, split, replay, removals):
     for fallen in (False, True):  # an empty rarity pool gives the next rarity: only when nothing fits strictly
         low, high = None, Counter()
         for cards, left_cards in fits:
-            bought = sum(cards.values())
-            extra = int(times * FYSH_GOLD) * gained
-            per = extra // bought if bought and not gained % bought else fysh if gained else 0
-            free = gold["free"] + extra - per * bought
-            if free < 0:
-                continue
-            for state in orders(Counter(cards), per, free, fallen):
+            # a card a relic hands over (Orrery) is paid during that relic's purchase, not a card's and not free
+            if gained and (fewest != most or gained != sum(cards.values()) * fewest):
+                raise _Unsettled("cards gained that are not the cards bought times their copies, so when Lucky "
+                                 "Fysh paid for them is not known")
+            for state in orders(Counter(cards), payout * fewest if gained else 0, gold["free"], fallen):
                 found = affordable(state, left_cards, fallen)
                 if found is None:
                     continue

@@ -3043,6 +3043,15 @@ def test_the_shop_log_settles_only_unproved_rows(monkeypatch, gold, could, want)
     assert [why for _, _, why in cp.rule_shop_afford(run)[1]] == want
 
 
+def test_the_order_walk_gives_no_bought_card_the_gold_of_a_handed_over_one(monkeypatch):
+    """Two cards gained, one bought: the other came from a screen (as Orrery's do)."""
+    monkeypatch.setattr(cp, "_judge_afford", lambda *a: ("unproved", "left to the walk"))
+    floors = visit(gained=["CARD.P", "CARD.A3"], screens=[("CARD.A3", True)], held=["RELIC.LUCKY_FYSH"],
+                   gold_gained=30, after=median_gold() - prices()[4] + 30)
+    bad = cp.rule_shop_afford(card_run(floors, record(floors, rewards=["CARD.A3"])))[1]
+    assert bad and all("times their copies" in why for _, _, why in bad)
+
+
 def test_shop_afford_walks_the_orders_of_a_courier_visit(monkeypatch):
     """The gold bounds cannot tell a restock from the first shelf; walking the purchase can."""
     relics = ("RELIC.R", "RELIC.R2", "RELIC.S")
