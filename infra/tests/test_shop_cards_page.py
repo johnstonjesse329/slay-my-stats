@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 FACE = (ROOT / "js" / "card-face.js").read_text(encoding="utf-8")
 WHATIF = (ROOT / "js" / "whatif.js").read_text(encoding="utf-8")
+DETAIL = (ROOT / "js" / "run-detail.js").read_text(encoding="utf-8")
 
 # every card lists at 100; the run walked in with 80 gold
 STUBS = """
@@ -91,7 +92,51 @@ class WhatIfShop(unittest.TestCase):
         self.assertEqual(self.points({**base, "finalRelics": []})[0]["copies"], {})
 
 
+@unittest.skipUnless(shutil.which("node"), "Node required")
+class TeammateOwnCopy(unittest.TestCase):
+    def test_a_teammates_stored_run_wins_over_the_seat_read_from_the_uploaders_file(self):
+        owner = {"timeline": [{"act": 1, "floor": 1, "type": "shop"}],
+                 "partySeats": [None, {"timeline": [{"floor": 1, "cardsBought": ["RULE"]}]},
+                                {"timeline": [{"floor": 1, "cardsBought": ["RULE"]}]}]}
+        copies = {"b": {"timeline": [{"floor": 1, "cardsRewarded": ["OWNFILE"], "cardsBought": []}]}}
+        roster = [{"self": True, "slot": 0}, {"slug": "b", "slot": 1}, {"slug": "c", "slot": 2}]
+        got = run_js(f"""
+const partyRoster = () => {json.dumps(roster)}, hasRecordedParty = () => true;
+{fn(DETAIL, "partyPlayers")}
+{fn(DETAIL, "observedPartyRun")}
+console.log(JSON.stringify(partyPlayers({json.dumps(owner)}, {json.dumps(copies)}).slice(1).map(p => p.run.timeline[0])));""")
+        self.assertEqual(got[0], copies["b"]["timeline"][0])
+        self.assertEqual(got[1]["cardsBought"], ["RULE"])    # no stored run: the rule's reading stays
+
+
 import run
+
+
+def maw_run(lost):
+    """Maw Bank held from floor 1: gold goes up 12 a room, and a shop can lose gold to something that
+    is not a purchase. Floor 3 books a purchase as lost gold, covered when `lost` pays for it."""
+    def node(kind, **stats):
+        return {"map_point_type": kind, "rooms": [{"room_type": kind}],
+                "player_stats": [{"player_id": 1, "current_gold": 100, **stats}]}
+    bought = booked_run(gold_lost=lost)["map_point_history"][0][0]
+    return {"build_id": "v0.114.0", "ascension": 0, "start_time": 1795000000, "players": [{"id": 1}], "map_point_history": [[
+        node("treasure", relic_choices=[{"choice": "RELIC.MAW_BANK", "was_picked": True}]),
+        node("shop", current_gold=40, gold_lost=72, gold_gained=12), bought, node("shop", current_gold=112)]]}
+
+
+class MawBankGold(unittest.TestCase):
+    def entry_gold(self, lost):
+        seen, real = [], run._gold_range
+        run._gold_range = lambda ps, before, entry, later: seen.append(entry) or real(ps, before, entry, later)
+        try:
+            run.parse_run_data(maw_run(lost))
+        finally:
+            run._gold_range = real
+        return seen[::2]    # asked twice a shop: for its cards, then its relics
+
+    def test_only_a_purchase_stops_the_bank(self):
+        self.assertEqual(self.entry_gold(80), [12, 12, 0])
+        self.assertEqual(self.entry_gold(1), [12, 12, 12])    # not covered: not proven a purchase
 
 
 def booked_run(**over):

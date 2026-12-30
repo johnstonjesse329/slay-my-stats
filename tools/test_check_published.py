@@ -2972,6 +2972,14 @@ def test_a_proven_purchase_booked_as_lost_gold_must_not_show_as_rewarded():
     assert any("reward picks" in f for f, *_ in cp.rule_card_rows(card_run(floors, published_as(floors, False)))[1])
 
 
+@pytest.mark.parametrize("lost, paying", [(None, [True, True, False]), (1, [True, True, True])])
+def test_maw_bank_stops_on_a_proven_purchase_only(lost, paying):
+    taken = floor("treasure", 100, got=("RELIC.MAW_BANK",))
+    other = floor("shop", 40, gold_lost=72, gold_gained=12)    # gold lost to something that is not a purchase
+    floors = [taken, other, booked_as_lost(lost)[1], floor("shop", 112)]
+    assert [v["maw"] for v in cp._card_nodes(card_run(floors, {}))] == paying
+
+
 def test_lost_gold_that_does_not_cover_the_card_proves_nothing():
     run_ = card_run(booked_as_lost(lost=1), {})
     assert [cp._lost_buys(run_, v) for v, _ in cp._card_shops(run_)] == [[]]

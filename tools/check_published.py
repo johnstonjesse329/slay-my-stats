@@ -2764,7 +2764,8 @@ def _shop_walk(run, first_shelf=False):
                 next(stream)
         if not _is_room(node, "shop"):
             continue
-        maw_spent = maw_spent or (held["RELIC.MAW_BANK"] > 0 and spent > 0)
+        maw_spent = maw_spent or (held["RELIC.MAW_BANK"] > 0 and bool(spent > 0 or _lost_buys(
+            run, {"n": n, "s": s, "got": got, "entering": entering, "version": version})))
         rolls = [next(stream) for _ in range(era[3])]
         courier = shop_prices_seed.COURIER in entering
         count, per_relic, other_draws = shop_prices_seed.restock_draws(s, version) if courier else (0, 0, [])
@@ -3153,7 +3154,8 @@ def _card_nodes(run):
         shop = _is_room(node, "shop")
         fake = any(r.get("model_id") == "EVENT.FAKE_MERCHANT" for r in node.get("rooms") or [])
         maw = entering["RELIC.MAW_BANK"] > 0 and not maw_spent
-        if (shop or fake) and held["RELIC.MAW_BANK"] > 0 and (number(s.get("gold_spent")) or 0) > 0:
+        if (shop or fake) and held["RELIC.MAW_BANK"] > 0 and ((number(s.get("gold_spent")) or 0) > 0 or shop and _lost_buys(
+                run, {"n": n, "s": s, "got": got, "entering": entering, "version": version})):
             maw_spent = True
         if shop:
             out.append({"n": n, "s": s, "entering": entering, "got": got, "gold_before": gold_before,
