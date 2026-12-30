@@ -9,6 +9,7 @@ custom header still carry them, as they must.
 """
 import hashlib
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -34,6 +35,30 @@ CONTEXT = {
 
 
 def synth_templates(context: dict | None = None) -> dict:
+    """The prod and gamma templates for a context; every call returns its own copy.
+
+    Six test files need them, each in its own process. Under tools/run_tests.py SMST_SYNTH_CACHE names a folder
+    inside that run's own temp folder, so one process synthesizes and the rest read the result. The folder is
+    removed with the run, so no later run can read a stale template. Without the variable every call synthesizes.
+    """
+    context = context or CONTEXT
+    cache = os.environ.get("SMST_SYNTH_CACHE")
+    if not cache:
+        return _synth(context)
+    # CDK_CONTEXT_JSON: cdk.App reads more context from it
+    inputs = [str(INFRA), context, os.environ.get("CDK_CONTEXT_JSON")]
+    key = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+    Path(cache).mkdir(parents=True, exist_ok=True)
+    path = Path(cache) / f"{key}.json"
+    with stack._key_lock(path.with_suffix(".lock")):    # the others wait for the one synthesizing
+        if not path.exists():
+            part = path.with_suffix(".part")
+            part.write_text(json.dumps(_synth(context)), encoding="utf-8")
+            os.replace(part, path)                       # never a half-written template
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _synth(context: dict) -> dict:
     env = cdk.Environment(account="111111111111", region="us-west-2")
     def noop(_self, output_dir, *_a, **_kw):  # no pip install, no source copies
         Path(output_dir, "placeholder.txt").write_text("x")
@@ -42,7 +67,7 @@ def synth_templates(context: dict | None = None) -> dict:
             patch.object(stack._CopyIngestSources, "try_bundle", noop), \
             patch.object(stack._BuildPickLayer, "try_bundle", noop), \
             patch.object(stack._CopyPickSources, "try_bundle", noop):
-        app = cdk.App(context=context or CONTEXT, outdir=out)
+        app = cdk.App(context=context, outdir=out)
         names = {"prod": stack.SlayMyStatsStack(app, "ProdUnderTest", env=env),
                  "gamma": stack.SlayMyStatsStack(app, "GammaUnderTest", stage="gamma", env=env)}
         assembly = app.synth()
@@ -75,6 +100,19 @@ class SecretsStayOutOfLambdaEnvironments(unittest.TestCase):
                 self.assertIn(sha, text, f"{label}: fingerprint missing")
         gamma = json.dumps([fn["Properties"].get("Environment", {}) for fn in self.functions("gamma")])
         self.assertIn(stack.GAMMA_SESSION_KEY_PARAM_NAME, gamma)
+
+
+class OneSynthPerRun(unittest.TestCase):
+    def test_a_context_is_synthesized_once_and_every_caller_gets_its_own_copy(self):
+        with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, {"SMST_SYNTH_CACHE": d}), \
+                patch(f"{__name__}._synth", side_effect=lambda c: {"prod": {"Resources": dict(c)}}) as synth:
+            first = synth_templates()
+            first["prod"]["Resources"].clear()
+            self.assertEqual(synth_templates()["prod"]["Resources"], CONTEXT)
+            self.assertEqual(synth.call_count, 1)
+            other = {**CONTEXT, "alertEmail": "other@example.test"}
+            self.assertEqual(synth_templates(other)["prod"]["Resources"], other)
+            self.assertEqual(synth.call_count, 2)
 
 
 if __name__ == "__main__":
