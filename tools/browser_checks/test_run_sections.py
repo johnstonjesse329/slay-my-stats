@@ -211,7 +211,9 @@ def check_reopen(browser, base, errors):
     page = open_page(browser, base, errors)
     solo = rows(page)[1]
     party = page.evaluate("DATA.runsData.find(r => r.coop && r.coop.with.length).ts")
-    grab = "() => document.getElementById('detail-content').outerHTML.replace(' rh-new', '')"
+    # Every map drawn first: which are otherwise depends on whether the observer has fired yet.
+    grab = ("() => { document.querySelectorAll('#detail-maps .act-map').forEach(card => drawActMap(card));"
+            " return document.getElementById('detail-content').outerHTML.replace(' rh-new', ''); }")
     for ts, view in ((solo, ""), (party, "all")):
         page.evaluate("([ts, view]) => openRunLink(ts, view)", [ts, view])
         page.wait_for_function("ts => detailDrawnTs === ts && "
@@ -248,9 +250,15 @@ def check_jump(browser, base, errors):
         top = page.evaluate("document.getElementById('detail-floor-charts').getBoundingClientRect().top")
         assert 0 <= top < 400, top
         page.evaluate(RELEASE)
-        hold_and_pick(page, ts[2])
+        mapped = page.evaluate("ts => ts.find(t => (DATA.runsData.find(r => r.ts === t)?.maps || []).length)", ts[2:])
+        assert mapped, "no run with maps to print"
+        hold_and_pick(page, mapped)
         page.evaluate("dispatchEvent(new Event('beforeprint'))")
         assert "floor-charts" in state(page)["drawn"] and state(page)["ready"]
+        # Printed without scrolling: every map has its picture.
+        pictures = page.evaluate("[...document.querySelectorAll('#detail-maps .act-map-body > svg')]"
+                                 ".map(svg => svg.childElementCount)")
+        assert pictures and all(pictures), pictures
         page.evaluate(RELEASE)
         page.context.close()
 

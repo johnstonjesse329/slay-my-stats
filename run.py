@@ -991,6 +991,9 @@ def parse_run(path: Path) -> dict:
 # v36: records.damageInTurn counts pet hits and damage with no dealer (Poison, Doom, Demise, Haunt, Strangle,
 # Judgement) and carries "parts", and records.overkillTotal counts pet overkill (infra/lambda/ingest/records.py).
 # v36 affects: a run with a mod log.
+# v37: in multiplayer the Poison that Concoct adds is credited to who played Concoct, not to the attacking ally,
+# where the log proves it was Concoct's (tools/power_curve/fight_hp.py owners()).
+# v37 affects: a multiplayer run whose mod log holds Concoct's power.
 # v39: a shop in a multiplayer run before v0.107.1 is replayed with the uploader's account ID (a website upload rounds
 # the ID in the file), and what is left on a shelf counts the gold left as held.
 # A shelf card or relic the bounds leave "price_unknown" is also judged from the whole visit, every order its

@@ -629,7 +629,8 @@ def measured(log, timeline, *, run=None, build=None, log_health=None, cut=None, 
     first (lowest-floor) one. `final` is read_final's result for this log, when the caller has it."""
     if not isinstance(log, dict) or log.get("v") != 3 or not log.get("log"):
         return []
-    table, outcome = card_table(build or (run or {}).get("build") or log.get("build"))
+    build = build or (run or {}).get("build") or log.get("build")
+    table, outcome = card_table(build)
     costs = table["costs"] if table else {}
     junk = frozenset(table["junk"]) if table else frozenset()
     # The log as public readers see it: attempts the player quit and replayed are for private
@@ -649,7 +650,7 @@ def measured(log, timeline, *, run=None, build=None, log_health=None, cut=None, 
         projected = {**final.projected, "log": events}
     # `{}` on purpose: published numbers never read the move table (it feeds `intent`, what an enemy was about to do).
     # A Waterfall Giant's explosion turn still gets intent, from the log itself; intent is never published either way.
-    derived = dt.derive(projected, {}, junk=junk)
+    derived = dt.derive(projected, {}, build=build, junk=junk)
     support_recorded = any(e.get("k") == "fight0" and (e.get("a") or {}).get("support") == 1 for e in public)
     if support_recorded or run is not None:
         # `action0` and `energy+` shipped together. It also distinguishes a

@@ -120,6 +120,9 @@ PARSER_SCOPES = {
     # whole-run overkill counts pet overkill (records.py). Only a run with an event log has records, so only an
     # upload with a "telemetry" line parses differently. handler.py is untouched.
     36: {"label": "uploads with a fight log", "line_contains": "\"telemetry\"", "handler_unchanged": True},
+    # 37: Concoct's Poison is credited to who played Concoct (fight_hp.owners). Only a log that holds Concoct's power
+    # reads differently, and only a multiplayer one can (the card is multiplayer only). handler.py is untouched.
+    37: {"label": "uploads with Concoct in a fight log", "line_contains": "POWER.CONCOCT_POWER", "handler_unchanged": True},
     # 39: what is left on a shelf counts the gold left as held, older multiplayer shops replay with the uploader's
     # ID, a row left "price_unknown" is judged from the whole visit (shop_balance.py), and in a solo run a potion
     # or relic the shop node does not list as bought is given, not bought. A shop visit the mod logged is read

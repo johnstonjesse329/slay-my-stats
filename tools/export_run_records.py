@@ -50,7 +50,8 @@ def main():
         entry = {"slot": slot, "badges": badges(players[slot]), "records": None}
         tel = Path(args.telemetry) / f"{ts}.json.gz"
         if tel.exists():
-            entry["records"] = records(json.load(gzip.open(tel, "rt", encoding="utf-8")), slot)
+            entry["records"] = records(json.load(gzip.open(tel, "rt", encoding="utf-8")), slot,
+                                       build=run.get("build_id"))
         runs[ts] = entry
     OUT.parent.mkdir(exist_ok=True)
     OUT.write_text(json.dumps({"runs": runs}, separators=(",", ":")), encoding="utf-8")

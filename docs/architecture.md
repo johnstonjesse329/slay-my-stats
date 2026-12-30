@@ -534,7 +534,8 @@ with `--bucket slay-my-stats-data` (needs AWS credentials). Each has `--dry-run`
   Only creatures with the Minion power (or Fabricator bots) count as leaving with their leader.
 - The co-op split (`damageBySlot`) also credits damage the game names no dealer for (poison, Demise, Haunt, Strangle,
   Doom, Judgement, a hit the log missed) to the player whose stack or card dealt it, shared by each player's part of a
-  stack. What the log can't prove is credited to nobody.
+  stack. What the log can't prove is credited to nobody. The Poison that Concoct adds goes in the Concoct player's
+  share, not the attacker's, where the log proves it was Concoct's (otherwise the attacker's).
 - Turns a player took back with an undo mod are left out of a solo run. The log holds both the undone plays and the
   replacement, so `tools/power_curve/kept.py` follows the player's energy, card piles, HP and turn numbers and, where an
   event contradicts them, searches for the history with the fewest undos that explains the rest of the fight. A rewrite

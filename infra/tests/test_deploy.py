@@ -2131,6 +2131,7 @@ class IngestTestGate(unittest.TestCase):
                                                   "card_shop.json", "infra/lambda", "infra/tests",
                                                   "tools/power_curve/derive_telemetry.py",
                                                   "tools/power_curve/fight_hp.py", "tools/power_curve/kept.py",
+                                                  "tools/power_curve/concoct_checked.json",
                                                   "tools/deploy.py"})
 
     def test_the_measured_suite_with_the_derivation_guard_is_in_the_gate(self):

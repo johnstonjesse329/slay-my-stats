@@ -118,7 +118,7 @@ def deck_synergies(char, deck, relics, table=None, limit=SYNERGIES_SHOWN) -> lis
     return names[:limit]
 
 
-def turn_peaks(log, slot=None, timeline=None, log_health=None) -> dict:
+def turn_peaks(log, slot=None, timeline=None, log_health=None, build=None) -> dict:
     """The most Block gained, the most Block held at once and the most damage dealt (overkill included) in one
     turn of a run's event log
     (the same reading as tools/export_run_records.py, for a solo run's one player). A key
@@ -130,6 +130,7 @@ def turn_peaks(log, slot=None, timeline=None, log_health=None) -> dict:
     out when records() leaves that record out,
     and "held" when a snapshot of such a fight is higher than the best settled one."""
     block, held, unsure_held = {}, 0, 0
+    build = build or (log or {}).get("build")
     final = read_final(log or {}, timeline, log_health)
     events = final.projected.get("log") or []  # not the attempts the player quit
     solved, unsure = set(), set()
@@ -137,7 +138,7 @@ def turn_peaks(log, slot=None, timeline=None, log_health=None) -> dict:
         events, solved, unsure = final.events, final.solved, final.unsure
     # records() below needs the fuller reading of the same events: read them once.
     has_hit = any(e.get("k") == "hit" and "ovk" in (e.get("a") or {}) for e in events)
-    reading = (events, read_damage(events)) if has_hit or unsure else None
+    reading = (events, read_damage(events, build)) if has_hit or unsure else None
     touched = reading[1][1] if reading else read_fights(events)[1]
     touched = {key for key in touched if key[0] not in solved}
     for e in events:
@@ -160,7 +161,8 @@ def turn_peaks(log, slot=None, timeline=None, log_health=None) -> dict:
     if held and held >= unsure_held:
         out["held"] = held
     if has_hit or unsure and out:
-        page = records(log, slot or 0, timeline, log_health=log_health, final=final, reading=reading) or {}
+        page = records(log, slot or 0, timeline, log_health=log_health, final=final, reading=reading,
+                       build=build) or {}
         if has_hit and (page.get("damageInTurn") or {}).get("n"):
             out["hit"] = page["damageInTurn"]["n"]
         if not page.get("blockInTurn"):

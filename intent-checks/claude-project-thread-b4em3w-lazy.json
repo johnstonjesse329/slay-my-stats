@@ -1,0 +1,48 @@
+{
+  "branch": "claude/project-thread-b4em3w-lazy",
+  "summary": "A run page draws each Act map only as you scroll near it, so it opens faster on an iPhone",
+  "acceptance": [
+    "Right after a run opens, the Act maps have their headings but no pictures drawn yet on a phone",
+    "Scrolling to the Act maps draws them, with their dotted roads",
+    "A map opened large shows its roads"
+  ],
+  "numbers": "none",
+  "player": "splitswigs",
+  "checks": [
+    {
+      "name": "The maps are not drawn until they are scrolled to",
+      "path": "/u/{player}#detail/1796947410",
+      "viewport": [390, 844],
+      "touch": true,
+      "ready_when": "#page-detail[data-ready] #detail-run-header .rh-banner",
+      "expect": [
+        {"selector": "#detail-maps .act-map-head", "count": 3},
+        {"selector": "#detail-maps .act-map-body > svg", "count": 3},
+        {"selector": "#detail-maps .act-map-body > svg *", "max": 20, "new": true},
+        {"selector": "#detail-deck-relics h2", "text": "Final deck"}
+      ]
+    },
+    {
+      "name": "Jumping to the maps draws them",
+      "path": "/u/{player}#detail/1796947410",
+      "viewport": [390, 844],
+      "touch": true,
+      "ready_when": "#page-detail[data-ready] #detail-run-header .rh-banner",
+      "steps": [{"click": ".detail-section-nav [data-section='detail-maps']"}],
+      "expect": [
+        {"selector": "#detail-maps .act-map-body > svg :is(path.act-map-dots, image[href*='dot_'])", "min": 1}
+      ]
+    },
+    {
+      "name": "The large map has the dots",
+      "path": "/u/{player}#detail/1796947410",
+      "viewport": [390, 844],
+      "touch": true,
+      "ready_when": "#page-detail[data-ready] #detail-run-header .rh-banner",
+      "steps": [{"click": "#detail-maps .act-map-head"}],
+      "expect": [
+        {"selector": ".act-map-overlay svg :is(path.act-map-dots, image[href*='dot_'])", "min": 1}
+      ]
+    }
+  ]
+}

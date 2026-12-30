@@ -41,7 +41,7 @@ NEEDS = {name: _PUBLISHED for name in (
     "energy_in_turn", "block_in_turn", "energy_balance", "energy_gained", "log_coverage", "relics_obtained",
     "relics_afford", "relics_vote", "shop_replay", "shop_verdict", "site_totals", "floor_cards", "card_replay",
     "card_rows", "card_verdict", "shop_afford", "shop_bought", "shop_for_sale", "shop_log", "card_source",
-    "damage_owner", "peak_damage")}
+    "damage_owner", "peak_damage", "damage_leader")}
 NEEDS["card_table"] = (*_PUBLISHED, "card_shop.json")
 NEEDS["relic_rolls"] = (*_PUBLISHED, "tools/relic_rolls_replay.py")
 NEEDS["answer_key"] = (*_PUBLISHED, "tools/answer_key.json")

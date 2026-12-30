@@ -17,7 +17,7 @@
   "run:{deckAdded[],relicsAdded[],cardsLost[][],relicsLost[][]}": {"rules": ["deck_history"]},
   "run:finalDeck[].enchantment.amount": {"rules": ["deck_history"]},
   "run:finalDeck[].props.*": {"rules": ["deck_history"]},
-  "run:partySlot": {"rules": ["party_seats"]},
+  "run:partySlot": {"rules": ["party_seats", "damage_leader"]},
   "run:partySeats[].timeline[].{act,floor,turns,dmg,healed,gold,goldGained,hpAfter,hpBefore,maxHp,hpKnown}": {"rules": ["party_seats"]},
   "run:partySeats[].finalDeck[].upgrade": {"rules": ["party_seats"]},
   "run:partySeats[].{deckAdded[],relicsAdded[],cardsLost[][],relicsLost[][]}": {"rules": ["party_seats"]},
@@ -195,7 +195,7 @@
  "open": {
   "run:relicRolls[].{round,blitz,votes[],rolls[].relic,rolls[].who[]}": {"open": "compared by relic_rolls with the mod's chest log only: the run file records no vote, roll or Blitz round"},
   "run:relicsOffered.*[].granted": {"open": "granted is judged in shops (relics_afford), multiplayer chests (relics_vote) and solo fight and chest rooms (run_marks), not on event or Ancient rows"},
-  "run:measured[].damageBySlot[]": {"open": "the per-player split of multiplayer damage has no rule yet"},
+  "run:measured[].damageBySlot[]": {"rules": ["damage_owner"]},
   "run:records.truncated": {"open": "no rule compares it with the truncated flag of the log the records were read from"},
   "run:help[].followed": {"open": "compared on card, grid and map screens, and failed on screens with no suggestion; on a shop only a missed follow with a single log entry is judged"},
   "run:help[].followedCall": {"open": "not compared on shop or grid screens"}
@@ -236,7 +236,7 @@
   {"page": "Run page: floor charts", "figure": "Damage taken per turn", "rules": ["floor_figures", "log_taken", "page_run"]},
   {"page": "Run page: floor charts", "figure": "Arrived and blocked", "rules": ["log_taken"]},
   {"page": "Run page: floor charts", "figure": "Damage done, solo", "rules": ["log_damage"]},
-  {"page": "Run page: floor charts", "figure": "Damage done, each player", "open": "the per-player split has no rule yet"},
+  {"page": "Run page: floor charts", "figure": "Damage done, each player", "rules": ["damage_owner"]},
   {"page": "Run page: floor charts", "figure": "Cards drawn, played, card cost, energy spent, junk per turn", "rules": ["log_plays"]},
   {"page": "Run page: floor charts", "figure": "Energy gained per turn", "rules": ["energy_gained", "energy_balance"]},
   {"page": "Run page: floor charts", "figure": "Stars gained per turn", "rules": ["log_plays"]},
