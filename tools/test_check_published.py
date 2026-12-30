@@ -1576,7 +1576,8 @@ def floor(room, gold, got=(), **stats):
 def rows(*entries):
     """relicsOffered from (floor, relic, what)."""
     kinds = {"picked": {"picked": True}, "skipped": {"picked": False}, "granted": {"picked": True, "granted": True},
-             "gold": {"picked": False, "void": "gold"}, "vote": {"picked": False, "void": "vote"}}
+             "gold": {"picked": False, "void": "gold"}, "vote": {"picked": False, "void": "vote"},
+             "price_unknown": {"picked": False, "void": "price_unknown"}}
     out = {}
     for n, relic, what in entries:
         out.setdefault(relic, []).append({"floor": n, **kinds[what]})
@@ -1633,7 +1634,7 @@ def leave(floors, *relics):
     (shop(300, ["RELIC.U"], spent=75, after=80), "picked", None),  # card removal in spent, the relic in lost
     (shop(190), "skipped", "under the lowest price"),
     (shop(191), "skipped", None),
-    (shop(160, gold_gained=40), "skipped", None),  # gold gained on the floor counts
+    (shop(160, after=200, gold_gained=40), "skipped", None),  # gold gained on the floor counts
     (shop(259), "gold", "highest price covered"),
     (shop(258), "gold", None),
     (shop(190), "gold", None),
@@ -1642,7 +1643,8 @@ def leave(floors, *relics):
     (shop(94, before=["RELIC.MEMBERSHIP_CARD"]), "skipped", "under the lowest price"),
     (shop(130, before=["RELIC.MEMBERSHIP_CARD"]), "gold", "highest price covered"),  # highest 129
     (shop(160, before=["RELIC.THE_COURIER"]), "skipped", None),  # lowest 152
-    (shop(900, before=["RELIC.LORDS_PARASOL"]), "gold", None),
+    (shop(900, before=["RELIC.LORDS_PARASOL"]), "price_unknown", None),
+    (shop(900, before=["RELIC.LORDS_PARASOL"]), "gold", "Parasol shop"),
     (shop(900, before=["RELIC.LORDS_PARASOL"]), "skipped", "Parasol shop"),
     (shop(900, ["RELIC.U"], before=["RELIC.LORDS_PARASOL"]), "picked", "Parasol shop"),
     (shop(900, ["RELIC.U"], before=["RELIC.LORDS_PARASOL"], bought_relics=["RELIC.U"]), "granted", None),
@@ -1774,8 +1776,20 @@ def test_a_blitz_shop_offers_nothing():
 
 def test_a_shelf_relic_with_no_known_price_is_not_judged():
     floors = leave(shop(0), "RELIC.MODDED")
-    n, bad, unjudged = judged(cp.rule_relics_afford, floors, rows((1, "RELIC.MODDED", "skipped")))
+    n, bad, unjudged = judged(cp.rule_relics_afford, floors, rows((1, "RELIC.MODDED", "price_unknown")))
     assert not bad and unjudged == ["shelf relic with no known price"]
+
+
+@pytest.mark.parametrize("floors, relic", [
+    (shop(100, after=10), "RELIC.U"),  # gold that does not add up
+    (shop(100, before=["RELIC.MAW_BANK"]), "RELIC.U"),  # Maw Bank's 12 never arrived
+    (shop(300, before=["RELIC.LUCKY_FYSH"], cards_gained=[{"id": "CARD.P"}]), "RELIC.U"),
+    (shop(900), "RELIC.MODDED"),  # another mod's relic has no price
+])
+@pytest.mark.parametrize("void", ["price_unknown", "gold", "skipped"])
+def test_a_shop_that_proves_nothing_shows_no_verdict(floors, relic, void):
+    bad = judged(cp.rule_relics_afford, leave(floors, relic), rows((1, relic, void)))[1]
+    assert bool(bad) is (void != "price_unknown"), bad  # the planted mistake: a verdict nothing proves
 
 
 def test_a_game_relic_on_a_shelf_with_no_price_fails():
@@ -2341,6 +2355,18 @@ def test_rows_before_the_last_pick_are_reward_screens_when_no_shelf_fits():
     assert card_judged(floors, record(floors, bought=(), rewards=["CARD.BASIC"], unknown=["CARD.A1", "CARD.A3"]))[1]
 
 
+@pytest.mark.parametrize("kwargs", [
+    dict(held=["RELIC.LORDS_PARASOL"], spent=0, after=900),
+    dict(after=1),  # gold that does not add up
+    dict(held=["RELIC.MAW_BANK"]),  # Maw Bank's 12 never arrived
+])
+def test_a_card_left_where_nothing_is_proven_is_price_unknown(kwargs):
+    floors = visit(bought=(), gold=900, **{"spent": 0, **kwargs})
+    assert cp.rule_card_verdict(card_run(floors, record(floors, bought=(), unknown=SHELF)))[1] == []
+    for void in ((), SHELF):  # the planted mistake: "skipped" or void "gold" published
+        assert cp.rule_card_verdict(card_run(floors, record(floors, bought=(), void=void)))[1]
+
+
 def test_lords_parasol_sells_nothing():
     floors = visit(bought=(), gained=SHELF, shelf=(), held=["RELIC.LORDS_PARASOL"], spent=0)
     assert card_judged(floors, record(floors, bought=(), granted=list(SHELF)))[:2] == ([], [])
@@ -2398,8 +2424,8 @@ def test_a_courier_shelf_is_all_seven_slots_and_a_restock_is_judged_on_the_gold_
     assert card_judged(floors, right) == ([], [], [])
     assert card_judged(floors, record(floors, void=["CARD.A1"]))[1]     # an original: its price is replayed
     assert card_judged(floors, record(floors, void=["CARD.P"]))[1]      # a restock the gold left covers
-    poor = visit(bought=(), shelf=shelf, held=held, gold=100, gained=["CARD.P"], spent=60, after=30)
-    for state in ({"void": ["CARD.P"]}, {"unknown": ["CARD.P"]}, {}):   # 30 left: nothing to disprove
+    poor = visit(bought=(), shelf=shelf, held=held, gold=100, gained=["CARD.P"], spent=60, after=40)
+    for state in ({"void": ["CARD.P"]}, {"unknown": ["CARD.P"]}, {}):   # 40 left: nothing to disprove
         bad = card_judged(poor, record(poor, bought=["CARD.P"], **state))[1]
         assert not [b for b in bad if "CARD.P " in b[0]]
 

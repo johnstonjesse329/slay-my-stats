@@ -127,7 +127,8 @@ Known gaps:
   invented or lost at an elite, solo chest, event, Ancient or the Fake Merchant passes them, and so
   do the skipped and void rows there.
 - A shop's shelf is not in the run file beyond relic_choices: it is all that is compared. Between the lowest and
-  highest price a relic can be asked at, "skipped", void "gold" and void "price_unknown" cannot be disproven.
+  highest price a relic can be asked at, "skipped", void "gold" and void "price_unknown" cannot be disproven,
+  unless the visit proves no verdict at all (_unproven) or the relic is another mod's with no price.
 - shop_replay measures the price replay (shop_prices_seed.py, whose generators and formula it shares) against
   the raw runs, per build. shop_verdict compares published rows with it only where the price is one number and
   the gold is certain.
@@ -2483,19 +2484,44 @@ def _price(run, relic, roll, held):
     return int(cost + 1e-9)
 
 
+def _unproven(s, gold_before, maw, held):
+    """Why a shop visit can carry no verdict at all, or None: Lord's Parasol left nothing for sale, its gold does
+    not add up from the floor before, or less was gained than the relics held on entering pay. gold_before is None
+    on the first floor. maw is whether Maw Bank paid on walking in."""
+    if held[PARASOL] > 0:
+        return "Lord's Parasol shop"
+    have, gained = number(s.get("current_gold")), number(s.get("gold_gained")) or 0
+    if have is None:
+        return "no record of the gold"
+    out = sum(number(s.get(k)) or 0 for k in ("gold_spent", "gold_lost", "gold_stolen"))
+    if gold_before is not None and gold_before + gained - out != have:
+        return "gold that does not add up"
+    times = 0 if held["RELIC.ECTOPLASM"] > 0 else 1.25 if held["RELIC.BOWLER_HAT"] > 0 else 1
+    pays = int(MAW_GOLD * times) if maw else 0
+    if held["RELIC.LUCKY_FYSH"] > 0:
+        pays += _fysh(held) * len(s.get("cards_gained") or [])
+    return "less gold gained than the relics held pay" if gained < pays else None
+
+
 def rule_relics_afford(run):
     """Shops, on raw facts only: each relic left unpicked on the shelf is one unpicked row and there are
     no others, what counts as bought was paid for, a relic the player could not have paid for is not
     offered or void "price_unknown", one they certainly could is not void, and every game relic on a shelf
-    has a price."""
+    has a price. A shelf relic of a visit that proves nothing (_unproven), or of another mod with no price, is
+    void "price_unknown"; on a visit the mod's shop log covers, the log's verdict stands (rule_shop_log)."""
     rows = _relic_rows(run)
     checked, bad, unjudged = 0, [], []
-    held, before = Counter(), None  # relics held and gold on entering the floor
+    held, before, maw_spent = Counter(), None, False  # relics held and gold on entering the floor
     for n, (node, s) in enumerate(zip(run.nodes, run.stats)):
         entering, gold_before = +held, before
         held.update(_obtained(run, n))
         held.subtract(s.get("relics_removed") or [])
         before = number(s.get("current_gold"))
+        maw = entering["RELIC.MAW_BANK"] > 0 and not maw_spent
+        if ((_is_room(node, "shop") or any(
+                r.get("model_id") == "EVENT.FAKE_MERCHANT" for r in node.get("rooms") or []))
+                and held["RELIC.MAW_BANK"] > 0 and (number(s.get("gold_spent")) or 0) > 0):
+            maw_spent = True
         if not _is_room(node, "shop"):
             continue
         left = Counter(c["choice"] for c in s.get("relic_choices") or [] if c.get("choice") and not c.get("was_picked"))
@@ -2508,6 +2534,8 @@ def rule_relics_afford(run):
         gained, spent, after = number(s.get("gold_gained")) or 0, number(s.get("gold_spent")) or 0, \
             number(s.get("current_gold"))
         free = run.doc.get("game_mode") == "blitz" or PARASOL in entering
+        logged = n in _logged(run)[0]
+        unproven = None if logged else _unproven(s, gold_before, maw, entering)
         if n:
             gold = None if gold_before is None else gold_before + gained
         else:
@@ -2529,8 +2557,14 @@ def rule_relics_afford(run):
         for relic, row in rows[n]:
             state, at = _row_state(row), f"floor {n} shop {relic}"
             low, high = _price(run, relic, 0.85, discounted), _price(run, relic, 1.15, entering)
+            shown = state in ("skipped", "void gold")
             if state == "void vote":
                 bad.append((at, state, "no vote in a shop"))
+            elif unproven and (shown or state == "void price_unknown"):
+                if shown:
+                    bad.append((f"{at} verdict shown ({unproven})", state, "void price_unknown"))
+            elif logged and PARASOL in entering and (shown or state == "void price_unknown"):
+                pass  # the shop log says what was left (rule_shop_log)
             elif free:
                 if state in ("picked", "skipped", "void price_unknown"):
                     bad.append((f"{at} (Blitz or Lord's Parasol shop)", state, "granted or void gold"))
@@ -2547,7 +2581,11 @@ def rule_relics_afford(run):
                 elif low is None:
                     unpriced(at, state, relic, "bought relic")
             elif low is None:
-                unpriced(at, state, relic, "shelf relic")
+                game = run.game.relic_rarity
+                if shown and not logged and game and relic not in game and relic not in run.game.known:
+                    bad.append((f"{at} verdict on another mod's relic with no price", state, "void price_unknown"))
+                else:
+                    unpriced(at, state, relic, "shelf relic")
             elif state == "skipped":
                 if gold is None:
                     unjudged.append("no record of the gold on entering the shop")
@@ -2858,8 +2896,9 @@ def rule_shop_verdict(run):
                          if sum(x for x, c in zip(f, rows) if c.get("was_picked")) == shop["spent"]]
                 if not found:
                     break
-        if PARASOL in shop["entering"]:
-            continue
+        if PARASOL in shop["entering"] or (shop["n"] not in _logged(run)[0]
+                                           and _unproven(shop["s"], shop["gold_before"], shop["maw"], shop["entering"])):
+            continue  # no verdict to require; rule_relics_afford fails a shown one
         left = [i for i, c in enumerate(rows) if not c.get("was_picked")]
         if not left:
             continue
@@ -3366,9 +3405,9 @@ def _left_verdicts(run, visit, split):
 
 def rule_card_verdict(run):
     """A card left unpicked in a shop is "skipped" when the gold there covered every price it could have had,
-    void "gold" when the gold covered none, "skipped" on a reward screen, void "gold" with Lord's Parasol and
-    void "price_unknown" on a shelf with no single fit (no slot pattern, a card the game data lacks, Dolly's
-    copy in doubt). Also counts the published "price_unknown" rows."""
+    void "gold" when the gold covered none, "skipped" on a reward screen, and void "price_unknown" on a shelf
+    with no single fit (no slot pattern, a card the game data lacks, Dolly's copy in doubt) or of a visit that
+    proves nothing (_unproven: Lord's Parasol, gold that does not add up). Also counts the published "price_unknown" rows."""
     shops = _card_shops(run)
     if not shops:
         return 0, []
@@ -3391,11 +3430,12 @@ def rule_card_verdict(run):
             continue
         screens = unpicked[:len(unpicked) - len(split["shelf"])]
         want = [(c, "skipped", False) for c in screens]
-        if split["status"] == "fit":
+        unproven = n not in _logged(run)[0] and _unproven(s=visit["s"], gold_before=visit["gold_before"],
+                                                          maw=visit["maw"], held=visit["entering"])
+        if split["status"] == "fit" and not unproven:
             want += _left_verdicts(run, visit, split)
         else:
-            state = "void gold" if split["status"] == "parasol" else "void price_unknown"
-            want += [(c, state, False) for c in split["shelf"]]
+            want += [(c, "void price_unknown", False) for c in split["shelf"]]
         if n in _logged(run)[0]:  # the log settles what the run file leaves open (rule_shop_log judges those)
             want = [w for w in want if w[1] != "void price_unknown"]
         certain = defaultdict(Counter)
