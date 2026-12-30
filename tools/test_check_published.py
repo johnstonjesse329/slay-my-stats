@@ -3469,3 +3469,48 @@ def test_showcase_peaks_of_a_floor_with_two_fights_are_not_judged():
     run.raw_log = events
     from number_checks import site_files
     assert site_files.log_peaks(run, False) == (None, None)
+
+
+# card_verdict and shop_verdict accept a void "price_unknown" only where shop_afford's judgment proves neither verdict
+def courier_relics(states, covered=False):
+    """The failures of shop_verdict and shop_afford on a Courier shelf entered with the first relic's replayed
+    price, or with its highest possible price (covered). The orders cannot be walked (no cards are listed), so only
+    the price bounds can prove a verdict, and at the replayed price they straddle the gold."""
+    seed = rolled_seed()
+    era, u = rolls_of(seed)
+    bases = cp.shop_prices_seed.BASES
+    gold = cp.shop_prices_seed.price(bases["Common"], u[era[4]], 0.8)
+    highest = int(round(bases["Common"] * 1.15) * 0.8 + 1e-9)
+    assert gold < highest
+    gold = highest if covered else gold
+    shelf = ["RELIC.C", "RELIC.U", "RELIC.S"]
+    floors = [floor("monster", gold, ["RELIC.THE_COURIER"]),
+              floor("shop", gold, gold_spent=0)]
+    floors[1]["player_stats"][0]["relic_choices"] = [{"choice": c, "was_picked": False} for c in shelf]
+    offered = rows(*[(1, relic, what) for relic, what in zip(shelf, states)])
+    return [judged(rule, floors, offered, seed=seed, parser=35)[1]
+            for rule in (cp.rule_shop_verdict, cp.rule_shop_afford)]
+
+
+def test_shop_verdict_accepts_price_unknown_only_where_neither_verdict_can_be_proved():
+    unknown = ["price_unknown", "gold", "gold"]
+    verdicts, afford_ = courier_relics(unknown)
+    assert not [f for f in verdicts if "RELIC.C" in f[0]]
+    assert not [f for f in afford_ if "RELIC.C" in f[0]]
+    for shown in ("skipped", "gold"):  # a verdict shown that nothing proves still fails
+        assert [f for f in courier_relics([shown, "gold", "gold"])[1] if "RELIC.C" in f[0]]
+    # planted mistake: gold that covers any price proves the skip, so "price_unknown" is refused
+    assert [f for f in courier_relics(unknown, covered=True)[0] if "RELIC.C" in f[0]]
+
+
+@pytest.mark.parametrize("proves", [False, True])
+def test_card_verdict_accepts_price_unknown_only_where_neither_verdict_can_be_proved(monkeypatch, proves):
+    floors = visit()
+    card = next(c for c in SHELF if c != "CARD.P" and c not in dear(median_gold()))
+    pub = record(floors, void=dear(median_gold()), unknown=[card])
+    if not proves:
+        def stuck(*args):
+            raise cp._Unsettled("planted")
+        monkeypatch.setattr(cp, "_judge_afford", lambda *args: ("unproved", "planted"))
+        monkeypatch.setattr(cp, "_settle_visit", stuck)
+    assert bool(cp.rule_card_verdict(card_run(floors, pub))[1]) is proves

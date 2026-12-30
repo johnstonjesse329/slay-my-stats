@@ -90,7 +90,9 @@ bears out must equal the replayed one, and the published shop rows and "shopLog"
 
 shop_afford judges every unbought shelf row, card or relic, against the whole visit's gold: "skipped" and
 void "gold" must hold in every order of purchases, gains and losses that balances. A verdict it cannot prove
-fails with why; only void "price_unknown", which claims nothing, is counted and passed over.
+fails with why; only void "price_unknown", which claims nothing, is counted and passed over. card_verdict and
+shop_verdict accept a "price_unknown" where they would demand a verdict only when the same judgment can prove
+neither "skipped" nor void "gold" for that item.
 
 The relic rules (relics_obtained, relics_afford, relics_vote) judge only profiles whose summary
 (users/<slug>.json.gz) says parser 34 or later: an older record has no "void" rows, so it is "not
@@ -3082,8 +3084,10 @@ def _arrival_gold(shop, copies, restock=True):
 def rule_shop_verdict(run):
     """A relic left on a shelf whose replayed price is one number, with the gold to judge it against certain,
     is "skipped" when the gold covered it and void "gold" when it did not. Slots and gold are worked out here.
-    A relic-only payment that fits no arrangement ends the judging from that shop on."""
+    A relic-only payment that fits no arrangement ends the judging from that shop on. A relic whose verdict
+    shop_afford's judgment cannot prove either way may also be void "price_unknown"."""
     checked, bad, rows_of = 0, [], None
+    visits = None
     for shop in _shop_walk(run):
         shelf = _shelf(run, shop)
         if not shelf:
@@ -3118,11 +3122,17 @@ def rule_shop_verdict(run):
             if cost is None or gold is None or gold[0] < cost <= gold[1]:
                 run.tally[VERDICT, "unsure"] += 1
                 continue
-            checked += 1
-            run.tally[VERDICT, "rows"] += 1
             want = "skipped" if gold[0] >= cost else "void gold"
             states = [_row_state(row) for name, row in rows_of.get(shop["n"], [])
                       if name == relic and not row.get("picked")]
+            if states == ["void price_unknown"]:
+                if visits is None:
+                    visits = {visit["n"]: (visit, split) for visit, split in _card_shops(run)}
+                if shop["n"] in visits and not _verdict_provable(run, *visits[shop["n"]], "relic", relic):
+                    run.tally[VERDICT, "unsure"] += 1
+                    continue
+            checked += 1
+            run.tally[VERDICT, "rows"] += 1
             if states != [want]:
                 run.tally[VERDICT, "failed"] += 1
                 bad.append((f"floor {shop['n']} shop {relic} verdict", states, [want, f"price {cost}", f"gold {gold}"]))
@@ -3670,7 +3680,8 @@ def rule_card_verdict(run):
     """A card left unpicked in a shop is "skipped" when the gold there covered every price it could have had,
     void "gold" when the gold covered none, "skipped" on a reward screen, and void "price_unknown" on a shelf
     with no single fit (no slot pattern, a card the game data lacks, Dolly's copy in doubt) or of a visit that
-    proves nothing (_unproven: Lord's Parasol, gold that does not add up). Also counts the published "price_unknown" rows."""
+    proves nothing (_unproven: Lord's Parasol, gold that does not add up). A shelf card whose verdict shop_afford's
+    judgment cannot prove either way may also be void "price_unknown". Also counts the published "price_unknown" rows."""
     shops = _card_shops(run)
     if not shops:
         return 0, []
@@ -3701,7 +3712,7 @@ def rule_card_verdict(run):
             want += [(c, "void price_unknown", False) for c in split["shelf"]]
         if n in _logged(run)[0]:  # the log settles what the run file leaves open (rule_shop_log judges those)
             want = [w for w in want if w[1] != "void price_unknown"]
-        certain = defaultdict(Counter)
+        certain, shelved = defaultdict(Counter), Counter((c, state) for c, state, _ in want[len(screens):] if state)
         for card, state, replayed in want:
             if state is None:
                 run.tally[CARD_VERDICT, "unsure"] += 1
@@ -3710,7 +3721,15 @@ def rule_card_verdict(run):
             run.tally[CARD_VERDICT, "replayed" if replayed else "by rule or bounds"] += 1
             checked += 1
         for card, states in certain.items():
-            got = Counter(_row_state(row) for name, row in mine if name == card and not row.get("picked"))
+            left = [row for name, row in mine if name == card and not row.get("picked")]
+            got = Counter(_row_state(row) for row in left)
+            unknown = sum(_row_state(row) == "void price_unknown" and not row.get("reward") for row in left)
+            if states - got and unknown and not _verdict_provable(run, visit, split, "card", card):
+                shelf_missing = Counter({state: k for state, k in (states - got).items() if shelved[card, state]})
+                excused = Counter(sorted(shelf_missing.elements())[:unknown])
+                states = states - excused
+                checked -= sum(excused.values())
+                run.tally[CARD_VERDICT, "unsure"] += sum(excused.values())
             if states - got:
                 run.tally[CARD_VERDICT, "failed"] += sum((states - got).values())
                 bad.append((f"floor {n} shop {card} verdict", sorted(got.elements()), sorted(states.elements())))
@@ -4070,6 +4089,101 @@ def _settle_visit(run, visit, split, replay, removals):
     raise _Unsettled("no order of the replayed prices adds up to the visit's gold")
 
 
+def _removals_before(run):
+    """{floor: cards removed at the shops before it}."""
+    removals, before = 0, {}
+    for n, (node, s) in enumerate(zip(run.nodes, run.stats)):
+        before[n] = removals
+        if node.get("map_point_type") == "shop" or _is_room(node, "shop"):
+            removals += len(s.get("cards_removed") or [])
+    return before
+
+
+def _shelf_items(run, n):
+    """[(kind, name, state)] of the cards and relics published as left on a shop's shelf."""
+    rows = ([("card", name, row) for name, row in _floor_rows(run, "cardsOffered").get(n, []) if not row.get("reward")]
+            + [("relic", name, row) for name, row in _relic_rows(run).get(n, [])])
+    return [(kind, name, _row_state(row)) for kind, name, row in rows
+            if not row.get("picked") and not row.get("granted")]
+
+
+def _judge_visit(run, visit, split, replay, removals, items):
+    """(judged, contradictions) of one visit's shelf `items` [(kind, name, state)]: judged is
+    [[kind, name, state, "proved" | "failed" | "unproved", why]] of every item but the void "price_unknown"
+    ones, contradictions the walked orders the shop log disagrees with, as failures."""
+    n = visit["n"]
+    logged = _logged(run)[0]
+    gold = _visit_gold(run, visit)
+    offers = {"card": _card_offers(run, visit, split), "relic": _relic_offers(run, visit, replay)}
+    judged, bad = [], []
+    for kind, name, state in items:
+        if state == "void price_unknown":
+            continue
+        if state not in ("skipped", "void gold"):
+            result, why = "failed", "not a verdict a shop shelf can have"
+        elif PARASOL in visit["entering"]:
+            result, why = "unproved", "Lord's Parasol shop, nothing was for sale"
+        elif isinstance(gold, str):
+            result, why = "unproved", gold
+        else:
+            offer = offers[kind](name)
+            if offer is None:
+                result, why = "unproved", "no known price"
+            else:
+                result, why = _judge_afford(state, gold, *offer)
+        judged.append([kind, name, state, result, why])
+    walked, stuck = {}, None
+    if PARASOL not in visit["entering"] and (n in logged or any(j[3] == "unproved" for j in judged)):
+        try:
+            walked = _settle_visit(run, visit, split, replay, removals)
+        except _Unsettled as e:
+            stuck = str(e)
+    if n in logged:  # the log settles the unproved rows, and the walked orders must agree with what it says
+        could = logged[n]["affordable"]
+        for (kind, name), (fewest, most) in walked.items():
+            said = could[name]
+            if name in logged[n]["left"] and not fewest <= said <= most:
+                bad.append((f"floor {n} shop {name} affordability: log, replayed orders", said, [fewest, most]))
+        for j in judged:
+            _, name, state, result, why = j
+            if state in ("skipped", "void gold") and name in logged[n]["left"]:
+                enough = could[name] if state == "skipped" else logged[n]["left"][name] - could[name]
+                if result == "unproved":
+                    j[3:] = ("proved", None) if enough else ("failed", "the shop log says otherwise")
+                elif bool(enough) != (result == "proved"):  # the log never clears what the run file disproves
+                    j[3:] = ("failed", "contradiction: the shop log says it holds, but " + why if enough
+                             else "contradiction: the run file proves it, but the shop log says otherwise")
+    copies = Counter((kind, name) for kind, name, _ in items)
+    said = Counter(items)
+    for j in judged:
+        kind, name, state, result, why = j
+        if result != "unproved" or n in logged:
+            continue
+        if (kind, name) in walked:
+            fewest, most = walked[kind, name]
+            holds = (fewest >= said[kind, name, state] if state == "skipped"
+                     else most <= copies[kind, name] - said[kind, name, state])
+            j[3:] = ("proved", None) if holds else ("failed", "an order of the replayed prices says otherwise")
+        elif stuck:
+            j[4] = f"{why}; {stuck}"
+    return judged, bad
+
+
+def _verdict_provable(run, visit, split, kind, name):
+    """Whether rule_shop_afford's judgment can prove "skipped" or void "gold" for one of the item's rows
+    published void "price_unknown". Where it can prove neither, the older verdict rules demand none."""
+    items = _shelf_items(run, visit["n"])
+    at = items.index((kind, name, "void price_unknown"))
+    replay = next((shop for shop in _shop_walk(run) if shop["n"] == visit["n"]), None)
+    removals = _removals_before(run)[visit["n"]]
+    for state in ("skipped", "void gold"):
+        supposed = items[:at] + [(kind, name, state)] + items[at + 1:]
+        judged, _ = _judge_visit(run, visit, split, replay, removals, supposed)
+        if any(j[:4] == [kind, name, state, "proved"] for j in judged):
+            return True
+    return False
+
+
 def rule_shop_afford(run):
     """Every card and relic left on a shop shelf and published "skipped" (the player could afford it at some
     point of the visit) or void "gold" (never could) must hold in every order of purchases, gains and losses
@@ -4083,78 +4197,17 @@ def rule_shop_afford(run):
     if not shops:
         return 0, []
     _card_parser(run)
-    cards, relics = _floor_rows(run, "cardsOffered"), _relic_rows(run)
     replays = {shop["n"]: shop for shop in _shop_walk(run)}
-    logged = _logged(run)[0]
     proved, bad = 0, []
-    removals = 0
-    before = {}
-    for n, (node, s) in enumerate(zip(run.nodes, run.stats)):
-        before[n] = removals
-        if node.get("map_point_type") == "shop" or _is_room(node, "shop"):
-            removals += len(s.get("cards_removed") or [])
+    before = _removals_before(run)
     for visit, split in shops:
         n = visit["n"]
-        rows = ([("card", name, row) for name, row in cards.get(n, []) if not row.get("reward")]
-                + [("relic", name, row) for name, row in relics.get(n, [])])
-        rows = [(kind, name, row) for kind, name, row in rows if not row.get("picked") and not row.get("granted")]
-        if not rows:
+        items = _shelf_items(run, n)
+        if not items:
             continue
-        gold = _visit_gold(run, visit)
-        offers = {"card": _card_offers(run, visit, split), "relic": _relic_offers(run, visit, replays.get(n))}
-        judged = []
-        for kind, name, row in rows:
-            state = _row_state(row)
-            if state == "void price_unknown":
-                run.tally[AFFORD, "price_unknown"] += 1
-                continue
-            if state not in ("skipped", "void gold"):
-                result, why = "failed", "not a verdict a shop shelf can have"
-            elif PARASOL in visit["entering"]:
-                result, why = "unproved", "Lord's Parasol shop, nothing was for sale"
-            elif isinstance(gold, str):
-                result, why = "unproved", gold
-            else:
-                offer = offers[kind](name)
-                if offer is None:
-                    result, why = "unproved", "no known price"
-                else:
-                    result, why = _judge_afford(state, gold, *offer)
-            judged.append([kind, name, state, result, why])
-        walked, stuck = {}, None
-        if PARASOL not in visit["entering"] and (n in logged or any(j[3] == "unproved" for j in judged)):
-            try:
-                walked = _settle_visit(run, visit, split, replays.get(n), before[n])
-            except _Unsettled as e:
-                stuck = str(e)
-        if n in logged:  # the log settles the unproved rows, and the walked orders must agree with what it says
-            could = logged[n]["affordable"]
-            for (kind, name), (fewest, most) in walked.items():
-                said = could[name]
-                if name in logged[n]["left"] and not fewest <= said <= most:
-                    bad.append((f"floor {n} shop {name} affordability: log, replayed orders", said, [fewest, most]))
-            for j in judged:
-                _, name, state, result, why = j
-                if state in ("skipped", "void gold") and name in logged[n]["left"]:
-                    enough = could[name] if state == "skipped" else logged[n]["left"][name] - could[name]
-                    if result == "unproved":
-                        j[3:] = ("proved", None) if enough else ("failed", "the shop log says otherwise")
-                    elif bool(enough) != (result == "proved"):  # the log never clears what the run file disproves
-                        j[3:] = ("failed", "contradiction: the shop log says it holds, but " + why if enough
-                                 else "contradiction: the run file proves it, but the shop log says otherwise")
-        copies = Counter((kind, name) for kind, name, _ in rows)
-        said = Counter((kind, name, _row_state(row)) for kind, name, row in rows)
-        for j in judged:
-            kind, name, state, result, why = j
-            if result != "unproved" or n in logged:
-                continue
-            if (kind, name) in walked:
-                fewest, most = walked[kind, name]
-                holds = (fewest >= said[kind, name, state] if state == "skipped"
-                         else most <= copies[kind, name] - said[kind, name, state])
-                j[3:] = ("proved", None) if holds else ("failed", "an order of the replayed prices says otherwise")
-            elif stuck:
-                j[4] = f"{why}; {stuck}"
+        run.tally[AFFORD, "price_unknown"] += sum(state == "void price_unknown" for _, _, state in items)
+        judged, contradictions = _judge_visit(run, visit, split, replays.get(n), before[n], items)
+        bad += contradictions
         for kind, name, state, result, why in judged:
             run.tally[AFFORD, result] += 1
             if result == "proved":
