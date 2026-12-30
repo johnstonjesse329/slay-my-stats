@@ -2980,6 +2980,11 @@ def test_maw_bank_stops_on_a_proven_purchase_only(lost, paying):
     assert [v["maw"] for v in cp._card_nodes(card_run(floors, {}))] == paying
 
 
+def test_a_proven_purchases_shelf_copy_is_not_counted_as_skipped():
+    assert card_run(booked_as_lost(), {}).shelf_sold(0) == {1: Counter({"CARD.P": 1})}
+    assert card_run(booked_as_lost(lost=1), {}).shelf_sold(0) == {1: Counter()}
+
+
 def test_lost_gold_that_does_not_cover_the_card_proves_nothing():
     run_ = card_run(booked_as_lost(lost=1), {})
     assert [cp._lost_buys(run_, v) for v, _ in cp._card_shops(run_)] == [[]]

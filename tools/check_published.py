@@ -1220,6 +1220,18 @@ class Run:
                                    "screen": Counter(split["unpicked"]) - shelf, "gained": split["gained"]}
         return self.splits[seat]
 
+    def shelf_sold(self, seat):
+        """{floor: the shelf copies of one seat's proven purchases (_lost_buys), still listed unpicked}."""
+        run = self if seat == self.seat else Run(self.pub, self.doc, seat, None, self.game,
+                                                 name=self.name, parser=self.parser)
+        out = {}
+        for visit in _card_nodes(run):
+            if not visit["courier"]:
+                listed = Counter((c.get("card") or {}).get("id") for c in visit["s"].get("card_choices") or []
+                                 if not c.get("was_picked"))
+                out[visit["n"]] = Counter(_lost_buys(run, visit)) & listed
+        return out
+
     def release(self, packed):
         """Drop what only the per-run rules read, so the whole-site rules can hold every run.
         raw_log and events are read again from `packed` when asked for; of the log's
