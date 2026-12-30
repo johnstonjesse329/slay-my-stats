@@ -2085,7 +2085,11 @@ def _judge_owners(field, shown, removed, walk):
 # run all of it; in multiplayer the uploader's share, by _Owners). It keeps its own turn numbers: a turn lasts
 # until the next one's first event, so damage at the end of the enemies' turn stays with the turn that ended.
 # A fight with a sign of an undone turn is judged only as far as the fights without one bound it. In a solo run
-# the HP of each clean fight must also equal the fight row's `removed`. It judges profiles at PEAK_PARSER or later
+# the HP of each clean fight must also equal the fight row's `removed`. The peak's dealt and overkill and the
+# run's records.overkillTotal (own and pet) are counted the same way. Which losses were Doom is read from the
+# log's own `doom` events (the game names who Doom killed), not from fight_hp.py. No other loss has a record of
+# its own: what counts as a loss at all, and Judgement and unexplained losses, come from fight_hp.read(), the
+# reading records.py uses, so a mistake there passes this rule. It judges profiles at PEAK_PARSER or later
 # (CHECK_PEAK_PARSER overrides it for a trial).
 
 PEAK_PARSER = 36
@@ -2121,24 +2125,36 @@ class _PeakOwners(_Owners):
 
 def _peak_fight(events, seat, party):
     """One fight's ({turn: {part: damage}}, {turn: damage nobody can be named for}, enemy HP removed,
-    whether a counted hit shows no HP loss)."""
+    HP of the counted hits that show no HP loss, {turn: overkill in own and pet hits})."""
     closed = next((k + 1 for k, e in enumerate(events) if e.get("k") == "fight1"), len(events))
     walk = _PeakOwners(events[:closed], party)
     waiting, receipt_only = defaultdict(list), {}
-    silent = False
+    silent = 0
+    emptied, doomed = {}, set()  # losses to 0 HP with no hit yet: {index: name}; those a `doom` event names
     for i, e in enumerate(events[:closed]):
         a = e.get("a") or {}
         if e.get("k") == "hp" and a.get("c") != "P" and whole(a.get("d")) < 0:
             waiting[_creature(a, a.get("c")), -a["d"]].append(i)
             if walk.causes.get(fight_hp.ref(e)) == "hit":
                 receipt_only[i] = -a["d"]
+            if a.get("hp") == 0:
+                emptied[i] = a.get("c")
+        elif e.get("k") == "doom":
+            for name in a.get("c") or []:
+                last = max((k for k, who in emptied.items() if who == name), default=None)
+                if last is not None:
+                    del emptied[last]
+                    doomed.add(last)
         elif e.get("k") == "hit" and a.get("t") != "P" and _count(a.get("unb")):
             found = waiting.get((_creature(a, a.get("t")), a["unb"]))
             if found:
-                receipt_only.pop(found.pop(), None)
-            else:
-                silent = silent or walk.causes.get(fight_hp.ref(e)) in fight_hp.COUNTED
+                k = found.pop()
+                receipt_only.pop(k, None)
+                emptied.pop(k, None)
+            elif walk.causes.get(fight_hp.ref(e)) in fight_hp.COUNTED:
+                silent += a["unb"]
     turns, doubt, removed, turn = defaultdict(Counter), Counter(), 0, 1
+    over = Counter()
     seen, ended = 1, False  # the highest turn number so far, and whether the enemies have ended their turn since
     for i, e in enumerate(events):
         a, k = e.get("a") or {}, e.get("k")
@@ -2168,8 +2184,10 @@ def _peak_fight(events, seat, party):
                 if by == "P":
                     if party == 1 or (a.get("sourceSlot", a.get("targetSlot")) or 0) == seat:
                         turns[turn]["own"] += amount
+                        over[turn] += whole(a.get("ovk"))
                 elif party == 1 or dealer == seat:
                     turns[turn]["pet"] += amount
+                    over[turn] += whole(a.get("ovk"))
                 elif dealer is None:
                     doubt[turn] += amount
             elif cause and hp > 0:
@@ -2181,17 +2199,18 @@ def _peak_fight(events, seat, party):
                 if party > 1 and dealer is None:
                     doubt[turn] += hp - sum(shares or [])
         elif k == "hp" and a.get("c") != "P" and whole(a.get("d")) < 0:
-            if not (cause in ("doom", "judgement", "unknown") or i in receipt_only):
+            doom = i in doomed and cause not in ("ally", "dead", "undone")
+            if not (doom or cause in ("doom", "judgement", "unknown") or i in receipt_only):
                 continue
             hp = -a["d"]
             removed += hp
             shares, _ = walk.split.get(i, (None, None))
             got = hp if party == 1 else shares[seat] if shares else 0
             if got:
-                turns[turn]["doom" if cause == "doom" else "other"] += got
+                turns[turn]["doom" if doom else "other"] += got
             if party > 1:
                 doubt[turn] += hp - sum(shares or [])
-    return turns, doubt, removed, silent
+    return turns, doubt, removed, silent, over
 
 
 def _peak_value(parts):
@@ -2206,8 +2225,9 @@ def _peak_value(parts):
 
 def rule_peak_damage(run):
     """records.damageInTurn is the most damage one turn of the uploader did, with the parts it was made of, or
-    nothing when damage nobody can be named for could have made another turn or size."""
-    if run.log is None or not run.pub.get("records"):
+    nothing when damage nobody can be named for could have made another turn or size; records.overkillTotal is
+    the overkill of the uploader's own and pet hits."""
+    if run.log is None:
         return 0, []
     needed = int(os.environ.get("CHECK_PEAK_PARSER") or PEAK_PARSER)
     if type(run.parser) is not int or run.parser < needed:
@@ -2226,11 +2246,16 @@ def rule_peak_damage(run):
                 if type(e.get("floor")) is int and e.get("turns")}
     rows = {r.get("floor"): r for r in run.pub.get("measured") or []}
     clean, unclear, hp_of, dirty = {}, Counter(), {}, set()
+    overs, over_clean, over_dirty = {}, 0, 0
     for f, enc, events in logged:
-        if f in marked or fight_hp.read(events).touched or card_out_of_place(events, run.seat):
+        undone = f in marked or fight_hp.read(events).touched or card_out_of_place(events, run.seat)
+        turns, doubt, removed, silent, over = _peak_fight(events, run.seat if party > 1 else 0, party)
+        if undone:
             dirty.add(f)
+            over_dirty += sum(over.values())
             continue
-        turns, doubt, removed, silent = _peak_fight(events, run.seat if party > 1 else 0, party)
+        over_clean += sum(over.values())
+        overs.update({(f, turn): hp for turn, hp in over.items()})
         for turn, parts in turns.items():
             clean[f, turn] = _peak_value(parts)
         for turn, hp in doubt.items():
@@ -2248,11 +2273,30 @@ def rule_peak_damage(run):
                 continue
             f = fights[floors.index(floor_number)]
             if f in hp_of and hp_of[f][1] != row["removed"]:
-                tail = f", {NO_HP_LOSS}" if hp_of[f][2] else ""
+                tail = f", {NO_HP_LOSS}" if hp_of[f][1] - row["removed"] == hp_of[f][2] else ""
                 bad.append((f"measured floor {floor_number} removed{tail}", row["removed"], hp_of[f][1]))
-    record = run.pub["records"].get("damageInTurn")
+    records = run.pub.get("records")
+    record = (records or {}).get("damageInTurn")
     best = max((n for n, _ in clean.values()), default=None)
     doubt = max(unclear.values(), default=0)
+    if not records:
+        if best is None:
+            if dirty:
+                raise NotJudged(PEAK_UNDONE)
+            return (1, bad) if bad else (0, [])
+        return 1, bad + [("records", None, f"a peak of at least {best}")]
+    has_ovk = any(e.get("k") == "hit" and "ovk" in (e.get("a") or {}) for _, _, events in logged for e in events)
+    total = records.get("overkillTotal")
+    if has_ovk:
+        # an undone fight's log holds both versions: its overkill only widens what the total may be
+        if total is None:
+            if not over_dirty:
+                bad.append(("records.overkillTotal", None, over_clean))
+        elif not over_clean <= total <= over_clean + over_dirty:
+            want = over_clean if not over_dirty else f"{over_clean} to {over_clean + over_dirty}"
+            bad.append(("records.overkillTotal", total, want))
+    elif total is not None:
+        bad.append(("records.overkillTotal", total, None))
     if record is None:
         if best is None and not doubt:
             if dirty:
@@ -2281,6 +2325,12 @@ def rule_peak_damage(run):
         bad.append(("records.damageInTurn.turn", list(at), ties))
     elif clean[at][1] != parts:
         bad.append(("records.damageInTurn.parts", parts, clean[at][1]))
+    else:
+        over = overs.get(at, 0)
+        split = (record.get("dealt"), record.get("overkill"))
+        want = (n - over, over) if has_ovk else (None, None)
+        if split != want:
+            bad.append(("records.damageInTurn.dealt, overkill", list(split), list(want)))
     return 1, bad
 
 

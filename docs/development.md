@@ -310,7 +310,10 @@ A figure that exists only on a page (worked out in the browser, in no published 
 **Peak damage.** `peak_damage` works out from the log the uploader's best turn and its parts, own and pet hits plus
 the losses no dealer is named for, without `records.py`. The number, the turn and the parts must match, the parts must add
 up, and it is left out when damage nobody can be named for could change it. A solo fight's HP removed must also equal the
-fight row's `removed`. A fight with an undone turn is judged only as far as the other fights bound it. Profiles parsed
+fight row's `removed`. The peak's dealt and overkill and `overkillTotal` (own and pet) must match too, and a run with a log
+that proves a peak must have `records`. Doom losses are checked against the log's own `doom` events. No other loss has an
+independent record: which HP drops count, and Judgement and unexplained losses, come from `fight_hp.read()`, which
+`records.py` also uses, so a mistake there passes. A fight with an undone turn is judged only as far as the other fights bound it. Profiles parsed
 before `PEAK_PARSER` are not judged (`CHECK_PEAK_PARSER` overrides it for a trial).
 
 **Daily data check.** `tools/daily_data_check.py` runs the check above on the live data once a day: read-only AWS,

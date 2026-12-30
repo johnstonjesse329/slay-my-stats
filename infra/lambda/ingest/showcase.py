@@ -28,7 +28,7 @@ from pathlib import Path
 
 import run as run_py
 from measured import dt, read_final, read_fights  # derive_telemetry, loaded the way measured.py loads it
-from records import records
+from records import read_damage, records
 from tools.power_curve.fight_demand import act_readings, run_reading
 
 WINDOW_DAYS = 30
@@ -129,13 +129,16 @@ def turn_peaks(log, slot=None, timeline=None, log_health=None) -> dict:
     so it can differ from the run's records. With a fight that can't be settled, "blocked" is left
     out when records() leaves that record out,
     and "held" when a snapshot of such a fight is higher than the best settled one."""
-    block, hit, held, unsure_held = {}, False, 0, 0
+    block, held, unsure_held = {}, 0, 0
     final = read_final(log or {}, timeline, log_health)
     events = final.projected.get("log") or []  # not the attempts the player quit
     solved, unsure = set(), set()
     if slot is None:
         events, solved, unsure = final.events, final.solved, final.unsure
-    _, touched = read_fights(events)
+    # records() below needs the fuller reading of the same events: read them once.
+    has_hit = any(e.get("k") == "hit" and "ovk" in (e.get("a") or {}) for e in events)
+    reading = (events, read_damage(events)) if has_hit or unsure else None
+    touched = reading[1][1] if reading else read_fights(events)[1]
     touched = {key for key in touched if key[0] not in solved}
     for e in events:
         a, key = e.get("a") or {}, (e.get("f"), e.get("t"))
@@ -153,14 +156,12 @@ def turn_peaks(log, slot=None, timeline=None, log_health=None) -> dict:
             # carry-over included: gains alone miss Block kept from earlier turns.
             held = max([held] + [c.get("blk") or 0 for c in a.get("creatures") or []
                                  if c.get("c") == "P" and (slot is None or c.get("slot") == slot)])
-        elif e.get("k") == "hit" and "ovk" in a:
-            hit = True
     out = {"blocked": max(block.values())} if block else {}
     if held and held >= unsure_held:
         out["held"] = held
-    if hit or unsure and out:
-        page = records(log, slot or 0, timeline, log_health=log_health, final=final) or {}
-        if hit and (page.get("damageInTurn") or {}).get("n"):
+    if has_hit or unsure and out:
+        page = records(log, slot or 0, timeline, log_health=log_health, final=final, reading=reading) or {}
+        if has_hit and (page.get("damageInTurn") or {}).get("n"):
             out["hit"] = page["damageInTurn"]["n"]
         if not page.get("blockInTurn"):
             out.pop("blocked", None)
