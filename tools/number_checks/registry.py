@@ -13,9 +13,9 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from number_checks import coverage, game_data, leftovers, mod_log, page, page_partners, page_run, page_tables, run_file, site_files
+from number_checks import balances, coverage, game_data, leftovers, mod_log, page, page_partners, page_run, page_tables, run_file, site_files
 
-MODULES = (run_file, mod_log, site_files, leftovers, page, page_partners, page_run, page_tables, game_data, coverage)
+MODULES = (run_file, balances, mod_log, site_files, leftovers, page, page_partners, page_run, page_tables, game_data, coverage)
 # Where the repo's scripts put their imports on sys.path, besides the importing file's own folder.
 IMPORT_DIRS = ("", "tools", "tools/power_curve", "infra/lambda/ingest")
 
