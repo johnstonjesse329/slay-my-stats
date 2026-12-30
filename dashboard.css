@@ -830,9 +830,13 @@ html { -webkit-tap-highlight-color: transparent; }
   #asc-tracker-cards .asc-sub { margin: 0; }
   #asc-tracker-cards .asc-card:not(.asc-open) .asc-mode > :not(.asc-mode-label, .asc-big, .asc-sub-none) { display: none; }
   /* Open: the two modes' details side by side under the name. */
-  /* --asc-head is the closed row's height (render-helpers.js), so nothing in the first row moves on opening. The
-     space under it is the card's row-gap: WebKit can leave a margin on the modes after the row closes. */
-  #asc-tracker-cards .asc-card.asc-open { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: var(--asc-head, auto); row-gap: 8px; }
+  /* Every closed row is 64px inside (mode label 20 + figure 44) and the open row's first line is the same, so
+     nothing in it moves on opening. The space under it is the card's row-gap: WebKit can leave a margin on the
+     modes after the row closes. */
+  #asc-tracker-cards .asc-card:not(.asc-open) .asc-mode { height: 64px; }
+  #asc-tracker-cards .asc-card:not(.asc-open) .asc-big.asc-none { display: none; }
+  #asc-tracker-cards .asc-card:not(.asc-open) .asc-sub-none { display: flex; height: 44px; align-items: center; justify-content: center; }
+  #asc-tracker-cards .asc-card.asc-open { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: 64px; row-gap: 8px; }
   #asc-tracker-cards .asc-card.asc-open .asc-toggle { grid-area: 1 / 1 / 2 / -1; }
   #asc-tracker-cards .asc-card.asc-open .asc-mode { grid-area: 2 / 1; align-self: start; text-align: left; overflow-wrap: anywhere; }
   #asc-tracker-cards .asc-card.asc-open .asc-mode + .asc-mode { grid-area: 2 / 2; }
@@ -842,6 +846,11 @@ html { -webkit-tap-highlight-color: transparent; }
   .asc-milestone-dialog .asc-milestone-scroll td.asc-ms-date { min-width: 3.6rem; }
   .asc-milestone-dialog .asc-milestone-scroll td.asc-ms-tries { white-space: nowrap; }
   .asc-milestone-dialog .asc-milestone-scroll th, .asc-milestone-dialog .asc-milestone-scroll td { padding: 0.45rem 0.25rem; font-size: var(--fs-xs); }
+}
+
+/* Wider phones: room for "No wins yet" on one line beside the longest name. */
+@media (min-width: 428px) and (max-width: 700px) {
+  #asc-tracker-cards .asc-card:not(.asc-open) { grid-template-columns: minmax(0, 1fr) 86px 86px 14px; }
 }
 
 /* The narrowest phones: smaller portrait and figures, so the longest name stays on one line beside them. */

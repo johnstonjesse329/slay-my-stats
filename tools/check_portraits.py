@@ -4,7 +4,8 @@
 
 WebKit as an iPhone, at four widths: every row's portrait and caret is measured from its own card's top left
 corner before the row opens, open, after a redraw while open, and closed again, and all must be the same. A row
-The rows are also checked after the phone is turned and back while open. Starts its own preview of
+The rows are also checked after the phone is turned and back while open. Closed rows must all be the same height
+with their Solo and Multi labels level. Starts its own preview of
 the built dist/ (python build_site.py first). Exits 1 on a failure, 2 when it cannot run.
 """
 import argparse
@@ -24,6 +25,8 @@ PLACES = """() => [...document.querySelectorAll('#asc-tracker-cards .asc-card')]
   const button = card.querySelector('.asc-toggle'), b = button.getBoundingClientRect();
   // The caret is drawn centred in the button, at its right edge.
   return {name: card.querySelector('.asc-name').textContent.trim(), open: button.getAttribute('aria-expanded') === 'true',
+          height: Math.round(c.height),
+          labels: [...card.querySelectorAll('.asc-mode-label')].map(l => Math.round(l.getBoundingClientRect().top - c.top)),
           portrait: [r.left - c.left, r.top - c.top, r.width, r.height].map(Math.round),
           caret: [b.top - c.top + b.height / 2, c.right - b.right].map(Math.round)};
 })"""
@@ -48,11 +51,21 @@ def differences(label, want, got, is_open):
     return out
 
 
+def uneven(label, rows):
+    """Closed rows of different heights, or with Solo and Multi labels not level."""
+    out = [f"{label} {r['name']}: Solo and Multi labels at {r['labels']}" for r in rows if len(set(r["labels"])) != 1]
+    heights = {r["height"] for r in rows}
+    if len(heights) != 1:
+        out.append(f"{label}: closed rows have heights {sorted(heights)}")
+    return out
+
+
 def measure(page, width):
     """The failures at one width, and how many rows were measured."""
     before = page.evaluate(PLACES)
     toggle_all(page)
-    out = differences(f"{width}px open", before, page.evaluate(PLACES), True)
+    out = uneven(f"{width}px", before)
+    out += differences(f"{width}px open", before, page.evaluate(PLACES), True)
     page.evaluate("() => updateAll(filterRuns())")
     out += differences(f"{width}px redrawn while open", before, page.evaluate(PLACES), True)
     # Turned to landscape (past the phone layout) and back with the rows still open, then closed.
@@ -61,7 +74,8 @@ def measure(page, width):
         page.wait_for_timeout(300)
     out += differences(f"{width}px open, turned and back", before, page.evaluate(PLACES), True)
     toggle_all(page)
-    out += differences(f"{width}px closed again", before, page.evaluate(PLACES), False)
+    closed = page.evaluate(PLACES)
+    out += differences(f"{width}px closed again", before, closed, False) + uneven(f"{width}px closed again", closed)
     return out, len(before)
 
 
