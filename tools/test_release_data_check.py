@@ -169,3 +169,16 @@ def test_a_row_the_check_cannot_judge_fails_unless_excepted_in_writing(tmp_path,
         {"rule": "gold_gained", "version": "all", "field": "held[0].n", "reason": "test data"}]}), encoding="utf-8")
     rc, out = run(tmp_path, capsys, gold(), "gold_gained")
     assert rc == t.PASSED and "excepted in writing, could not judge" in out, out
+
+
+def test_a_rule_whose_only_row_is_excepted_in_writing_has_not_checked_too_little(tmp_path, capsys, monkeypatch, quiet):
+    rule = replace(cp.BY_NAME["gold_gained"], fn=None, least=0,
+                   finish=lambda data, partials: (0, [], [], [("held[0].n", 7, 8)]))
+    monkeypatch.setattr(cp, "RULES", [rule if r.name == rule.name else r for r in cp.RULES])
+    monkeypatch.setattr(cp, "BY_NAME", {**cp.BY_NAME, rule.name: rule})
+    rc, out = run(tmp_path, capsys, gold(), "gold_gained")
+    assert rc == t.FAILED and "checked too little" in out, out
+    quiet.write_text(json.dumps({"accepted": [
+        {"rule": "gold_gained", "version": "all", "field": "held[0].n", "reason": "test data"}]}), encoding="utf-8")
+    rc, out = run(tmp_path, capsys, gold(), "gold_gained")
+    assert rc == t.PASSED and "checked too little" not in out, out

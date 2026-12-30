@@ -732,3 +732,67 @@ def test_a_fight_inside_an_event_is_rebuilt_from_the_record_under_its_encounter(
     run = sf.gone_fights({"assisted": False, "pub": {"mode": "standard", "floor": 6, "timeline": [row]}})
     assert [fight[sf.ENC] for fight in run["fights"]] == ["ENCOUNTER.E0"]
 
+
+
+def test_a_pet_hit_between_the_enemies_turn_end_and_the_next_turn_belongs_to_the_ended_turn():
+    """The game raises the turn number only after the enemies' end-of-turn effects (CombatManager
+    EndEnemyTurn, then SwitchSides), so the turn is 20 + 15, not 15 + 8."""
+    hit = {"t": "Nibbit", "targetId": 5, "enemy": True, "ovk": 0}
+    mine = lambda n: ("hit", {**hit, "by": "P", "total": n, "unb": n})
+    events = [("fight0", {"enc": "ENCOUNTER.E0"}), ("turn0", {"turn": 1, "energy": 3}), mine(20),
+              ("side1", {"side": "Player"}), ("side0", {"side": "Enemy", "turn": 1}),
+              ("side1", {"side": "Enemy"}),
+              ("hit", {**hit, "by": "Osty", "petOwnerSlot": 0, "total": 15, "unb": 15}),
+              ("side0", {"side": "Player", "turn": 2}), ("turn0", {"turn": 2, "energy": 3}), mine(8),
+              ("fight1", {})]
+    events = [{"q": q, "t": 1, "f": 0, "k": k, "a": a} for q, (k, a) in enumerate(events)]
+    doc = solo_doc("ann", A, 2, 0)
+    run = cp.Run({}, doc, 0, cp.facts_of(events, 0, doc, doc), None, parser=cp.PEAK_PARSER, raw_log=events)
+    assert sf.log_peak_damage(run) == 35
+
+
+def uploads(data, stamp, docs):
+    path = data / "raw" / str(ACCOUNTS["ann"]) / f"{stamp}Z-upload.json.gz"
+    with gzip.open(path, "wt", encoding="utf-8") as f:
+        f.writelines(json.dumps({**doc, "start_time": ts}) + "\n" for ts, doc in docs.items())
+
+
+@pytest.mark.parametrize("turns, judged", [(9, False), (2, True)])
+def test_a_run_uploaded_again_with_a_corrected_fight_is_not_judged(site, turns, judged):
+    """The file was built from the first copy. The run file read now is the corrected one."""
+    uploads(site, "20231101T000000", {A: solo_doc("ann", A, 2, 0)})
+    uploads(site, "20231115T120000", {A: solo_doc("ann", A, turns, 0)})
+    listing(site, rewritten=["ann"])
+
+    def made(data):
+        out = players(data)
+        out["ann"].docs[A] = solo_doc("ann", A, turns, 0)
+        return out
+
+    _, bad, unjudged = check(site, "fight_lines", made(site))
+    assert bad == [] and bool(unjudged) != judged
+    plant(site, DEMAND, put(("encounters",), "ENCOUNTER.ZZZ", {"many": False}))
+    assert [field for field, *_ in check(site, "fight_lines", made(site))[1]] == ["encounters.ENCOUNTER.ZZZ.many"]
+
+
+@pytest.mark.parametrize("rule", ["mod_pack", "fight_lines"])
+def test_a_set_aside_upload_of_other_runs_leaves_a_removed_run_as_old_as_it_was(site, rule):
+    set_aside(site, "20231115T120000")
+    assert check(site, rule, without(B)(site))[1]  # nothing says which runs it holds
+    write(site / "aside.json", {f"raw/{ACCOUNTS['ann']}/20231115T120000Z-upload.json.gz": [T + 900]})
+    assert check(site, rule, without(B)(site))[1] == []
+
+
+def test_an_all_character_row_kept_for_a_removed_run_is_not_counted_as_passed(site):
+    def made(data):
+        out = players(data)
+        del out["ann"].docs[A], out["ann"].docs[B]
+        return out
+
+    n, bad, unjudged = check(site, "hall", made(site))
+    assert bad == []
+    for path, key in ((("a10",), 0), (("a10_by", "solo"), 0)):
+        plant(site, HALL, drop(path, key))
+    without_rows = check(site, "hall", made(site))
+    assert without_rows[1] == [] and without_rows[0] == n
+    assert unjudged[0].rows == without_rows[2][0].rows + 2

@@ -162,7 +162,13 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, served=served
                 print(f"written exception, gamma only, {e['player']}: {e['reason']}: skipped {len(skips)} failures "
                       f"of {len({(f['run'], f['ts']) for f in skips})} runs")
         scale = min(1, runs / PROD_RUNS) * 0.9 if args.all else 1
-        empty = cp.unchecked(names, checked, check_least=args.all, scale=scale)
+        # A rule whose every row is excepted in writing did check: those rows are not counted as checked.
+        written = {}
+        for f in found:
+            ok = ddc.accepted(f, entries) or not f.get("stale") and excepted(f)
+            written[f["rule"]] = written.get(f["rule"], True) and bool(ok)
+        empty = [rule for rule in cp.unchecked(names, checked, check_least=args.all, scale=scale)
+                 if checked[rule] or not written.get(rule)]
         skipped, crashed, unfinished = ddc.not_run(checked)
         for (rule, reason), count in cp.known_mistakes(found).items():
             print(f"known mistake, not a failure: {rule}: {reason}: {count}")

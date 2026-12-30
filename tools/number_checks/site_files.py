@@ -143,7 +143,7 @@ def _absent_uploads(player):
     if cached is None:
         prefix = f"raw/{player.account}/"
         cached = player.__dict__["_absent"] = tuple(
-            stamp for key in listing(player.data) if key.startswith(prefix)
+            (key, stamp) for key in listing(player.data) if key.startswith(prefix)
             and (stamp := stamped(Path(key))) and not (player.data / key).is_file())
     return cached
 
@@ -164,6 +164,41 @@ def first_uploaded_since(player, ts, at):
     return ts in _late_starts(folder, at - WINDOW) and _first_stamps(folder)[ts] > at - WINDOW
 
 
+def fight_view(run):
+    """What the fight averages read of one uploaded copy of a run."""
+    mod = run.get("slay_my_stats_mod") or {}
+    return {**{k: run.get(k) for k in ("map_point_history", "win", "was_abandoned", "game_mode", "ascension",
+                                       "build_id")},
+            "players": [[p.get("character"), p.get("relics")] for p in run.get("players") or []],
+            "debug": mod.get("used_debug_command"), "maps": mod.get("maps")}
+
+
+@functools.lru_cache(maxsize=64)
+def _rewritten(folder, cutoff):
+    """{start_time: encounters of both copies} of the runs uploaded again after `cutoff` with other fights
+    than the last copy from before it: the file holds that copy's, and the run file read here is the newer."""
+    late = _late_starts(folder, cutoff)
+    before, out = {}, {}
+    for path in sorted(Path(folder).glob("*.gz"), key=stamped) if late else ():
+        with gzip.open(path, "rt", encoding="utf-8") as f:
+            for line in f:
+                try:
+                    run = json.loads(line)
+                    ts = run.get("start_time")
+                except (ValueError, AttributeError):
+                    continue
+                if ts not in late:
+                    continue
+                view = fight_view(run)
+                if stamped(path) <= cutoff:
+                    before[ts] = view
+                elif ts in before and view != before[ts]:
+                    out.setdefault(ts, set()).update(
+                        room["model_id"] for copy in (before[ts], view) for node in nodes_of(copy)
+                        for room in node.get("rooms") or [] if room.get("model_id"))
+    return out
+
+
 def left_out(player, ts, at):
     """Whether a run, or its published record, may be newer than a file built at `at`."""
     return bool(player.account) and (ts in _late_starts(str(player.data / "raw" / player.account), at - WINDOW)
@@ -177,7 +212,9 @@ def too_new(player, ts, at, gone):
     if not player.account:
         return False
     if gone:
-        stamps = _absent_uploads(player)
+        # an upload aside.json names the runs of can make only those newer
+        named = load(player.data, "aside.json") or {}
+        stamps = [stamp for key, stamp in _absent_uploads(player) if key not in named or ts in named[key]]
         return bool(stamps) and min(stamps) > at
     folder = str(player.data / "raw" / player.account)
     return ts in _late_starts(folder, at) and _first_stamps(folder)[ts] > at
@@ -242,7 +279,7 @@ def facts(player):
             unseated, doc = doc, None  # a multiplayer run that does not name the uploader
         assisted = pub.get("assisted") is True or assisted_mods(pub.get("mods")) or any(
             assisted_mods((c.get("slay_my_stats_mod") or {}).get("mods")) for c in player.copies.get(ts) or [])
-        # the fight averages read run files only, so a later copy of a run already there changes nothing
+        # the fight averages read run files only: a later copy matters only where its fights differ (_rewritten)
         left = {name for name, at in ats.items() if at is not None and (
             doc is None and not (name == "fight" and unseated) or
             (first_uploaded_since if name == "fight" else left_out)(player, ts, at))}
@@ -1011,10 +1048,13 @@ def gone_fights(f):
 
 def fight_lines_partial(player):
     need_listing(player.data, "fight")
-    out, missing = [], []
+    out, missing, rewritten = [], [], set()
+    at = built(player.data, "fight")
+    again = _rewritten(str(player.data / "raw" / player.account), at - WINDOW) if at and player.account else {}
     for f in facts(player).values():
         if "fight" in f["newer"]:
             continue
+        rewritten |= again.get(f["ts"], set())
         if doc := f["unseated"]:  # the averages take the party's mean, so no seat is needed
             f = {**f, "doc": doc, "mode": doc.get("game_mode") or "standard", "asc": doc.get("ascension"),
                  "mp": True, "nodes": nodes_of(doc), "build": doc.get("build_id")}
@@ -1026,7 +1066,7 @@ def fight_lines_partial(player):
             run = bench_run(f)
             if run:
                 out.append({**run, "left": "fight" in f["left"]})
-    return {"runs": out, "missing": missing}
+    return {"runs": out, "missing": missing, "rewritten": rewritten}
 
 
 def between(got, low, high):
@@ -1070,7 +1110,8 @@ def fight_lines_finish(data, partials):
     published = leaves(doc)
     # Mixes of two or more late runs are not tried: their encounters' figures may sit anywhere between.
     touched = {x[ENC] for r in maybe for x in r["fights"]} if len(maybe) > 1 else set()
-    n, bad, unsure, unfed, mixed = 0, [], 0, 0, 0
+    rewritten = {enc for part in partials.values() for enc in part.get("rewritten", ())}
+    n, bad, unsure, unfed, mixed, replaced = 0, [], 0, 0, 0, 0
     for key in sorted(set(published).union(*wants)):
         got = published.get(key)
         if any(got == want.get(key) for want in wants):
@@ -1078,6 +1119,8 @@ def fight_lines_finish(data, partials):
         elif (any(got == want.get(key) for want in with_gone)
               or (key[0] == "encounters" and key[1] in unknown)):
             unsure += 1
+        elif rewritten and (key[0] in ("cuts", "ratings") or key[0] == "encounters" and key[1] in rewritten):
+            replaced += 1
         elif unknown and key[0] in ("cuts", "ratings"):
             unfed += 1
         elif key[0] == "encounters" and key[1] in touched and between(got, wants[0].get(key), wants[1].get(key)):
@@ -1086,6 +1129,8 @@ def fight_lines_finish(data, partials):
             n += 1
             bad.append((".".join(key), got, wants[0].get(key)))
     return n, bad, (unsure_note(unsure)
+                    + unsure_note(replaced, "figures a run uploaded again with other fights since the build "
+                                            "also feeds")
                     + unsure_note(unfed, "cuts and ratings that a run without its file also feeds, "
                                          "and it cannot be rebuilt")
                     + unsure_note(mixed, "encounter figures between leaving the late runs out and counting "
@@ -1385,9 +1430,12 @@ def hall_finish(data, partials):
                     sure[slug].add(r["line"]["char"])
         listed = [x.get("slug") for x in published or []]
         have = {s for s, chars in sure.items() if chars >= CHARS}
-        have |= {s for s in listed if maybe.get(s, set()) >= CHARS or partials.get(s, {}).get("gone")}
+        kept = {s for s in listed if s not in have
+                and (maybe.get(s, set()) >= CHARS or partials.get(s, {}).get("gone"))}
+        unsure += len(kept)
+        have |= kept
         found = sorted(have, key=lambda s: (str(names.get(s, s)).casefold(), s))
-        n += max(len(found), 1)
+        n += counted_rows(found, len(kept))
         bad += list_check(field, listed, found)
     return n, bad, unsure_note(unsure, "rows of left-out runs, kept as published")
 
