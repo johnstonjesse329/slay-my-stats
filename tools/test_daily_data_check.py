@@ -186,7 +186,7 @@ def bucket(pub=None):
     return {RAW: packed({**run_file(), "telemetry": {"log": log()}}),
             f"ids/{made.ACCOUNT}.json.gz": packed({"slug": made.SLUG}),
             f"users/{made.SLUG}/2026-09.json.gz": packed({"runs": [pub or page()]}),
-            f"users/{made.SLUG}.json.gz": packed({"parser": cp.CARD_VOID_PARSER}),
+            f"users/{made.SLUG}.json.gz": packed({"parser": max(cp.PEAK_PARSER, cp.CARD_VOID_PARSER)}),
             "users/_stats.json.gz": packed(totals()),
             # the made-up run's offers sit on floors with no act, so no act holds any
             "users/_stats_acts.json.gz": packed({"v": 1, "actPickVersion": 1, "shopVersion": 1, "solo": {"actPicks": {}},

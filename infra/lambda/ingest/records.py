@@ -9,12 +9,19 @@ The log's own turn number `t` is one number for the whole table, so turn records
 player's own turn (seat_turns): extra turns, an opening block logged before turn 1 and energy logged
 between turns would otherwise land in the wrong one.
 
+A turn's damage is everything the player caused: own hits and pet hits (HP + Block + overkill),
+and the HP removed by Poison, Doom, Demise, Haunt, Strangle, Judgement and other losses no dealer
+is named for (a hit the log shows only by its receipt is one of those). In a solo run all of those are the player's; in multiplayer fight_hp.owners() says
+whose each one was, in exact shares that are added up per turn and rounded once.
+
 Nothing is guessed: a number the log cannot give stays None and the page says "not recorded".
 Badges are never worked out from stats; a run whose file carries none has none.
 """
-from collections import defaultdict
+from collections import Counter, defaultdict
+from fractions import Fraction
+from math import floor
 
-from measured import dt, read_final, read_fights, turn_edge  # derive_telemetry, loaded the way measured.py loads it
+from measured import dt, party_fights, read_final, turn_edge  # derive_telemetry, loaded the way measured.py loads it
 
 # Events about the player in `targetSlot` (the rest name their player first in `sourceSlot`).
 _TARGETED = frozenset(("erese", "turn0", "extra", "energy+", "draw1"))
@@ -143,6 +150,81 @@ def seat_turns(events, slot):
     return view, back
 
 
+# What a turn's damage is made of, in the order the page lists it.
+PARTS = ("own", "pet", "doom", "poison", "other")
+
+
+def _party_size(events):
+    """Seats at the table, for fight_hp.owners()."""
+    size = 1
+    for e in events:
+        a = e.get("a") or {}
+        if e["k"] == "fight0":
+            n = a.get("damageSlots")
+            size = max(size, n if type(n) is int and 2 <= n <= 8 else 1)
+        elif e["k"] == "snap":
+            size = max(size, sum(1 for c in a.get("creatures") or [] if c.get("you")))
+        for key in ("sourceSlot", "targetSlot", "petOwnerSlot"):
+            n = a.get(key)
+            if type(n) is int and size <= n < 8:
+                size = n + 1
+    return size
+
+
+def read_damage(events):
+    """(causes, touched, split, receipts): measured.read_fights plus, for every counted loss no seat is
+    named for, fight_hp.owners()'s exact split of it, and the hits only a receipt shows."""
+    slots = 1 if _solo(events) else _party_size(events)
+    cause, touched, split, receipts = {}, set(), {}, set()
+    for fight_events in party_fights(events):
+        reading = dt.fight_hp.read(fight_events, receipts)
+        cause.update(reading.causes)
+        touched.update((fight_events[0].get("f"), turn) for turn in reading.touched)
+        dt.fight_hp.owners(fight_events, reading, slots, split)
+    return cause, touched, split, receipts
+
+
+def _passive_turns(events, view, slot):
+    """{event index: (fight, turn)} where damage with no dealer belongs to another turn than the view's.
+    Between the enemies' turn end and the next side or energy reset it belongs to the player turn that
+    just ended (Demise), though the turn number has already moved on. A dead player has no turns of
+    their own, so each new round of the table counts as the next one."""
+    out, ended = {}, None
+    fight_now, last, dead = None, 1, False  # the player's last turn, and whether they are down
+    for i, (e, (fight, turn, _)) in enumerate(zip(events, view)):
+        k, a = e["k"], e.get("a") or {}
+        if fight != fight_now:
+            fight_now, last, dead = fight, 1, False
+        if k in ("side0", "erese", "fight0"):
+            ended = None
+        elif k == "side1" and a.get("side") == "Enemy" and i and view[i - 1][0] == fight:
+            ended = ended or view[i - 1][:2]
+        if k in ("turn0", "erese") and a.get("targetSlot", 0) == slot:
+            last, dead = turn, False
+        elif k == "hp" and a.get("c") == "P" and a.get("targetSlot", 0) == slot:
+            dead = a.get("hp") == 0
+        elif k == "side0" and a.get("side") != "Enemy" and dead:
+            last += 1
+        if dead:
+            out[i] = fight, last
+        elif ended and ended[0] == fight:
+            out[i] = ended
+    return out
+
+
+def _whole(value):
+    return floor(value + Fraction(1, 2))
+
+
+def _parts(amounts, n):
+    """The nonzero parts of a turn in whole numbers that add up to `n`, by the largest remainders."""
+    out = {name: floor(amounts.get(name, 0)) for name in PARTS}
+    order = sorted(PARTS, key=lambda name: (out[name] - amounts.get(name, 0), PARTS.index(name)))
+    for name in order[:n - sum(out.values())]:
+        out[name] += 1
+    return {name: out[name] for name in PARTS if out[name]}
+
+
 def _own_turns(events, view, touched):
     """fight_hp's taken-back turns, keyed by the logged (fight, turn), as the player's own turns."""
     windows = any(opened for _, _, opened in view)  # a log with no turn0 has none: map every event
@@ -150,7 +232,7 @@ def _own_turns(events, view, touched):
             if (opened or not windows) and (e["f"], e["t"]) in touched}
 
 
-def records(log, slot, timeline=None, *, log_health=None, final=None):
+def records(log, slot, timeline=None, *, log_health=None, final=None, reading=None):
     """Largest-of-the-run numbers for one player's slot, from one run's event log (None when
     the log has no event that may be public). In a solo run, turns a player took back are left out
     of the log first (measured.read_final, which `timeline`'s turn counts settle ties for), so the
@@ -158,7 +240,8 @@ def records(log, slot, timeline=None, *, log_health=None, final=None):
     largest hit or most overkill, and the run totals it could overstate are None. A record is left
     out (None) when such a fight could beat it: any of its turns or hits, as logged with the undone
     plays included (an upper bound on what stood), is higher than the best settled one. A tie keeps
-    the record. `final` is read_final's result for this log, when the caller has it."""
+    the record. `final` is read_final's result for this log, when the caller has it, and `reading`
+    is (events, read_damage(events)), used when those are the very events read here."""
     # Attempts the player quit and replayed are for private study: never part of a record.
     final = final or read_final(log, timeline, log_health)
     ev = final.projected.get("log") or []
@@ -167,7 +250,8 @@ def records(log, slot, timeline=None, *, log_health=None, final=None):
     kinds = {e["k"] for e in ev}
     count = len(ev)
     solved, unsure = set(), set()   # fight numbers with an undo left out, and of fights not settled
-    if _solo(ev):
+    solo = _solo(ev)
+    if solo:
         ev, solved, unsure = final.events, final.solved, final.unsure
     # What this log can say. `action0` and `damageCalc` arrived with the card-attributed hits,
     # `energy+` events and sourceSlot; a log without them cannot name the card or count gained energy.
@@ -181,15 +265,16 @@ def records(log, slot, timeline=None, *, log_health=None, final=None):
 
     # fight_hp.py's reading of every hit on a creature, and the turns a player took back: those
     # give no turn records, since the log holds both versions of them.
-    cause, touched = read_fights(ev)
+    cause, touched, split, receipts = reading[1] if reading and reading[0] is ev else read_damage(ev)
+    raw_touched = set(touched)
 
     plays = defaultdict(set)      # (fight, turn) -> cards played by hand
     played = set()                # ((fight, turn), card instance) of every play logged
     paid = []                     # (((fight, turn), card instance), event) of every payment for a card
     indexed = False               # whether this log's plays carry playIndex
-    dmg = defaultdict(int)        # (fight, turn) -> dealt + overkill
-    dealt = defaultdict(int)
+    dmg = defaultdict(Counter)    # (fight, turn) -> {part: damage, overkill included}
     ovk = defaultdict(int)
+    unowned = defaultdict(int)    # (fight, turn) -> damage that may be this player's: nobody can be named
     blk = defaultdict(int)
     start = {}                    # (fight, turn) -> energy the turn opened with
     cards = defaultdict(int)      # (fight, turn) -> energy gained by cards and relics
@@ -201,19 +286,63 @@ def records(log, slot, timeline=None, *, log_health=None, final=None):
     blk_total = 0
     # With no way to tell the seats apart, no seat gets turn records.
     seatless = _seatless_party(ev)
-    view = ()
+    view, ended = (), {}
     if not seatless:
         view, back = seat_turns(ev, slot)
         touched = back | _own_turns(ev, view, touched)
         # A settled fight's log holds one version of every turn: none is left out.
         touched = {key for key in touched if key[0] not in solved}
+        ended = _passive_turns(ev, view, slot)
+        # An undone Doom turn has no open event to map it by.
+        touched |= {key for i, key in ended.items()
+                    if key[0] not in solved and (ev[i]["f"], ev[i]["t"]) in raw_touched}
     # An unsettled fight's undone turns can't be told from the rest: none of its turns is a record.
     touched = set(touched) | {(e["f"], turn) for e, (_, turn, _) in zip(ev, view) if e["f"] in unsure} \
         | {(e["f"], e["t"]) for e in ev if e["f"] in unsure}
-    for e, (fight, turn, opened) in zip(ev, view):
+    pet_over_unsure = False
+    for i, (e, (fight, turn, opened)) in enumerate(zip(ev, view)):
         a, k = e["a"], e["k"]
         key = (fight, turn)
-        if k == "play1" and _slot(a) == slot:
+        # A pet's hit, and damage no dealer is named for. A hit is read off its `hit` event; `hp`
+        # only for a loss with no hit (Doom, Judgement, unexplained), so a Poison tick counts once.
+        by = a.get("by") if k == "hit" else None
+        if k == "hit" and by != "P" and a.get("t") != "P" or k == "hp" and a.get("c") != "P":
+            ref = dt.fight_hp.ref(e)
+            why = cause.get(ref)
+            if k == "hit" and why in dt.COUNTED:
+                amount = a.get("unb") or 0
+            elif k == "hp" and (why in ("doom", "judgement", "unknown") or ref in receipts):
+                amount = max(0, -(a.get("d") or 0))
+            else:
+                continue
+            seat = a.get("sourceSlot")
+            seat = a.get("petOwnerSlot") if seat is None else seat
+            at = key
+            if by:  # a pet: HP, Block and overkill, like the player's own hit
+                over = a.get("ovk") or 0
+                amount = (a.get("total") or 0) + over
+                part = "pet"
+                mine = amount if solo or seat == slot else 0
+                lost = 0 if solo or seat is not None else amount
+                if mine:
+                    ovk[at] += over
+                    over_total += over  # like an own hit's: an unsettled fight's drops the total below
+                pet_over_unsure = pet_over_unsure or bool(over and (lost or mine and fight in unsure))
+            else:
+                at = ended.get(i, key)
+                shares, lost, poisoned = split.get(ref, ({}, amount, False))
+                part = "doom" if why == "doom" else "poison" if poisoned else "other"
+                if seat is not None:
+                    mine, lost = amount if seat == slot else 0, 0
+                elif solo:
+                    mine, lost = amount, 0
+                else:
+                    mine = shares.get(slot, 0)
+            if mine:
+                dmg[at][part] += mine
+            if lost:
+                unowned[at] += lost
+        elif k == "play1" and _slot(a) == slot:
             indexed = indexed or "playIndex" in a
             if a.get("instance") is not None:
                 played.add((key, a["instance"]))
@@ -235,8 +364,7 @@ def records(log, slot, timeline=None, *, log_health=None, final=None):
             # A turn's damage is what its hits swung for: dealt (capped by an enemy's HP left) plus
             # overkill, the same way the largest hit counts. Without overkill a one-shot turn would
             # be capped by the enemies' HP.
-            dmg[key] += n + over
-            dealt[key] += n
+            dmg[key]["own"] += n + over
             ovk[key] += over
             if fight in unsure and a.get("card"):
                 hit_bound, over_bound = max(hit_bound, n + over), max(over_bound, over)
@@ -273,8 +401,8 @@ def records(log, slot, timeline=None, *, log_health=None, final=None):
         """The highest value a turn of an unsettled fight has in `table`."""
         return max((v for k, v in table.items() if k[0] in unsure), default=0)
 
-    def top(table, extra=None):
-        bound = reach(table)
+    def top(table, extra=None, bound=0):
+        bound = max(bound, reach(table))
         table = {k: v for k, v in table.items() if k not in touched}
         if not table:
             return None
@@ -302,14 +430,26 @@ def records(log, slot, timeline=None, *, log_health=None, final=None):
         best_hit = None
     if best_over and over_bound > best_over["n"]:
         best_over = None
+    damage = {k: _whole(sum(v.values())) for k, v in dmg.items()}
+    # Damage nobody can be named for could be this player's: a turn it could lift past the best one
+    # leaves the peak, and its size, unknown.
+    doubt = max((_whole(sum(dmg.get(k, {}).values()) + v) for k, v in unowned.items()
+                 if k not in touched or k[0] in unsure), default=0)
+
+    def made_of(key):
+        found = {"parts": _parts(dmg[key], damage[key])}
+        if has_ovk:
+            found.update(dealt=damage[key] - ovk[key], overkill=ovk[key])
+        return found
+
     # A total over a fight that could not be settled might count block or overkill that was undone.
     left = [e for e in ev if e["f"] in unsure]
     block_unsure = any(e["k"] == "blk" and e["a"].get("c") == "P" and _slot(e["a"]) == slot for e in left)
-    over_unsure = any(e["k"] == "hit" and e["a"].get("by") == "P" and e["a"].get("t") != "P"
-                      and e["a"].get("ovk") for e in left)
+    over_unsure = pet_over_unsure or any(
+        e["k"] == "hit" and e["a"].get("by") == "P" and e["a"].get("t") != "P" and e["a"].get("ovk") for e in left)
     return {
         "cardsInTurn": top({k: len(v) for k, v in plays.items()}),
-        "damageInTurn": top(dmg, (lambda k: {"dealt": dealt[k], "overkill": ovk[k]}) if has_ovk else None),
+        "damageInTurn": top(damage, made_of, doubt),
         "blockInTurn": top(blk),
         "blockTotal": blk_total if blk and not block_unsure else None,
         "largestHit": best_hit if has_card_hits else None,

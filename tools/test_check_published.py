@@ -49,7 +49,8 @@ def run_file():
 
 def log():
     ev = [("fight0", {"enc": "ENCOUNTER.MADE_UP_BOSS"}), ("action0", {}), ("turn0", {"energy": 3}), ("energy+", {"n": 1}),
-          ("play1", {"auto": False, "playIndex": 0, "energySpent": 2}), ("blk", {"c": "P", "n": 6}), ("side1", {"side": "Player", "energy": 2})]
+          ("play1", {"auto": False, "playIndex": 0, "energySpent": 2}), ("blk", {"c": "P", "n": 6}),
+          ("hit", {"t": "E", "by": "P", "total": 7, "unb": 7, "ovk": 0}), ("side1", {"side": "Player", "energy": 2})]
     return [{"q": q, "f": 0, "t": 1, "k": k, "a": a} for q, (k, a) in enumerate(ev)]
 
 
@@ -65,7 +66,8 @@ def page():
         "deckAdded": [2, 1], "cardsLost": [],
         "fights": [{"type": "boss", "enc": "ENCOUNTER.MADE_UP_BOSS", "won": True, "hp": 60, "potions": 1, "relics": 2}],
         "records": {"cardsInTurn": {"n": 1, "fight": 0, "turn": 1}, "energyInTurn": {"n": 4, "fight": 0, "turn": 1},
-                    "blockInTurn": {"n": 6, "fight": 0, "turn": 1}},
+                    "blockInTurn": {"n": 6, "fight": 0, "turn": 1}, "overkillTotal": 0,
+                    "damageInTurn": {"n": 7, "fight": 0, "turn": 1, "parts": {"own": 7}, "dealt": 7, "overkill": 0}},
         "measured": [{"floor": 3, "gained": 4}],
         "relicsOffered": {relic: [{"floor": 0, "type": "ancient", "enc": "EVENT.NEOW", "picked": picked}]
                           for relic, picked in [("RELIC.HEFTY_TABLET", True), ("RELIC.A", False), ("RELIC.B", False)]},
@@ -119,7 +121,7 @@ def folder(tmp_path, pub=None, stats=None, events=None, raw=None):
     write(tmp_path / "raw" / ACCOUNT / "a.jsonl.gz", {**(raw or run_file()), "telemetry": {"log": events or log()}})
     write(tmp_path / "ids" / f"{ACCOUNT}.json.gz", {"slug": SLUG})
     write(tmp_path / "users" / SLUG / "2026-09.json.gz", {"runs": [pub]})
-    write(tmp_path / "users" / f"{SLUG}.json.gz", {"parser": 34})
+    write(tmp_path / "users" / f"{SLUG}.json.gz", {"parser": max(cp.PEAK_PARSER, 34)})
     write(tmp_path / "users" / "_stats.json.gz", {"shopVersion": 1, "sinceVersion": 2, **(stats or totals())})
     # the made-up page's offers sit on floors with no act, so no act holds any
     write(tmp_path / "users" / "_stats_acts.json.gz", {"v": 1, "actPickVersion": 1, "givenVersion": 1,
@@ -251,6 +253,91 @@ def corrupt(path, value):
             at = at[key]
         at[path[-1]] = value
     return apply
+
+
+def test_a_wrong_peak_fails(tmp_path):
+    pub = page()
+    pub["records"]["damageInTurn"].update(n=8, parts={"own": 8}, dealt=8)
+    checked, passed, found = cp.check(folder(tmp_path, pub=pub), GAME, ["peak_damage"])
+    assert (checked["peak_damage"], passed["peak_damage"]) == (1, 0)
+    assert [(f["field"], f["published"], f["expected"]) for f in cp.failures(found)] == [("records.damageInTurn.n", 8, 7)]
+
+
+def test_an_unowned_pet_overkill_needs_no_total(tmp_path):
+    raw = run_file()
+    raw["players"].append({**raw["players"][0], "id": "1002"})
+    events = [{**e, "a": {**e["a"], "targetSlot": 0}} if e["k"] in ("turn0", "energy+", "play1") else e for e in log()]
+    events.insert(-1, {"q": 8, "f": 0, "t": 1, "k": "hit", "a": {"t": "E", "by": "M", "total": 3, "unb": 3, "ovk": 2}})
+    events.append({"q": 9, "f": 0, "t": 1, "k": "doom", "a": {"c": 5}})  # a count, not names
+    pub = page()
+    del pub["records"]["damageInTurn"], pub["records"]["overkillTotal"]
+    checked, _, found = cp.check(folder(tmp_path, pub=pub, events=events, raw=raw), GAME, ["peak_damage"])
+    assert checked["peak_damage"] == 1 and cp.failures(found) == []
+
+
+def test_a_wrong_overkill_total_survives_an_undone_peak(tmp_path):
+    events = [{"q": q, "f": 0, "t": t, "k": k, "a": a} for q, (t, k, a) in enumerate([
+        (1, "fight0", {"enc": "ENCOUNTER.MADE_UP_BOSS"}), (1, "turn0", {"turn": 1}), (2, "turn0", {"turn": 2}),
+        (1, "turn0", {"turn": 1}), (1, "hit", {"t": "E", "by": "P", "total": 7, "unb": 7, "ovk": 0})])]
+    pub = page()
+    del pub["records"]["damageInTurn"]
+    pub["records"]["overkillTotal"] = 5
+    found = cp.check(folder(tmp_path, pub=pub, events=events), GAME, ["peak_damage"])[2]
+    assert [f["field"] for f in cp.failures(found)] == ["records.overkillTotal"]
+
+
+def tick(n, hp):
+    hit = {"by": "", "t": "E", "targetId": 4, "enemy": True, "total": n, "unb": n, "blk": 0, "ovk": 0}
+    return [("hp", {"c": "E", "targetId": 4, "d": -n, "hp": hp}), ("hit", hit), ("recv", hit),
+            ("pow", {"c": "E", "targetId": 4, "p": "POWER.POISON_POWER", "d": -1, "n": n - 1})]
+
+
+def gained(power, seat, d, n):
+    return "pow", {"c": "E", "targetId": 4, "p": power, "d": d, "n": n, "sourceSlot": seat}
+
+
+def played(card):
+    return "play1", {"sourceSlot": 0, "card": card, "auto": False, "playIndex": 0}
+
+
+TIMES_UP = {"by": "P", "sourceSlot": 0, "t": "E", "targetId": 4, "enemy": True, "total": 20, "unb": 20,
+            "ovk": 0, "card": "CARD.TIMES_UP"}
+CARD_PEAKS = {
+    # three ticks of 6, 5 and 4 Poison, two thirds of it the uploader's
+    "accelerant": ([gained("POWER.POISON_POWER", 0, 4, 4), gained("POWER.POISON_POWER", 1, 2, 6),
+                    ("side1", {"side": "Player"}), ("side0", {"side": "Enemy"}),
+                    *tick(6, 34), *tick(5, 29), *tick(4, 25)], 10, "poison"),
+    "outbreak": ([gained("POWER.POISON_POWER", 1, 3, 3), played("CARD.OUTBREAK"),
+                  gained("POWER.POISON_POWER", 0, 9, 12), *tick(12, 28)], 9, "poison"),
+    "times_up": ([gained("POWER.DOOM_POWER", 1, 20, 20), played("CARD.TIMES_UP"),
+                  ("hp", {"c": "E", "targetId": 4, "d": -20, "hp": 30}), ("hit", TIMES_UP),
+                  ("snap", {"creatures": [{"c": "E", "combatId": 4, "you": False,
+                                           "pow": {"POWER.DOOM_POWER": 20}}]})], 20, "own"),
+}
+
+
+@pytest.mark.parametrize("card", CARD_PEAKS)
+def test_a_planted_wrong_peak_fails_for_cards_with_odd_damage(tmp_path, card):
+    items, n, part = CARD_PEAKS[card]
+    items = [("fight0", {"enc": "ENCOUNTER.MADE_UP_BOSS", "damageSlots": 2}),
+             ("turn0", {"targetSlot": 0, "turn": 1}), ("turn0", {"targetSlot": 1, "turn": 1}),
+             *items, ("fight1", {})]
+    events = [{"q": q, "f": 0, "t": 1, "k": k, "a": a} for q, (k, a) in enumerate(items)]
+    raw = run_file()
+    raw["players"].append({**raw["players"][0], "id": "1002"})
+
+    def judged(folder_name, n_, part_):
+        pub = page()
+        pub["records"]["damageInTurn"] = {"n": n_, "fight": 0, "turn": 1, "parts": {part_: n_}, "dealt": n_,
+                                          "overkill": 0}
+        data = folder(tmp_path / folder_name, pub=pub, events=events, raw=raw)
+        checked, _, found = cp.check(data, GAME, ["peak_damage"])
+        assert checked["peak_damage"] == 1
+        return [f["field"] for f in cp.failures(found)]
+
+    assert judged("right", n, part) == []
+    assert judged("wrong_size", n + 1, part) != []
+    assert judged("wrong_part", n, "other") != []
 
 
 CORRUPTIONS = {
@@ -1220,9 +1307,9 @@ def test_a_coverage_note_from_a_shorter_copy_is_excepted(tmp_path):
 
 
 @pytest.mark.parametrize("shown, events, excepted", [
-    (None, 4, True),  # the short copy records no turn: nothing shown is what it gives
-    (None, 3, False),  # no copy has that many events
-    (9, 4, False),  # the event count matches, the figure does not
+    (None, 5, True),  # the short copy records no turn: nothing shown is what it gives
+    (None, 4, False),  # no copy has that many events
+    (9, 5, False),  # the event count matches, the figure does not
 ])
 def test_the_shorter_copy_is_the_one_the_records_were_read_from(tmp_path, shown, events, excepted):
     short = [e for e in log() if e["k"] not in ("turn0", "play1", "blk")]

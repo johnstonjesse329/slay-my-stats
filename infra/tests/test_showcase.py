@@ -20,9 +20,9 @@ class TurnPeaks(unittest.TestCase):
             {"k": "blk", "f": 1, "t": 1, "a": {"c": "P", "n": 7}},
             {"k": "blk", "f": 1, "t": 1, "a": {"c": "P", "n": 5}},
             {"k": "blk", "f": 1, "t": 2, "a": {"c": "E", "n": 99}},
-            {"k": "hit", "f": 1, "t": 2, "a": {"by": "P", "t": "Louse", "unb": 10, "ovk": 4}},
-            {"k": "hit", "f": 1, "t": 2, "a": {"by": "P", "t": "Louse", "unb": 8, "ovk": 6}},
-            {"k": "hit", "f": 1, "t": 3, "a": {"by": "P", "t": "P", "ovk": 50}},
+            {"k": "hit", "f": 1, "t": 2, "a": {"by": "P", "t": "Louse", "unb": 10, "total": 10, "ovk": 4}},
+            {"k": "hit", "f": 1, "t": 2, "a": {"by": "P", "t": "Louse", "unb": 8, "total": 8, "ovk": 6}},
+            {"k": "hit", "f": 1, "t": 3, "a": {"by": "P", "t": "P", "total": 50, "ovk": 50}},
         ]}
         self.assertEqual(showcase.turn_peaks(log), {"blocked": 12, "hit": 28})
 
@@ -49,14 +49,15 @@ class TurnPeaks(unittest.TestCase):
             return {"k": kind, "f": 1, "t": 1, "a": args}
 
         log = {"log": [
+            event("fight0"),   # hits are only read (ally or enemy) inside a fight
             event("snap", why="side1", creatures=[
                 {"c": "P", "slot": 0, "blk": 100}, {"c": "P", "slot": 1, "blk": 12}]),
             event("blk", c="P", sourceSlot=1, targetSlot=0, n=100),
             event("blk", c="P", sourceSlot=0, targetSlot=1, n=9),
-            event("hit", by="P", t="enemy", sourceSlot=1, enemy=True, unb=20, ovk=3),
-            event("hit", by="P", t="enemy", sourceSlot=0, enemy=True, unb=100, ovk=0),
-            event("hit", by="P", t="enemy", enemy=True, unb=100, ovk=0),
-            event("hit", by="P", t="Osty", sourceSlot=1, enemy=False, unb=100, ovk=0),
+            event("hit", by="P", t="enemy", sourceSlot=1, enemy=True, unb=20, total=20, ovk=3),
+            event("hit", by="P", t="enemy", sourceSlot=0, enemy=True, unb=100, total=100, ovk=0),
+            event("hit", by="P", t="enemy", enemy=True, unb=100, total=100, ovk=0),
+            event("hit", by="P", t="Osty", sourceSlot=1, enemy=False, unb=100, total=100, ovk=0),
         ]}
         self.assertEqual(showcase.turn_peaks(log, slot=1), {"blocked": 9, "held": 12, "hit": 23})
 
