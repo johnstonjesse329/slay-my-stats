@@ -24,6 +24,8 @@ What fails (one line each, "FAIL <size> <tab> <what>: <detail>"):
   audience sort        (900px and under) switching to All players and back loses the sort's figure or direction
   favorites structure  with Ironclad picked, a tab's Favorites are not the one grid (.fav-card-table) with You and
                        All players in each cell
+  favorites rows       with Ironclad picked, the Cards Favorites' row headings are not exactly Most picked,
+                       Best win %, Most bought
   one character        with Ironclad picked, the Favorites do not come to show Ironclad alone
   thin offers          an All players rate sort, either direction, lists an item with under 50 offers above one with more
   resize               a sort made on a wide window is out of sight, or the wrong one, after the window narrowed
@@ -50,6 +52,7 @@ ONE_BLOCK_WIDTH, PHONE_WIDTH = 900, 700
 COLUMNS = [("offered", "Offered"), ("pickRate", "Pick rate"), ("winPicked", "Win % picked"), ("winSkipped", "Win % skipped")]
 DEFAULT_SORT = ("offered", "\u25be")
 UP = "\u25b4"
+FAV_ROWS = ["Most picked", "Best win %", "Most bought"]   # the Cards Favorites' rows for one character
 # Each switch: its name, the tabs that have it, and what finds its buttons on a tab. Found by what the buttons
 # do, not by their classes, so a switch built another way is still found and reported.
 SWITCHES = (
@@ -133,6 +136,7 @@ FAVS_JS = r"""
     others: box.querySelectorAll("table:not(.fav-card-table)").length,
     cells: cells.length,
     paired: cells.filter(td => [...td.children].map(e => e.className.match(/fav-half-(you|all)/)?.[1]).join() === "you,all").length,
+    rows: [...box.querySelectorAll(".fav-card-table tbody th.fav-char")].map(th => th.textContent.trim()),
     audience: [...box.querySelectorAll("[data-fav-who]")].some(b => b.getClientRects().length > 0),
   };
 }
@@ -155,6 +159,8 @@ def favorites_checks(page, label):
         s = seen[tab] = page.evaluate(FAVS_JS, tab)
         if s["grids"] != 1 or s["others"] or not s["cells"] or s["paired"] != s["cells"]:
             fails.append((label, tab, "favorites structure", f"{s}"))
+    if seen["cards"]["rows"] != FAV_ROWS:
+        fails.append((label, "cards", "favorites rows", f"{seen['cards']['rows']}, not {FAV_ROWS}"))
     if seen["cards"]["audience"] != seen["relics"]["audience"]:
         fails.append((label, "cards", "audience switch", f"favorites with Ironclad: { {t: s['audience'] for t, s in seen.items()} }"))
     return fails
