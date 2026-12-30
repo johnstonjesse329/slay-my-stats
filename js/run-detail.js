@@ -2171,21 +2171,32 @@ document.addEventListener("mouseout", e => {
   if (chip && !chip.contains(e.relatedTarget)) hideFloatingHtmlTooltip();
 });
 
-// Shared by the map and the final-deck choice preview.
-function nodeCardRow(ids, dim = false, bought = [], selected = null) {
+// Shared by the map and the final-deck choice preview. `stack` shows equal ids
+// as one face, at the first one's position, with a copy count.
+function nodeCardRow(ids, dim = false, bought = [], selected = null, stack = false) {
+  const copies = new Map();
+  if (stack) {
+    ids.forEach(id => copies.set(id, (copies.get(id) || 0) + 1));
+    ids = [...copies.keys()];
+  }
   const face = (id, dimmed, purchased, card = {}) => {
+    const n = copies.get(id) || 1;
     const { upgrade = 0, props } = card;
     const art = renderCardFace(id, upgrade, "l", { props, deferred: !!selected });
     if (art) {
-      return `<div class="nt-cardface${dimmed ? " nt-cardface-dim" : ""}${purchased ? " nt-cardface-bought" : ""}" data-card="${id}" ${cardPopAttrs(id, upgrade, props)}${selected ? ' tabindex="0"' : ""}>${art}</div>`;
+      return `<div class="nt-cardface${dimmed ? " nt-cardface-dim" : ""}${purchased ? " nt-cardface-bought" : ""}" data-card="${id}" ${cardPopAttrs(id, upgrade, props)}${selected ? ' tabindex="0"' : ""}>${art}${n > 1 ? `<span class="tile-count">×${n}</span>` : ""}</div>`;
     }
-    return `<div class="${dimmed ? "nt-skipped" : "nt-reward-card"}"${selected ? ` tabindex="0" ${cardPopAttrs(id, upgrade, props)}` : ""}>${fmtCardLabel(id)}${purchased ? ` <span class="nt-bought-tag">bought</span>` : ""}</div>`;
+    return `<div class="${dimmed ? "nt-skipped" : "nt-reward-card"}"${selected ? ` tabindex="0" ${cardPopAttrs(id, upgrade, props)}` : ""}>${fmtCardLabel(id)}${n > 1 ? ` ×${n}` : ""}${purchased ? ` <span class="nt-bought-tag">bought</span>` : ""}</div>`;
   };
   if (!ids.length && !bought.length) return "";
   return `<div class="nt-cardrow">${bought.map(id => face(id, false, true, selected || undefined)).join("")}${ids.map(id => face(id, dim, false, !dim && selected || undefined)).join("")}</div>`;
 }
 
-function buildNodeTooltip(node, run = {}) {
+// What a floor's tooltip lists: the room (HP, gold, fight, rest choice), the
+// cards, relics and potions gained, offered, skipped or removed, and the help
+// line. `gained` is this floor's list from floorCardsGained: cards that entered
+// the deck there without being picked or bought.
+function buildNodeTooltip(node, run = {}, gained = []) {
   // Small art beside each named item, so a floor's rewards read at a glance
   // instead of as a wall of text. Cards get the real card face; relics and
   // potions get their own icons.
@@ -2249,6 +2260,11 @@ function buildNodeTooltip(node, run = {}) {
       lines.push(`<div class="nt-section">Cards offered:</div>`);
       lines.push(nodeCardRow(cardsForSale, true, cardsBought));
     }
+    const shopRewards = [...(node.cardsRewarded || []), ...gained];
+    if (shopRewards.length) {
+      lines.push(`<div class="nt-section">Rewards:</div>`);
+      lines.push(nodeCardRow(shopRewards, false, [], null, true));
+    }
     // The removal is the shop's other card purchase, so it sits right under the offers.
     pushRemoved();
     // Relics, then potions: bought + for sale. Same reading as the cards
@@ -2273,11 +2289,12 @@ function buildNodeTooltip(node, run = {}) {
     const cardsRewarded   = node.cardsRewarded   || [];
     const relicsRewarded  = node.relicsRewarded  || [];
     const potionsRewarded = node.potionsRewarded || [];
-    const hasRewards = cardsRewarded.length > 0 || relicsRewarded.length > 0 || potionsRewarded.length > 0;
+    const cardsGained = [...cardsRewarded, ...gained];
+    const hasRewards = cardsGained.length > 0 || relicsRewarded.length > 0 || potionsRewarded.length > 0;
     const hasSkipped = node.cardsSkipped && node.cardsSkipped.length > 0;
     if (hasRewards) {
       lines.push(`<div class="nt-section">Rewards:</div>`);
-      lines.push(nodeCardRow(cardsRewarded));
+      lines.push(nodeCardRow(cardsGained, false, [], null, true));
       lines.push(itemRow([
         ...relicsRewarded.map(id => relicChip("nt-reward-relic", id)),
         ...potionsRewarded.map(id => potionChip("nt-reward-card", id)),
@@ -2624,6 +2641,7 @@ function renderDetailTimeline(run) {
   const iconLegend = ["monster", "elite", "rest_site", "shop", "treasure", "unknown", "ancient"]
     .map(t => `<span class="timeline-legend-item">${nodeIconHtml(t, 14)} ${TYPE_LABEL[t]}</span>`)
     .join("");
+  const gained = floorCardsGained(run);
   const legend = `<div class="timeline-legend">${iconLegend}<span class="timeline-legend-item"><span class="node-ind card-ind">[C]</span> Card picked</span><span class="timeline-legend-item"><span class="node-ind relic-ind">[R]</span> Relic picked</span></div>`;
 
   const html = `<section class="chart-box" aria-label="Timeline"><h2>Timeline</h2>` + legend + actNums.map(actNum => {
@@ -2640,7 +2658,7 @@ function renderDetailTimeline(run) {
         indicators.push(`<span class="node-ind card-ind" data-tip="Card: ${fmtCardLabel(node.cardPicked)}">[C]</span>`);
       if (node.relicPicked) indicators.push(`<span class="node-ind relic-ind" data-tip="Relic: ${fmtRelicLabel(node.relicPicked)}">[R]</span>`);
 
-      const tooltip = buildNodeTooltip(node, run);
+      const tooltip = buildNodeTooltip(node, run, gained.get(node.floor));
 
       return `<div class="node-card node-type-${node.type}" tabindex="0">
         <div class="node-floor">F${node.floor + 1}</div>
@@ -3311,6 +3329,50 @@ let detailRelicChart = null;
 function heldItems(finalItems, added, lost) {
   return finalItems.map((x, i) => ({ id: x.id, props: x.props, added: added[i], removed: Infinity }))
     .concat(lost.map(([id, a, r]) => ({ id, added: a, removed: r })));
+}
+
+// Each character's starting deck as [id, copies], from the game's
+// Models/Characters/*.cs StartingDeck. The game records these on floor 1, as it
+// does Ascender's Bane.
+const STARTING_DECKS = Object.fromEntries(Object.entries({
+  IRONCLAD:    { STRIKE_IRONCLAD: 5, DEFEND_IRONCLAD: 4, BASH: 1 },
+  SILENT:      { STRIKE_SILENT: 5, DEFEND_SILENT: 5, NEUTRALIZE: 1, SURVIVOR: 1 },
+  DEFECT:      { STRIKE_DEFECT: 4, DEFEND_DEFECT: 4, ZAP: 1, DUALCAST: 1 },
+  NECROBINDER: { STRIKE_NECROBINDER: 4, DEFEND_NECROBINDER: 4, BODYGUARD: 1, UNLEASH: 1 },
+  REGENT:      { STRIKE_REGENT: 4, DEFEND_REGENT: 4, FALLING_STAR: 1, VENERATE: 1 },
+  FOOL:        { STRIKE_FOOL: 5, DEFEND_FOOL: 4, FOOLISH_SHOT: 1 },
+}).map(([char, deck]) => [char, Object.entries({ ...deck, ASCENDERS_BANE: 1 })
+  .map(([name, n]) => [`CARD.${name}`, n])]));
+
+// node.floor -> the ids of cards that entered the deck on that floor and are not
+// already in the node's cardsRewarded or cardsBought (one shown copy cancels one
+// gained copy): relic and event cards, curses, transform results, clones. Floor
+// 1 also leaves out the starting deck. Empty without a floor for every card.
+function floorCardsGained(run) {
+  const out = new Map();
+  const deck = run.finalDeck || [], added = run.deckAdded;
+  if (!Array.isArray(added) || added.length !== deck.length) return out;
+  const byFloor = new Map();
+  heldItems(deck, added, run.cardsLost || []).forEach(card => {
+    if (!byFloor.has(card.added)) byFloor.set(card.added, []);
+    byFloor.get(card.added).push(card.id);
+  });
+  (run.timeline || []).forEach(node => {
+    const ids = byFloor.get(node.floor + 1);
+    if (!ids) return;
+    const shown = new Map();
+    const hide = (id, n = 1) => shown.set(id, (shown.get(id) || 0) + n);
+    (node.cardsRewarded || []).forEach(id => hide(id));
+    (node.cardsBought || []).forEach(id => hide(id));
+    if (node.floor === 0) (STARTING_DECKS[run.char] || []).forEach(([id, n]) => hide(id, n));
+    const rest = ids.filter(id => {
+      if (!shown.get(id)) return true;
+      shown.set(id, shown.get(id) - 1);
+      return false;
+    });
+    if (rest.length) out.set(node.floor, rest);
+  });
+  return out;
 }
 
 // Per category, the count held after each node: floor F = node.floor + 1, the

@@ -234,6 +234,9 @@ The relic rules judge only profiles parsed by version 31 or later:
 The `site_totals` count treats an Ancient with a single relic on record as the site does: the relic counts as
 obtained, with no offer.
 
+The `floor_cards` rule compares the cards the run page shows as joining the deck on each floor with what the
+run file lists there (`cards_gained` and transform results). The starting deck on floor 1 is allowed.
+
 **Turn records.** The most cards, energy and block in one turn are recounted from the event log, and the fight
 and turn must match too (any turn that ties). A turn is the player's own turn number. Block counts for the player
 whose card gave it. A card paid for with no play in that turn counts once per payment. The site publishes the
