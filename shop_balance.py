@@ -26,6 +26,7 @@ from itertools import accumulate
 import shop_prices_seed as sps
 
 MAX_WORK = 200_000         # sets of affordable items the search of one visit may follow, over every order it tries
+MAX_RUN_WORK = 600_000     # and of all the visits of one run together, so no run can outlast the Lambda
 MAX_PURCHASES = 100        # far past what a visit can buy
 INFLATION_ASCENSION = 6    # AscensionLevel.Inflation
 INFLATION_FROM = (0, 102, 0)
@@ -160,7 +161,7 @@ class _Visit:
 
         if len(self.cards) + len(self.relics) + self.potions + self.removal + self.chunks > MAX_PURCHASES:
             raise Refused("too many histories to try")
-        self.work = 0
+        self.work, self.allowed = 0, MAX_WORK
         need = self.draws
         if self.courier:
             new = self.new
@@ -281,7 +282,7 @@ class _Visit:
                 key = (ic, ir, ip, rm, g, cards, relics, potions, gold)
                 found = after.setdefault(key, set())
                 self.work += len(masks)
-                if self.work > MAX_WORK:
+                if self.work > self.allowed:
                     raise Refused("too many histories to try")
                 for mask in masks:
                     found.add(affordable(cards, relics, gold, off, mask & ~cleared))
@@ -349,18 +350,25 @@ class _Visit:
 
 
 def solve(ps, *, held, got, split, version, ascension, rolls, removals, card_info, relic_rarity, maw, hoarder,
-          gold_before=None):
+          gold_before=None, budget=None):
     """(cards, relics, why) of one shop visit. cards has one entry per split["left"], relics one per unbought
     relic row by its index among shop_prices_seed.relic_rows(ps). An entry is None (affordable), "gold" (not)
     or "price_unknown". why is None, or the reason nothing could be told (cards and relics are then empty).
 
     ps is the player's stats at the shop, held the relics held on entering, got those obtained there, split
     shop_prices_seed.card_shelf's result, rolls the visit's draws from walk_shops, removals the card removals
-    bought at earlier shops, maw whether Maw Bank paid on walking in."""
+    bought at earlier shops, maw whether Maw Bank paid on walking in. budget is a one-item list holding the
+    work left for the run's visits, which this one takes its own from."""
     try:
         visit = _Visit(ps, held, got, split, version, ascension, rolls, removals, card_info, relic_rarity, maw,
                        hoarder, gold_before)
-        masks = visit.solve()
+        if budget is not None:
+            visit.allowed = min(MAX_WORK, budget[0])
+        try:
+            masks = visit.solve()
+        finally:
+            if budget is not None:
+                budget[0] = max(budget[0] - visit.work, 0)
     except Refused as e:
         return [], {}, str(e)
 

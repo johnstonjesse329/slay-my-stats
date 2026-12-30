@@ -46,6 +46,22 @@ FAKE = {"map_point_type": "unknown", "rooms": [{"room_type": "event", "model_id"
         "player_stats": [{}, {}]}
 
 
+def balanced(nodes):
+    """The nodes, each shop given the gold_spent (or gold_gained) its fixture left out, so its gold adds up from
+    the floor before, as a real save's does."""
+    out, before = [], None
+    for node in nodes:
+        ps = node["player_stats"][0]
+        if node["map_point_type"] == "shop" and before is not None and "gold_spent" not in ps:
+            ps = {"current_gold": 0, **ps}
+            spent = before + ps.get("gold_gained", 0) - ps.get("gold_lost", 0) - ps.get("current_gold", 0)
+            paid = {"gold_spent": spent} if spent >= 0 else {"gold_gained": ps.get("gold_gained", 0) - spent}
+            node = {**node, "player_stats": [{**ps, **paid}, *node["player_stats"][1:]]}
+        out.append(node)
+        before = ps.get("current_gold")
+    return out
+
+
 def a_run(build, *nodes, players=1, **extra):
     return {"seed": SEED, "build_id": build, "players": [{"id": 1}, {"id": 2}][:players],
             "map_point_history": [list(nodes)], **extra}
@@ -167,7 +183,7 @@ class Verdicts(unittest.TestCase):
 
     def left(self, *nodes, build="v0.114.0", row="ANCHOR", **extra):
         raw = {"start_time": 1, "ascension": 0, "seed": SEED, "build_id": build,
-               "players": [{"character": "CHARACTER.IRONCLAD"}], "map_point_history": [list(nodes)], **extra}
+               "players": [{"character": "CHARACTER.IRONCLAD"}], "map_point_history": [balanced(nodes)], **extra}
         [loc] = run.parse_run_data(raw)["relicsOffered"]["RELIC." + row]
         return loc.get("void") or ("picked" if loc["picked"] else "skipped")
 
@@ -261,7 +277,7 @@ class OldRarities(unittest.TestCase):
             node["player_stats"][0] = {"current_gold": gold}
             raw = {"start_time": 1, "ascension": 0, "seed": "old" + SEED, "build_id": "v0.99.1",
                    "players": [{"character": "CHARACTER.IRONCLAD"}],
-                   "map_point_history": [[node, shop(["BAG_OF_MARBLES"])]]}
+                   "map_point_history": [balanced([node, shop(["BAG_OF_MARBLES"])])]}
             [loc] = run.parse_run_data(raw)["relicsOffered"]["RELIC.BAG_OF_MARBLES"]
             with self.subTest(gold=gold):
                 self.assertEqual(loc.get("void") or "skipped", want)

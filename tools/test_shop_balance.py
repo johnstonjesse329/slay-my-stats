@@ -151,6 +151,20 @@ class SearchLimit(unittest.TestCase):
             with patch.object(sb, "MAX_WORK", once):
                 self.assertIn("too many", solve(self.ARGS)[2])
 
+    def test_the_visits_of_one_run_share_one_budget(self):
+        def visit(budget):
+            ps = self.ARGS
+            return sb.solve(ps, held=set(), got=set(), split={"left": [], "bought": []}, version=VERSION,
+                            ascension=0, rolls=rolls(), removals=0, card_info=CARDS.get,
+                            relic_rarity=RARITY.get, maw=False, hoarder=False, budget=budget)[2]
+
+        budget = [10_000]
+        self.assertIsNone(visit(budget))
+        once = 10_000 - budget[0]
+        budget = [once]
+        self.assertIsNone(visit(budget))
+        self.assertIn("too many", visit(budget))
+
     def test_more_purchases_than_a_visit_can_hold_are_not_searched(self):
         self.assertIn("too many", solve(shop(0, 10 ** 12, gained=10 ** 12))[2])
 

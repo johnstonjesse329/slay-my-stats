@@ -1206,7 +1206,7 @@ def _card_void(left, ps: dict, gold) -> str | None:
 
 
 def _balance_voids(data: dict, ps: dict, split: dict, card_voids: list, node_relics: list, *, held, rolls,
-                   removals: int, maw: bool, hoarder: bool, gold_before) -> tuple:
+                   removals: int, maw: bool, hoarder: bool, gold_before, budget: list | None = None) -> tuple:
     """(card_voids, node_relics) with each "price_unknown" replaced by what the whole visit's gold shows
     (shop_balance.py). A row the bounds settled stays as it was, and so does every row of a visit that
     cannot be told. node_relics is _node_relics' result, whose unpicked rows are the shelf's in order."""
@@ -1217,7 +1217,8 @@ def _balance_voids(data: dict, ps: dict, split: dict, card_voids: list, node_rel
         ps, held=held, got={r["choice"] for r in relic_rows if r.get("was_picked")}, split=split,
         version=shop_prices_seed.version_of(build), ascension=ascension if type(ascension) is int else 0,
         rolls=rolls, removals=removals, card_info=_card_info(build),
-        relic_rarity=lambda rid: relic_shop_rarity(rid, build), maw=maw, hoarder=hoarder, gold_before=gold_before)
+        relic_rarity=lambda rid: relic_shop_rarity(rid, build), maw=maw, hoarder=hoarder, gold_before=gold_before,
+        budget=budget)
     if cards:
         card_voids = [found if old == "price_unknown" else old for old, found in zip(card_voids, cards)]
     shelf = iter(i for i, r in enumerate(relic_rows) if not r.get("was_picked"))
@@ -2845,6 +2846,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
     splits = _shop_splits(data, local_idx, walk, logged)
     maw_spent = False            # Maw Bank stops paying on the first purchase made while it is held
     shop_removals = 0            # card removals bought so far; each raises the next one's price
+    shop_work = [shop_balance.MAX_RUN_WORK]    # what the whole-visit searches of this run may still do
     for act_idx, act in enumerate(map_history):
         if not isinstance(act, list):
             continue
@@ -2877,7 +2879,8 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
                 if "price_unknown" in voids or any(f.get("void") == "price_unknown" for _, f in node_relics):
                     voids, node_relics = _balance_voids(
                         data, ps, split, voids, node_relics, held=held_relics, rolls=walk[1].get(floor_idx),
-                        removals=shop_removals, maw=entry_gold > 0, hoarder=hoarder, gold_before=gold_before)
+                        removals=shop_removals, maw=entry_gold > 0, hoarder=hoarder, gold_before=gold_before,
+                        budget=shop_work)
                 # Lord's Parasol leaves nothing for sale, and gold that does not add up proves nothing: no
                 # verdict either way. What the mod's shop log saw stands.
                 if floor_idx not in logged and ("RELIC.LORDS_PARASOL" in held_relics
