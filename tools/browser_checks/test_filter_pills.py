@@ -187,13 +187,12 @@ def main():
             assert page.locator("#detail-content").is_visible()
             assert page.locator(f".detail-run-item.active[data-ts='{ts}']").count() == 1
             if phone:
-                # The Favorites select follows a switch made with the buttons on a wider window.
+                # The Favorites switch is a segmented control on phones too.
                 page.evaluate("localStorage.clear()")   # the run-link case above saved an empty date range
                 load("relics")
-                page.set_viewport_size({"width": 900, "height": height})
-                page.locator("#relics-who-all").click()
-                page.set_viewport_size({"width": width, "height": height})
-                assert page.locator("#relics-fav-selects option:checked").inner_text() == "All players"
+                who = page.locator("#relics-favorites [data-fav-who='all']")
+                who.click()
+                assert who.get_attribute("aria-pressed") == "true"
 
                 # Cards and Relics share the act: the page left behind redraws with the new pick.
                 load("cards")

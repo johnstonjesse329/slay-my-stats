@@ -3,6 +3,7 @@
     infra\\.venv\\Scripts\\python.exe -m unittest tests.test_act_map_on_scroll   (from infra/)
 """
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -17,7 +18,7 @@ NODE = shutil.which("node")
 # A box whose innerHTML is parsed just far enough: one card per <section class="act-map">, its body's
 # innerHTML settable. actMapSvg is stubbed, and every call to it is recorded.
 HARNESS = """
-const drawnCalls = [], overlays = [], observers = [], reported = [], handlers = {}, broken = new Set();
+const drawnCalls = [], overlays = [], observers = [], reported = [], handlers = {}, broken = new Set(), presses = [];
 const card = html => {
   const body = { innerHTML: html.match(/<div class="act-map-body">(.*?)<\\/div><\\/section>/)[1], writes: 0 };
   const proxy = { set(t, k, v) { if (k === "innerHTML") t.writes++; t[k] = v; return true; } };
@@ -46,7 +47,7 @@ const document = {
   getElementById: () => box,
   querySelectorAll: sel => sel === "#detail-maps .act-map" ? box.cards : [],
   createElement: () => ({ addEventListener() {}, remove() {}, set innerHTML(v) { this.html = v; }, get innerHTML() { return this.html; } }),
-  addEventListener() {}, removeEventListener() {}, body: { appendChild: el => overlays.push(el) },
+  addEventListener: (type, fn) => { if (type === "pointerdown") presses.push(fn); }, removeEventListener() {}, body: { appendChild: el => overlays.push(el) },
 };
 const ACT_LABELS = {}, actName = () => "Hive", furCoatBadge = () => "", furCoatNodes = () => new Set();
 const mapAsWalked = m => m, actRouteComparison = () => null;
@@ -63,10 +64,14 @@ const pictures = () => box.cards.map(c => c.body.innerHTML.includes(">map ") ? 1
 PRINT = ('window.addEventListener("beforeprint"', r"^}\);")
 # The part of fillRunCopy that empties the boxes for another run.
 EMPTY = ("  if (!inPlace) {\n    // Nothing of the run before", r"^  }")
+# tooltip.js's own note of how the last press began, which the map's click handler reads.
+PRESS = ("let pressStartedInTip", r"^}, \{ capture: true, passive: true }\);")
+TOOLTIP = (Path(__file__).resolve().parents[2] / "js" / "tooltip.js").read_text(encoding="utf-8")
 
 
 def run_js(steps):
-    code = HARNESS + "\n".join((
+    press = re.search(rf"^{re.escape(PRESS[0])}.*?{PRESS[1]}", TOOLTIP, re.S | re.M)[0]
+    code = HARNESS + "const TIP_BOXES = '.chart-tooltip';\n" + press + "\n" + "\n".join((
         cut("const ACT_MAP_SVG_OPEN", r";$"), cut("function renderDetailMaps(", r"^}"),
         cut("function dropMapObserver(", r"^}"), cut("function drawActMap(", r"^}"),
         cut("function tryDrawActMap(", r"^}"), cut("function openActMap(", r"^}"))) + steps
@@ -202,6 +207,24 @@ console.log(JSON.stringify({ large: overlays[0].innerHTML, pictures: pictures(),
         self.assertIn("<svg>map a2</svg>", got["large"])
         self.assertEqual(got["pictures"], [0, 0, 1])
         self.assertEqual(got["calls"], ["a2"])
+
+    def test_a_finger_on_a_fight_does_not_open_the_map_large(self):
+        """The click carries no pointerType that says touch (WebKit), so only the press before it can."""
+        got = run_js("""
+renderDetailMaps(run("a"));
+const at = tip => ({ closest: sel => tip && sel === "[data-encounter-tip]" ? {} : null });
+const tap = (press, tip, click = {}) => {
+  const before = overlays.length;
+  if (press) presses.forEach(fn => fn({ pointerType: press, target: at(tip) }));
+  box.cards[0].listeners.click({ ...click, target: at(tip) });
+  return overlays.length - before;
+};
+console.log(JSON.stringify({
+  finger: tap("touch", true), webkit: tap("touch", true, { pointerType: "mouse" }), pen: tap("pen", true),
+  mouse: tap("mouse", true, { pointerType: "mouse" }), elsewhere: tap("touch", false),
+  keyboard: (tap("touch", true), tap(null, false)) }));
+""")
+        self.assertEqual(got, {"finger": 0, "webkit": 0, "pen": 0, "mouse": 1, "elsewhere": 1, "keyboard": 1})
 
     def test_without_an_observer_all_are_drawn(self):
         got = run_js("""

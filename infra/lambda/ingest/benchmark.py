@@ -87,9 +87,11 @@ PICK_CARDS_FILE = Path(__file__).with_name("pick_cards.json")  # tools/pick_mode
 PICK_MAX_DECK = 70
 READ_WORKERS = 8
 READ_CHUNK = 50     # missing uploads read between two looks at the clock
-RESERVE_S = 300     # time kept back to save the cache and publish; an event's "reserve_s" overrides it
+RESERVE_S = 450     # time kept back to save the cache and publish; an event's "reserve_s" overrides it
 # Lambda's recursive loop detection stops a chain of self-invocations at about 16; stay well under.
 MAX_RESUMES = 8
+PUBLISH_WARN_SHARE = 0.6   # warn when saving and publishing takes more than this share of the reserve
+_clock = time.monotonic
 _PARSE_LOCK = threading.Lock()
 # A beta build is a normal build: its runs count in the benchmark, the showcase, the OP runs page, the mod
 # pack and the pick model's screens like any other (tools/check_beta_not_filtering.py guards this).
@@ -576,6 +578,22 @@ def hand_off(store, uploads, etag, context, resume):
     print(json.dumps({"benchmark_handed_off": resume + 1, "cached": len(uploads)}))
 
 
+def report_time_left(since, reserve_s, resume):
+    """Log how long a full refresh took after its last look at the clock, `since`, which is the work
+    the reserve has to cover, and warn when that or the number of resumes is getting close to its
+    limit. The _failed keys reach the morning digest. Never raises."""
+    try:
+        seconds = round(_clock() - since, 1)
+        print(json.dumps({"benchmark_publish_s": seconds, "resume": resume}))
+        if seconds > PUBLISH_WARN_SHARE * reserve_s:
+            print(json.dumps({"benchmark_time_high_failed": "publish", "publish_s": seconds,
+                              "reserve_s": reserve_s, "resume": resume}))
+        if resume >= MAX_RESUMES // 2:
+            print(json.dumps({"benchmark_time_high_failed": "resumes", "resume": resume}))
+    except Exception as e:  # noqa: BLE001 -- a report must never fail a published refresh
+        print(json.dumps({"benchmark_time_report_failed": type(e).__name__}))
+
+
 def refresh(event, context):
     """The daily refresh. The event `{"only": "mod_pack"}` skips the fights, the benchmark and the
     showcase and republishes only the mod's snapshot from the benchmark already saved at
@@ -595,7 +613,9 @@ def refresh(event, context):
         publish_mod_pack(store, _unpack(saved[0]), time.time())
         return
     resume = resume_number(event.get("resume", 0))
-    reserve_ms = event.get("reserve_s", RESERVE_S) * 1000
+    reserve_s = event.get("reserve_s", RESERVE_S)
+    reserve_ms = reserve_s * 1000
+    last_look = _clock()  # moved to each later look that does not hand off
 
     def short_of_time():
         return context is not None and context.get_remaining_time_in_millis() < reserve_ms
@@ -631,12 +651,14 @@ def refresh(event, context):
         # a look at the clock before each chunk after the first, and once after the last
         for start in [*range(0, len(missing), READ_CHUNK), len(missing)] if missing else []:
             chunk = missing[start:start + READ_CHUNK]
-            if start and short_of_time():
-                report_unpacked()
-                _log_memory("handing off", context, resume)
-                hand_off(store, {key: runs for key, runs in cache.items() if key in listed}, cache_etag,
-                         context, resume)
-                return
+            if start:
+                if short_of_time():
+                    report_unpacked()
+                    _log_memory("handing off", context, resume)
+                    hand_off(store, {key: runs for key, runs in cache.items() if key in listed}, cache_etag,
+                             context, resume)
+                    return
+                last_look = _clock()
             for key, runs in zip(chunk, pool.map(read, chunk)):
                 cache[key] = runs
     report_unpacked()
@@ -692,6 +714,7 @@ def refresh(event, context):
     publish_mod_pack(store, benchmark, time.time())
     publish_pick_screens(store, by_run, picks, benchmark, time.time())
     _log_memory("published", context, resume)
+    report_time_left(last_look, reserve_s, resume)
     print(json.dumps({"benchmark_runs": len(runs), "encounters": len(encounters),
                       "skipped_uploads": skipped, "uploads_read": len(missing),
                       "uploads_cached": len(active_keys) - len(missing)}))

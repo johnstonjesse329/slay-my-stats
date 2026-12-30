@@ -1,0 +1,44 @@
+{
+  "branch": "claude/project-thread-170gry",
+  "summary": "In Safari, tapping a fight on an act map no longer opens the large map as well as its tip",
+  "acceptance": [
+    "Tapping a fight on an act map shows the fight's tip and leaves the large map closed",
+    "Tapping an act map's heading still opens the large map"
+  ],
+  "player": "splitswigs",
+  "numbers": "none",
+  "checks": [
+    {
+      "name": "A tapped fight shows only its tip",
+      "path": "/u/{player}#detail/1796947410",
+      "engine": "webkit",
+      "viewport": [390, 844],
+      "touch": true,
+      "ready_when": "#page-detail[data-ready]",
+      "steps": [
+        {"tap": ".detail-section-nav [data-section=detail-maps]"},
+        {"wait_for": "#detail-maps .act-map-body [data-encounter-tip]"},
+        {"tap": "#detail-maps .act-map-body [data-encounter-tip]"}
+      ],
+      "expect": [
+        {"selector": ".chart-tooltip.tip-live", "visible": true},
+        {"selector": ".act-map-overlay", "absent": true, "new": true}
+      ]
+    },
+    {
+      "name": "A tapped map heading opens the large map",
+      "path": "/u/{player}#detail/1796947410",
+      "engine": "webkit",
+      "viewport": [390, 844],
+      "touch": true,
+      "ready_when": "#page-detail[data-ready]",
+      "steps": [
+        {"tap": ".detail-section-nav [data-section=detail-maps]"},
+        {"tap": "#detail-maps .act-map-head"}
+      ],
+      "expect": [
+        {"selector": ".act-map-overlay .act-map-large", "visible": true}
+      ]
+    }
+  ]
+}
