@@ -109,7 +109,7 @@ const el = id => els[id] || (els[id] = { id, textContent: '', innerHTML: '', hid
   classList: { add() {}, remove() {}, toggle() {} }, addEventListener() {}, insertBefore() {},
   querySelector: () => ({ innerHTML: '' }), querySelectorAll: () => [] });
 const ctx = { console, document: { getElementById: el, createElement: () => ({}) },
-  window: { matchMedia: () => ({ matches: false, addEventListener() {} }) }, PHONE_MQ: { matches: false },
+  window: { matchMedia: () => ({ matches: false, addEventListener() {} }) }, PHONE_MQ: { matches: false }, isPhone: () => false,
   DATA: { relicData: {}, characters: ['IRONCLAD'], builds: [], ascensions: [], cardData: {}, cardChar: {} },
   sharedActiveChar: 'ALL', activeAct: () => 0, offerAct: () => 1, actPending: () => false,
   filterRuns: () => input.runs, fmtInt: String, fmtRelicLabel: id => id, fmtCharName: c => c,
