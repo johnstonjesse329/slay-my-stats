@@ -588,7 +588,8 @@ def extract_fights(data: dict, char: str, asc: int, won: bool, local_idx: int = 
 
 
 def extract_timeline(data: dict, local_idx: int = 0, *, strict_seat: bool = False,
-                     splits: dict | None = None, shop_cards: bool = True) -> list[dict]:
+                     splits: dict | None = None, shop_cards: bool = True,
+                     logged: dict | None = None) -> list[dict]:
     """
     Walk map_point_history and emit one record per node visited.
     Used by the Run Detail page to show a per-floor event timeline.
@@ -599,6 +600,8 @@ def extract_timeline(data: dict, local_idx: int = 0, *, strict_seat: bool = Fals
     screens' picks and the cards handed over (splits, _shop_splits' result).
     A caller that reads no shop card field passes shop_cards=False, which skips the split (and its
     shop replay); cardsBought, cardsRewarded and cardsSkipped at shops then mean nothing.
+    Where the mod logged a shop visit (logged, shop_balance.logged_visits' visits, read here when not
+    given), the log says what was bought and what was left.
     """
     mph = data.get("map_point_history", [])
     nodes = []
@@ -606,8 +609,10 @@ def extract_timeline(data: dict, local_idx: int = 0, *, strict_seat: bool = Fals
     prev = None     # the node before this one, across acts
     blitz = data.get("game_mode") == "blitz"
     hoarder = "MODIFIER.HOARDER" in _run_modifiers(data)
+    if logged is None:
+        logged = shop_balance.logged_visits(data, local_idx)[0] if shop_cards else {}
     if splits is None:
-        splits = _shop_splits(data, local_idx) if shop_cards else {}
+        splits = _shop_splits(data, local_idx, logged=logged) if shop_cards else {}
     held: set = set()     # relics obtained at an earlier node and not removed since
     last_floor = sum(len(act) for act in mph if isinstance(act, list)) - 1
     for act_idx, act in enumerate(mph):
@@ -684,8 +689,11 @@ def extract_timeline(data: dict, local_idx: int = 0, *, strict_seat: bool = Fals
                 cards_rewarded += screen_picks(node, ps, blitz_start=blitz and floor_idx == 0, hoarder=hoarder)
             card_picked = cards_rewarded[0] if cards_rewarded else (cards_bought[0] if cards_bought else None)
 
+            visit = logged.get(floor_idx) if ntype == "shop" else None
             listed_potions = _listed_buys(data, ps, "bought_potions") if ntype == "shop" else None
             listed_relics = _listed_buys(data, ps, "bought_relics") if ntype == "shop" else None
+            if visit is not None:
+                listed_potions, listed_relics = Counter(visit.potions), Counter(visit.relics)
 
             def paid_for(listed, item):
                 """Whether a picked item of a shop node is one of its purchases (each listed one counts once)."""
@@ -725,7 +733,15 @@ def extract_timeline(data: dict, local_idx: int = 0, *, strict_seat: bool = Fals
                         potions_rewarded.append(pid)
                 elif ntype == "shop":
                     potions_for_sale.append(pid)
-            if ntype == "shop":
+            if visit is not None:
+                # The shelf is the end of the unpicked list; a declined reward offer comes before it.
+                on_shelf, kept = Counter(visit.potions_left), []
+                for pid in reversed(potions_for_sale):
+                    if on_shelf[pid]:
+                        on_shelf[pid] -= 1
+                        kept.append(pid)
+                potions_for_sale = kept[::-1]
+            elif ntype == "shop":
                 declined_potions, declined_relics = _shop_declined(data, ps, held, last=floor_idx == last_floor)
                 del potions_for_sale[:declined_potions]
                 if declined_relics:
@@ -980,6 +996,8 @@ def parse_run(path: Path) -> dict:
 # it; otherwise it was given (_listed_buys).
 # A potion a solo shop's Cauldron offered and the player declined, or a Blitz shop's declined reward potion or
 # relic, is not listed as for sale there (_shop_declined).
+# A shop visit the mod logged ("slay_my_stats_mod"."shops") is read from the log where it agrees with the run
+# file (shop_balance.logged_visits), and "shopLog" counts the visits used and not used.
 # v37 affects: a run with a shop.
 PARSER_VERSION = 37
 
@@ -1077,10 +1095,11 @@ def _walk_shops(data: dict, local_idx: int, steam_id: str | None = None) -> tupl
     return shop_prices_seed.walk_shops(data, local_idx, lambda rid: relic_shop_rarity(rid, build), steam_id)
 
 
-def _shop_splits(data: dict, local_idx: int, walk: tuple | None = None) -> dict:
+def _shop_splits(data: dict, local_idx: int, walk: tuple | None = None, logged: dict | None = None) -> dict:
     """{node index: shop_prices_seed.card_shelf} for the player's shop visits, {} for a Blitz run (its shop
     sells no card shelf). walk is _walk_shops' result when the caller has it. A seat with no stats at a node
-    has none there, as walk_shops reads it: never another seat's."""
+    has none there, as walk_shops reads it: never another seat's. logged holds the visits the mod's shop log
+    settles (shop_balance.logged_visits), which need no arrangement."""
     if data.get("game_mode") == "blitz":
         return {}
     quotes, rolls = walk if walk is not None else _walk_shops(data, local_idx)
@@ -1096,7 +1115,9 @@ def _shop_splits(data: dict, local_idx: int, walk: tuple | None = None) -> dict:
         ps = player_stats_at(node, local_idx) if own else {}
         relics = shop_prices_seed.relic_rows(ps)
         got = {r["choice"] for r in relics if r.get("was_picked")}
-        if _node_type(node, "") == "shop":
+        if _node_type(node, "") == "shop" and logged and index in logged:
+            out[index] = shop_balance.logged_split(logged[index], ps, screen_picks(node, ps, hoarder=hoarder))
+        elif _node_type(node, "") == "shop":
             dolly = next((quotes[index][i] for i, r in enumerate(relics)
                           if index in quotes and r["choice"] == shop_prices_seed.DOLLY and r.get("was_picked")), None)
             out[index] = shop_prices_seed.card_shelf(
@@ -1408,7 +1429,8 @@ def ancient_handed_over(relics_offered: dict, char: str | None) -> dict:
 
 
 def _node_relics(*, ps: dict, ntype: str, rtype: str, enc: str, held: set, gold_before, build, blitz: bool,
-                 multiplayer: bool, chest: bool, vote, quotes, entry_gold: int, later_gold: int) -> list:
+                 multiplayer: bool, chest: bool, vote, quotes, entry_gold: int, later_gold: int,
+                 logged=None) -> list:
     """[(relic, row flags)] for one map node: the relicsOffered rows without their place.
 
     A row is picked or not, plus at most one of "granted" (obtained with no recorded choice, so
@@ -1420,7 +1442,8 @@ def _node_relics(*, ps: dict, ntype: str, rtype: str, enc: str, held: set, gold_
     gold_before the previous node's gold (None on the first), chest whether any of the node's rooms is a
     treasure room, vote the chest vote of this floor. quotes is shop_prices_seed's possible prices per
     relic row of this shop (None without a replay), entry_gold the gold relics pay on walking in and
-    later_gold what they pay for things done inside the room."""
+    later_gold what they pay for things done inside the room. logged is the shop visit as the mod's log tells
+    it (shop_balance.Logged), which then decides what was bought and what could be afforded."""
     relic_rows = shop_prices_seed.relic_rows(ps)      # the replay's quotes are indexed by these
     obtained = Counter(rc["choice"] for rc in relic_rows if rc.get("was_picked"))
     unpicked = [rc["choice"] for rc in relic_rows if not rc.get("was_picked")]
@@ -1464,6 +1487,13 @@ def _node_relics(*, ps: dict, ntype: str, rtype: str, enc: str, held: set, gold_
                 picked(rid, granted=True)
             for rid in unpicked:
                 passed(rid, "gold")
+            return rows
+        if logged is not None:
+            bought = Counter(logged.relics)
+            for rid in obtained.elements():
+                picked(rid, granted=done[rid] >= bought[rid])
+            for rid in unpicked:
+                passed(rid, None if rid in logged.affordable else "gold")
             return rows
         courier = "RELIC.THE_COURIER" in held
         gold = _sure_of_end(_gold_range(ps, gold_before, entry_gold, later_gold), ps)
@@ -2770,7 +2800,10 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
     chest_votes = _chest_votes(data) if multiplayer else {}
     walk = _walk_shops(data, local_idx, steam_id)
     shop_quotes = walk[0]
-    splits = _shop_splits(data, local_idx, walk)
+    logged, unused = shop_balance.logged_visits(data, local_idx)
+    for why in unused:
+        logging.getLogger("run").warning("shop log not used (%s): %s", help_run_name(data, steam_id), why)
+    splits = _shop_splits(data, local_idx, walk, logged)
     maw_spent = False            # Maw Bank stops paying on the first purchase made while it is held
     shop_removals = 0            # card removals bought so far; each raises the next one's price
     for act_idx, act in enumerate(map_history):
@@ -2796,13 +2829,15 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
                 chest=ntype == "treasure" or any(
                     isinstance(r, dict) and r.get("room_type") == "treasure" for r in rooms),
                 vote=chest_votes.get(floor_idx), quotes=shop_quotes.get(floor_idx),
-                entry_gold=entry_gold, later_gold=later_gold)
+                entry_gold=entry_gold, later_gold=later_gold,
+                logged=logged.get(floor_idx) if ntype == "shop" else None)
             if split is not None:
                 # The shelf, the purchases, the reward screens and the free cards (card_shelf).
                 for cid, picked in split["rewards"]:
                     cards_offered.setdefault(cid, []).append({**loc, "picked": picked, "reward": True})
                 gold = _sure_of_end(_gold_range(ps, gold_before, entry_gold, later_gold), ps)
-                voids = [_card_void(left, ps, gold) for left in split["left"]]
+                voids = ([left.void for left in split["left"]] if floor_idx in logged
+                         else [_card_void(left, ps, gold) for left in split["left"]])
                 if "price_unknown" in voids or any(f.get("void") == "price_unknown" for _, f in node_relics):
                     voids, node_relics = _balance_voids(
                         data, ps, split, voids, node_relics, held=held_relics, rolls=walk[1].get(floor_idx),
@@ -2902,7 +2937,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
     # Total gold earned over the run (shop/event/reward pickups), not the final
     # gold balance — summed from the same per-floor goldGained the timeline
     # already carries, so this doesn't walk map_point_history a second time.
-    timeline = extract_timeline(data, local_idx, splits=splits)
+    timeline = extract_timeline(data, local_idx, splits=splits, logged=logged)
     gold_gained_total = sum(t["goldGained"] for t in timeline)
     mods = _loaded_mods(data)
     installed_version = _installed_game_version(data)
@@ -2966,6 +3001,8 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
         **({"botHealth": bot_health} if bot_health else {}),
         **({"logHealth": log_health} if log_health else {}),
         **_relic_rolls(data),
+        # How many of the player's logged shops were used, and how many the replay had to cover instead.
+        **({"shopLog": {"used": len(logged), "fallback": len(unused)}} if logged or unused else {}),
     }
 
 

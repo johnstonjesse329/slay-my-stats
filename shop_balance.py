@@ -9,12 +9,19 @@ and keeps the histories in which each purchase was affordable and the gold comes
 while it was on the shelf in every such history, not affordable when in none, else undecided. A visit that
 cannot be told gives a reason and no verdicts.
 
+A run from a mod that logged its shops needs none of that: logged_visits reads the shelf, the shown prices and
+the gold from "slay_my_stats_mod"."shops", keeps a visit only where the log agrees with itself and with the run
+file, and the replay is the fallback for the rest.
+
 The gold rules: Membership Card halves what follows its purchase, Maw Bank pays on walking in, Lucky Fysh
 pays per card added to the deck, a Foul Potion thrown at the merchant pays at any moment, and Bowler Hat and
 Ectoplasm change every gain (Commands/PlayerCmd.cs, Models/Relics, Models/Potions/FoulPotion.cs). The card
 removal costs 75 plus 25 per removal bought, 100 plus 50 from the Inflation ascension level
 (Entities/Merchant/MerchantCardRemovalEntry.cs; before v0.102.0 the level did not raise it, fitted to gold paid).
 """
+import re
+from collections import Counter, namedtuple
+
 import shop_prices_seed as sps
 
 MAX_STATES = 100_000       # far past a real visit; a longer search is given up
@@ -360,3 +367,208 @@ def solve(ps, *, held, got, split, version, ascension, rolls, removals, card_inf
     relics = {row: verdict(n + k) for k, row in enumerate(visit.shelf)
               if visit.rarity[visit.rows[row]["choice"]] is not None}
     return [verdict(j) for j in range(n)], relics, None
+
+
+# ---- the mod's shop log
+
+# Far past the mod's own limits (100 entries a run, 40 buys and 40 moves an entry) and a shelf of 14 places.
+LOG_ENTRIES, LOG_ROWS, LOG_GOLD = 100, 40, 10 ** 9
+_LOG_ID = re.compile(r'(?:CARD|RELIC|POTION|BLITZ)\.[^"\\]{1,80}|CARD_REMOVAL')
+# One visit as the log tells it: the cards, relics and potions bought (in order), those still on the shelf at the
+# end, and the ids the player held the price of at some moment they were on the shelf.
+Logged = namedtuple("Logged", "cards relics potions cards_left relics_left potions_left affordable")
+
+
+def _amount(value) -> int:
+    if type(value) is not int or not 0 <= value <= LOG_GOLD:
+        raise Refused("not an amount")
+    return value
+
+
+def _rows(value) -> list:
+    if not isinstance(value, list) or len(value) > LOG_ROWS:
+        raise Refused("not a list of a shop's size")
+    return value
+
+
+def _offer(row) -> tuple:
+    """(slot, (id, price)) of one shelf row [slot, id, price, on sale]."""
+    if not isinstance(row, list) or len(row) not in (3, 4):
+        raise Refused("not a shelf row")
+    slot, item, price = row[:3]
+    if not isinstance(item, str) or not _LOG_ID.fullmatch(item):
+        raise Refused("not an item")
+    return _amount(slot), (item, _amount(price))
+
+
+def _follow(entry) -> tuple:
+    """(arrival gold, final gold, [(id, price)] bought, final shelf {slot: (id, price)}, affordable ids) of one
+    entry, followed purchase by purchase. Refused where the gold or the shelf chain does not add up."""
+    if entry.get("gap"):
+        raise Refused("the log has a gap")
+    shelf = dict(_offer(row) for row in _rows(entry.get("shelf")))
+    moves = []
+    for move in _rows(entry.get("moves", [])):
+        if not isinstance(move, list) or len(move) != 2:
+            raise Refused("not a gold move")
+        moves.append((_amount(move[0]), _amount(move[1])))
+    buys = _rows(entry.get("buys"))
+    if any(k > len(buys) for k, _ in moves) or [k for k, _ in moves] != sorted(k for k, _ in moves):
+        raise Refused("gold moves out of order")
+    arrival = gold = _amount(entry.get("gold"))
+    bought, affordable = [], set()
+    for done in range(len(buys) + 1):
+        most = max([gold] + [held for k, held in moves if k == done])
+        affordable.update(item for item, price in shelf.values() if most >= price)
+        for k, held in moves:
+            if k == done:
+                gold = held
+        if done == len(buys):
+            break
+        buy = buys[done]
+        if not isinstance(buy, dict):
+            raise Refused("not a purchase")
+        slot, item, price = _amount(buy.get("slot")), buy.get("id"), _amount(buy.get("price"))
+        offered = shelf.get(slot)
+        if offered is None or offered[0] != item or price not in (0, offered[1]):
+            raise Refused("a purchase the shelf does not hold")
+        during = [_amount(x) for x in _rows(buy.get("during", []))]
+        if _amount(buy.get("gold")) != gold or _amount(buy.get("after")) != (during[-1] if during else gold) - price:
+            raise Refused("the gold does not add up")
+        gold = buy["after"]
+        bought.append((item, price))
+        for row in _rows(buy.get("set", [])):
+            place, offer = _offer(row)
+            shelf[place] = offer
+        for place in _rows(buy.get("gone", [])):
+            shelf.pop(_amount(place), None)
+    return arrival, gold, bought, shelf, affordable
+
+
+def _strings(value) -> Counter:
+    return Counter(x for x in value if isinstance(x, str)) if isinstance(value, list) else Counter()
+
+
+def _kind(ids, prefix) -> list:
+    return [x for x in ids if x.startswith(prefix)]
+
+
+def _agreed(entry, ps, solo: bool) -> Logged:
+    """The entry as a Logged visit, checked against ps, the player's stats on that floor of the run file."""
+    arrival, final, bought, shelf, affordable = _follow(entry)
+
+    def number(key):
+        value = ps.get(key, 0)
+        if type(value) is not int:
+            raise Refused("no gold on record")
+        return value
+
+    have, gained = number("current_gold"), number("gold_gained")
+    spent = number("gold_spent")
+    out = spent + number("gold_lost") + number("gold_stolen")    # some co-op saves book a purchase as lost
+    start = have + out - gained
+    if "current_gold" not in ps or final != have or not start <= arrival <= start + gained:
+        raise Refused("the gold differs from the run file")
+    if not spent <= sum(price for _, price in bought) <= out:
+        raise Refused("the prices paid differ from the run file")
+
+    ids = [item for item, _ in bought]
+    cards, relics, potions = _kind(ids, "CARD."), _kind(ids, "RELIC."), _kind(ids, "POTION.")
+    removals = ids.count("CARD_REMOVAL")
+    if removals > 1 or (removals and not ps.get("cards_removed")):
+        raise Refused("a card removal the run file does not have")
+    rows = sps.relic_rows(ps)
+    choices = [c for c in sps._dicts(ps.get("potion_choices")) if isinstance(c.get("choice"), str) and c["choice"]]
+    if (Counter(cards) - Counter(sps._card_ids(ps.get("cards_gained")))
+            or Counter(relics) - Counter(r["choice"] for r in rows if r.get("was_picked"))
+            or Counter(potions) - Counter(c["choice"] for c in choices if c.get("was_picked"))):
+        raise Refused("a purchase the run file does not show")
+    listed_relics, listed_potions = _strings(ps.get("bought_relics")), _strings(ps.get("bought_potions"))
+    if (listed_relics - Counter(relics) or listed_potions - Counter(potions)
+            or _strings(ps.get("bought_colorless")) - Counter(cards)
+            or (solo and (Counter(relics) - listed_relics or Counter(potions) - listed_potions))):
+        raise Refused("the purchase lists differ")
+
+    left = [item for item, _ in shelf.values()]
+    cards_left, relics_left, potions_left = _kind(left, "CARD."), _kind(left, "RELIC."), _kind(left, "POTION.")
+    offered = [(c["card"]["id"], bool(c.get("was_picked"))) for c in sps._dicts(ps.get("card_choices"))
+               if isinstance(c.get("card"), dict) and isinstance(c["card"].get("id"), str) and c["card"]["id"]]
+    unpicked_relics = Counter(r["choice"] for r in rows if not r.get("was_picked"))
+    unpicked_potions = Counter(c["choice"] for c in choices if not c.get("was_picked"))
+    tail = offered[len(offered) - len(cards_left):] if len(cards_left) <= len(offered) else []
+    # The run file records the shelf on leaving the room, after any reward screen's rows.
+    if (len(tail) != len(cards_left) or any(picked for _, picked in tail)
+            or Counter(card for card, _ in tail) != Counter(cards_left)
+            or unpicked_relics != Counter(relics_left) or Counter(potions_left) - unpicked_potions):
+        raise Refused("the shelf left differs from the run file")
+    return Logged(cards, relics, potions, [card for card, _ in tail], relics_left, potions_left, affordable)
+
+
+def logged_visits(data: dict, seat: int) -> tuple:
+    """({node index: Logged}, refused) for the player at seat: the shop visits the mod's log settles, and why
+    each of the others it holds an entry for is not used (a list of reasons; the replay covers those). Both are
+    empty for a run without the log or a Blitz run, whose shop sells no shelf. A Fake Merchant entry and a
+    Lord's Parasol shop are left out without a reason: the run file alone decides them."""
+    mod = data.get("slay_my_stats_mod")
+    entries = mod.get("shops") if isinstance(mod, dict) else None
+    players = data.get("players")
+    if (not isinstance(entries, list) or data.get("game_mode") == "blitz"
+            or not isinstance(players, list) or not 0 <= seat < len(players)):
+        return {}, []
+    nodes = sps._nodes(data)
+    mine = [e for e in entries[:LOG_ENTRIES]
+            if isinstance(e, dict) and type(e.get("seat")) is int and e["seat"] == seat
+            and type(e.get("floor")) is int]
+    floors = Counter(e["floor"] for e in mine)
+    held_at, held = [], set()
+    for node in nodes:
+        held_at.append(set(held))
+        stats = node.get("player_stats") if isinstance(node, dict) else None
+        ps = stats[seat] if isinstance(stats, list) and seat < len(stats) and isinstance(stats[seat], dict) else {}
+        held.update(r["choice"] for r in sps.relic_rows(ps) if r.get("was_picked"))
+        removed = ps.get("relics_removed")
+        if isinstance(removed, list):
+            held.difference_update(r for r in removed if isinstance(r, str))
+    visits, refused, seen = {}, [], set()
+    for entry in mine:
+        index = entry["floor"] - 1
+        if index in seen:
+            continue
+        seen.add(index)
+        node = nodes[index] if 0 <= index < len(nodes) and isinstance(nodes[index], dict) else {}
+        if "EVENT.FAKE_MERCHANT" in sps._room_values(node, "model_id"):
+            continue
+        stats = node.get("player_stats")
+        try:
+            if floors[entry["floor"]] > 1:
+                raise Refused("two entries for one floor")
+            if node.get("map_point_type") != "shop" and "shop" not in sps._room_values(node, "room_type"):
+                raise Refused("the floor is not a shop")
+            if not (isinstance(stats, list) and seat < len(stats) and isinstance(stats[seat], dict)):
+                raise Refused("the run file has no record of the player there")
+            if sps.PARASOL in held_at[index]:
+                continue
+            visits[index] = _agreed(entry, stats[seat], len(players) == 1)
+        except Refused as e:
+            refused.append(str(e))
+        except (TypeError, ValueError, KeyError, AttributeError):    # a run file of another shape
+            refused.append("the floor cannot be read")
+    return visits, refused
+
+
+def logged_split(visit, ps, screen=()) -> dict:
+    """shop_prices_seed.card_shelf's result for a logged visit: the log says what was bought and what was left,
+    so each card left carries its verdict (void None, or "gold")."""
+    rows = [(c["card"]["id"], bool(c.get("was_picked"))) for c in sps._dicts(ps.get("card_choices"))
+            if isinstance(c.get("card"), dict) and isinstance(c["card"].get("id"), str) and c["card"]["id"]]
+    gained = sps._card_ids(ps.get("cards_gained"))
+    wanted, kept = Counter(visit.cards), []
+    for i, card in enumerate(gained):
+        if wanted[card]:
+            wanted[card] -= 1
+            kept.append(i)
+    taken = sps._taken(gained, kept, [c for c, picked in rows if picked] + list(screen))
+    return {"rewards": rows[:len(rows) - len(visit.cards_left)] + [(c, True) for c in screen],
+            "left": [sps.Left(c, void=None if c in visit.affordable else "gold") for c in visit.cards_left],
+            "bought": [gained[i] for i in kept],
+            "granted": [c for i, c in enumerate(gained) if i not in taken]}

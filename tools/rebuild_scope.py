@@ -122,7 +122,8 @@ PARSER_SCOPES = {
     36: {"label": "uploads with a fight log", "line_contains": "\"telemetry\"", "handler_unchanged": True},
     # 37: what is left on a shelf counts the gold left as held, older multiplayer shops replay with the uploader's
     # ID, a row left "price_unknown" is judged from the whole visit (shop_balance.py), and in a solo run a potion
-    # or relic the shop node does not list as bought is given, not bought.
+    # or relic the shop node does not list as bought is given, not bought. A shop visit the mod logged is read
+    # from the log (mod uploads only, so "all" already covers it).
     37: {"all": "shop card and relic rows can change in any run with a shop, from any upload type"},
 }
 
