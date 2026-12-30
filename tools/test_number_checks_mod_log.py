@@ -5,7 +5,7 @@ import copy
 import pytest
 
 import check_published as cp
-from number_checks import base, mod_log
+from number_checks import base, coverage, mod_log
 
 BUILD = "v0.115.0"
 STRIKE, BASH, ANGER = "CARD.STRIKE_IRONCLAD", "CARD.BASH", "CARD.ANGER"  # costs 1, 2
@@ -52,8 +52,8 @@ def solo_events():
         ("play1", {"card": STRIKE}),
         ("enter", {"card": SLIMED}),
         ("star", {"n": 2}),
-        ("hit", {**enemy, "total": 10, "unb": 8, "card": STRIKE}),
         ("hp", {"c": "Nibbit", "targetId": 5, "d": -8, "hp": 6}),
+        ("hit", {**enemy, "total": 10, "unb": 8, "card": STRIKE}),
         ("blk", {"c": "P", "n": 5}),
         ("side0", {"side": "Enemy"}),
         ("hit", {"t": "P", "by": "Nibbit", "unb": 4, "blk": 3}),
@@ -62,8 +62,8 @@ def solo_events():
         ("turn0", {"turn": 2, "energy": 3}),
         ("eps", {"n": 2}),
         ("play1", {"card": BASH}),
-        ("hit", {**enemy, "total": 6, "unb": 6, "ovk": 7, "card": BASH}),
         ("hp", {"c": "Nibbit", "targetId": 5, "d": -6, "hp": 0}),
+        ("hit", {**enemy, "total": 6, "unb": 6, "ovk": 7, "card": BASH}),
         ("fight1", {}),
     ]])
 
@@ -75,7 +75,7 @@ def solo_page():
            "removed": 14, "overkillDealt": 7, "overkillBest": 7,
            "draw": 1.0, "played": 1.0, "spent": 1.5, "listPrice": 1.5, "junk": 1, "stars": 2}
     records = {"events": 23, "attributed": True,
-               "damageInTurn": {**at, "turn": 2, "n": 13, "dealt": 6, "overkill": 7},
+               "damageInTurn": {**at, "turn": 2, "n": 13, "parts": {"own": 13}, "dealt": 6, "overkill": 7},
                "largestHit": {**hit, "n": 13, "overkill": 7}, "mostOverkill": {**hit, "n": 7},
                "overkillTotal": 7, "blockTotal": 5,
                "energyInTurn": {**at, "turn": 1, "n": 4, "start": 3, "fromCards": 1,
@@ -99,8 +99,8 @@ def two_events():
         ("energy+", {"n": 1, "targetSlot": 0}),
         ("eps", {"n": 1, "sourceSlot": 0}),
         ("play1", {"card": STRIKE, "sourceSlot": 0}),
-        ("hit", {**enemy, "sourceSlot": 0, "total": 10, "unb": 8, "ovk": 7, "card": STRIKE}),
         ("hp", {"c": "Nibbit", "targetId": 5, "d": -8, "hp": 20}),
+        ("hit", {**enemy, "sourceSlot": 0, "total": 10, "unb": 8, "ovk": 7, "card": STRIKE}),
         ("blk", {"c": "P", "n": 5, "sourceSlot": 0, "targetSlot": 0}),
         ("blk", {"c": "P", "n": 6, **hand}),
         ("energy+", {"n": 2, "targetSlot": 1, "action": 1}),
@@ -124,8 +124,8 @@ def two_events():
         ("damageCalc", {**boost, "before": 10, "after": 15, "modifiers": [{"sourceSlot": 0}]}),
         ("damageResolved", {**boost, "originalTargetId": 5, "damageId": "c", "blocked": 0, "intendedHpLoss": 15,
                             "hpLost": 15}),
-        ("hit", {**enemy, "sourceSlot": 1, "total": 6, "unb": 6, "damageId": "c", "card": STRIKE}),
         ("hp", {"c": "Nibbit", "targetId": 5, "d": -6, "hp": 14}),
+        ("hit", {**enemy, "sourceSlot": 1, "total": 6, "unb": 6, "damageId": "c", "card": STRIKE}),
         ("side0", {"side": "Enemy"}),
         ("hit", {"t": "P", "by": "Nibbit", "unb": 4, "blk": 3, "targetSlot": 0}),
         ("hp", {"c": "P", "d": -4, "hp": 70, "targetSlot": 0}),
@@ -153,7 +153,7 @@ def two_page():
            "turnPeakBySlot": [{"from": 0, "to": 1, "damage": 5, "damageTurn": 1, "block": 6, "blockTurn": 1}],
            "cardsGivenBySlot": [2, 0], "debuffsBySlot": [1, 0]}
     records = {"events": 39, "attributed": True,
-               "damageInTurn": {**at, "n": 17, "dealt": 10, "overkill": 7},
+               "damageInTurn": {**at, "n": 17, "parts": {"own": 17}, "dealt": 10, "overkill": 7},
                "largestHit": {**hit, "n": 17, "overkill": 7}, "mostOverkill": {**hit, "n": 7},
                "overkillTotal": 7, "blockTotal": 11,
                "energyInTurn": {**at, "n": 4, "start": 3, "fromCards": 1, "mostFromCards": {**at, "n": 1}}}
@@ -164,13 +164,13 @@ def two_page():
 MADE = {1: (solo_events, solo_page), 2: (two_events, two_page)}
 
 
-def judge(party, pub=None, source=None, events=None, other_logs=()):
+def judge(party, pub=None, source=None, events=None, other_logs=(), parser=cp.PEAK_PARSER):
     """{rule: (checked, failures, unjudged reasons)} of all six rules."""
     make_events, make_page = MADE[party]
     events = events or make_events()
     source = source or doc(party)
     run = cp.Run(pub or make_page(), source, 0, cp.facts_of(events, 0, source, source), None,
-                 other_logs=other_logs, raw_log=events)
+                 other_logs=other_logs, parser=parser, raw_log=events)
     out = {}
     for rule in mod_log.RULES:
         try:
@@ -207,7 +207,7 @@ def cases():
                        ("energyInTurn", ("n", "turn", "enc", "start", "fromCards"))):
         records += [REC + (name, k) for k in keys]
     records += [REC + ("energyInTurn", "mostFromCards", k) for k in ("n", "turn", "enc")]
-    records += [REC + ("overkillTotal",), REC + ("blockTotal",)]
+    records += [REC + ("overkillTotal",), REC + ("blockTotal",), REC + ("damageInTurn", "parts", "own")]
     helps = [("botHealth", "errors"), ("help", 0, "options", 1, "id"), ("help", 0, "call", "pick"),
              ("help", 0, "asked"), ("help", 0, "repeats", 0, "call", "pick"), ("help", 0, "taken", 0),
              ("help", 0, "followed"), ("help", 0, "followedCall"), ("help", 1, "taken"),
@@ -565,3 +565,82 @@ def test_junk_added_before_the_first_turn_is_labelled():
     assert (field, published, expected) == ("measured floor 1 junk", 1, 2)
     assert known.startswith("cards added before the first turn")
     still_new(run, rule, field, published, expected)
+
+
+# -- damageInTurn since parser 36: pet and no-dealer damage, its parts, and pet overkill --------------
+
+def pet_events():
+    """solo_events with a pet hit and a Poison tick in turn 2."""
+    events = solo_events()
+    at = next(i for i, e in enumerate(events) if e["k"] == "fight1")
+    pet = {"t": "Nibbit", "targetId": 5, "by": "Osty", "enemy": True, "total": 3, "unb": 3, "ovk": 2}
+    events.insert(at, {"q": 0, "t": 1, "f": 0, "k": "hit", "a": pet})
+    return numbered([(e["f"], e["k"], e["a"]) for e in events])
+
+
+def pet_page(**peak):
+    page = solo_page()
+    page["records"]["events"] += 1
+    page["records"]["damageInTurn"].update({"n": 18, "parts": {"own": 13, "pet": 5}, "dealt": 9, "overkill": 9, **peak})
+    page["records"]["overkillTotal"] = 9
+    return page
+
+
+def both(page, events=None, parser=cp.PEAK_PARSER):
+    """{rule: failing fields} of the two rules that compare the peak."""
+    events = events or pet_events()
+    source = doc(1)
+    run = cp.Run(page, source, 0, cp.facts_of(events, 0, source, source), None, parser=parser, raw_log=events)
+    return {name: [field for field, _, _ in cp.BY_NAME[name].fn(run)[1]] for name in ("log_records", "peak_damage")}
+
+
+def test_a_peak_with_pet_damage_passes_both_rules():
+    assert both(pet_page()) == {"log_records": [], "peak_damage": []}
+
+
+@pytest.mark.parametrize("planted,field", [
+    ({"n": 13, "parts": {"own": 13}, "dealt": 6, "overkill": 7}, "records.damageInTurn.n"),  # own hits only
+    ({"turn": 1}, "records.damageInTurn.turn"),
+    ({"parts": {"own": 12, "pet": 6}}, "records.damageInTurn.parts"),
+    ({"parts": {"own": 13, "pet": 4}}, "records.damageInTurn.parts add up"),
+])
+def test_a_planted_peak_mistake_fails_both_rules(planted, field):
+    assert all(field in fields for fields in both(pet_page(**planted)).values())
+
+
+def test_an_overkill_total_without_the_pet_fails_both_rules():
+    page = pet_page()
+    page["records"]["overkillTotal"] = 7
+    assert both(page) == {"log_records": ["records.overkillTotal"], "peak_damage": ["records.overkillTotal"]}
+
+
+def test_a_peak_that_unowned_damage_could_change_is_not_recorded():
+    events = two_events()
+    at = next(i for i, e in enumerate(events) if e["k"] == "side0")
+    events.insert(at, {"q": 0, "t": 1, "f": 0, "k": "hit", "a": {"t": "Nibbit", "by": "Osty", "total": 30, "unb": 30}})
+    events = numbered([(e["f"], e["k"], e["a"]) for e in events])
+    page = two_page()
+    page["records"]["events"] = 40
+    assert "records.damageInTurn.n" in failing_fields(page, events)
+    del page["records"]["damageInTurn"]
+    assert not any(f.startswith("records.damageInTurn") for f in failing_fields(page, events))
+
+
+def failing_fields(page, events):
+    return [field for field, _, _ in judge(2, page, events=events)["log_records"][1]]
+
+
+def test_a_profile_from_before_the_new_peak_leaves_the_two_figures_unjudged():
+    page = pet_page(n=999)
+    page["records"]["overkillTotal"] = 999
+    _, bad, unjudged = judge(1, page, events=pet_events(), parser=35)["log_records"]
+    assert bad == [] and [u.split(":")[0] for u in unjudged] == ["damageInTurn", "overkillTotal"]
+
+
+def test_an_unregistered_part_field_fails_the_coverage_check():
+    registry = coverage.load_registry()
+    names = coverage.rule_names()
+    parts = [f"run:records.damageInTurn.parts.{p}" for p in cp.PEAK_PARTS]
+    found = dict.fromkeys(parts + ["run:records.damageInTurn.parts.thorns"], "made up")
+    _, bad, _ = coverage.judge(found, registry, names, False)
+    assert [field for field, _, _ in bad] == ["run:records.damageInTurn.parts.thorns"]

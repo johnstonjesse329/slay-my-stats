@@ -980,12 +980,11 @@ def rule_support(run):
 # -- log_records ---------------------------------------------------------------
 
 def record_table(run):
-    """Per (fight, turn) of the uploader: damage and energy, each card's hit, and per-fight totals."""
+    """Per (fight, turn) of the uploader: energy, each card's hit, and per-fight block."""
     seat = run.seat if party_of(run) > 1 else 0
-    damage = defaultdict(lambda: [0, 0])  # key: [dealt, overkill]
     pets = {f.f: pets_of(f) for f in fights_of(run)}
     start, gains = {}, Counter()
-    hits, over_total, block_total = [], Counter(), Counter()
+    hits, block_total = [], Counter()
     turn, over, waiting = 1, False, 0
     fight, open_, gone = None, False, set()
     for e in run.events:
@@ -1024,13 +1023,10 @@ def record_table(run):
         elif k == "hit" and a.get("by") == "P" and a.get("t") != "P" and by == seat and enemy_hit(a, pets[fight]) \
                 and a.get("targetId", a.get("t")) not in gone:
             dealt, extra = whole(a.get("total")), whole(a.get("ovk"))
-            damage[key][0] += dealt
-            damage[key][1] += extra
-            over_total[fight] += extra
             if a.get("card"):
                 hits.append((dealt + extra, dealt, extra, a.get("card"), a.get("t"), fight, turn))
     encs = {f.f: (f.enc or "").replace("ENCOUNTER.", "") for f in fights_of(run)}
-    return damage, start, gains, hits, over_total, block_total, encs
+    return start, gains, hits, block_total, encs
 
 
 def rule_records(run):
@@ -1043,12 +1039,12 @@ def rule_records(run):
     if records.get("events") != len(run.events):
         return 1, differs("records.events", records.get("events"), len(run.events))
     solo = party_of(run) < 2
-    damage, start, gains, hits, over_total, block_total, encs = record_table(run)
+    start, gains, hits, block_total, encs = record_table(run)
     bad, unjudged, n = [], [], 1  # events matched above
     unsure = {f.f for f in fights_of(run) if why_not(run, f)}
     reason = "a fight that could hold the record was cut off or had a turn taken back"
 
-    def best(name, values, shown):
+    def best(name, values, shown, unsure=unsure):
         """values: {(fight, turn): (amount, extras)}. The published record is the largest amount
         of a provable fight."""
         nonlocal n
@@ -1084,12 +1080,58 @@ def rule_records(run):
         bad.extend(differs(f"records.{name}.enc", shown.get("enc"), encs.get(where[0])))
         return found
 
-    shown = records.get("damageInTurn")
-    found = best("damageInTurn", {k: (d + o, d, o) for k, (d, o) in damage.items()}, shown)
-    if found and "overkill" in shown:
-        n += 2
-        bad += differs("records.damageInTurn.dealt", shown.get("dealt"), found[1])
-        bad += differs("records.damageInTurn.overkill", shown.get("overkill"), found[2])
+    # damageInTurn and overkillTotal (own and pet hits, and since parser 36 the damage no dealer is named for)
+    # come from the check's own walk of the log, which peak_damage reads too
+    why = run.peak_unjudged()
+    if why:
+        unjudged += [f"damageInTurn: {why}", f"overkillTotal: {why}"]
+    else:
+        peak_unsure, peaks, over_total, unclear = set(unsure), {}, Counter(), {}
+        unowned_over = False
+        has_ovk = any(e.get("k") == "hit" and "ovk" in (e.get("a") or {}) for fight in run.peaks() for e in fight[2])
+        for f, _, _, undone, turns, doubt, _, _, over, unowned in run.peaks():
+            if undone:
+                peak_unsure.add(f)
+            unowned_over = unowned_over or unowned
+            over_total[f] += sum(over.values())
+            for turn, parts in turns.items():
+                amount, shares = run.peak_value(parts)
+                split = (amount - over[turn], over[turn]) if has_ovk else (None, None)
+                if amount:
+                    peaks[f, turn] = amount, shares, split
+            for turn, hp in doubt.items():
+                if hp > 0:
+                    unclear[f, turn] = run.peak_value({"other": sum(turns.get(turn, {}).values()) + hp})[0]
+        shown = records.get("damageInTurn")
+        top = max((v[0] for k, v in peaks.items() if k[0] not in peak_unsure), default=0)
+        doubtful = max((hp for k, hp in unclear.items() if k[0] not in peak_unsure), default=0)
+        if shown is not None:
+            n += 1
+            parts = shown.get("parts")
+            if type(parts) is not dict or sum(parts.values()) != shown.get("n"):
+                bad.append(("records.damageInTurn.parts add up", parts, shown.get("n")))
+        if doubtful > (shown.get("n", 0) if shown is not None else top):
+            n += 1  # damage nobody can be named for could make another turn the peak: not recorded
+            if shown is not None:
+                bad.append(("records.damageInTurn.n", shown.get("n"),
+                            f"not recorded: unowned damage reaches {doubtful}"))
+        else:
+            found = best("damageInTurn", peaks, shown, peak_unsure)
+            if found:
+                n += 2
+                bad += differs("records.damageInTurn.parts", shown.get("parts"), found[1])
+                bad += differs("records.damageInTurn.dealt, overkill",
+                               [shown.get("dealt"), shown.get("overkill")], list(found[2]))
+        value, total = records.get("overkillTotal"), sum(over_total.values())
+        sure = sum(v for f, v in over_total.items() if f not in peak_unsure)
+        if not has_ovk or unowned_over:  # not recorded: no overkill in the log, or a pet's overkill with no owner
+            n += 1
+            bad += differs("records.overkillTotal", value, None)
+        elif peak_unsure and (value is None or sure <= value <= total):
+            unjudged.append(reason)
+        else:
+            n += 1
+            bad += differs("records.overkillTotal", value, total)
     for name, amount, floor in (("largestHit", 0, -1), ("mostOverkill", 2, 0)):
         shown = records.get(name)
         if not records.get("attributed") and shown is None:
@@ -1110,20 +1152,16 @@ def rule_records(run):
                 n += 1
                 bad += differs("records.largestHit.overkill", shown.get("overkill"),
                                shown.get("n") - shown.get("dealt"))
-    for name, table in (("overkillTotal", over_total), ("blockTotal", block_total)):
-        value, total = records.get(name), sum(table.values())
-        if value is None:
-            if total and not unsure and (name != "blockTotal" or solo):
-                n += 1
-                bad.append((f"records.{name}", None, total))
-            continue
-        if unsure:
-            sure = sum(v for f, v in table.items() if f not in unsure)
-            if sure <= value <= total:
-                unjudged.append(reason)
-                continue
+    value, total = records.get("blockTotal"), sum(block_total.values())
+    if value is None:
+        if total and not unsure and solo:
+            n += 1
+            bad.append(("records.blockTotal", None, total))
+    elif unsure and sum(v for f, v in block_total.items() if f not in unsure) <= value <= total:
+        unjudged.append(reason)
+    else:
         n += 1
-        bad += differs(f"records.{name}", value, total)
+        bad += differs("records.blockTotal", value, total)
     energy = records.get("energyInTurn")
     if energy:
         table = {k: (start.get(k, 0) + gains[k], start.get(k, 0), gains[k]) for k in set(start) | set(gains)}

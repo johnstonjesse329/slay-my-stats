@@ -195,7 +195,7 @@ def _ties(run, tile, own):
     run = page_run(run)
     if (run.pub.get("records") or {}).get("events") != len(run.events):
         return False
-    _, start, gains, _, _, _, encs = record_table(run)
+    start, gains, _, _, encs = record_table(run)
 
     def holds(r, figures):
         key = r.get("fight"), r.get("turn")
