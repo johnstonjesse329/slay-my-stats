@@ -5448,6 +5448,77 @@ class QuietFailureTests(unittest.TestCase):
         self.assertEqual(health.parse_groups(""), [])
 
 
+class NightlyJobRowTests(unittest.TestCase):
+    STALE = " If it runs out, home page and Hall of Fame numbers go stale."
+
+    def rows(self, *lines):
+        logs = FakeLogs({"/b": [l if isinstance(l, str) else json.dumps(l) for l in lines]})
+        return health.quiet_failures(logs, [("Benchmark", "/b")], NOW)
+
+    def nightly(self, *lines):
+        quiet, *rest = self.rows(*lines)
+        self.assertEqual(quiet, health.row("Failed quietly", "none in the last 24 hours"))
+        return rest
+
+    def expect(self, *texts):
+        return [health.row("Nightly stats job", f"check this - {t}.{self.STALE}", True) for t in texts]
+
+    def publish(self, took, has=450):
+        return {"benchmark_time_high_failed": "publish", "publish_s": took, "reserve_s": has, "resume": 0}
+
+    def resumes(self, n):
+        return {"benchmark_time_high_failed": "resumes", "resume": n}
+
+    def memory(self, peak, limit=3008):
+        return {"benchmark_memory_high_failed": "uploads read", "peak_mb": peak, "limit_mb": limit, "resume": 0}
+
+    def test_the_last_step_row_shows_the_longest_time(self):
+        self.assertEqual(self.nightly(self.publish(280), self.publish(312.4), self.publish(290)),
+                         self.expect("its last step took 5.2 of the 7.5 minutes it has"))
+
+    def test_the_restart_row_shows_the_most_restarts(self):
+        self.assertEqual(self.nightly(self.resumes(4), self.resumes(5), self.resumes(4)),
+                         self.expect("it had to restart itself 5 of the 8 times it can"))
+        import benchmark
+        self.assertEqual(health.NIGHTLY_MAX_RESUMES, benchmark.MAX_RESUMES)
+
+    def test_the_memory_row_shows_the_highest_peak(self):
+        self.assertEqual(self.nightly(self.memory(2290), self.memory(2300), self.memory(2299)),
+                         self.expect("it used 2,300 of its 3,008 MB of memory"))
+
+    def test_all_three_and_other_failures_stay_apart(self):
+        quiet, *rest = self.rows(self.publish(312), self.resumes(4), self.memory(2300), failed_line("views_failed"),
+                                 {"benchmark_time_report_failed": "OSError"})
+        self.assertEqual(quiet["text"], "check this - benchmark_time_report_failed x1 (Benchmark), "
+                                        "views_failed x1 (Benchmark)")
+        self.assertEqual(len(rest), 3)
+
+    def test_no_warning_means_no_row(self):
+        self.assertEqual(self.nightly("START x", {"benchmark_publish_s": 400, "resume": 7},
+                                      {"benchmark_memory": "uploads read", "peak_mb": 2900, "resume": 0}), [])
+
+    def test_a_missing_or_malformed_figure_gives_a_row_without_numbers(self):
+        for bad in (None, "312", True, -1, 0, float("nan"), float("inf"), 10 ** 400, [1]):
+            with self.subTest(bad=bad):
+                self.assertEqual(
+                    self.nightly(self.publish(bad), self.resumes(bad), self.memory(bad)),
+                    self.expect("its last step is close to running out of time",
+                                "it is close to the most times it can restart itself",
+                                "it is close to running out of memory"))
+        self.assertEqual(self.nightly(self.publish(312, 0), self.memory(2300, None)),
+                         self.expect("its last step is close to running out of time",
+                                     "it is close to running out of memory"))
+        for line in ({"benchmark_time_high_failed": "publish"}, {"benchmark_memory_high_failed": None}):
+            self.assertEqual(len(self.nightly(line)), 1)
+        for value in ("odd", None, ["publish"], {}):
+            self.assertEqual(self.nightly({"benchmark_time_high_failed": value}),
+                             self.expect("it is close to running out of time"))
+
+    def test_a_usable_line_wins_over_a_malformed_one(self):
+        self.assertEqual(self.nightly(self.publish("x"), self.publish(312)),
+                         self.expect("its last step took 5.2 of the 7.5 minutes it has"))
+
+
 class BudgetHealthTests(unittest.TestCase):
     ACCOUNT = "111111111111"
 
@@ -5466,9 +5537,11 @@ class BudgetHealthTests(unittest.TestCase):
     def test_text_and_thresholds(self):
         self.assertEqual(self.check_budget("0.99", "1.58"),
                          health.row("Kill-switch budget", "$0.99 of $3.00 (33%), forecast $1.58 (figures lag by up to a day)"))
-        self.assertFalse(self.check_budget("2.09", "2.99")["flag"])  # just under 70%
-        self.assertTrue(self.check_budget("2.10", "2.99")["flag"])   # actual at exactly 70%
-        self.assertFalse(self.check_budget("1", "2.99")["flag"])     # forecast just under the limit
+        self.assertFalse(self.check_budget("2.09", "2.39")["flag"])  # just under 70% and 80%
+        self.assertTrue(self.check_budget("2.10", "2.39")["flag"])   # actual at exactly 70%
+        self.assertFalse(self.check_budget("1", "2.37")["flag"])     # forecast at 79%
+        self.assertTrue(self.check_budget("1", "2.40")["flag"])      # forecast at exactly 80%
+        self.assertTrue(self.check_budget("1", "2.43")["flag"])      # forecast at 81%
         self.assertTrue(self.check_budget("1", "3")["flag"])         # forecast at 100%
         self.assertTrue(self.check_budget("1", "3.50")["flag"])      # forecast over the limit
         flagged = self.check_budget("2.50", "2.60")
@@ -5476,10 +5549,10 @@ class BudgetHealthTests(unittest.TestCase):
             self.assertIn(words, flagged["text"])
 
     def test_only_a_spend_flag_adds_the_find_what_drove_it_line(self):
-        for flagged in (self.check_budget("2.10", "2.99"), self.check_budget("1", "3"), self.check_budget("1", "3.50")):
+        for flagged in (self.check_budget("2.10", "2.39"), self.check_budget("1", "3"), self.check_budget("1", "3.50")):
             self.assertTrue(flagged["text"].endswith(health.BUDGET_HELP))
             self.assertTrue(flagged["text"].split("\n")[-1].startswith("Find what drove it:"))
-        self.assertNotIn("Find what drove it", self.check_budget("2.09", "2.99")["text"])
+        self.assertNotIn("Find what drove it", self.check_budget("2.09", "2.39")["text"])
         self.assertNotIn("Find what drove it", self.check_budget("0.99")["text"])
 
     def test_no_forecast_is_shown_and_does_not_flag(self):
