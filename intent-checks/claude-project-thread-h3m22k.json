@@ -1,0 +1,51 @@
+{
+  "branch": "claude/project-thread-h3m22k",
+  "summary": "A shop floor's tooltip lists relics and potions handed over there under Rewards, not as bought",
+  "acceptance": [
+    "A relic obtained at a shop without paying for it is listed under Rewards on that floor",
+    "Potions obtained at a shop without paying for them are listed under Rewards on that floor",
+    "Shop figures count only what was bought"
+  ],
+  "player": "splitswigs",
+  "rederive": true,
+  "reparse": {"uploads": ["20261124T120000Z"]},
+  "numbers": [
+    "Run page: header | Cards, relics, colorless bought",
+    "Run page: header | Potions, card rewards skipped",
+    "Run page: timeline | Cards picked, skipped, bought, removed, upgraded per floor",
+    "Run page: timeline | Relics and potions offered, taken, bought per floor",
+    "Run page: party | Every teammate's HP, gold, damage, cards, relics, deck",
+    "Run page: suggestions | Asked, followed, per floor and kind",
+    "Cards | Rewards: offered, picked, pick rate, win % (you)",
+    "Cards | Shops: offered, bought, buy rate, win % bought and unbought (you)",
+    "Cards | Rewards: offered, picked, pick rate, win % (all players)",
+    "Cards | Shops: offered, bought, buy rate, win % bought and unbought (all players)",
+    "Cards, Relics | Offered, picked, win % per act",
+    "Cards, Relics | Favorites (most picked counts rewards only, best win %, most bought)",
+    "Relics | Obtained, offered, picked, win % (you)",
+    "Relics | Obtained, offered, picked, win % (all players)",
+    "In-game mod | Card and relic win and pick rates"
+  ],
+  "checks": [
+    {
+      "name": "A relic given in a shop is under Rewards",
+      "path": "/u/{player}#detail/1783993257",
+      "viewport": [1920, 1080],
+      "ready_when": "#detail-timeline .node-card",
+      "expect": [
+        {"selector": "#detail-timeline .node-card:has(.node-floor:text-is(\"F22\")) .node-tooltip .nt-section:text-is(\"Rewards:\") + .nt-itemrow [data-pick=\"relic:RELIC.POTION_BELT\"]", "min": 1, "new": true},
+        {"selector": "#detail-timeline .node-card:has(.node-floor:text-is(\"F22\")) .node-tooltip", "text": "Floor 22"}
+      ]
+    },
+    {
+      "name": "Potions given in a shop are under Rewards",
+      "path": "/u/{player}#detail/1787270849",
+      "viewport": [1920, 1080],
+      "ready_when": "#detail-timeline .node-card",
+      "expect": [
+        {"selector": "#detail-timeline .node-card:has(.node-floor:text-is(\"F45\")) .node-tooltip .nt-section:text-is(\"Rewards:\") + .nt-itemrow [data-pick=\"potion:POTION.CURE_ALL\"]", "min": 1, "new": true},
+        {"selector": "#detail-timeline .node-card:has(.node-floor:text-is(\"F45\")) .node-tooltip", "text": "Floor 45"}
+      ]
+    }
+  ]
+}
