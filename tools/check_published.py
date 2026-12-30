@@ -59,16 +59,8 @@ The relic rules (relics_obtained, relics_afford, relics_vote) judge only profile
 (users/<slug>.json.gz) says parser 34 or later: an older record has no "void" rows, so it is "not
 judged", never passed.
 
-damage_owner judges only profiles at parser 35 or later (CHECK_OWNER_PARSER overrides it for a trial on
-rebuilt local data). It works out every seat's share of each multiplayer fight from the log: its own hits,
-plus the damage with no dealer that its Poison, Doom, Demise, Haunt, Strangle or Judgement caused. A published
-figure that differs, is negative or adds up to more than `removed` fails. HP nobody gets must have one of the
-reasons in OWNER_REASONS; any other fails, naming the fight, the kind of event and the HP. It shares only
-fight_hp's reading of which losses count. A co-op log with no seat numbers is not judged.
-
 Known gaps:
-- The HP take-back is read with derive_telemetry's fight_hp, which the site uses too; damage_owner also
-  takes from it which HP losses count.
+- The HP take-back is read with derive_telemetry's fight_hp, which the site uses too.
 - Logs from before gained energy was recorded have no energy ledger.
 - Block given between two fights counts in the next fight's first turn by the same rule here as on the site, so
   a mistake in that rule is invisible here.
@@ -1520,6 +1512,413 @@ def _coverage(run, facts):
     return [("measured", "partial", "whole")] if partial else []
 
 
+# -- Damage owners ------------------------------------------------------------
+# damage_owner judges only profiles at parser 35 or later (CHECK_OWNER_PARSER overrides it for a trial on
+# rebuilt local data). It works out every seat's share of each multiplayer fight from the log: its own hits,
+# plus the damage with no dealer that its Poison, Doom, Demise, Haunt, Strangle or Judgement caused. A published
+# figure that differs, is negative or adds up to more than `removed` fails. HP nobody gets must have one of the
+# reasons in OWNER_REASONS; any other fails, naming the fight, the kind of event and the HP. It shares only
+# fight_hp's reading of which losses count. A co-op log with no seat numbers is not judged.
+
+def _creature(a, name):
+    key = a.get("targetId")
+    return key if type(key) is int or type(key) is str else name
+
+
+def _count(v):
+    return v if type(v) is int and v > 0 else 0
+
+
+class _Owners:
+    """One fight's damage by seat, from the log alone. A stack is {owner: Fraction}, an owner being a seat
+    or the reason from OWNER_REASONS that nobody is."""
+
+    def __init__(self, events, party):
+        self.events, self.party = events, party
+        self.causes = fight_hp.read(events).causes  # only for which losses count
+        self.owned = [Fraction(0)] * party
+        self.direct = 0
+        self.sources, self.unowned = Counter(), Counter()  # HP by source, HP by reason
+        self.unknown = []  # (event kind, HP) from a source the walk does not recognise
+        self.stacks, self.strangle, self.haunt = {}, {}, {}  # (creature, power), (creature, seat), seat
+        self.frozen, self.strangled, self.spent = {}, {}, set()  # by action: Misery, Strangle
+        self._index()
+        for i, e in enumerate(events):
+            a, kind = e.get("a") or {}, e.get("k")
+            if kind == "pow":
+                self._power(i, a)
+            elif kind == "action0":
+                self._action(a)
+            elif kind == "play1" and self.repeats[a.get("action")] > 1:
+                self._replay(a)
+            elif kind == "snap":
+                self._snapshot(a)
+            elif kind == "hit":
+                self._hit(i, e, a)
+            elif kind == "hp":
+                self._loss(i, e, a)
+
+    def _index(self):
+        """Where each thing the walk looks ahead or back for is, so it stays one pass."""
+        self.plays, self.play_of, self.miseries = [], {}, []
+        self.repeats = Counter()  # play1s by action
+        self.sides, self.turn_marks, self.demise_marks = [], [], []  # positions, in order
+        self.hits, self.ticks, self.hps, self.resolved = (defaultdict(list) for _ in range(4))
+        self.hit_ids = set()
+        self.has_actions = False
+        for i, e in enumerate(self.events):
+            a, kind = e.get("a") or {}, e.get("k")
+            if a.get("action") is not None or (kind == "action0" and a.get("id") is not None):
+                self.has_actions = True
+            if kind == "play1":
+                self.plays.append(i)
+                if a.get("action") is not None:
+                    self.play_of[a["action"]] = a
+                    self.repeats[a["action"]] += 1
+                if a.get("card") == "CARD.MISERY":
+                    self.miseries.append(i)
+            if kind in ("side0", "side1"):
+                self.sides.append(i)
+            if kind in ("play1", "side0", "side1", "hit", "fight1"):
+                self.turn_marks.append(i)
+            if kind in ("play1", "hit") or (kind == "side1" and a.get("side") == "Enemy"):
+                self.demise_marks.append(i)
+            if kind == "hit":
+                self.hits[_creature(a, a.get("t"))].append(i)
+                if a.get("damageId") is not None:
+                    self.hit_ids.add(a["damageId"])
+            elif kind == "pow" and a.get("p") == POISON and a.get("d") == -1 and a.get("sourceSlot") is None:
+                self.ticks[_creature(a, a.get("c"))].append(i)
+            elif kind == "hp":
+                self.hps[_creature(a, a.get("c"))].append(i)
+            elif kind == "damageResolved":
+                self.resolved[_creature(a, a.get("t"))].append(i)
+
+    def _next(self, places, i):
+        k = bisect_right(places, i)
+        return places[k] if k < len(places) else None
+
+    def _seat(self, slot):
+        return slot if type(slot) is int and 0 <= slot < self.party else None
+
+    def _dealer(self, a):
+        """The seat that dealt it, or whose pet did. The log writes a null sourceSlot beside petOwnerSlot."""
+        seat = self._seat(a.get("sourceSlot"))
+        return seat if seat is not None else self._seat(a.get("petOwnerSlot"))
+
+    # -- stacks
+
+    def _power(self, i, a):
+        power, n, d = a.get("p"), a.get("n"), a.get("d")
+        if type(n) is not int or type(d) is not int:
+            return
+        if power == HAUNT:
+            seat = self._seat(a.get("targetSlot"))
+            if a.get("c") == "P" and seat is not None:
+                self.haunt[seat] = n
+            return
+        if a.get("c") == "P":
+            return
+        key = _creature(a, a.get("c"))
+        if power == STRANGLE:
+            seat = self._seat(a.get("sourceSlot"))
+            if seat is not None:
+                action = a.get("action")
+                if d > 0 and self.repeats[action] > 1 and action in self.strangled:
+                    # a repeat's effects can all precede its play1, so each gain may follow a repeat's start
+                    self.strangled[action].append(self._strangles(seat))
+                self.strangle[key, seat] = n
+        if power not in (POISON, DOOM, DEMISE):
+            return
+        stack = self.stacks.get((key, power), {})
+        if n == d:
+            stack = {}
+        missed = n != sum(stack.values()) + d  # the log missed something, so no share of it is known
+        if d > 0:
+            stack = dict(stack)
+            for owner, amount in self._gained(i, a, key, power, d):
+                stack[owner] = stack.get(owner, 0) + amount
+        total = sum(stack.values())
+        if n <= 0:
+            stack = {}
+        elif missed:
+            stack = {UNSEEN: Fraction(n)}
+        elif total > n:
+            stack = {owner: amount * n / total for owner, amount in stack.items()}
+        self.stacks[key, power] = stack
+
+    def _gained(self, i, a, key, power, d):
+        """(owner, amount) of a gain. Misery hands on the shares its target held before the attack."""
+        seat = self._seat(a.get("sourceSlot"))
+        applier = seat if seat is not None else NO_APPLIER
+        if a.get("card") != "CARD.MISERY":
+            return [(applier, Fraction(d))]
+        if a.get("action") is not None:
+            origin, frozen = self.frozen.get(a["action"], (None, {}))
+        else:
+            at = self._next(self.miseries, i)
+            play = self.events[at]["a"] if at is not None else {}
+            origin = _creature(play, None)
+            frozen = self.stacks.get((origin, power), {})
+        if origin == key:
+            return [(applier, Fraction(d))]
+        frozen = frozen.get(power, {}) if a.get("action") is not None else frozen
+        total = sum(frozen.values())
+        if not total:
+            return [(NO_APPLIER, Fraction(d))]
+        out = [(owner, amount * min(d, total) / total) for owner, amount in frozen.items()]
+        return out + ([(applier, d - total)] if d > total else [])
+
+    def _action(self, a):
+        action, seat = a.get("id"), self._seat(a.get("sourceSlot"))
+        if action is None:
+            return
+        if self.play_of.get(action, {}).get("card") == "CARD.MISERY":
+            key = _creature(a, None)
+            self.frozen[action] = key, {p: dict(self.stacks.get((key, p), {})) for p in (POISON, DOOM, DEMISE)}
+        self.strangled[action] = [self._strangles(seat)]
+
+    def _replay(self, a):
+        """The game saves the Strangle amount once per repeat of a card, the log one action0 and a play1 per
+        repeat, with effects possibly ahead of their play1: each play1 passed is where a later repeat may start."""
+        if a["action"] in self.strangled:
+            self.strangled[a["action"]].append(self._strangles(self._seat(a.get("sourceSlot"))))
+
+    def _strangles(self, seat):
+        return {key: n for (key, who), n in self.strangle.items() if who == seat}
+
+    def _snapshot(self, a):
+        for c in a.get("creatures") or []:
+            if not isinstance(c, dict) or c.get("you"):
+                continue
+            key = c.get("combatId")
+            key = key if type(key) is int or type(key) is str else c.get("c")
+            shown = c.get("pow") or {}
+            for power in (POISON, DOOM, DEMISE):
+                amount, held = _count(shown.get(power)), sum(self.stacks.get((key, power), {}).values())
+                if not amount:
+                    self.stacks.pop((key, power), None)
+                elif amount != held:
+                    self.stacks[key, power] = {UNSEEN: Fraction(amount)}
+            if not shown.get(STRANGLE):
+                for seat in range(self.party):
+                    self.strangle.pop((key, seat), None)
+
+    # -- credit
+
+    def _credit(self, source, hp, shares):
+        total = sum(shares.values())
+        for owner, amount in shares.items():
+            part = hp * Fraction(amount) / total
+            if type(owner) is int:
+                self.owned[owner] += part
+                self.sources[source] += part
+            else:
+                self.unowned[owner] += part
+
+    def _hit(self, i, e, a):
+        hp = a.get("unb")
+        if (a.get("t") == "P" or a.get("enemy") is not True or type(hp) is not int
+                or not 0 < hp < fight_hp.HP_SENTINEL
+                or self.causes.get(fight_hp.ref(e), "hit") not in fight_hp.COUNTED):
+            return
+        slot = self._dealer(a)
+        if slot is not None:
+            self.owned[slot] += hp
+            self.direct += hp
+        elif a.get("by"):
+            self.unknown.append(("seatless hit with a dealer", hp))
+        else:
+            self._no_dealer(i, a, hp)
+
+    def _no_dealer(self, i, a, hp):
+        key = _creature(a, a.get("t"))
+        size = hp + _count(a.get("ovk"))
+        poison = self.stacks.get((key, POISON), {})
+        tick, after = self._next(self.ticks.get(key, []), i), self._next(self.hits[key], i)
+        if tick is not None and (after is None or tick < after):
+            return self._credit("poison", hp, poison or {UNSEEN: 1})
+        before = bisect_left(self.hps[key], i)
+        died = bool(_count(a.get("ovk"))) or bool(
+            before and self.events[self.hps[key][before - 1]]["a"].get("hp") == 0)
+        follows = self._next(self.turn_marks, i)
+        ending = died or (follows is not None and self.events[follows].get("k") == "fight1")
+
+        play, action, fallback = None, a.get("action"), False
+        if action is not None:
+            play = self.play_of.get(action)
+        elif not self.has_actions:
+            k = bisect_left(self.plays, i)
+            turn = bisect_left(self.sides, i)
+            near = [j for j in self.plays[max(0, k - 1):k + 1]
+                    if abs(j - i) <= FALLBACK_REACH and bisect_left(self.sides, j) == turn]
+            if near:
+                play, fallback = self.events[min(near, key=lambda j: abs(j - i))]["a"], True
+        amounts = {}  # kind: (amount, shares)
+        if poison and ending:  # on a survivor poison only loses 1 after its tick, which returned above
+            amounts["poison"] = sum(poison.values()), poison
+        fits = []
+        if play is not None:
+            seat = self._seat(play.get("sourceSlot"))
+            if seat is not None:
+                if play.get("card") == "CARD.SOUL" and self.haunt.get(seat):
+                    amounts["haunt"] = self.haunt[seat], {seat: 1}
+                saved = ([s.get(key, 0) for s in self.strangled[action]] if action in self.strangled
+                         else [self.strangle.get((key, seat), 0)])
+                held = size if size in saved else max(saved)
+                if held:
+                    amounts["strangle"] = held, {seat: 1}
+            fits = [kind for kind in ("haunt", "strangle", "poison")
+                    if kind in amounts and amounts[kind][0] == size]
+        if play is None or (fallback and not fits):  # a guessed card must not hide a turn-phase hit
+            demise = self.stacks.get((key, DEMISE), {})
+            if demise:
+                amounts["demise"] = sum(demise.values()), demise
+            equal = {kind for kind, (amount, _) in amounts.items() if amount == size}
+            if "demise" in equal and self._enemy_turn_ended(i):
+                fits = ["demise"]
+            elif "poison" in equal:
+                fits = ["poison"]
+            elif "demise" in equal:
+                fits = ["demise"]
+        if not fits:
+            larger = [kind for kind, (amount, _) in amounts.items() if amount > size]
+            if len(larger) > 1:
+                self.unowned[TIE] += hp
+                return
+            fits = larger
+        if not fits:
+            self.unknown.append(("no-dealer hit", hp))
+            return
+        if len(fits) > 1:
+            seats = {tuple(amounts[kind][1]) for kind in fits}
+            if len(seats) > 1 or any(len(s) > 1 or type(s[0]) is not int for s in seats):
+                self.unowned[TIE] += hp
+                return
+        self._credit(fits[0], hp, amounts[fits[0]][1])
+
+    def _enemy_turn_ended(self, i):
+        k = bisect_left(self.sides, i)
+        if k:
+            side = self.sides[k - 1]
+            played = self._next(self.plays, side)
+            if (self.events[side].get("k") == "side1" and self.events[side]["a"].get("side") == "Enemy"
+                    and (played is None or played > i)):
+                return True
+        follows = self._next(self.demise_marks, i)
+        return follows is not None and self.events[follows].get("k") == "side1"
+
+    def _loss(self, i, e, a):
+        """HP that left a creature with no hit: Doom, Judgement, or a loss nothing explains."""
+        cause, d = self.causes.get(fight_hp.ref(e)), a.get("d")
+        if cause not in ("doom", "judgement", "unknown") or type(d) is not int or d >= 0:
+            return
+        hp, key = -d, _creature(a, a.get("c"))
+        if cause == "doom":
+            self._credit("doom", hp, self.stacks.get((key, DOOM)) or {UNSEEN: 1})
+        elif cause == "judgement":
+            play = self.play_of.get(a.get("action"))
+            if play is None:
+                at = self._next(self.plays, i)
+                play = self.events[at]["a"] if at is not None else {}
+            seat = self._seat(play.get("sourceSlot")) if play.get("card") == "CARD.JUDGEMENT" else None
+            self._credit("judgement", hp, {seat if seat is not None else NO_APPLIER: 1})
+        else:
+            places = self.resolved.get(key, [])
+            found = [j for j in places[bisect_left(places, i - FALLBACK_REACH):bisect_left(places, i)]
+                     if j not in self.spent and self.events[j]["a"].get("hpLost") == hp
+                     and self.events[j]["a"].get("damageId") not in self.hit_ids]
+            if not found:
+                # a loss that a hit on this creature explains is counted at the hit
+                after, loss = self._next(self.hits.get(key, []), i), self._next(self.hps[key], i)
+                if after is None or (loss is not None and loss < after):
+                    self.unknown.append(("hp loss", hp))
+                return
+            self.spent.add(found[-1])
+            seats = {self._dealer(self.events[j]["a"]) for j in found}
+            owner = next(iter(seats)) if len(seats) == 1 else TIE
+            self._credit("other", hp, {NO_APPLIER if owner is None else owner: 1})
+
+    def whole(self):
+        """Each seat's whole HP: the fight's total rounded down, then by the largest remainders."""
+        out = [math.floor(x) for x in self.owned]
+        order = sorted(range(self.party), key=lambda s: (out[s] - self.owned[s], s))
+        for s in order[:math.floor(sum(self.owned)) - sum(out)]:
+            out[s] += 1
+        return out
+
+
+def rule_damage_owner(run):
+    """Every seat's damage in a multiplayer fight row is its own hits plus the damage with no dealer that it
+    caused, and what nobody gets has a known reason."""
+    rows = [r for r in run.pub.get("measured") or [] if r.get("damageBySlot") is not None]
+    party = len(run.doc.get("players") or [])
+    if not rows or party < 2 or run.log is None:
+        return 0, []
+    needed = int(os.environ.get("CHECK_OWNER_PARSER") or OWNER_PARSER)
+    if type(run.parser) is not int or run.parser < needed:
+        raise NotJudged(f"profile parsed before version {needed}")
+    if run.log["unjudged"]:
+        raise NotJudged(run.log["unjudged"])
+    logged = defaultdict(list)  # encounter: each fight's events up to its fight1
+    current = None
+    for e in public_events(run.log["events_raw"]):
+        if e.get("k") == "fight0":
+            current = [e]
+            logged[(e.get("a") or {}).get("enc")].append(current)
+        elif current is not None:
+            current.append(e)
+            if e.get("k") == "fight1":
+                current = None
+    by_floor = {e["floor"] + 1: e.get("fight") or e.get("enc") for e in run.timeline
+                if type(e.get("floor")) is int and e.get("turns")}
+    bad, unjudged, checked = [], [], 0
+    for row in rows:
+        floor, shown, removed = row.get("floor"), row["damageBySlot"], row.get("removed")
+        enc = by_floor.get(floor)
+        fights = logged.get(enc) if enc is not None else None
+        if not fights:
+            unjudged.append("the row's fight cannot be found in the log")
+            continue
+        floors = sorted(f for f, e in by_floor.items() if e == enc)
+        if len(fights) == len(floors):
+            fights = [fights[floors.index(floor)]]
+        checked += 1
+        judged = [_judge_owners(f"measured floor {floor} {enc}", shown, removed, _Owners(f, party))
+                  for f in fights]
+        found, walk = min(judged, key=lambda j: len(j[0]))
+        bad += found
+        run.tally[OWNER, "owned directly"] += walk.direct
+        for kind, hp in walk.sources.items():
+            run.tally[OWNER, f"owned by {kind}"] += hp
+        for why, hp in walk.unowned.items():
+            run.tally[OWNER, f"unowned, {why}"] += hp
+    return checked, bad, unjudged
+
+
+def _judge_owners(field, shown, removed, walk):
+    expected, bad = walk.whole(), []
+    if not isinstance(shown, list) or len(shown) != walk.party or any(type(x) is not int for x in shown):
+        return [(f"{field} damageBySlot", shown, expected)], walk
+    for seat, (got, want) in enumerate(zip(shown, expected)):
+        if got < 0:
+            bad.append((f"{field} seat {seat} negative", got, want))
+        elif got != want:
+            bad.append((f"{field} seat {seat}", got, want))
+    if type(removed) is int:
+        if sum(shown) > removed:
+            bad.append((f"{field} more than removed", sum(shown), f"at most {removed}"))
+        left = removed - sum(walk.owned) - sum(walk.unowned.values())
+        for kind, hp in walk.unknown:
+            bad.append((f"{field} unowned {kind}", hp, "a known reason"))
+        left -= sum(hp for _, hp in walk.unknown)
+        if left > 0:
+            bad.append((f"{field} unowned hp loss with no hit", float(left), "a known reason"))
+    else:
+        bad.append((f"{field} removed", removed, "a number"))
+    return bad, walk
+
+
 def rule_log_coverage(run):
     """The page's note about missing fights is right: it is there when the log lacks a fight or one
     was cut off."""
@@ -2152,407 +2551,6 @@ def rule_relic_rolls(run):
     return 1, bad, unjudged
 
 
-# -- Damage owners ------------------------------------------------------------
-
-def _creature(a, name):
-    key = a.get("targetId")
-    return key if type(key) is int or type(key) is str else name
-
-
-def _count(v):
-    return v if type(v) is int and v > 0 else 0
-
-
-class _Owners:
-    """One fight's damage by seat, from the log alone. A stack is {owner: Fraction}, an owner being a seat
-    or the reason from OWNER_REASONS that nobody is."""
-
-    def __init__(self, events, party):
-        self.events, self.party = events, party
-        self.causes = fight_hp.read(events).causes  # only for which losses count
-        self.owned = [Fraction(0)] * party
-        self.direct = 0
-        self.sources, self.unowned = Counter(), Counter()  # HP by source, HP by reason
-        self.unknown = []  # (event kind, HP) from a source the walk does not recognise
-        self.stacks, self.strangle, self.haunt = {}, {}, {}  # (creature, power), (creature, seat), seat
-        self.frozen, self.strangled, self.spent = {}, {}, set()  # by action: Misery, Strangle
-        self._index()
-        for i, e in enumerate(events):
-            a, kind = e.get("a") or {}, e.get("k")
-            if kind == "pow":
-                self._power(i, a)
-            elif kind == "action0":
-                self._action(a)
-            elif kind == "play1" and self.repeats[a.get("action")] > 1:
-                self._replay(a)
-            elif kind == "snap":
-                self._snapshot(a)
-            elif kind == "hit":
-                self._hit(i, e, a)
-            elif kind == "hp":
-                self._loss(i, e, a)
-
-    def _index(self):
-        """Where each thing the walk looks ahead or back for is, so it stays one pass."""
-        self.plays, self.play_of, self.miseries = [], {}, []
-        self.repeats = Counter()  # play1s by action
-        self.sides, self.turn_marks, self.demise_marks = [], [], []  # positions, in order
-        self.hits, self.ticks, self.hps, self.resolved = (defaultdict(list) for _ in range(4))
-        self.hit_ids = set()
-        self.has_actions = False
-        for i, e in enumerate(self.events):
-            a, kind = e.get("a") or {}, e.get("k")
-            if a.get("action") is not None or (kind == "action0" and a.get("id") is not None):
-                self.has_actions = True
-            if kind == "play1":
-                self.plays.append(i)
-                if a.get("action") is not None:
-                    self.play_of[a["action"]] = a
-                    self.repeats[a["action"]] += 1
-                if a.get("card") == "CARD.MISERY":
-                    self.miseries.append(i)
-            if kind in ("side0", "side1"):
-                self.sides.append(i)
-            if kind in ("play1", "side0", "side1", "hit", "fight1"):
-                self.turn_marks.append(i)
-            if kind in ("play1", "hit") or (kind == "side1" and a.get("side") == "Enemy"):
-                self.demise_marks.append(i)
-            if kind == "hit":
-                self.hits[_creature(a, a.get("t"))].append(i)
-                if a.get("damageId") is not None:
-                    self.hit_ids.add(a["damageId"])
-            elif kind == "pow" and a.get("p") == POISON and a.get("d") == -1 and a.get("sourceSlot") is None:
-                self.ticks[_creature(a, a.get("c"))].append(i)
-            elif kind == "hp":
-                self.hps[_creature(a, a.get("c"))].append(i)
-            elif kind == "damageResolved":
-                self.resolved[_creature(a, a.get("t"))].append(i)
-
-    def _next(self, places, i):
-        k = bisect_right(places, i)
-        return places[k] if k < len(places) else None
-
-    def _seat(self, slot):
-        return slot if type(slot) is int and 0 <= slot < self.party else None
-
-    def _dealer(self, a):
-        """The seat that dealt it, or whose pet did. The log writes a null sourceSlot beside petOwnerSlot."""
-        seat = self._seat(a.get("sourceSlot"))
-        return seat if seat is not None else self._seat(a.get("petOwnerSlot"))
-
-    # -- stacks
-
-    def _power(self, i, a):
-        power, n, d = a.get("p"), a.get("n"), a.get("d")
-        if type(n) is not int or type(d) is not int:
-            return
-        if power == HAUNT:
-            seat = self._seat(a.get("targetSlot"))
-            if a.get("c") == "P" and seat is not None:
-                self.haunt[seat] = n
-            return
-        if a.get("c") == "P":
-            return
-        key = _creature(a, a.get("c"))
-        if power == STRANGLE:
-            seat = self._seat(a.get("sourceSlot"))
-            if seat is not None:
-                action = a.get("action")
-                if d > 0 and self.repeats[action] > 1 and action in self.strangled:
-                    # a repeat's effects can all precede its play1, so each gain may follow a repeat's start
-                    self.strangled[action].append(self._strangles(seat))
-                self.strangle[key, seat] = n
-        if power not in (POISON, DOOM, DEMISE):
-            return
-        stack = self.stacks.get((key, power), {})
-        if n == d:
-            stack = {}
-        missed = n != sum(stack.values()) + d  # the log missed something, so no share of it is known
-        if d > 0:
-            stack = dict(stack)
-            for owner, amount in self._gained(i, a, key, power, d):
-                stack[owner] = stack.get(owner, 0) + amount
-        total = sum(stack.values())
-        if n <= 0:
-            stack = {}
-        elif missed:
-            stack = {UNSEEN: Fraction(n)}
-        elif total > n:
-            stack = {owner: amount * n / total for owner, amount in stack.items()}
-        self.stacks[key, power] = stack
-
-    def _gained(self, i, a, key, power, d):
-        """(owner, amount) of a gain. Misery hands on the shares its target held before the attack."""
-        seat = self._seat(a.get("sourceSlot"))
-        applier = seat if seat is not None else NO_APPLIER
-        if a.get("card") != "CARD.MISERY":
-            return [(applier, Fraction(d))]
-        if a.get("action") is not None:
-            origin, frozen = self.frozen.get(a["action"], (None, {}))
-        else:
-            at = self._next(self.miseries, i)
-            play = self.events[at]["a"] if at is not None else {}
-            origin = _creature(play, None)
-            frozen = self.stacks.get((origin, power), {})
-        if origin == key:
-            return [(applier, Fraction(d))]
-        frozen = frozen.get(power, {}) if a.get("action") is not None else frozen
-        total = sum(frozen.values())
-        if not total:
-            return [(NO_APPLIER, Fraction(d))]
-        out = [(owner, amount * min(d, total) / total) for owner, amount in frozen.items()]
-        return out + ([(applier, d - total)] if d > total else [])
-
-    def _action(self, a):
-        action, seat = a.get("id"), self._seat(a.get("sourceSlot"))
-        if action is None:
-            return
-        if self.play_of.get(action, {}).get("card") == "CARD.MISERY":
-            key = _creature(a, None)
-            self.frozen[action] = key, {p: dict(self.stacks.get((key, p), {})) for p in (POISON, DOOM, DEMISE)}
-        self.strangled[action] = [self._strangles(seat)]
-
-    def _replay(self, a):
-        """The game saves the Strangle amount once per repeat of a card, the log one action0 and a play1 per
-        repeat, with effects possibly ahead of their play1: each play1 passed is where a later repeat may start."""
-        if a["action"] in self.strangled:
-            self.strangled[a["action"]].append(self._strangles(self._seat(a.get("sourceSlot"))))
-
-    def _strangles(self, seat):
-        return {key: n for (key, who), n in self.strangle.items() if who == seat}
-
-    def _snapshot(self, a):
-        for c in a.get("creatures") or []:
-            if not isinstance(c, dict) or c.get("you"):
-                continue
-            key = c.get("combatId")
-            key = key if type(key) is int or type(key) is str else c.get("c")
-            shown = c.get("pow") or {}
-            for power in (POISON, DOOM, DEMISE):
-                amount, held = _count(shown.get(power)), sum(self.stacks.get((key, power), {}).values())
-                if not amount:
-                    self.stacks.pop((key, power), None)
-                elif amount != held:
-                    self.stacks[key, power] = {UNSEEN: Fraction(amount)}
-            if not shown.get(STRANGLE):
-                for seat in range(self.party):
-                    self.strangle.pop((key, seat), None)
-
-    # -- credit
-
-    def _credit(self, source, hp, shares):
-        total = sum(shares.values())
-        for owner, amount in shares.items():
-            part = hp * Fraction(amount) / total
-            if type(owner) is int:
-                self.owned[owner] += part
-                self.sources[source] += part
-            else:
-                self.unowned[owner] += part
-
-    def _hit(self, i, e, a):
-        hp = a.get("unb")
-        if (a.get("t") == "P" or a.get("enemy") is not True or type(hp) is not int
-                or not 0 < hp < fight_hp.HP_SENTINEL
-                or self.causes.get(fight_hp.ref(e), "hit") not in fight_hp.COUNTED):
-            return
-        slot = self._dealer(a)
-        if slot is not None:
-            self.owned[slot] += hp
-            self.direct += hp
-        elif a.get("by"):
-            self.unknown.append(("seatless hit with a dealer", hp))
-        else:
-            self._no_dealer(i, a, hp)
-
-    def _no_dealer(self, i, a, hp):
-        key = _creature(a, a.get("t"))
-        size = hp + _count(a.get("ovk"))
-        poison = self.stacks.get((key, POISON), {})
-        tick, after = self._next(self.ticks.get(key, []), i), self._next(self.hits[key], i)
-        if tick is not None and (after is None or tick < after):
-            return self._credit("poison", hp, poison or {UNSEEN: 1})
-        before = bisect_left(self.hps[key], i)
-        died = bool(_count(a.get("ovk"))) or bool(
-            before and self.events[self.hps[key][before - 1]]["a"].get("hp") == 0)
-        follows = self._next(self.turn_marks, i)
-        ending = died or (follows is not None and self.events[follows].get("k") == "fight1")
-
-        play, action, fallback = None, a.get("action"), False
-        if action is not None:
-            play = self.play_of.get(action)
-        elif not self.has_actions:
-            k = bisect_left(self.plays, i)
-            turn = bisect_left(self.sides, i)
-            near = [j for j in self.plays[max(0, k - 1):k + 1]
-                    if abs(j - i) <= FALLBACK_REACH and bisect_left(self.sides, j) == turn]
-            if near:
-                play, fallback = self.events[min(near, key=lambda j: abs(j - i))]["a"], True
-        amounts = {}  # kind: (amount, shares)
-        if poison and ending:  # on a survivor poison only loses 1 after its tick, which returned above
-            amounts["poison"] = sum(poison.values()), poison
-        fits = []
-        if play is not None:
-            seat = self._seat(play.get("sourceSlot"))
-            if seat is not None:
-                if play.get("card") == "CARD.SOUL" and self.haunt.get(seat):
-                    amounts["haunt"] = self.haunt[seat], {seat: 1}
-                saved = ([s.get(key, 0) for s in self.strangled[action]] if action in self.strangled
-                         else [self.strangle.get((key, seat), 0)])
-                held = size if size in saved else max(saved)
-                if held:
-                    amounts["strangle"] = held, {seat: 1}
-            fits = [kind for kind in ("haunt", "strangle", "poison")
-                    if kind in amounts and amounts[kind][0] == size]
-        if play is None or (fallback and not fits):  # a guessed card must not hide a turn-phase hit
-            demise = self.stacks.get((key, DEMISE), {})
-            if demise:
-                amounts["demise"] = sum(demise.values()), demise
-            equal = {kind for kind, (amount, _) in amounts.items() if amount == size}
-            if "demise" in equal and self._enemy_turn_ended(i):
-                fits = ["demise"]
-            elif "poison" in equal:
-                fits = ["poison"]
-            elif "demise" in equal:
-                fits = ["demise"]
-        if not fits:
-            larger = [kind for kind, (amount, _) in amounts.items() if amount > size]
-            if len(larger) > 1:
-                self.unowned[TIE] += hp
-                return
-            fits = larger
-        if not fits:
-            self.unknown.append(("no-dealer hit", hp))
-            return
-        if len(fits) > 1:
-            seats = {tuple(amounts[kind][1]) for kind in fits}
-            if len(seats) > 1 or any(len(s) > 1 or type(s[0]) is not int for s in seats):
-                self.unowned[TIE] += hp
-                return
-        self._credit(fits[0], hp, amounts[fits[0]][1])
-
-    def _enemy_turn_ended(self, i):
-        k = bisect_left(self.sides, i)
-        if k:
-            side = self.sides[k - 1]
-            played = self._next(self.plays, side)
-            if (self.events[side].get("k") == "side1" and self.events[side]["a"].get("side") == "Enemy"
-                    and (played is None or played > i)):
-                return True
-        follows = self._next(self.demise_marks, i)
-        return follows is not None and self.events[follows].get("k") == "side1"
-
-    def _loss(self, i, e, a):
-        """HP that left a creature with no hit: Doom, Judgement, or a loss nothing explains."""
-        cause, d = self.causes.get(fight_hp.ref(e)), a.get("d")
-        if cause not in ("doom", "judgement", "unknown") or type(d) is not int or d >= 0:
-            return
-        hp, key = -d, _creature(a, a.get("c"))
-        if cause == "doom":
-            self._credit("doom", hp, self.stacks.get((key, DOOM)) or {UNSEEN: 1})
-        elif cause == "judgement":
-            play = self.play_of.get(a.get("action"))
-            if play is None:
-                at = self._next(self.plays, i)
-                play = self.events[at]["a"] if at is not None else {}
-            seat = self._seat(play.get("sourceSlot")) if play.get("card") == "CARD.JUDGEMENT" else None
-            self._credit("judgement", hp, {seat if seat is not None else NO_APPLIER: 1})
-        else:
-            places = self.resolved.get(key, [])
-            found = [j for j in places[bisect_left(places, i - FALLBACK_REACH):bisect_left(places, i)]
-                     if j not in self.spent and self.events[j]["a"].get("hpLost") == hp
-                     and self.events[j]["a"].get("damageId") not in self.hit_ids]
-            if not found:
-                # a loss that a hit on this creature explains is counted at the hit
-                after, loss = self._next(self.hits.get(key, []), i), self._next(self.hps[key], i)
-                if after is None or (loss is not None and loss < after):
-                    self.unknown.append(("hp loss", hp))
-                return
-            self.spent.add(found[-1])
-            seats = {self._dealer(self.events[j]["a"]) for j in found}
-            owner = next(iter(seats)) if len(seats) == 1 else TIE
-            self._credit("other", hp, {NO_APPLIER if owner is None else owner: 1})
-
-    def whole(self):
-        """Each seat's whole HP: the fight's total rounded down, then by the largest remainders."""
-        out = [math.floor(x) for x in self.owned]
-        order = sorted(range(self.party), key=lambda s: (out[s] - self.owned[s], s))
-        for s in order[:math.floor(sum(self.owned)) - sum(out)]:
-            out[s] += 1
-        return out
-
-
-def rule_damage_owner(run):
-    """Every seat's damage in a multiplayer fight row is its own hits plus the damage with no dealer that it
-    caused, and what nobody gets has a known reason."""
-    rows = [r for r in run.pub.get("measured") or [] if r.get("damageBySlot") is not None]
-    party = len(run.doc.get("players") or [])
-    if not rows or party < 2 or run.log is None:
-        return 0, []
-    needed = int(os.environ.get("CHECK_OWNER_PARSER") or OWNER_PARSER)
-    if type(run.parser) is not int or run.parser < needed:
-        raise NotJudged(f"profile parsed before version {needed}")
-    if run.log["unjudged"]:
-        raise NotJudged(run.log["unjudged"])
-    logged = defaultdict(list)  # encounter: each fight's events up to its fight1
-    current = None
-    for e in public_events(run.raw):
-        if e.get("k") == "fight0":
-            current = [e]
-            logged[(e.get("a") or {}).get("enc")].append(current)
-        elif current is not None:
-            current.append(e)
-            if e.get("k") == "fight1":
-                current = None
-    by_floor = {e["floor"] + 1: e.get("fight") or e.get("enc") for e in run.timeline
-                if type(e.get("floor")) is int and e.get("turns")}
-    bad, unjudged, checked = [], [], 0
-    for row in rows:
-        floor, shown, removed = row.get("floor"), row["damageBySlot"], row.get("removed")
-        enc = by_floor.get(floor)
-        fights = logged.get(enc) if enc is not None else None
-        if not fights:
-            unjudged.append("the row's fight cannot be found in the log")
-            continue
-        floors = sorted(f for f, e in by_floor.items() if e == enc)
-        if len(fights) == len(floors):
-            fights = [fights[floors.index(floor)]]
-        checked += 1
-        judged = [_judge_owners(f"measured floor {floor} {enc}", shown, removed, _Owners(f, party))
-                  for f in fights]
-        found, walk = min(judged, key=lambda j: len(j[0]))
-        bad += found
-        run.tally[OWNER, "owned directly"] += walk.direct
-        for kind, hp in walk.sources.items():
-            run.tally[OWNER, f"owned by {kind}"] += hp
-        for why, hp in walk.unowned.items():
-            run.tally[OWNER, f"unowned, {why}"] += hp
-    return checked, bad, unjudged
-
-
-def _judge_owners(field, shown, removed, walk):
-    expected, bad = walk.whole(), []
-    if not isinstance(shown, list) or len(shown) != walk.party or any(type(x) is not int for x in shown):
-        return [(f"{field} damageBySlot", shown, expected)], walk
-    for seat, (got, want) in enumerate(zip(shown, expected)):
-        if got < 0:
-            bad.append((f"{field} seat {seat} negative", got, want))
-        elif got != want:
-            bad.append((f"{field} seat {seat}", got, want))
-    if type(removed) is int:
-        if sum(shown) > removed:
-            bad.append((f"{field} more than removed", sum(shown), f"at most {removed}"))
-        left = removed - sum(walk.owned) - sum(walk.unowned.values())
-        for kind, hp in walk.unknown:
-            bad.append((f"{field} unowned {kind}", hp, "a known reason"))
-        left -= sum(hp for _, hp in walk.unknown)
-        if left > 0:
-            bad.append((f"{field} unowned hp loss with no hit", float(left), "a known reason"))
-    else:
-        bad.append((f"{field} removed", removed, "a number"))
-    return bad, walk
-
-
 @dataclass(frozen=True)
 class Rule:
     name: str
@@ -2904,16 +2902,16 @@ def check_player(data, account, slug, rule_names, since):
             checked[OWNER, "runs with shares"] += 1
         run = None
         if seat is not None:
-            facts, others, raw = None, [], None
+            facts, others = None, []
             if logs.get(ts):
                 good = [(d, log) for d, log in logs[ts] if not why_unpublishable(d)]
                 # the log the site keeps (handler._keep_telemetry): most events, the later on a tie
                 kept = max(range(len(good)), key=lambda i: (len(good[i][1]), i)) if good else None
                 others = [pair for i, pair in enumerate(good) if i != kept]
                 upload, log = logs[ts][-1] if kept is None else good[kept]
-                raw = log
                 facts = facts_of(log, seat, upload, doc)
                 facts["unpublishable"] = not good
+                facts["events_raw"] = log  # for a rule that walks the kept log itself
                 if "energy_balance" in rule_names:
                     checked.update({(LEDGER, name): n for name, n in facts["ledger"].items()})
                     for f, t, s in facts["unsigned"]:
@@ -2921,7 +2919,6 @@ def check_player(data, account, slug, rule_names, since):
                              {"fight": f, "turn": t, "seat": s}, unjudged=UNSIGNED_RISE)
             run = Run(pub, doc, seat, facts, the_game() if {"choice_pick", "choice_gain", "relics_afford", "shop_replay", "shop_verdict"} & set(per_run)
                       else None, others, name, parser)
-            run.raw = raw  # the kept log's events, for a rule that walks them itself
         for rule in (BY_NAME[r] for r in per_run):
             if run is None:
                 checked[rule.name] += 1
@@ -3047,10 +3044,10 @@ def unchecked(rule_names, checked):
     run has a chest log, or while every run that has one was quit before the game saved the chest;
     damage_owner while no multiplayer run publishes a fight's damage by seat."""
     empty = [r.name for r in RULES if r.name in rule_names and not checked[r.name]]
-    if "relic_rolls" in empty and checked[ROLLS_LOGGED, "runs"] == checked[ROLLS_LOGGED, "quit before the save"]:
-        empty.remove("relic_rolls")
     if "damage_owner" in empty and not checked[OWNER, "runs with shares"]:
         empty.remove("damage_owner")
+    if "relic_rolls" in empty and checked[ROLLS_LOGGED, "runs"] == checked[ROLLS_LOGGED, "quit before the save"]:
+        empty.remove("relic_rolls")
     return empty
 
 

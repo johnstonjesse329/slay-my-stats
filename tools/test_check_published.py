@@ -123,9 +123,9 @@ def failed(data):
 def test_a_right_page_passes_every_rule(tmp_path):
     checked, passed, found = cp.check(folder(tmp_path), GAME)
     assert found == []
-    rules = set(cp.BY_NAME) - {"choice_gain", "relic_rolls", "relics_afford", "relics_vote", "shop_replay", "shop_verdict",
-                                 "damage_owner"}  # solo run, and no chest log on the made-up run
+    rules = set(cp.BY_NAME) - {"choice_gain", "relic_rolls", "relics_afford", "relics_vote", "shop_replay", "shop_verdict"}  # no chest log on the made-up run
     ledger = {(cp.LEDGER, "turns balanced"), (cp.LEDGER, "spend missing")}
+    rules -= {"damage_owner"}  # a solo run
     assert set(checked) == rules | ledger and passed == {rule: checked[rule] for rule in rules}
 
 
@@ -1259,6 +1259,196 @@ def test_a_copy_without_action0_has_no_energy_to_publish(tmp_path):
     assert found and not cp.failures(found)
 
 
+# -- damage_owner -------------------------------------------------------------
+
+def pw(power, n, d, seat=None, target=7, **more):
+    who = {} if seat is None else {"sourceSlot": seat}
+    return "pow", {"c": "Dummy", "p": f"POWER.{power}_POWER", "n": n, "d": d, "targetId": target, **who, **more}
+
+
+def loss(hp, left, target=7):
+    return "hp", {"c": "Dummy", "d": -hp, "hp": left, "targetId": target}
+
+
+def hit(hp, left, target=7, **more):
+    """A hit on the enemy, after its hp event; no dealer unless `more` seats it."""
+    return [loss(hp, left, target),
+            ("hit", {"by": "", "t": "Dummy", "targetId": target, "enemy": True, "unb": hp, **more})]
+
+
+TICK = pw("POISON", 0, -1)
+
+
+def shared(left=30):
+    """Seat 0 swings for 10, then 2 and 4 poison (seat 0 and 1) tick for 6."""
+    return [*hit(10, 40, sourceSlot=0, by="P"), pw("POISON", 2, 2, 0), pw("POISON", 6, 4, 1),
+            *hit(6, left), pw("POISON", 5, -1)]
+
+
+def owners(events, shown, removed, parser=35):
+    events = [("fight0", {"enc": "ENCOUNTER.MADE_UP_BOSS"}), *events, ("fight1", {})]
+    events = [{"q": q, "f": 0, "t": 1, "k": k, "a": a} for q, (k, a) in enumerate(events, 1)]
+    doc = {**run_file(), "players": [run_file()["players"][0], {"id": "1002"}]}
+    pub = {**page(), "measured": [{"floor": 3, "damageBySlot": shown, "removed": removed}]}
+    run = cp.Run(pub, doc, 0, {**cp.facts_of(events, 0, doc, doc), "events_raw": events}, GAME, parser=parser)
+    checked, bad, *_ = cp.rule_damage_owner(run)
+    assert checked == 1
+    return bad, run.tally
+
+
+def test_owner_shared_poison():
+    bad, tally = owners(shared(), [12, 4], 16)
+    assert bad == []
+    assert tally[cp.OWNER, "owned directly"] == 10 and tally[cp.OWNER, "owned by poison"] == 6
+
+
+@pytest.mark.parametrize("shown", [[10, 0], [16, 0], [8, 8]])
+def test_owner_wrong_poison_credit_fails(shown):
+    assert owners(shared(), shown, 16)[0]
+
+
+def test_owner_negative_and_over_removed_fail():
+    assert any("negative" in f for f, *_ in owners(shared(), [-1, 4], 16)[0])
+    assert any("more than removed" in f for f, *_ in owners(shared(), [12, 4], 15)[0])
+
+
+def test_owner_doom_kill():
+    events = [pw("DOOM", 30, 30, 1), loss(20, 0), ("doom", {"c": ["Dummy"]})]
+    bad, tally = owners(events, [0, 20], 20)
+    assert bad == [] and tally[cp.OWNER, "owned by doom"] == 20
+
+
+def test_owner_demise_beside_equal_poison():
+    events = [pw("POISON", 5, 5, 0), pw("DEMISE", 5, 5, 1), *hit(5, 30),
+              ("side1", {"side": "Enemy"})]
+    bad, tally = owners(events, [0, 5], 5)
+    assert bad == [] and tally[cp.OWNER, "owned by demise"] == 5
+
+
+def test_owner_misery_hands_on_the_first_shares():
+    events = [pw("POISON", 2, 2, 0), pw("POISON", 6, 4, 1), ("action0", {"id": 4, "sourceSlot": 0, "targetId": 7}),
+              pw("POISON", 6, 6, 0, target=8, card="CARD.MISERY", action=4),
+              ("play1", {"card": "CARD.MISERY", "sourceSlot": 0, "targetId": 7, "action": 4}),
+              *hit(6, 20, target=8), pw("POISON", 5, -1, target=8)]
+    assert owners(events, [2, 4], 6)[0] == []
+
+
+def test_owner_strangle_uses_the_amount_before_the_card():
+    events = [pw("STRANGLE", 3, 3, 1), ("action0", {"id": 4, "sourceSlot": 1, "targetId": 7}),
+              pw("STRANGLE", 5, 2, 1, action=4),
+              ("play1", {"card": "CARD.BONK", "sourceSlot": 1, "targetId": 7, "action": 4}),
+              *hit(3, 30, action=4)]
+    bad, tally = owners(events, [0, 3], 3)
+    assert bad == [] and tally[cp.OWNER, "owned by strangle"] == 3
+
+
+def test_owner_pet_hit_with_a_null_source_slot():
+    events = [*hit(2, 40, sourceSlot=0, by="P"), *hit(7, 30, sourceSlot=None, petOwnerSlot=1, by="Pet")]
+    bad, tally = owners(events, [2, 7], 9)
+    assert bad == [] and tally[cp.OWNER, "owned directly"] == 9
+
+
+def test_owner_capped_demise_hit_on_a_survivor_ignores_larger_poison():
+    events = [pw("POISON", 9, 9, 0), pw("DEMISE", 5, 5, 1), *hit(1, 30), ("side1", {"side": "Enemy"})]
+    bad, tally = owners(events, [0, 1], 1)
+    assert bad == [] and tally[cp.OWNER, "owned by demise"] == 1
+
+
+def test_owner_capped_strangle_hit_on_a_survivor_ignores_larger_poison():
+    events = [pw("POISON", 9, 9, 0), pw("STRANGLE", 3, 3, 1), ("action0", {"id": 4, "sourceSlot": 1, "targetId": 7}),
+              ("play1", {"card": "CARD.BONK", "sourceSlot": 1, "targetId": 7, "action": 4}),
+              *hit(1, 30, action=4), ("side1", {"side": "Player"})]  # the fight goes on
+    bad, tally = owners(events, [0, 1], 1)
+    assert bad == [] and tally[cp.OWNER, "owned by strangle"] == 1
+
+
+def test_owner_null_damage_id_does_not_use_up_a_resolved_loss():
+    events = [*hit(2, 40, sourceSlot=0, by="P", damageId=None), ("snap", {"creatures": []}),
+              ("damageResolved", {"t": "Dummy", "targetId": 7, "hpLost": 7, "sourceSlot": 1, "damageId": None}),
+              loss(7, 30), pw("WEAK", 1, 1, 0)]
+    bad, tally = owners(events, [2, 7], 9)
+    assert bad == [] and tally[cp.OWNER, "owned by other"] == 7
+
+
+def test_owner_replayed_strangle_hits_for_the_earlier_repeats_stack():
+    play = ("play1", {"card": "CARD.STRANGLE", "sourceSlot": 1, "targetId": 7, "action": 4})
+    events = [("action0", {"id": 4, "sourceSlot": 1, "targetId": 7}), play, pw("STRANGLE", 3, 3, 1, action=4),
+              play, *hit(3, 30, action=4), pw("STRANGLE", 6, 3, 1, action=4)]
+    bad, tally = owners(events, [0, 3], 3)
+    assert bad == [] and tally[cp.OWNER, "owned by strangle"] == 3
+
+
+@pytest.mark.parametrize("plays, shown", [(2, [0, 2]), (1, [0, 0])])
+def test_owner_replayed_strangle_with_effects_ahead_of_both_plays(plays, shown):
+    play = ("play1", {"card": "CARD.STRANGLE", "sourceSlot": 1, "targetId": 7, "action": 4})
+    events = [("action0", {"id": 4, "sourceSlot": 1, "targetId": 7}), pw("STRANGLE", 2, 2, 1, action=4),
+              pw("STRANGLE", 4, 2, 1, action=4), *hit(2, 30, action=4), *[play] * plays]
+    bad, tally = owners(events, shown, 2)
+    assert tally[cp.OWNER, "owned by strangle"] == shown[1]
+    assert bool(bad) == (plays == 1)  # one play saves the amount from before the card only
+
+
+def test_owner_stack_with_an_unlogged_change_is_nobodys():
+    events = [pw("POISON", 10, 10, 0), pw("POISON", 13, 5, 1), *hit(13, 30), pw("POISON", 12, -1)]
+    bad, tally = owners(events, [0, 0], 13)
+    assert bad == [] and tally[cp.OWNER, f"unowned, {cp.UNSEEN}"] == 13
+
+
+def test_owner_fallback_card_stays_in_its_turn():
+    events = [("pow", {"c": "P", "p": cp.HAUNT, "n": 7, "d": 7, "targetSlot": 0}),
+              ("play1", {"card": "CARD.SOUL", "sourceSlot": 0}), ("side1", {"side": "Player"}),
+              ("side0", {"side": "Enemy"}), pw("POISON", 7, 7, 1), *hit(7, 0)]
+    bad, tally = owners(events, [0, 7], 7)
+    assert bad == [] and tally[cp.OWNER, "owned by poison"] == 7
+
+
+def test_owner_unrecognised_hit_fails_naming_fight_kind_and_hp():
+    bad, _ = owners([pw("WEAK", 1, 1, 0), *hit(7, 30)], [0, 0], 7)
+    assert bad == [("measured floor 3 ENCOUNTER.MADE_UP_BOSS unowned no-dealer hit", 7, "a known reason")]
+
+
+def test_owner_unexplained_loss_fails():
+    bad, _ = owners([("snap", {"creatures": []}), loss(7, 30), pw("WEAK", 1, 1, 0)], [0, 0], 7)
+    assert [f for f, *_ in bad] == ["measured floor 3 ENCOUNTER.MADE_UP_BOSS unowned hp loss"]
+
+
+def test_owner_tie_is_unowned_and_passes():
+    events = [pw("STRANGLE", 4, 4, 0), pw("POISON", 4, 4, 1), ("action0", {"id": 4, "sourceSlot": 0}),
+              ("play1", {"card": "CARD.BONK", "sourceSlot": 0, "action": 4}), *hit(4, 0, action=4)]
+    bad, tally = owners(events, [0, 0], 4)
+    assert bad == [] and tally[cp.OWNER, f"unowned, {cp.TIE}"] == 4
+
+
+def test_owner_older_parser_and_no_seats_are_not_judged(monkeypatch):
+    with pytest.raises(cp.NotJudged):
+        owners(shared(), [12, 4], 16, parser=34)
+    monkeypatch.setenv("CHECK_OWNER_PARSER", "34")
+    assert owners(shared(), [12, 4], 16, parser=34)[0] == []
+    with pytest.raises(cp.NotJudged):
+        owners(hit(6, 30), [0, 0], 6)
+
+
+def test_owner_with_no_shares_anywhere_is_not_a_failure():
+    none = cp.Counter()
+    assert cp.unchecked({"damage_owner"}, none) == []
+    none[cp.OWNER, "runs with shares"] = 1
+    assert cp.unchecked({"damage_owner"}, none) == ["damage_owner"]
+
+
+def test_owner_rule_runs_over_a_data_folder(tmp_path):
+    events = [("fight0", {"enc": "ENCOUNTER.MADE_UP_BOSS"}), *shared(), ("fight1", {})]
+    events = [{"q": q, "f": 0, "t": 1, "k": k, "a": a} for q, (k, a) in enumerate(events, 1)]
+    raw = run_file()
+    raw["players"].append({**raw["players"][0], "id": "1002"})
+    pub = {**page(), "measured": [{"floor": 3, "damageBySlot": [16, 0], "removed": 16}]}
+    data = folder(tmp_path, pub=pub, events=events, raw=raw)
+    write(data / "users" / f"{SLUG}.json.gz", {"parser": 35})
+    checked, passed, found = cp.check(data, GAME, rule_names={"damage_owner"})
+    assert checked["damage_owner"] == 1 and not passed["damage_owner"] and cp.failures(found)
+    text, failed_ = cp.report({"damage_owner"}, checked, passed, found)
+    assert failed_ and "damage owner HP, owned by poison: 6" in text
+
+
 # -- Relic rows ---------------------------------------------------------------
 
 RELIC_GAME = cp.Game({}, frozenset(), relic_rarity={"RELIC.C": "Common", "RELIC.U": "Uncommon", "RELIC.R": "Rare",
@@ -1704,194 +1894,3 @@ def test_ten_courier_purchases_are_searched_quickly():
 
 def test_a_missing_player_id_before_v0_107_1_is_not_replayed():
     assert replay(build="v0.105.0", spent=1) == {}
-
-
-# -- damage_owner -------------------------------------------------------------
-
-def pw(power, n, d, seat=None, target=7, **more):
-    who = {} if seat is None else {"sourceSlot": seat}
-    return "pow", {"c": "Dummy", "p": f"POWER.{power}_POWER", "n": n, "d": d, "targetId": target, **who, **more}
-
-
-def loss(hp, left, target=7):
-    return "hp", {"c": "Dummy", "d": -hp, "hp": left, "targetId": target}
-
-
-def hit(hp, left, target=7, **more):
-    """A hit on the enemy, after its hp event; no dealer unless `more` seats it."""
-    return [loss(hp, left, target),
-            ("hit", {"by": "", "t": "Dummy", "targetId": target, "enemy": True, "unb": hp, **more})]
-
-
-TICK = pw("POISON", 0, -1)
-
-
-def shared(left=30):
-    """Seat 0 swings for 10, then 2 and 4 poison (seat 0 and 1) tick for 6."""
-    return [*hit(10, 40, sourceSlot=0, by="P"), pw("POISON", 2, 2, 0), pw("POISON", 6, 4, 1),
-            *hit(6, left), pw("POISON", 5, -1)]
-
-
-def owners(events, shown, removed, parser=35):
-    events = [("fight0", {"enc": "ENCOUNTER.MADE_UP_BOSS"}), *events, ("fight1", {})]
-    events = [{"q": q, "f": 0, "t": 1, "k": k, "a": a} for q, (k, a) in enumerate(events, 1)]
-    doc = {**run_file(), "players": [run_file()["players"][0], {"id": "1002"}]}
-    pub = {**page(), "measured": [{"floor": 3, "damageBySlot": shown, "removed": removed}]}
-    run = cp.Run(pub, doc, 0, cp.facts_of(events, 0, doc, doc), GAME, parser=parser)
-    run.raw = events
-    checked, bad, *_ = cp.rule_damage_owner(run)
-    assert checked == 1
-    return bad, run.tally
-
-
-def test_owner_shared_poison():
-    bad, tally = owners(shared(), [12, 4], 16)
-    assert bad == []
-    assert tally[cp.OWNER, "owned directly"] == 10 and tally[cp.OWNER, "owned by poison"] == 6
-
-
-@pytest.mark.parametrize("shown", [[10, 0], [16, 0], [8, 8]])
-def test_owner_wrong_poison_credit_fails(shown):
-    assert owners(shared(), shown, 16)[0]
-
-
-def test_owner_negative_and_over_removed_fail():
-    assert any("negative" in f for f, *_ in owners(shared(), [-1, 4], 16)[0])
-    assert any("more than removed" in f for f, *_ in owners(shared(), [12, 4], 15)[0])
-
-
-def test_owner_doom_kill():
-    events = [pw("DOOM", 30, 30, 1), loss(20, 0), ("doom", {"c": ["Dummy"]})]
-    bad, tally = owners(events, [0, 20], 20)
-    assert bad == [] and tally[cp.OWNER, "owned by doom"] == 20
-
-
-def test_owner_demise_beside_equal_poison():
-    events = [pw("POISON", 5, 5, 0), pw("DEMISE", 5, 5, 1), *hit(5, 30),
-              ("side1", {"side": "Enemy"})]
-    bad, tally = owners(events, [0, 5], 5)
-    assert bad == [] and tally[cp.OWNER, "owned by demise"] == 5
-
-
-def test_owner_misery_hands_on_the_first_shares():
-    events = [pw("POISON", 2, 2, 0), pw("POISON", 6, 4, 1), ("action0", {"id": 4, "sourceSlot": 0, "targetId": 7}),
-              pw("POISON", 6, 6, 0, target=8, card="CARD.MISERY", action=4),
-              ("play1", {"card": "CARD.MISERY", "sourceSlot": 0, "targetId": 7, "action": 4}),
-              *hit(6, 20, target=8), pw("POISON", 5, -1, target=8)]
-    assert owners(events, [2, 4], 6)[0] == []
-
-
-def test_owner_strangle_uses_the_amount_before_the_card():
-    events = [pw("STRANGLE", 3, 3, 1), ("action0", {"id": 4, "sourceSlot": 1, "targetId": 7}),
-              pw("STRANGLE", 5, 2, 1, action=4),
-              ("play1", {"card": "CARD.BONK", "sourceSlot": 1, "targetId": 7, "action": 4}),
-              *hit(3, 30, action=4)]
-    bad, tally = owners(events, [0, 3], 3)
-    assert bad == [] and tally[cp.OWNER, "owned by strangle"] == 3
-
-
-def test_owner_pet_hit_with_a_null_source_slot():
-    events = [*hit(2, 40, sourceSlot=0, by="P"), *hit(7, 30, sourceSlot=None, petOwnerSlot=1, by="Pet")]
-    bad, tally = owners(events, [2, 7], 9)
-    assert bad == [] and tally[cp.OWNER, "owned directly"] == 9
-
-
-def test_owner_capped_demise_hit_on_a_survivor_ignores_larger_poison():
-    events = [pw("POISON", 9, 9, 0), pw("DEMISE", 5, 5, 1), *hit(1, 30), ("side1", {"side": "Enemy"})]
-    bad, tally = owners(events, [0, 1], 1)
-    assert bad == [] and tally[cp.OWNER, "owned by demise"] == 1
-
-
-def test_owner_capped_strangle_hit_on_a_survivor_ignores_larger_poison():
-    events = [pw("POISON", 9, 9, 0), pw("STRANGLE", 3, 3, 1), ("action0", {"id": 4, "sourceSlot": 1, "targetId": 7}),
-              ("play1", {"card": "CARD.BONK", "sourceSlot": 1, "targetId": 7, "action": 4}),
-              *hit(1, 30, action=4), ("side1", {"side": "Player"})]  # the fight goes on
-    bad, tally = owners(events, [0, 1], 1)
-    assert bad == [] and tally[cp.OWNER, "owned by strangle"] == 1
-
-
-def test_owner_null_damage_id_does_not_use_up_a_resolved_loss():
-    events = [*hit(2, 40, sourceSlot=0, by="P", damageId=None), ("snap", {"creatures": []}),
-              ("damageResolved", {"t": "Dummy", "targetId": 7, "hpLost": 7, "sourceSlot": 1, "damageId": None}),
-              loss(7, 30), pw("WEAK", 1, 1, 0)]
-    bad, tally = owners(events, [2, 7], 9)
-    assert bad == [] and tally[cp.OWNER, "owned by other"] == 7
-
-
-def test_owner_replayed_strangle_hits_for_the_earlier_repeats_stack():
-    play = ("play1", {"card": "CARD.STRANGLE", "sourceSlot": 1, "targetId": 7, "action": 4})
-    events = [("action0", {"id": 4, "sourceSlot": 1, "targetId": 7}), play, pw("STRANGLE", 3, 3, 1, action=4),
-              play, *hit(3, 30, action=4), pw("STRANGLE", 6, 3, 1, action=4)]
-    bad, tally = owners(events, [0, 3], 3)
-    assert bad == [] and tally[cp.OWNER, "owned by strangle"] == 3
-
-
-@pytest.mark.parametrize("plays, shown", [(2, [0, 2]), (1, [0, 0])])
-def test_owner_replayed_strangle_with_effects_ahead_of_both_plays(plays, shown):
-    play = ("play1", {"card": "CARD.STRANGLE", "sourceSlot": 1, "targetId": 7, "action": 4})
-    events = [("action0", {"id": 4, "sourceSlot": 1, "targetId": 7}), pw("STRANGLE", 2, 2, 1, action=4),
-              pw("STRANGLE", 4, 2, 1, action=4), *hit(2, 30, action=4), *[play] * plays]
-    bad, tally = owners(events, shown, 2)
-    assert tally[cp.OWNER, "owned by strangle"] == shown[1]
-    assert bool(bad) == (plays == 1)  # one play saves the amount from before the card only
-
-
-def test_owner_stack_with_an_unlogged_change_is_nobodys():
-    events = [pw("POISON", 10, 10, 0), pw("POISON", 13, 5, 1), *hit(13, 30), pw("POISON", 12, -1)]
-    bad, tally = owners(events, [0, 0], 13)
-    assert bad == [] and tally[cp.OWNER, f"unowned, {cp.UNSEEN}"] == 13
-
-
-def test_owner_fallback_card_stays_in_its_turn():
-    events = [("pow", {"c": "P", "p": cp.HAUNT, "n": 7, "d": 7, "targetSlot": 0}),
-              ("play1", {"card": "CARD.SOUL", "sourceSlot": 0}), ("side1", {"side": "Player"}),
-              ("side0", {"side": "Enemy"}), pw("POISON", 7, 7, 1), *hit(7, 0)]
-    bad, tally = owners(events, [0, 7], 7)
-    assert bad == [] and tally[cp.OWNER, "owned by poison"] == 7
-
-
-def test_owner_unrecognised_hit_fails_naming_fight_kind_and_hp():
-    bad, _ = owners([pw("WEAK", 1, 1, 0), *hit(7, 30)], [0, 0], 7)
-    assert bad == [("measured floor 3 ENCOUNTER.MADE_UP_BOSS unowned no-dealer hit", 7, "a known reason")]
-
-
-def test_owner_unexplained_loss_fails():
-    bad, _ = owners([("snap", {"creatures": []}), loss(7, 30), pw("WEAK", 1, 1, 0)], [0, 0], 7)
-    assert [f for f, *_ in bad] == ["measured floor 3 ENCOUNTER.MADE_UP_BOSS unowned hp loss"]
-
-
-def test_owner_tie_is_unowned_and_passes():
-    events = [pw("STRANGLE", 4, 4, 0), pw("POISON", 4, 4, 1), ("action0", {"id": 4, "sourceSlot": 0}),
-              ("play1", {"card": "CARD.BONK", "sourceSlot": 0, "action": 4}), *hit(4, 0, action=4)]
-    bad, tally = owners(events, [0, 0], 4)
-    assert bad == [] and tally[cp.OWNER, f"unowned, {cp.TIE}"] == 4
-
-
-def test_owner_older_parser_and_no_seats_are_not_judged(monkeypatch):
-    with pytest.raises(cp.NotJudged):
-        owners(shared(), [12, 4], 16, parser=34)
-    monkeypatch.setenv("CHECK_OWNER_PARSER", "34")
-    assert owners(shared(), [12, 4], 16, parser=34)[0] == []
-    with pytest.raises(cp.NotJudged):
-        owners(hit(6, 30), [0, 0], 6)
-
-
-def test_owner_with_no_shares_anywhere_is_not_a_failure():
-    none = cp.Counter()
-    assert cp.unchecked({"damage_owner"}, none) == []
-    none[cp.OWNER, "runs with shares"] = 1
-    assert cp.unchecked({"damage_owner"}, none) == ["damage_owner"]
-
-
-def test_owner_rule_runs_over_a_data_folder(tmp_path):
-    events = [("fight0", {"enc": "ENCOUNTER.MADE_UP_BOSS"}), *shared(), ("fight1", {})]
-    events = [{"q": q, "f": 0, "t": 1, "k": k, "a": a} for q, (k, a) in enumerate(events, 1)]
-    raw = run_file()
-    raw["players"].append({**raw["players"][0], "id": "1002"})
-    pub = {**page(), "measured": [{"floor": 3, "damageBySlot": [16, 0], "removed": 16}]}
-    data = folder(tmp_path, pub=pub, events=events, raw=raw)
-    write(data / "users" / f"{SLUG}.json.gz", {"parser": 35})
-    checked, passed, found = cp.check(data, GAME, rule_names={"damage_owner"})
-    assert checked["damage_owner"] == 1 and not passed["damage_owner"] and cp.failures(found)
-    text, failed_ = cp.report({"damage_owner"}, checked, passed, found)
-    assert failed_ and "damage owner HP, owned by poison: 6" in text
