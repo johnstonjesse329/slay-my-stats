@@ -221,8 +221,11 @@ check of a change. Each side is a folder with `listing.json` or `manifest.json` 
 may be in `data/` below it). It compares every field of every JSON file (not `raw/` or the two lists) and prints a
 count and examples per file kind and field path, such as `month:runs[].records.hit.n`. `--expect REGEX` (repeatable,
 matching all of such a name) counts meant differences apart, `--out FILE` writes every row, and `--workers N` sets
-the processes (4). It writes nothing to either side. Exit 0 means no unexpected difference and everything compared,
-1 unexpected differences, 2 something was not compared (listed with the reason).
+the processes (4). It writes nothing to either side. A whole file added or removed is only expected by a regex that
+spells out `(file)`. A listed file missing from its folder, or a `users/` or `mod/` file the list does not name, is
+not compared; with `listing.json`, the kinds the daily data check never downloads are only counted ("never
+downloaded, not compared"). Exit 0 means no unexpected difference and everything else compared, 1 unexpected
+differences, 2 something was not compared (listed with the reason).
 
 ### Checking published numbers
 

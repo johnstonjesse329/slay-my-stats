@@ -8,6 +8,7 @@ import compare_data as cd
 import measured_diff
 
 MONTH = "users/ann/2023-11.json.gz"
+TIME = {"m": "2026-12-30T10:00:00+00:00"}
 KEYS = (MONTH, "users/ann.json.gz", "users/_stats.json.gz", "telemetry/111/a.json.gz")
 
 
@@ -77,6 +78,7 @@ def test_a_removed_and_an_added_file_fail(sides, capsys):
     (sides[1] / "users" / "_stats.json.gz").unlink()
     write(sides[1] / "listing.json", {k: 1 for k in KEYS if k != "users/_stats.json.gz"})
     write(sides[1] / "users" / "bob.json.gz", {"runs": []})
+    write(sides[1] / "listing.json", {k: 1 for k in (*KEYS, "users/bob.json.gz") if k != "users/_stats.json.gz"})
     code, out = compare(sides, capsys)
     assert code == 1 and "users/_stats:(file)  removed 1" in out and "profile:(file)  added 1" in out
 
@@ -129,7 +131,7 @@ def test_a_snapshot_folder_with_a_manifest_is_read_from_data(tmp_path, capsys):
     for name in ("old", "new"):
         for key, doc in docs().items():
             write(tmp_path / name / "data" / key, doc)
-        write(tmp_path / name / "manifest.json", {"objects": {k: {} for k in (*KEYS, "raw/111/x.ndjson.gz")}})
+        write(tmp_path / name / "manifest.json", {"objects": {k: TIME for k in (*KEYS, "raw/111/x.ndjson.gz")}})
     both = tmp_path / "old", tmp_path / "new"
     assert compare(both, capsys)[0] == 0
     for name in ("old", "new"):
@@ -167,3 +169,101 @@ def test_nothing_compared_is_not_a_pass(tmp_path, capsys):
 def test_out_inside_a_side_is_refused(sides, capsys):
     code, out = compare(sides, capsys, "--out", str(sides[0] / "rows.jsonl"))
     assert code == 2 and not (sides[0] / "rows.jsonl").exists()
+
+
+def listed(folder, *extra, without=()):
+    write(folder / "listing.json", {k: 1 for k in (*KEYS, *extra) if k not in without})
+
+
+@pytest.mark.parametrize("key, on", [("users/bob.json.gz", (0, 1)), ("users/bob.json.gz", (1,)),
+                                     ("telemetry/222/b.json.gz", (0,))], ids=["both", "new", "old telemetry"])
+def test_a_listed_file_in_neither_folder_is_not_compared(sides, capsys, key, on):
+    for i in on:
+        listed(sides[i], key)
+    code, out = compare(sides, capsys)
+    assert code == 2 and f"{key}: listed in its file-time list" in out and "PASS" not in out
+
+
+def test_what_the_daily_check_never_downloads_is_counted_and_said(sides, capsys):
+    for folder in sides:
+        listed(folder, "users/_uploads/x1.json.gz", "mod/v1/advice.0d8a51fb5d.json")
+    code, out = compare(sides, capsys)
+    assert code == 0 and "never downloaded, not compared: 2 " in out
+    assert "RESULT: PASS (no unexpected difference; 2 file(s) never downloaded were not compared)" in out
+
+
+def test_a_manifest_copy_holds_every_kind(tmp_path, capsys):
+    for name in ("old", "new"):
+        for key, doc in docs().items():
+            write(tmp_path / name / "data" / key, doc)
+        write(tmp_path / name / "manifest.json", {"objects": {k: TIME for k in (*KEYS, "users/_uploads/x1.json.gz")}})
+    assert compare((tmp_path / "old", tmp_path / "new"), capsys)[0] == 2
+
+
+def test_the_same_invalid_json_on_both_sides_is_not_compared(sides, capsys):
+    for folder in sides:
+        (folder / MONTH).write_bytes(gzip.compress(b"{not json"))
+    code, out = compare(sides, capsys)
+    assert code == 2 and MONTH in out and "3 file(s) compared" in out
+
+
+@pytest.mark.parametrize("name, doc", [
+    ("listing.json", {MONTH: None}), ("listing.json", {MONTH: "today"}), ("listing.json", {MONTH: True}),
+    ("manifest.json", {"objects": {MONTH: {"m": None}}}), ("manifest.json", {"objects": {MONTH: {"m": "today"}}}),
+    ("manifest.json", {"objects": {MONTH: None}}),
+], ids=["null", "string", "bool", "manifest null", "manifest string", "manifest no entry"])
+def test_a_file_time_list_must_hold_times(sides, capsys, name, doc):
+    (sides[1] / "listing.json").unlink()
+    write(sides[1] / name, doc)
+    code, out = compare(sides, capsys)
+    assert code == 2 and "not a time" in out and str(sides[1]) in out
+
+
+def test_a_row_key_that_changes_type_is_a_difference(sides, capsys):
+    change(sides, MONTH, lambda d: d["runs"][0].update(ts="1"))
+    code, out = compare(sides, capsys)
+    assert code == 1 and "month:runs[]  added 1" in out and "month:runs[]  removed 1" in out
+
+
+def test_files_that_share_no_path_are_differences(tmp_path, capsys):
+    old = copy(tmp_path / "old", {"users/ann.json.gz": {}})
+    new = copy(tmp_path / "new", {"users/bob.json.gz": {}})
+    code, out = compare((old, new), capsys)
+    assert code == 1 and "RESULT: DIFFERENT" in out
+
+
+@pytest.mark.parametrize("pattern, code", [("profile:.*", 1), (r"profile:\(file\)", 0), ("profile:(file)", 0)])
+def test_only_a_pattern_naming_file_expects_a_whole_file(sides, capsys, pattern, code):
+    write(sides[1] / "users" / "bob.json.gz", {"runs": []})
+    listed(sides[1], "users/bob.json.gz")
+    assert compare(sides, capsys, "--expect", pattern)[0] == code
+
+
+@pytest.mark.parametrize("key", ["users/bob.json.gz", "mod/v1/pack.json.gz"])
+def test_a_file_its_list_does_not_name_is_not_compared(sides, capsys, key):
+    for folder in sides:
+        write(folder / key, {})
+    code, out = compare(sides, capsys)
+    assert code == 2 and f"{key}: not in its file-time list" in out
+
+
+def test_ids_and_votes_need_no_listing(sides, capsys):
+    for folder in sides:
+        write(folder / "ids" / "111.json.gz", {})
+        write(folder / "votes.json", {})
+    assert compare(sides, capsys)[0] == 0
+
+
+@pytest.mark.parametrize("key, pack", [
+    ("cache/uploads.json.gz", lambda n: gzip.compress(f'{{"v": 1}}\n{{"v": {n}}}\n'.encode())),
+    ("mod/v1/synergy.0d8a51fb5d.json", lambda n: gzip.compress(json.dumps({"v": n}).encode())),
+], ids=["json lines", "gzipped .json"])
+def test_the_store_s_other_json_files_are_compared(sides, capsys, key, pack):
+    for folder, n in zip(sides, (2, 3)):
+        (folder / key).parent.mkdir(parents=True, exist_ok=True)
+        (folder / key).write_bytes(pack(2))
+        listed(folder, key)
+    assert compare(sides, capsys)[0] == 0
+    (sides[1] / key).write_bytes(pack(3))
+    code, out = compare(sides, capsys)
+    assert code == 1 and "0 not compared" in out

@@ -10,15 +10,22 @@ manifest.json are not. Rows of a list are matched by ts, start_time or floor whe
 else by position. Writes nothing to either side.
 
 --expect names a difference that is meant: a regex that must match all of "<file kind>:<field path>" as the
-summary prints it ("month:runs[].records.*"). Such differences are counted apart and do not fail.
+summary prints it ("month:runs[].records.*"). Such differences are counted apart and do not fail. A whole file
+added or removed is only covered by a regex that spells out "(file)" ("profile:(file)", not "profile:.*").
 
-Exit 0: no unexpected difference and everything compared. 1: unexpected differences. 2: something was not
-compared (each is listed with its reason), or the two cannot be compared.
+A file its side's list names must be in that side's folder, and a file under users/ or mod/ in a folder must be in
+the list; otherwise it is not compared. The one exception: with listing.json, the users/ and mod/ kinds
+tools/daily_data_check.py never downloads are counted as never downloaded and not compared.
+
+Exit 0: no unexpected difference, and everything but the never-downloaded files compared. 1: unexpected
+differences. 2: something was not compared (each is listed with its reason), or the two cannot be compared.
 """
 
 import argparse
+import datetime
 import gzip
 import json
+import math
 import os
 import re
 import sys
@@ -28,6 +35,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cpu_affinity
+import daily_data_check
 import measured_diff
 
 DEFAULT_WORKERS = 4
@@ -42,6 +50,22 @@ ID_KEY = re.compile(r"\d+|\d{4}-\d{2}|[A-Z][A-Z0-9_]*\.[A-Z0-9_.+]+")
 
 class CannotCompare(Exception):
     pass
+
+
+def _is_time(value, manifest):
+    """A listing.json value is unix seconds; a manifest.json entry holds an ISO time as "m"."""
+    if not manifest:
+        return type(value) in (int, float) and math.isfinite(value)
+    try:
+        datetime.datetime.fromisoformat(value["m"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return True
+
+
+def never_downloaded(key):
+    """A key of the store that tools/daily_data_check.py lists but never fetches."""
+    return key.startswith(("users/", "mod/")) and not daily_data_check.published(key)
 
 
 def side(folder):
@@ -64,6 +88,8 @@ def side(folder):
         raise CannotCompare(f"{folder}: {listed.name} cannot be read ({type(e).__name__})") from None
     if not keys:
         raise CannotCompare(f"{folder}: {listed.name} is empty")
+    if not all(_is_time(v, manifest) for v in keys.values()):
+        raise CannotCompare(f"{folder}: {listed.name} holds a value that is not a time")
     root = folder / "data" if manifest and (folder / "data").is_dir() else folder
     return root, set(keys), manifest
 
@@ -115,8 +141,20 @@ def _item(path, name, value):
 
 
 def _read(path):
+    """A file's JSON bytes. The store's Content-Encoding can leave gzip under a plain .json name."""
     raw = Path(path).read_bytes()
-    return raw, (gzip.decompress(raw) if path.endswith(".gz") else raw)
+    return gzip.decompress(raw) if path.endswith(".gz") or raw.startswith(b"\x1f\x8b") else raw
+
+
+def _parse(data):
+    """One JSON document, or a file of one per line (cache/benchmark-uploads) as a list."""
+    try:
+        return json.loads(data)
+    except json.JSONDecodeError:
+        lines = [line for line in data.split(b"\n") if line.strip()]
+        if len(lines) < 2:
+            raise
+        return [json.loads(line) for line in lines]
 
 
 def compare(job):
@@ -124,17 +162,15 @@ def compare(job):
     key, old, new = job
     try:
         if old is None or new is None:
-            json.loads(_read(old or new)[1])  # a file that cannot be read is not a known addition
+            _parse(_read(old or new))  # a file that cannot be read is not a known addition
             return key, [{"path": "(file)", "field": "(file)", "change": "added" if old is None else "removed"}], None
-        raw_old = Path(old).read_bytes()
-        raw_new = Path(new).read_bytes()
-        unzip = gzip.decompress if key.endswith(".gz") else bytes
-        a = unzip(raw_old)
-        b = a if raw_new == raw_old else unzip(raw_new)
+        a = _read(old)
+        b = a if Path(new).read_bytes() == Path(old).read_bytes() else _read(new)
         if a == b:
+            _parse(a)  # the same bytes on both sides can still be a broken file
             return key, [], None
         rows = []
-        for path, x, y in measured_diff._diff(json.loads(a), json.loads(b), (), keys=("ts", "start_time", "floor"),
+        for path, x, y in measured_diff._diff(_parse(a), _parse(b), (), keys=("ts", "start_time", "floor"),
                                               strict=True, missing=MISSING, child=_child, item=_item):
             row = {"path": "".join(p[0] for p in path).lstrip(".") or "(root)",
                    "field": "".join(p[1] for p in path).lstrip(".") or "(root)",
@@ -168,16 +204,24 @@ def run(args, expect):
     skipped = [(f"OLD {k}", why) for k, why in old_skips] + [(f"NEW {k}", why) for k, why in new_skips]
 
     # A listed file that is not there is a copy that is not whole, not a removal. A manifest lists what was
-    # copied; listing.json also lists store keys that are never downloaded, so only the other side shows it.
-    gone = set()
+    # copied; listing.json also lists store keys that are never downloaded.
+    gone, never = set(), set()
     for label, listed, manifest, here, there in (("OLD", old_listed, old_manifest, old, new),
                                                  ("NEW", new_listed, new_manifest, new, old)):
         for key in sorted(listed - here.keys()):
-            if key.endswith(SUFFIXES) and not key.startswith("raw/") and key not in LISTS and (manifest or key in there):
+            if not key.endswith(SUFFIXES) or key.startswith("raw/") or key in LISTS:
+                continue
+            if not manifest and never_downloaded(key):
+                never.add(key)
+            else:
                 skipped.append((f"{label} {key}", "listed in its file-time list but not in the folder"))
                 gone.add(key)
+        for key in sorted(here.keys() - listed):
+            if key.startswith(("users/", "mod/")):
+                skipped.append((f"{label} {key}", "not in its file-time list"))
+                gone.add(key)
 
-    jobs = [(key, old.get(key), new.get(key)) for key in sorted((old.keys() | new.keys()) - gone)]
+    jobs = [(key, old.get(key), new.get(key)) for key in sorted((old.keys() | new.keys()) - gone - never)]
     out = open(args.out, "w", encoding="utf-8") if args.out else None
     groups = {True: Counter(), False: Counter()}  # expected: {(kind, field, change): rows}
     examples, files_in, used = {}, Counter(), set()
@@ -196,8 +240,9 @@ def run(args, expect):
             what = kind(key)
             for row in rows:
                 named = f"{what}:{row['field']}"
-                hits = [r for r in expect if r.fullmatch(named)]
-                used.update(r.pattern for r in hits)
+                hits = [text for text, r in expect if r.fullmatch(named)
+                        and (row["field"] != "(file)" or "(file)" in text.replace("\\", ""))]
+                used.update(hits)
                 group = (what, row["field"], row["change"])
                 groups[bool(hits)][group] += 1
                 if (group, key) not in files_in:
@@ -228,9 +273,12 @@ def run(args, expect):
             print(f"  {group[0]}:{group[1]}  {group[2]} {n} in {files_in[group]} file(s)")
             for line in examples[group]:
                 print(f"      {line}")
-    for r in expect:
-        if r.pattern not in used:
-            print(f"\n--expect matched nothing: {r.pattern}")
+    for text, _ in expect:
+        if text not in used:
+            print(f"\n--expect matched nothing: {text}")
+    if never:
+        kinds = ", ".join(f"{k} {n}" for k, n in sorted(Counter(map(kind, never)).items()))
+        print(f"\nnever downloaded, not compared: {len(never)} listed file(s) the daily check does not fetch ({kinds})")
     if skipped:
         print(f"\nNot compared: {len(skipped)}")
         shown = skipped[:SKIPS_SHOWN] if args.out else skipped
@@ -240,14 +288,16 @@ def run(args, expect):
             print(f"  and {len(skipped) - len(shown)} more, all in {args.out}")
 
     unexpected = sum(groups[False].values())
-    if skipped or not compared:
-        print(f"\nRESULT: INCOMPLETE ({'no file was compared' if not compared else 'not everything was compared'}; "
+    nothing = not (compared or one_sided)
+    if skipped or nothing:
+        print(f"\nRESULT: INCOMPLETE ({'no file was compared' if nothing else 'not everything was compared'}; "
               f"{unexpected} unexpected difference(s) in what was)")
         return 2
     if unexpected:
         print(f"\nRESULT: DIFFERENT ({unexpected} unexpected difference(s))")
         return 1
-    print("\nRESULT: PASS (no unexpected difference)")
+    left = f"; {len(never)} file(s) never downloaded were not compared" if never else ""
+    print(f"\nRESULT: PASS (no unexpected difference{left})")
     return 0
 
 
@@ -261,7 +311,8 @@ def main(argv=None):
     args = p.parse_args(argv)
     cpu_affinity.avoid_cpu0()  # the worker processes inherit it
     try:
-        return run(args, [re.compile(x) for x in args.expect])
+        # "(file)" is the name of a whole file in the summary, not a regex group
+        return run(args, [(x, re.compile(re.sub(r"(?<!\\)\(file\)", r"\\(file\\)", x))) for x in args.expect])
     except CannotCompare as e:
         print(f"Cannot compare: {e}")
     except Exception as e:  # noqa: BLE001 -- a crash must not exit 1, which means "differences"

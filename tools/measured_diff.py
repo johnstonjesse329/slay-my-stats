@@ -77,7 +77,7 @@ def _diff(old, new, path, *, keys=("floor",), strict=False, missing=None, child=
                 order = [x for x in a if x in b], [x for x in b if x in a]
                 if order[0] != order[1]:
                     yield child(path, "(order)"), *order
-            for value in sorted(a.keys() | b.keys()):
+            for value in sorted(a.keys() | b.keys(), key=lambda v: (type(v).__name__, v)):  # a key may change type
                 yield from _diff(a.get(value, missing), b.get(value, missing), item(path, key, value), **how)
             return
         if strict:
