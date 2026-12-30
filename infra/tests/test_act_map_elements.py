@@ -51,7 +51,7 @@ const encounterTipAttrs = () => "", fmtNodeLabel = String;
 
 def draw(m, bosses, coated=()):
     code = HARNESS + consts() + "\n" + "\n".join((
-        cut("const MAP_NODE_KEYS", r";$"), cut("const MAP_TYPE_NAMES", r";$"), cut("function unknownRoom(", r"^}"),
+        cut("const ACT_MAP_SVG_OPEN", r";$"), cut("const MAP_NODE_KEYS", r";$"), cut("const MAP_TYPE_NAMES", r";$"), cut("function unknownRoom(", r"^}"),
         cut("function mapDotPath(", r"^}"), cut("function actMapSvg(", r"^}")))
     return node(code + f"console.log(JSON.stringify(actMapSvg({json.dumps(m)}, 'hive', {json.dumps(bosses)}, [], "
                        f"'SEED', new Set({json.dumps(list(coated))}))));")
