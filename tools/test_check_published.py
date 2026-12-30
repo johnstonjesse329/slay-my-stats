@@ -3029,6 +3029,20 @@ def test_a_shop_verdict_that_cannot_be_proved_fails_with_its_reason():
                                           "the prices cannot be replayed"]
 
 
+@pytest.mark.parametrize("gold, could, want", [
+    (190, 1, ["contradiction: the shop log says it holds, but never affordable"]),  # the run file disproves the skip
+    (259, 0, ["contradiction: the run file proves it, but the shop log says otherwise"]),
+    (220, 1, []),  # unproved: the log settles it
+    (220, 0, ["the shop log says otherwise"]),
+])
+def test_the_shop_log_settles_only_unproved_rows(monkeypatch, gold, could, want):
+    logged = {1: {"left": Counter({"RELIC.U": 1}), "affordable": Counter({"RELIC.U": could})}}
+    monkeypatch.setattr(cp, "_logged", lambda run: (logged,))
+    floors = leave([floor("monster", gold), floor("shop", gold, gold_spent=0)], "RELIC.U")
+    run = relic_run(floors, rows((1, "RELIC.U", "skipped")))
+    assert [why for _, _, why in cp.rule_shop_afford(run)[1]] == want
+
+
 def test_shop_afford_walks_the_orders_of_a_courier_visit(monkeypatch):
     """The gold bounds cannot tell a restock from the first shelf; walking the purchase can."""
     relics = ("RELIC.R", "RELIC.R2", "RELIC.S")

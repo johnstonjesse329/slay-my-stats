@@ -3826,17 +3826,21 @@ def rule_shop_afford(run):
                 walked = _settle_visit(run, visit, split, replays.get(n), before[n])
             except _Unsettled as e:
                 stuck = str(e)
-        if n in logged:  # the log settles the rows, and the walked orders must agree with what it says
+        if n in logged:  # the log settles the unproved rows, and the walked orders must agree with what it says
             could = logged[n]["affordable"]
             for (kind, name), (fewest, most) in walked.items():
                 said = could[name]
                 if name in logged[n]["left"] and not fewest <= said <= most:
                     bad.append((f"floor {n} shop {name} affordability: log, replayed orders", said, [fewest, most]))
             for j in judged:
-                _, name, state, _, _ = j
+                _, name, state, result, why = j
                 if state in ("skipped", "void gold") and name in logged[n]["left"]:
                     enough = could[name] if state == "skipped" else logged[n]["left"][name] - could[name]
-                    j[3:] = ("proved", None) if enough else ("failed", "the shop log says otherwise")
+                    if result == "unproved":
+                        j[3:] = ("proved", None) if enough else ("failed", "the shop log says otherwise")
+                    elif bool(enough) != (result == "proved"):  # the log never clears what the run file disproves
+                        j[3:] = ("failed", "contradiction: the shop log says it holds, but " + why if enough
+                                 else "contradiction: the run file proves it, but the shop log says otherwise")
         copies = Counter((kind, name) for kind, name, _ in rows)
         said = Counter((kind, name, _row_state(row)) for kind, name, row in rows)
         for j in judged:
