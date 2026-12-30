@@ -399,10 +399,19 @@ def listing(data, rewritten=(), uploaded=()):
     """listing.json where the named profiles changed, and the named accounts uploaded, after the build."""
     keys = {path: AT for path, _ in sf.NIGHTLY.values()}
     for slug, account in ACCOUNTS.items():
-        when = AT if slug in rewritten else T
+        when = AT + 1 if slug in rewritten else T
         keys[f"users/{slug}.json.gz"] = keys[f"users/{slug}/2023-11.json.gz"] = when
-        keys[f"raw/{account}/upload.json.gz"] = AT if slug in uploaded else T
+        keys[f"raw/{account}/upload.json.gz"] = AT + 1 if slug in uploaded else T
     write(data / "listing.json", keys)
+
+
+def test_a_mistake_in_a_file_built_minutes_after_a_rebuild_fails(site):
+    keys = {path: AT for path, _ in sf.NIGHTLY.values()}
+    keys |= {f"users/{slug}.json.gz": AT - 300 for slug in ACCOUNTS}
+    write(site / "listing.json", keys)
+    plant(site, SHOW, put(("held", 0), "n", 8))
+    assert not sf.built_before_data(site, "showcase")
+    assert failing(site) == {"showcase"}
 
 
 def test_a_run_uploaded_after_the_build_is_left_out(site):

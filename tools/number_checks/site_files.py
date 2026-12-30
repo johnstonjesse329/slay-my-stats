@@ -16,7 +16,8 @@ adding it (as its published record has it) could explain. Left-out figures are a
 
 A nightly file built before the data was rebuilt holds the old data's figures: what does not match in it is
 not proven either way. It is reported row by row as "could not judge" and the check does not pass. A file is
-taken as older than a rebuild when most profile summaries with no upload since the build were rewritten after it.
+taken as older than a rebuild when most profile summaries with no upload since it was written were rewritten
+after that.
 
 listing.json sits in the data folder, and the rules of the nightly files fail without it: file times are never
 guessed. The daily tool writes it from the store's LastModified of every key under users/, raw/ and mod/, and
@@ -194,7 +195,9 @@ def built_before_data(data, name):
     at = built(data, name)
     if at is None:
         return False
-    cutoff, modified = at - WINDOW, listing(data)
+    # Rewrites before `at` do not count: a file built minutes after a rebuild holds the new data. A rebuild that
+    # overlapped the build leaves mismatches, and those fail like any other.
+    cutoff, modified = at, listing(data)
     # An upload rewrites its own profile. A rebuild also rewrites the profiles nothing was uploaded to.
     summaries = [t for key, t in modified.items() if re.fullmatch(r"users/[^/_][^/]*\.json\.gz", key)]
     uploaders = len({key.split("/")[1] for key, t in modified.items() if key.startswith("raw/") and t > cutoff})

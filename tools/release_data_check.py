@@ -143,6 +143,12 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, served=served
             shutil.rmtree(scratch, ignore_errors=True)
             lock.drop()
 
+        left_out = Counter()
+        for f in found:
+            if f["unjudged"] and not f.get("stale"):
+                left_out[f["rule"], str(f["unjudged"])] += getattr(f["unjudged"], "rows", 1)
+        for (rule, why), count in sorted(left_out.items()):
+            print(f"not judged, {rule}: {why}: {count}")
         unproven = cp.stale(found)
         for f in unproven:
             word = "excepted in writing" if ddc.accepted(f, entries) else "FAILED"
