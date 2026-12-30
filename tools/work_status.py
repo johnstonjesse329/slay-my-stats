@@ -55,7 +55,7 @@ HISTORY_TAIL = 200_000
 RELEASE_ID = re.compile(r"\d{8}-(\d+)")
 STEP_WORDS = {"merge": "merging", "intent local": "checking the change", "tests start": "full test run",
               "tests": "full test run", "gamma": "test site", "intent gamma": "checking the test site",
-              "upload": "upload check", "aws diff": "comparing AWS", "approval": "getting prod ready",
+              "upload": "upload check", "published": "checking the numbers", "aws diff": "comparing AWS", "approval": "getting prod ready",
               "prod before": "getting prod ready", "prod": "prod", "intent prod": "checking prod",
               "prod check": "checking prod"}
 

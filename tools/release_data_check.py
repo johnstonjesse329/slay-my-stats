@@ -1,0 +1,193 @@
+"""Run the published-number rules on gamma's data, as part of a release (release.py run).
+
+    python tools/release_data_check.py (--all | --rules a,b,...) --expect-commit <sha> --workers N --budget SECONDS
+
+Read only on AWS. Gamma's data was built by the code gamma serves, which must be --expect-commit before and after
+the check. The download, the rules and the accepted-list format are daily_data_check.py's; nothing is written to
+local_data/, no popup is shown, and the scratch folder under the S3 cache root is removed at the end.
+NOT_ON_GAMMA names the rules that cannot work there. tools/release_data_check_accepted.json holds gamma's own
+test data: {"rule", "version", "field", "reason"}, never runs or players.
+
+With --all each rule's `least` (sized for prod's PROD_RUNS runs) is scaled to the runs gamma holds; with --rules
+only a rule that checked nothing fails for it. --budget is the rules' time, the download not included.
+
+Exit codes: 0 passed; 1 a failure that is not accepted, a rule that checked too little or a rule that crashed;
+2 could not judge (AWS sign-in expired, the download never settled, gamma serves another commit, or the tool
+itself failed); 3 ran out of time. The last line printed is a one-line summary; `failed_rules` reads it.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shutil
+import sys
+import time
+from collections import Counter
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import daily_data_check as ddc  # noqa: E402
+import run_lock  # noqa: E402
+
+PASSED, FAILED, UNJUDGED, OUT_OF_TIME = 0, 1, 2, 3
+WORDS = {PASSED: "passed", FAILED: "failed", UNJUDGED: "could not judge", OUT_OF_TIME: "ran out of time"}
+ACCEPTED = ROOT / "tools" / "release_data_check_accepted.json"
+NOT_ON_GAMMA = {
+    "votes": "it compares the stored counters with the vote rows, and only the nightly's votes (prod's) are counted",
+    "mod_pack": "gamma has no nightly refresh, so its mod pack is older than its rebuilt data: most figures cannot "
+                "be judged and the rule always looks thin",
+}
+# A written exception for gamma only (this tool reads nothing else; the nightly check of prod does not use it).
+# Each entry goes once its test data is deleted from gamma.
+EXCEPTIONS = [{"player": "jessejustfixit", "expected": "uploader not in the run",
+               "reason": "a test profile whose 735 runs were copied from another player; it is not in 79 of them"},
+              {"player": "uploadchecktest", "rule": "relic_rolls", "runs": (1798563291, 1798565237, 1798565879, 1798566215),
+               "reason": "made-up uploads whose chest log holds junk on purpose, which the site rightly drops"}]
+PROD_RUNS = 22_291  # what each rule's `least` was sized on
+SHOWN = 20
+SUMMARY = "release data check:"
+
+
+def failed_rules(output: str) -> list:
+    """The rules the summary line of a run names as failed."""
+    lines = [x for x in output.splitlines() if x.startswith(SUMMARY)]
+    named = lines[-1].partition("; failed: ")[2] if lines else ""
+    return re.findall(r"(\w+)=", named)
+
+
+def served_commit(root: Path) -> str:
+    import release
+    return release.served_sha(root, "gamma")
+
+
+def count_runs(data: Path) -> int:
+    import check_published as cp
+    return sum(len(cp.read_gz(path)["runs"]) for path in (data / "users").glob(f"*/{cp.MONTHS}"))
+
+
+def excepted(f: dict):
+    """The written exception a finding falls under, or None: everything an entry names must match."""
+    return next((e for e in EXCEPTIONS if str(f["run"]).split(".")[0] == e["player"]
+                 and ("expected" not in e or str(f["expected"]) == e["expected"])
+                 and ("rule" not in e or f["rule"] == e["rule"]) and ("runs" not in e or f["ts"] in e["runs"])), None)
+
+
+def short(value) -> str:
+    text = str(value)
+    return text if len(text) <= 80 else text[:77] + "..."
+
+
+def main(argv: list | None = None, root: Path = ROOT, client=None, served=served_commit,
+         cache_root: Path | None = None, sleep=time.sleep, deploy_lock: Path | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Run the published-number rules on gamma's data")
+    which = ap.add_mutually_exclusive_group(required=True)
+    which.add_argument("--all", action="store_true")
+    which.add_argument("--rules")
+    ap.add_argument("--expect-commit", required=True)
+    ap.add_argument("--workers", type=int, required=True)
+    ap.add_argument("--budget", type=float, required=True)
+    args = ap.parse_args(argv)
+    began = time.monotonic()
+    ran, runs, by_rule, timings, note = 0, 0, {}, Counter(), ""
+    try:
+        import check_published as cp
+        import deploy
+        import worktree_setup
+        ddc.cp = cp
+        asked = set(cp.BY_NAME) if args.all else set(filter(None, args.rules.split(",")))
+        unknown = asked - set(cp.BY_NAME)
+        if unknown or not asked:
+            raise ddc.Failure(f"no such rule: {', '.join(sorted(unknown)) or 'none was named'}")
+        for name in sorted(asked & set(NOT_ON_GAMMA)):
+            print(f"not run on gamma, {name}: {NOT_ON_GAMMA[name]}")
+        names = cp.with_relied(asked - set(NOT_ON_GAMMA), cp.RULES) - set(NOT_ON_GAMMA)
+        ran = len(names)
+        entries = ddc.load_accepted(ACCEPTED)
+
+        def same_commit():
+            seen = served(root)
+            if not (seen.startswith(args.expect_commit) or args.expect_commit.startswith(seen)):
+                raise ddc.Failure(f"gamma serves {seen[:7]}, not {args.expect_commit[:7]}")
+
+        same_commit()
+        cache_root = Path(cache_root or os.environ.get("SMST_S3_CACHE")
+                          or worktree_setup.main_checkout(root).parent / "smst-s3-cache")
+        cache_root.mkdir(parents=True, exist_ok=True)
+        lock = run_lock._Lock(cache_root / "release-data-check.lock")
+        if not lock.try_take():
+            raise ddc.Failure("another release data check is running")
+        scratch = cache_root / "release-data-check"
+        deploy_lock = deploy_lock or run_lock.lock_dir(root).parent / ddc.DEPLOY_LOCK
+
+        def wait():
+            for _ in range(ddc.WAIT_S // ddc.POLL_S):
+                if not deploy_lock.exists():
+                    return
+                sleep(ddc.POLL_S)
+            raise ddc.Failure("gave up waiting for a deploy to finish")
+
+        try:
+            shutil.rmtree(scratch, ignore_errors=True)  # a run that died left its folder
+            wait()
+            work = scratch / "data"
+            checked, passed, found, _ = ddc.check(
+                ddc.Watched(client or ddc.connect(), deploy_lock), None, work, cache_root, ddc.now(), print,
+                args.workers, wait, sleep, rules=names, votes=False, budget=args.budget, timings=timings,
+                bucket=deploy.DATA_BUCKETS["gamma"], stage="gamma")
+            runs = count_runs(max(work.glob("first-*")))
+            same_commit()
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+            lock.drop()
+
+        unaccepted = [f for f in cp.failures(found) if not ddc.accepted(f, entries)]
+        bad = [f for f in unaccepted if not excepted(f)]
+        for e in EXCEPTIONS:
+            skips = [f for f in unaccepted if excepted(f) is e]
+            if skips:
+                print(f"written exception, gamma only, {e['player']}: {e['reason']}: skipped {len(skips)} failures "
+                      f"of {len({(f['run'], f['ts']) for f in skips})} runs")
+        scale = min(1, runs / PROD_RUNS) * 0.9 if args.all else 1
+        empty = cp.unchecked(names, checked, check_least=args.all, scale=scale)
+        skipped, crashed, unfinished = ddc.not_run(checked)
+        for (rule, reason), count in cp.known_mistakes(found).items():
+            print(f"known mistake, not a failure: {rule}: {reason}: {count}")
+        for rule, reason in ddc.gone(checked, found):
+            if rule in names:
+                print(f"known mistake no longer seen: {rule}: {reason}")
+        for rule, reasons in skipped.items():
+            print(f"skipped: {rule}: {', '.join(reasons)}")
+        idle = sorted(rule for rule in skipped if rule in names and not checked[rule])
+        for rule in empty:
+            print(f"FAILED, checked too little: {rule}: {checked[rule]}")
+        for rule, where in crashed.items():
+            print(f"FAILED, could not run: {rule}: {', '.join(where)}")
+        if unfinished:
+            print(f"ran out of time ({args.budget:g} s), unfinished: {', '.join(unfinished)}")
+        for f in sorted(bad, key=lambda f: (f["rule"], str(f["run"]), str(f["ts"]), f["field"]))[:SHOWN]:
+            print(f"FAILED, {f['rule']} [{f['version']}]: run {f['run']} {f['ts']}: {short(f['field'])}: "
+                  f"shown {short(f['published'])}, expected {short(f['expected'])}")
+        by_rule = Counter(x[0] for x in {ddc.item(f) for f in bad})
+        by_rule.update({rule: 1 for rule in (*empty, *crashed) if rule not in by_rule})
+        code = FAILED if by_rule else OUT_OF_TIME if unfinished else UNJUDGED if idle else PASSED
+        if code == UNJUDGED:
+            print(f"could not judge: skipped and checked nothing: {', '.join(idle)}")
+    except KeyboardInterrupt:
+        raise
+    except BaseException as e:  # noqa: BLE001 - SystemExit too: anything else says nothing about the numbers
+        note = ddc.describe(e)
+        code = UNJUDGED
+        print(f"could not judge: {note}")
+    named = ", ".join(f"{rule}={count}" for rule, count in sorted(by_rule.items()))
+    print(f"{SUMMARY} {WORDS[code]}: {ran} rules, {runs} runs, {time.monotonic() - began:.0f} s "
+          f"(download {timings['download']:.0f} s)" + (f"; failed: {named}" if named else ""))
+    return code
+
+
+if __name__ == "__main__":
+    from cpu_affinity import avoid_cpu0
+    avoid_cpu0()
+    sys.exit(main())

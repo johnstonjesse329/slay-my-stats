@@ -138,9 +138,10 @@ TOOL_TESTS = (
 WORKFLOW = (
     *("tools/%s.py" % n for n in (
         "auto_queue", "auto_snapshot", "build_watch", "check_owner_quotes", "check_pushed_history",
-        "claude_push_guard", "cpu_affinity", "daily_tests", "data_only_snapshot", "deploy", "diff_game_data", "export_check",
+        "check_published", "claude_push_guard", "cpu_affinity", "daily_data_check", "daily_tests", "data_only_snapshot", "deploy", "diff_game_data", "export_check",
         "game_builds", "game_data_resolver", "install_shared_hooks", "intent_check", "pck_root", "prod_check", "progress",
-        "rebuild_profiles", "rebuild_scope", "refresh_fight_demand", "refresh_game_data", "release", "release_run",
+        "rebuild_profiles", "rebuild_scope", "refresh_fight_demand", "refresh_game_data", "release", "release_data_check", "release_run",
+        "relic_rolls_replay", "s3_cache",
         "run_lock", "run_tests", "select_tests", "shared_dir_store", "ship", "ui_checks", "ui_closure", "upload_check", "whats_at", "work_status", "worktree_remove", "worktree_setup")),
     *RUNNER_DATA,
     *INSTALLERS,

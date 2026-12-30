@@ -231,8 +231,8 @@ def published(key: str) -> bool:
     return key in PACK_KEYS or any(p.fullmatch(key) for p in (MONTH_KEY, SUMMARY_KEY, SITE_KEY))
 
 
-def etags(s3, prefix: str, want) -> dict:
-    return {o["Key"]: o["ETag"] for page in s3.get_paginator("list_objects_v2").paginate(Bucket=BUCKET, Prefix=prefix)
+def etags(s3, prefix: str, want, bucket: str = BUCKET) -> dict:
+    return {o["Key"]: o["ETag"] for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix)
             for o in page.get("Contents", []) if want(o["Key"])}
 
 
@@ -245,7 +245,7 @@ def settled(s3, cache, prefix: str, want=lambda key: True) -> dict:
             if error_code(e) != "NoSuchKey":  # deleted between the listing and the get
                 raise
             continue
-        if etags(s3, prefix, want) == cache.last_etags:
+        if etags(s3, prefix, want, cache.bucket) == cache.last_etags:
             return paths
     raise Failure("published data kept changing")
 
@@ -261,11 +261,12 @@ def synced(cache, prefix: str) -> dict:
     raise Failure("published data kept changing")
 
 
-def download(s3, cache_root: Path, data: Path, started: dt.datetime) -> set:
+def download(s3, cache_root: Path, data: Path, started: dt.datetime, bucket: str = BUCKET,
+             stage: str = "prod") -> set:
     """users/, mod/, ids/ and then raw/ into `data`, with listing.json. Returns {(slug, start_time)} of the
     runs set aside."""
     import s3_cache
-    cache = s3_cache.ObjectCache(BUCKET, "prod", prefixes=("raw/", "users/", "mod/", "ids/"), root=cache_root,
+    cache = s3_cache.ObjectCache(bucket, stage, prefixes=("raw/", "users/", "mod/", "ids/"), root=cache_root,
                                  s3=s3, workers=FETCHERS)
     s3.modified.clear()
     # users/ and mod/ before raw/, so the page is never newer than the uploads
@@ -385,13 +386,20 @@ class Watched(Counted):
         return super().get_object(**kw)
 
 
-def check(s3, db, work: Path, cache_root: Path, started: dt.datetime, say, workers: int, wait, sleep):
-    """(checked, passed, found, rules that checked nothing). `wait` returns once nothing else is in the way."""
+def check(s3, db, work: Path, cache_root: Path, started: dt.datetime, say, workers: int, wait, sleep, *,
+          rules: set | None = None, votes: bool = True, budget: float | None = None,
+          timings: Counter | None = None, **source):
+    """(checked, passed, found, rules that checked nothing). `wait` returns once nothing else is in the way.
+    The defaults are the nightly's: every rule, the votes counted, BUDGET_S, and prod's data (`source` is
+    download's bucket and stage). `timings` gets the seconds spent downloading added to "download"."""
     def fetch(name):
         for n in range(DEPLOY_REFETCHES + 1):
             data = work / f"{name}-{n}"
             s3.deploy_seen = False
-            aside = download(s3, cache_root, data, started)
+            began = time.monotonic()
+            aside = download(s3, cache_root, data, started, **source)
+            if timings is not None:
+                timings["download"] += time.monotonic() - began
             s3.look()
             if not s3.deploy_seen:
                 break
@@ -403,7 +411,7 @@ def check(s3, db, work: Path, cache_root: Path, started: dt.datetime, say, worke
             raise Failure("no published data was fetched")
         return data, aside
 
-    left = BUDGET_S
+    left = BUDGET_S if budget is None else budget
 
     def judge(data, names):
         nonlocal left
@@ -414,8 +422,9 @@ def check(s3, db, work: Path, cache_root: Path, started: dt.datetime, say, worke
 
     try:
         data, aside = fetch("first")
-        write_votes(db, data, say)
-        checked, passed, found = judge(data, set(cp.BY_NAME))
+        if votes:
+            write_votes(db, data, say)
+        checked, passed, found = judge(data, set(cp.BY_NAME) if rules is None else set(rules))
         for n in range(1, TOTALS_RETRIES + 1):
             if not aside or not any(f["rule"] == "site_totals" for f in cp.failures(found)):
                 break
@@ -597,7 +606,9 @@ def warning_line(folder: Path, at: dt.datetime | None = None) -> str:
                 return ""
             where = f"log {d.get('log', 'none')}"
         if d.get("verdict") != "passed":
-            return f"the last daily data check did not pass: {d.get('verdict') or 'no verdict'} ({where})."
+            rules = ", ".join(sorted(d.get("failures_by_rule") or {}))
+            return (f"the last daily data check did not pass: {d.get('verdict') or 'no verdict'}"
+                    f"{f', failing: {rules}' if rules else ''} ({where}).")
         if at - dt.datetime.fromisoformat(d["finished"]) > STALE_AFTER:
             return f"the last finished daily data check is from {d['finished'][:16]}, over 2 days old ({where})."
         return ""

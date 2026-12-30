@@ -13,6 +13,7 @@ branch's own build and on the `origin/main` baseline; `ship.py` runs it again on
   "branch": "<exact branch name>",
   "summary": "one line: what changes for the user",
   "acceptance": ["plain-language criterion", "..."],
+  "numbers": "none",                     required by `ready` for a UI change; see "Numbers" below
   "player": "slug",                      optional; a profile that has the data the check needs
   "rederive": true,                      optional boolean, local runs only; see "Re-derived data" below
   "reparse": {"uploads": ["<stamp>"]},    optional, needs "rederive": true; see "Re-parsed uploads" below
@@ -57,6 +58,9 @@ branch's own build and on the `origin/main` baseline; `ship.py` runs it again on
 - At least one expectation in the whole spec carries `"new": true`. A `new` expectation must FAIL on the baseline build
   (`origin/main`) and pass everywhere else; the others must pass on both.
 - Unknown keys or operators are errors, so a typo fails at `ready`.
+- **Numbers.** `ready` asks every UI change which figures it adds or changes: `"numbers": "none"` (text, layout and
+  colour changes), or a list such as `["Run page: header | Gold gained (total)"]`. Each entry is `<page> | <figure>`
+  as in the `figures` list of `tools/number_checks/registry.json`, and that figure needs at least one rule there.
 - `ready_when` comes first: if it never becomes visible the check is inconclusive (never a pass, never proof of a
   baseline). A step that fails is a failure (inconclusive on the baseline).
 - `topmost` needs the first match visible. It scrolls it into view, clips its box to the viewport and hit-tests a grid
