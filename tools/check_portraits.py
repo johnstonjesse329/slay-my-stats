@@ -3,9 +3,9 @@
     infra/.venv/Scripts/python tools/check_portraits.py [--profile SLUG]
 
 WebKit as an iPhone, at four widths: every row's portrait and caret is measured from its own card's top left
-corner before the row opens, open, after a redraw while open, and closed again, and all must be the same. A row
-The rows are also checked after the phone is turned and back while open. Closed rows must all be the same height
-with their Solo and Multi labels level. Starts its own preview of
+corner before the row opens, open, after a redraw while open, after the phone is turned and back, and closed
+again, and all must be the same. Closed rows must all be the same height with their Solo and Multi labels level.
+Starts its own preview of
 the built dist/ (python build_site.py first). Exits 1 on a failure, 2 when it cannot run.
 """
 import argparse
