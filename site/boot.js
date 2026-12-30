@@ -652,15 +652,21 @@
 
   // Back to a page whose lists are drawn late: once they are in (drawn), return to the spot the
   // visitor left, only if the same list is shown (a search or switch starts over, so then: the top).
-  // The spot lives in this history entry, so a link or bar click, a new entry, starts at the top.
+  // The spot is kept in the tab's storage, not history.state: WebKit drops an entry's state when the
+  // next page rewrites its own address as it loads (/players and /op-runs do). Only Back and Forward
+  // read it, so a link or bar click starts at the top.
   function keepScrollSpot(drawn) {
-    const spot = history.state?.spot;
-    const back = performance.getEntriesByType("navigation")[0]?.type === "back_forward";
+    const key = () => `spot:${location.pathname}${location.search}`;
+    const read = () => { try { return JSON.parse(sessionStorage.getItem(key())); } catch { return null; } };
+    const spot = performance.getEntriesByType("navigation")[0]?.type === "back_forward" ? read() : null;
     history.scrollRestoration = "manual";  // the browser's own would ignore which list is shown
-    addEventListener("pagehide", () => history.replaceState({ spot: { y: scrollY, list: listShown() } }, ""));
+    document.documentElement.dataset.scrollSpot = "tab";  // read by the intent check, which cannot go Back
+    addEventListener("pagehide", () => {
+      try { sessionStorage.setItem(key(), JSON.stringify({ y: scrollY, list: listShown() })); } catch { /* storage off: the top */ }
+    });
     // A page the browser kept whole comes back with its list as it was.
-    addEventListener("pageshow", e => { if (e.persisted && history.state?.spot) scrollTo(0, history.state.spot.y); });
-    drawn.then(() => { if (back && spot && !scrollY && spot.list === listShown()) scrollTo(0, spot.y); });
+    addEventListener("pageshow", e => { const kept = e.persisted && read(); if (kept) scrollTo(0, kept.y); });
+    drawn.then(() => { if (spot && !scrollY && spot.list === listShown()) scrollTo(0, spot.y); });
   }
 
   async function placeOpRuns(host, dashboard) {
