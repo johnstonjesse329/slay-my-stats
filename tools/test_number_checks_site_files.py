@@ -11,6 +11,7 @@ import types
 
 import pytest
 
+import check_published as cp
 from number_checks import base, site_files as sf
 
 T = 1_700_000_000  # 2023-11-14 22:13:20 UTC
@@ -87,10 +88,22 @@ def mp_doc():
             "seed": "PARTY", "map_point_history": [[{}, {}, {}]]}
 
 
+def log_events():
+    """Seven Block held, and a turn of 9 on the run page: 6 to a Nibbit, 2 of it into its Block, and 3 by a
+    pet. The uploader's own HP damage alone is 4."""
+    hit = {"t": "Nibbit", "targetId": 5, "enemy": True, "ovk": 0}
+    events = [("fight0", {"enc": "ENCOUNTER.E0"}), ("turn0", {"turn": 1, "energy": 3}),
+              ("snap", {"why": "turn0", "creatures": [{"c": "P", "blk": 7}]}),
+              ("hit", {**hit, "by": "P", "total": 6, "unb": 4, "blk": 2}),
+              ("hit", {**hit, "by": "Osty", "petOwnerSlot": 0, "total": 3, "unb": 3}),
+              ("fight1", {})]
+    return [{"q": q, "t": 1, "f": 0, "k": k, "a": a} for q, (k, a) in enumerate(events)]
+
+
 def log_of_a():
-    events = [{"k": "snap", "a": {"why": "turn0", "creatures": [{"c": "P", "blk": 7}]}},
-              {"k": "hit", "f": 1, "t": 1, "a": {"by": "P", "t": "M", "ovk": 0, "unb": 9}}]
-    return types.SimpleNamespace(log={"unjudged": False, "undone": False}, events=events, seat=0)
+    events = log_events()
+    doc = solo_doc("ann", A, 2, 0)
+    return cp.Run({}, doc, 0, cp.facts_of(events, 0, doc, doc), None, parser=cp.PEAK_PARSER, raw_log=events)
 
 
 def players(data):
@@ -228,6 +241,7 @@ def site(tmp_path):
         raw_file(tmp_path, account, "20231101T000000")
     for name, value in files.items():
         write(tmp_path / name, value)
+    listing(tmp_path)
     os.utime(tmp_path / "users" / "_stats.json.gz", (T, T))
     return tmp_path
 
@@ -383,16 +397,24 @@ def test_votes_without_the_counted_rows_is_skipped(site):
 
 def listing(data, rewritten=(), uploaded=()):
     """listing.json where the named profiles changed, and the named accounts uploaded, after the build."""
-    keys = {}
+    keys = {path: AT for path, _ in sf.NIGHTLY.values()}
     for slug, account in ACCOUNTS.items():
-        when = AT if slug in rewritten else T
+        when = AT + 1 if slug in rewritten else T
         keys[f"users/{slug}.json.gz"] = keys[f"users/{slug}/2023-11.json.gz"] = when
-        keys[f"raw/{account}/upload.json.gz"] = AT if slug in uploaded else T
+        keys[f"raw/{account}/upload.json.gz"] = AT + 1 if slug in uploaded else T
     write(data / "listing.json", keys)
 
 
-@pytest.mark.parametrize("with_listing", [True, False])
-def test_a_run_uploaded_after_the_build_is_left_out(site, with_listing):
+def test_a_mistake_in_a_file_built_minutes_after_a_rebuild_fails(site):
+    keys = {path: AT for path, _ in sf.NIGHTLY.values()}
+    keys |= {f"users/{slug}.json.gz": AT - 300 for slug in ACCOUNTS}
+    write(site / "listing.json", keys)
+    plant(site, SHOW, put(("held", 0), "n", 8))
+    assert not sf.built_before_data(site, "showcase")
+    assert failing(site) == {"showcase"}
+
+
+def test_a_run_uploaded_after_the_build_is_left_out(site):
     new = T + 200
 
     def later(data):
@@ -402,9 +424,8 @@ def test_a_run_uploaded_after_the_build_is_left_out(site, with_listing):
         return made
 
     raw_file(site, ACCOUNTS["ann"], "20231115T120000", [new])
-    if with_listing:
-        listing(site, rewritten=["ann"], uploaded=["ann"])
-        assert not sf.built_before_data(site, "hall")
+    listing(site, rewritten=["ann"], uploaded=["ann"])
+    assert not sf.built_before_data(site, "hall")
     assert failing(site, NIGHTLY, later) == set()
 
 
@@ -425,15 +446,6 @@ def rebuilt_by_listing(data):
     listing(data, rewritten=["ann", "bob"])
 
 
-def rebuilt_by_stats_time(data):
-    os.utime(data / "users" / "_stats.json.gz", (AT, AT))
-
-
-def rebuilt_by_upload_stamp(data):
-    raw_file(data, ACCOUNTS["bob"], "20231115T120000")
-
-
-@pytest.mark.parametrize("rebuild", [rebuilt_by_listing, rebuilt_by_stats_time, rebuilt_by_upload_stamp])
 @pytest.mark.parametrize("rule, name, change", [
     ("hall", HALL, put(("feats", "damage", 0), "n", 999)),
     ("op_runs", OP, put(("runs", 0), "asc", 9)),
@@ -441,21 +453,32 @@ def rebuilt_by_upload_stamp(data):
     ("fight_lines", DEMAND, put(("ratings", CHAR, "1"), 3, 2)),
     ("mod_pack", PACK, put(("lanes", "solo", "chars"), CHAR, [4, 3])),
 ])
-def test_a_file_older_than_a_rebuild_is_not_judged(site, rebuild, rule, name, change):
+def test_a_file_older_than_a_rebuild_is_returned_as_not_judged(site, rule, name, change):
     plant(site, name, change)
     assert check(site, rule)[1]
-    rebuild(site)
-    n, bad, unjudged = check(site, rule)
-    assert bad == [] and unjudged
-    if rebuild is not rebuilt_by_listing:  # there every run is also newer than the file
-        assert "not judged: built before the data was rebuilt (1)" in unjudged
+    rebuilt_by_listing(site)
+    n, bad, unjudged, *unproven = check(site, rule)
+    assert bad == [] and unproven and unproven[0]
+
+
+@pytest.mark.parametrize("newer", ["stats file", "upload stamp"])
+def test_without_a_listing_a_mistake_is_not_excused_as_built_before_a_rebuild(site, newer):
+    """A copy without listing.json whose file and upload times are later than the build."""
+    plant(site, PACK, put(("ruler", "encounters", "ENCOUNTER.E0", "tiers", 1), "turns", 4))
+    (site / "listing.json").unlink()
+    if newer == "stats file":
+        os.utime(site / "users" / "_stats.json.gz", (AT, AT))
+    else:
+        raw_file(site, ACCOUNTS["bob"], "20231115T120000")
+    with pytest.raises(sf.NoListing):
+        check(site, "mod_pack")
 
 
 def test_a_rebuild_read_off_the_listing_is_named(site):
     plant(site, PACK, put(("ruler", "encounters", "ENCOUNTER.E0", "tiers", 1), "turns", 4))
     rebuilt_by_listing(site)
     assert check(site, "mod_pack")[1] == []
-    assert "not judged: built before the data was rebuilt (1)" in check(site, "mod_pack")[2]
+    assert len(check(site, "mod_pack")[3]) == 1
 
 
 def test_uploads_alone_are_no_rebuild(site):
@@ -547,8 +570,10 @@ def test_a_record_replaced_by_a_set_aside_upload_is_left_out(site):
     assert check(site, "mod_pack")[1]
     listing(site, rewritten=["ann"])
     keys = read(site / "listing.json")
-    keys[f"raw/{ACCOUNTS['ann']}/20231115T120000Z-upload.json.gz"] = AT
+    name = f"raw/{ACCOUNTS['ann']}/20231115T120000Z-upload.json.gz"
+    keys[name] = AT
     write(site / "listing.json", keys)
+    write(site / "aside.json", {name: [A, B, E_ANN]})
     n, bad, unjudged = check(site, "mod_pack")
     assert bad == [] and unjudged
     plant(site, PACK, put(("lanes", "solo", "chars"), CHAR, [999, 2]))
@@ -606,3 +631,181 @@ def test_a_reward_screens_row_at_a_shop_is_neither_bought_nor_on_the_shelf():
     slots = [q for _, _, q in sf.offer_slots(pub, "cards", True)]
     # [2] bought, [3] won buying, [8] shelf offers, [9] wins left on the shelf
     assert [(q[2], q[3], q[8], q[9]) for q in slots] == [(1, 1, 1, 0), (0, 0, 1, 1), (0, 0, 0, 0), (0, 0, 0, 0)]
+
+
+def test_a_showcase_hit_counted_as_the_old_rule_did_fails(site):
+    assert check(site, "showcase")[1] == []
+    plant(site, SHOW, put(("hit", 0), "n", 4))  # own HP damage only
+    assert check(site, "showcase")[1]
+
+
+def test_the_showcase_hit_is_read_from_a_run_the_check_has_released():
+    run = log_of_a()
+    run.release(types.SimpleNamespace(unpack=log_events))
+    assert sf.log_peaks(run, False) == (7, 9)
+
+
+def with_new_run(stamp):
+    """The site's players with one more run of ann's, first uploaded at `stamp`."""
+    new = T + 200
+
+    def made(data):
+        raw_file(data, ACCOUNTS["ann"], stamp, [new])
+        out = players(data)
+        out["ann"].pubs[new] = solo_pub(new, 99)
+        out["ann"].docs[new], out["ann"].seats[new] = solo_doc("ann", new, 9, 50), 0
+        return out
+    return made
+
+
+def ruler_with(data, made):
+    runs = [run for p in made(data).values() for f in sf.facts(p).values() if (run := sf.bench_run(f))]
+    write(data / DEMAND, sf.demand_lines(sorted(runs, key=lambda r: r["fights"][0][sf.TURNS])))
+
+
+def test_a_run_first_uploaded_just_after_the_build_cannot_be_in_the_fight_averages(site):
+    made = with_new_run("20231115T010100")  # a minute after AT
+    assert check(site, "fight_lines", made(site))[1] == []
+    ruler_with(site, made)
+    assert check(site, "fight_lines", made(site))[1]
+
+
+def test_a_run_first_uploaded_while_the_file_was_built_may_be_in_it_or_not(site):
+    made = with_new_run("20231115T005000")  # ten minutes before AT
+    assert check(site, "fight_lines", made(site))[1] == []
+    ruler_with(site, made)
+    assert check(site, "fight_lines", made(site))[1] == []
+
+
+def test_a_later_upload_or_a_set_aside_one_leaves_older_runs_firm(site):
+    raw_file(site, ACCOUNTS["ann"], "20231101T000000", [A, B, E_ANN])
+    raw_file(site, ACCOUNTS["ann"], "20231115T120000", [A, B])  # uploaded again after the build
+    listing(site, rewritten=["ann"])
+    keys = read(site / "listing.json")
+    keys[f"raw/{ACCOUNTS['ann']}/20231115T130000Z-upload.json.gz"] = AT  # set aside, runs not named
+    write(site / "listing.json", keys)
+    made = players(site)
+    assert [sf.facts(made["ann"])[ts]["left"] - {"hall", "op", "showcase", "pack"} for ts in (A, B)] == [set(), set()]
+    assert check(site, "fight_lines")[1] == []
+    plant(site, DEMAND, put(("ratings", CHAR, "1"), 3, 999))
+    assert check(site, "fight_lines")[1]
+
+
+@pytest.mark.parametrize("rule", NIGHTLY)
+def test_a_folder_without_listing_json_fails_the_nightly_rules(site, rule):
+    (site / "listing.json").unlink()
+    with pytest.raises(sf.NoListing):
+        check(site, rule)
+    assert check(site, "player_list")[1] == []
+
+
+def test_a_whole_site_reason_says_how_many_rows_it_stands_for():
+    assert sf.unsure_note(3, "rows")[0].rows == 3 and sf.unsure_note(0) == []
+
+
+def test_a_row_kept_as_published_is_not_counted_as_passed():
+    assert [sf.counted_rows([1, 2, 3], 1), sf.counted_rows([], 0), sf.counted_rows([1], 1)] == [2, 1, 0]
+
+
+def party_without_the_uploader(ts):
+    """A won co-op run file on ann's profile that names neither her nor bob."""
+    doc = solo_doc("ann", ts, 3, 20)
+    doc["players"] = [{**doc["players"][0], "id": i} for i in (1, 2)]
+    for act, points in enumerate(doc["map_point_history"]):
+        for point in points:
+            point["player_stats"] *= 2
+            for room in point["rooms"]:
+                room["model_id"] += "_PARTY"
+    return doc
+
+
+def test_a_co_op_run_file_that_does_not_name_the_uploader_still_counts_in_the_fight_averages(site):
+    docs = {ts: party_without_the_uploader(ts) for ts in range(T + 300, T + 305)}
+
+    def made(data):
+        out = players(data)
+        for ts, doc in docs.items():
+            out["ann"].pubs[ts] = {"ts": ts, "floor": 6, "char": CHAR, "mp": True, "mode": "standard"}
+            out["ann"].docs[ts], out["ann"].seats[ts] = doc, None
+        return out
+
+    runs = [run for p in players(site).values() for f in sf.facts(p).values() if (run := sf.bench_run(f))]
+    runs += [sf.bench_run({"doc": d, "assisted": False, "mp": True, "asc": 10, "build": BUILD,
+                           "nodes": sf.nodes_of(d)}) for d in docs.values()]
+    write(site / DEMAND, sf.demand_lines(runs))
+    _, bad, unjudged = check(site, "fight_lines", made(site))
+    assert (bad, unjudged) == ([], [])
+    plant(site, DEMAND, put(("encounters", "ENCOUNTER.E0_PARTY", "tiers", 1, "coop"), "n", 7))
+    assert [field for field, *_ in check(site, "fight_lines", made(site))[1]] == [
+        "encounters.ENCOUNTER.E0_PARTY.tiers.1.coop.n"]
+
+
+def test_a_fight_inside_an_event_is_rebuilt_from_the_record_under_its_encounter():
+    row = {"act": 2, "floor": 4, "enc": "EVENT.E", "fight": "ENCOUNTER.E0", "turns": 3, "dmg": 9}
+    run = sf.gone_fights({"assisted": False, "pub": {"mode": "standard", "floor": 6, "timeline": [row]}})
+    assert [fight[sf.ENC] for fight in run["fights"]] == ["ENCOUNTER.E0"]
+
+
+
+def test_a_pet_hit_between_the_enemies_turn_end_and_the_next_turn_belongs_to_the_ended_turn():
+    """The game raises the turn number only after the enemies' end-of-turn effects (CombatManager
+    EndEnemyTurn, then SwitchSides), so the turn is 20 + 15, not 15 + 8."""
+    hit = {"t": "Nibbit", "targetId": 5, "enemy": True, "ovk": 0}
+    mine = lambda n: ("hit", {**hit, "by": "P", "total": n, "unb": n})
+    events = [("fight0", {"enc": "ENCOUNTER.E0"}), ("turn0", {"turn": 1, "energy": 3}), mine(20),
+              ("side1", {"side": "Player"}), ("side0", {"side": "Enemy", "turn": 1}),
+              ("side1", {"side": "Enemy"}),
+              ("hit", {**hit, "by": "Osty", "petOwnerSlot": 0, "total": 15, "unb": 15}),
+              ("side0", {"side": "Player", "turn": 2}), ("turn0", {"turn": 2, "energy": 3}), mine(8),
+              ("fight1", {})]
+    events = [{"q": q, "t": 1, "f": 0, "k": k, "a": a} for q, (k, a) in enumerate(events)]
+    doc = solo_doc("ann", A, 2, 0)
+    run = cp.Run({}, doc, 0, cp.facts_of(events, 0, doc, doc), None, parser=cp.PEAK_PARSER, raw_log=events)
+    assert sf.log_peak_damage(run) == 35
+
+
+def uploads(data, stamp, docs):
+    path = data / "raw" / str(ACCOUNTS["ann"]) / f"{stamp}Z-upload.json.gz"
+    with gzip.open(path, "wt", encoding="utf-8") as f:
+        f.writelines(json.dumps({**doc, "start_time": ts}) + "\n" for ts, doc in docs.items())
+
+
+@pytest.mark.parametrize("turns, judged", [(9, False), (2, True)])
+def test_a_run_uploaded_again_with_a_corrected_fight_is_not_judged(site, turns, judged):
+    """The file was built from the first copy. The run file read now is the corrected one."""
+    uploads(site, "20231101T000000", {A: solo_doc("ann", A, 2, 0)})
+    uploads(site, "20231115T120000", {A: solo_doc("ann", A, turns, 0)})
+    listing(site, rewritten=["ann"])
+
+    def made(data):
+        out = players(data)
+        out["ann"].docs[A] = solo_doc("ann", A, turns, 0)
+        return out
+
+    _, bad, unjudged = check(site, "fight_lines", made(site))
+    assert bad == [] and bool(unjudged) != judged
+    plant(site, DEMAND, put(("encounters",), "ENCOUNTER.ZZZ", {"many": False}))
+    assert [field for field, *_ in check(site, "fight_lines", made(site))[1]] == ["encounters.ENCOUNTER.ZZZ.many"]
+
+
+@pytest.mark.parametrize("rule", ["mod_pack", "fight_lines"])
+def test_a_set_aside_upload_of_other_runs_leaves_a_removed_run_as_old_as_it_was(site, rule):
+    set_aside(site, "20231115T120000")
+    assert check(site, rule, without(B)(site))[1]  # nothing says which runs it holds
+    write(site / "aside.json", {f"raw/{ACCOUNTS['ann']}/20231115T120000Z-upload.json.gz": [T + 900]})
+    assert check(site, rule, without(B)(site))[1] == []
+
+
+def test_an_all_character_row_kept_for_a_removed_run_is_not_counted_as_passed(site):
+    def made(data):
+        out = players(data)
+        del out["ann"].docs[A], out["ann"].docs[B]
+        return out
+
+    n, bad, unjudged = check(site, "hall", made(site))
+    assert bad == []
+    for path, key in ((("a10",), 0), (("a10_by", "solo"), 0)):
+        plant(site, HALL, drop(path, key))
+    without_rows = check(site, "hall", made(site))
+    assert without_rows[1] == [] and without_rows[0] == n
+    assert unjudged[0].rows == without_rows[2][0].rows + 2

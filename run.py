@@ -3088,7 +3088,9 @@ def build_map_art(url_for=Path.as_uri) -> dict[str, str]:
     """
     stem -> URL for each file of ui_icons/map/ (tools/bake_act_map_art.py): the
     per-act scroll, path dots and node icons, and the visited-node circle that
-    js/run-detail.js's actMapSvg draws the Act maps with.
+    js/run-detail.js's actMapSvg draws the Act maps with. The page no longer draws the
+    dot_* files: its traced outline is tested against them, and pages already open still
+    use them.
     """
     d = _UI_ICONS_DIR / "map"
     if not d.exists():

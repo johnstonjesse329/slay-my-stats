@@ -274,19 +274,22 @@ def download(s3, cache_root: Path, data: Path, started: dt.datetime, bucket: str
                       **synced(cache, "ids/")}.items():
         link(path, data.joinpath(*key.split("/")))
     cutoff = started.astimezone(dt.timezone.utc) - MARGIN
-    aside = set()
+    aside, held = set(), {}
     for key, path in synced(cache, "raw/").items():
         _, account, name = key.split("/", 2)
         stamp = UPLOADED.match(name)
         if stamp and dt.datetime.strptime(stamp[1], "%Y%m%dT%H%M%S").replace(tzinfo=dt.timezone.utc) > cutoff:
             idf = data / "ids" / f"{account}.json.gz"
             slug = cp.read_gz(idf).get("slug") if idf.is_file() else None
-            aside |= {(slug or "no-profile", ts) for ts in late_runs(path)}
+            runs = late_runs(path)
+            aside |= {(slug or "no-profile", ts) for ts in runs}
+            held[key] = [ts for ts in runs if ts is not None]
         else:
             link(path, data / "raw" / account / name)
     data.mkdir(parents=True, exist_ok=True)
     (data / "listing.json").write_text(
         json.dumps({k: at for k, at in s3.modified.items() if k.startswith(LISTED)}), encoding="utf-8")
+    (data / "aside.json").write_text(json.dumps(held), encoding="utf-8")
     return aside
 
 
@@ -535,7 +538,10 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
                                                   scratch / f"{started:%Y%m%d-%H%M%S}", cache_root, started, say,
                                                   workers, wait, sleep)
             say(cp.report(set(cp.BY_NAME), checked, passed, found, check_least=True)[0])
-            bad = [f for f in cp.failures(found) if not accepted(f, entries)]
+            unproven = [f for f in cp.stale(found) if not accepted(f, entries)]
+            if unproven:
+                say(f"could not judge {len(unproven)} rows, {cp.STALE_WHY}: counted as failures")
+            bad = [f for f in cp.failures(found) if not accepted(f, entries)] + unproven
             note = cp.NO_KEY_PROFILE if any(f["field"] == cp.NO_KEY_PROFILE for f in bad) else ""
             failing = sorted({item(f) for f in bad}, key=str)
             by_rule = dict(Counter(x[0] for x in failing))

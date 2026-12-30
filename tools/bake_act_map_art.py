@@ -13,7 +13,8 @@ What the game does, and so what this bakes:
     normal_map_point.gdshader) are replaced with MapBgColor lerped halfway to
     gray.
   * Path dot: compressed map/map_dot, tinted MapUntraveledColor, or
-    MapTraveledColor once walked.
+    MapTraveledColor once walked. After a re-bake that changes the dot or its colours, update
+    MAP_DOT_OUTLINE / ACT_MAP_COLORS in js/run-detail.js (infra/tests/test_act_map_elements.py compares them).
   * Circle: compressed map/map_circle_4 (the finished frame), tinted 241F1A.
   * Ancient (the start): images/packed/map/ancients/ancient_node_<name>[_outline].png, left
     untinted; the site tints them as NAncientMapPoint does.

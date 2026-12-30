@@ -137,7 +137,7 @@ TOOL_TESTS = (
 # it. That is accepted: the daily run of every test (tools/daily_tests.py) catches it.
 WORKFLOW = (
     *("tools/%s.py" % n for n in (
-        "auto_queue", "auto_snapshot", "build_watch", "check_owner_quotes", "check_pushed_history",
+        "auto_queue", "auto_snapshot", "build_showcase", "build_watch", "check_owner_quotes", "check_pushed_history",
         "check_published", "claude_push_guard", "cpu_affinity", "daily_data_check", "daily_tests", "data_only_snapshot", "deploy", "diff_game_data", "export_check",
         "game_builds", "game_data_resolver", "install_shared_hooks", "intent_check", "pck_root", "prod_check", "progress",
         "rebuild_profiles", "rebuild_scope", "refresh_fight_demand", "refresh_game_data", "release", "release_data_check", "release_run",
