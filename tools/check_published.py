@@ -1249,6 +1249,21 @@ class Run:
                                                  name=self.name, parser=self.parser)
         return {n: Counter(item for item, _ in visit["bought"]) for n, visit in _logged(run)[0].items()}
 
+    def shelf_sold(self, seat):
+        """{floor: the shelf copies of one seat's proven purchases (_lost_buys), still listed unpicked}."""
+        cache = self.__dict__.setdefault("_sold", {})    # asked once a shop: worked out once a seat
+        if seat in cache:
+            return cache[seat]
+        run = self if seat == self.seat else Run(self.pub, self.doc, seat, None, self.game,
+                                                 name=self.name, parser=self.parser)
+        out = cache[seat] = {}
+        for visit in _card_nodes(run):
+            if not visit["courier"]:
+                listed = Counter((c.get("card") or {}).get("id") for c in visit["s"].get("card_choices") or []
+                                 if not c.get("was_picked"))
+                out[visit["n"]] = Counter(_lost_buys(run, visit)) & listed
+        return out
+
     def release(self, packed):
         """Drop what only the per-run rules read, so the whole-site rules can hold every run.
         raw_log and events are read again from `packed` when asked for; of the log's
@@ -2839,7 +2854,8 @@ def _shop_walk(run, first_shelf=False):
                 next(stream)
         if not _is_room(node, "shop"):
             continue
-        maw_spent = maw_spent or (held["RELIC.MAW_BANK"] > 0 and spent > 0)
+        maw_spent = maw_spent or (held["RELIC.MAW_BANK"] > 0 and bool(spent > 0 or _lost_buys(
+            run, {"n": n, "s": s, "got": got, "entering": entering, "version": version})))
         rolls = [next(stream) for _ in range(era[3])]
         courier = shop_prices_seed.COURIER in entering
         count, per_relic, other_draws = shop_prices_seed.restock_draws(s, version) if courier else (0, 0, [])
@@ -3256,7 +3272,8 @@ def _card_nodes(run):
         shop = _is_room(node, "shop")
         fake = any(r.get("model_id") == "EVENT.FAKE_MERCHANT" for r in node.get("rooms") or [])
         maw = entering["RELIC.MAW_BANK"] > 0 and not maw_spent
-        if (shop or fake) and held["RELIC.MAW_BANK"] > 0 and (number(s.get("gold_spent")) or 0) > 0:
+        if (shop or fake) and held["RELIC.MAW_BANK"] > 0 and ((number(s.get("gold_spent")) or 0) > 0 or shop and _lost_buys(
+                run, {"n": n, "s": s, "got": got, "entering": entering, "version": version})):
             maw_spent = True
         if shop:
             out.append({"n": n, "s": s, "entering": entering, "got": got, "gold_before": gold_before,
@@ -3330,6 +3347,63 @@ def _dolly_copy(stats):
     return cards.pop() if len(cards) == 1 else None
 
 
+@functools.lru_cache(maxsize=None)
+def _potion_rarities():
+    return json.loads((ROOT / "card_shop.json").read_text(encoding="utf-8"))["potions"]
+
+
+def _lost_buys(run, visit):
+    """The picked rows of a shop that the raw record proves were bought (a run file written on another
+    player's PC books a purchase as a pick, its gold in gold_lost), else []. Worked out here, not by the
+    site's parser, so a proven purchase published as Rewarded fails card_rows."""
+    s, got, version = visit["s"], set(visit["got"]), visit["version"]
+    held = set(visit["entering"]) | got
+    picked = [(c.get("card") or {}).get("id") for c in s.get("card_choices") or [] if c.get("was_picked")]
+    lost = number(s.get("gold_lost")) or 0
+    if not picked or lost <= 0 or run.doc.get("game_mode") == "blitz":
+        return []
+    if (got & {"RELIC.ORRERY", "RELIC.DOLLYS_MIRROR"} or held & {PARASOL, "RELIC.BING_BONG"}
+            or any(n == visit["n"] for n, *_ in _screens(run)) or Counter(picked) - Counter(ids(s.get("cards_gained")))):
+        return []
+    mod = run.doc.get("slay_my_stats_mod") or {}
+    named = json.dumps([run.doc.get("players"), run.doc.get("map_point_history")])
+    if (run.doc.get("modifiers") or any(m.get("affects_gameplay") is True for m in mod.get("mods") or [])
+            or any(f'"{kind}.' in value and "-" in value for kind in ("CARD", "RELIC", "POTION")
+                   for value in re.findall(r'"(?:CARD|RELIC|POTION)\.[^"]*"', named))
+            or any(card_facts(run.game, c.get("id"), version) is None
+                   for p in run.doc.get("players") or [] for c in p.get("deck") or [])):
+        return []
+    discount = ((0.5 if shop_prices_seed.MEMBERSHIP in held else 1.0)
+                * (0.8 if "RELIC.THE_COURIER" in held else 1.0))
+    least, saving = 0, 0
+    for card in picked:
+        facts = card_facts(run.game, card, version)
+        if not _slots(facts):
+            return []
+        base = CARD_BASES[facts[0]]
+        if facts[1] == "Colourless":
+            base = round(base * 1.15)
+        full = int(round(base * 0.95) * discount)
+        least += full
+        if facts[1] != "Colourless":    # one card of a shop is on sale
+            saving = max(saving, full - int((round(base * 0.95) // 2) * discount))
+    for relic in got:
+        price = _price(run, relic, 0.85, held)
+        if price is None:
+            return []
+        least += price
+    potions = [_potion_rarities().get(p.get("choice")) for p in _picked(s, "potion_choices")]
+    paid = len(potions)    # every potion taken was paid for, except the five a Cauldron gives
+    if "RELIC.CAULDRON" in got:
+        paid = min(paid, max(paid - 5, len(s.get("bought_potions") or [])))
+    if paid:
+        if None in potions:
+            return []
+        prices = sorted(int(round({"Uncommon": 75, "Rare": 100}.get(r, 50) * 0.95) * discount) for r in potions)
+        least += sum(prices[:paid])    # which were the free ones is not recorded
+    return picked if lost >= least - saving else []
+
+
 def _split(run, visit):
     """How a visit's card rows and gains divide, from the raw record. "status" is "parasol" (nothing was for
     sale), "fit" (one split), "no shelf", "no fit" or "ambiguous"; "shelf" are the unpicked rows that were on
@@ -3340,6 +3414,10 @@ def _split(run, visit):
     (shelf, purchases, arrangements) of the one split."""
     s = visit["s"]
     rows = [((c.get("card") or {}).get("id"), bool(c.get("was_picked"))) for c in s.get("card_choices") or []]
+    for card in _lost_buys(run, visit):    # a proven purchase, and its shelf copy, which is still listed
+        rows.remove((card, True))
+        if not visit["courier"] and (card, False) in rows:
+            rows.remove((card, False))
     unpicked = [c for c, picked in rows if c and not picked]
     last_pick = max((i for i, (c, picked) in enumerate(rows) if c and picked), default=-1)
     tail = [c for c, picked in rows[last_pick + 1:] if c and not picked]

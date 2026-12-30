@@ -21,7 +21,7 @@ import shop_prices_seed as sps  # noqa: E402
 SEED = "SYNTHETIC1"
 # Parser version -> digest of the replay's eras, newest build and constants it shipped with. Stored runs are only
 # re-read on a parser bump.
-REPLAY_DIGESTS = {34: "4da97531ef3c4921", 35: "877782a28ab264aa"}
+REPLAY_DIGESTS = {34: "4da97531ef3c4921", 35: "877782a28ab264aa", 39: "b4c9232499705dca"}
 RARITY = {"C": "Common", "U": "Uncommon", "R": "Rare", "S": "Shop"}
 
 

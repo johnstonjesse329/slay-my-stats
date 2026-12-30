@@ -394,3 +394,15 @@ def test_the_check_compares_the_potions_and_relics_bought(field):
     pub = parse(data)
     pub["timeline"][1][field] = [*(pub["timeline"][1].get(field) or []), "POTION.PLANTED"]
     assert any(field in at for at, _, _ in judged(data, pub)[2])
+
+
+def test_a_logged_purchase_booked_as_lost_gold_is_not_also_a_reward():
+    data = made([logged_shop()])
+    ps = data["map_point_history"][0][1]["player_stats"][0]
+    ps.update(gold_spent=0, gold_lost=286)
+    ps["card_choices"][:0] = [{"card": {"id": CHEAP}, "was_picked": True}, {"card": {"id": CHEAP}, "was_picked": False}]
+    parsed = parse(data)
+    assert parsed["shopLog"] == {"used": 1, "fallback": 0}
+    assert voids(parsed, "cardsOffered", CHEAP) == [(True, None)]
+    floor = parsed["timeline"][1]
+    assert floor["cardsBought"] == [CHEAP] and floor["cardsRewarded"] == [] and CHEAP not in floor["cardsSkipped"]

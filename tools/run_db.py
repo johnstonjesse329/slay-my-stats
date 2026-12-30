@@ -2105,7 +2105,7 @@ def align_tel(con, run_of, scratch):
     for key, rid in run_of.items():
         nodes = [{"act": a, "floor": f, "type": t, "enc": e, "fight": fi, "turns": tu} for a, f, t, e, fi, tu in con.execute(
             "SELECT act, floor, type, encounter, fight, turns FROM timeline WHERE run_id = ? ORDER BY idx", [rid]).fetchall()]
-        fights = [{"i": i, "enc": e, "closed": bool(c), "turns": [0] * (n or 0)} for i, e, c, n in con.execute(
+        fights = [{"i": i, "enc": e, "closed": bool(c), "turns": [0] * (n or 0), "rounds": n} for i, e, c, n in con.execute(
             "SELECT fight_idx, encounter, closed, turn_count FROM tel_fights WHERE run_key = ? ORDER BY fight_idx",
             [key]).fetchall()]
         final = con.execute("SELECT card, upgrade, added_floor FROM final_deck WHERE run_id = ?", [rid]).fetchall()

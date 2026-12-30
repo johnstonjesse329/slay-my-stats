@@ -597,6 +597,18 @@ def logged_split(visit, ps, screen=()) -> dict:
     rows = [(c["card"]["id"], bool(c.get("was_picked"))) for c in sps._dicts(ps.get("card_choices"))
             if isinstance(c.get("card"), dict) and isinstance(c["card"].get("id"), str) and c["card"]["id"]]
     gained = sps._card_ids(ps.get("cards_gained"))
+    # A purchase booked as gold_lost is also written as a picked row, its shelf copy still listed
+    # (shop_prices_seed.lost_gold_buys): the log proves it was bought, so neither is a reward offer.
+    buys, listed, lost = [], [], ps.get("gold_lost")
+    if type(lost) is int and lost > 0:
+        for card in visit.cards:
+            if (card, True) not in rows:
+                continue
+            rows.remove((card, True))
+            buys.append(card)
+            if (card, False) in rows[:len(rows) - len(visit.cards_left)]:
+                rows.remove((card, False))
+                listed.append(card)
     can, left = Counter(visit.affordable), []
     for card in visit.cards_left:    # two of one card are alike in the run file: one verdict each
         left.append(sps.Left(card, void=None if can[card] > 0 else "gold"))
@@ -607,7 +619,8 @@ def logged_split(visit, ps, screen=()) -> dict:
             wanted[card] -= 1
             kept.append(i)
     taken = sps._taken(gained, kept, [c for c, picked in rows if picked] + list(screen))
-    return {"rewards": rows[:len(rows) - len(visit.cards_left)] + [(c, True) for c in screen],
+    return {"listed": listed, "buys": buys,
+            "rewards": rows[:len(rows) - len(visit.cards_left)] + [(c, True) for c in screen],
             "left": left,
             "bought": [gained[i] for i in kept],
             "granted": [c for i, c in enumerate(gained) if i not in taken]}
