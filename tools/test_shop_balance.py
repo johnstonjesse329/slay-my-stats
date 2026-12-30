@@ -88,6 +88,13 @@ class Verdicts(unittest.TestCase):
 class CardsAndRemoval(unittest.TestCase):
     LEFT = [c for c in CARDS if c != "CARD.A1"]
 
+    def test_lucky_fysh_pays_before_the_card_is_paid_for(self):
+        # 190 on arrival, 205 once the card is in the deck, 155 left: the 200 relic was within reach
+        ps = shop(50, 155, gained=15, cards_gained=[{"id": "CARD.A1"}])
+        _, relics, why = solve(ps, held=[sb.LUCKY_FYSH], left=self.LEFT, cards=["CARD.A1"])
+        self.assertIsNone(why)
+        self.assertEqual(relics, {0: None, 1: "gold", 2: None})
+
     def test_lucky_fysh_pays_per_card(self):
         ps = shop(50, 65, gained=15, cards_gained=[{"id": "CARD.A1"}])
         cards, _, why = solve(ps, held=[sb.LUCKY_FYSH], left=self.LEFT, cards=["CARD.A1"])
@@ -119,6 +126,33 @@ class Courier(unittest.TestCase):
         self.assertIsNone(why)
         self.assertEqual(cards[:2], [None, None])
         self.assertEqual(cards[6], "gold")    # the rare colourless card asks 138
+
+
+class SearchLimit(unittest.TestCase):
+    ARGS = shop(50, 150, gained=100, potions=1)
+
+    def test_a_longer_search_is_given_up(self):
+        with patch.object(sb, "MAX_WORK", 2):
+            self.assertIn("too many", solve(self.ARGS)[2])
+
+    def test_every_arrangement_draws_on_one_budget(self):
+        visits, arrangements = [], sb._Visit.arrangements
+
+        def twice(visit, fallen):
+            visits.append(visit)
+            for found in arrangements(visit, fallen):
+                yield found
+                yield found
+
+        self.assertIsNone(solve(self.ARGS)[2])
+        with patch.object(sb._Visit, "arrangements", twice):
+            self.assertIsNone(solve(self.ARGS)[2])
+            once = visits[0].work // 2
+            with patch.object(sb, "MAX_WORK", once):
+                self.assertIn("too many", solve(self.ARGS)[2])
+
+    def test_more_purchases_than_a_visit_can_hold_are_not_searched(self):
+        self.assertIn("too many", solve(shop(0, 10 ** 12, gained=10 ** 12))[2])
 
 
 class Wiring(unittest.TestCase):

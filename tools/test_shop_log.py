@@ -110,6 +110,82 @@ def test_a_log_that_disagrees_is_counted_and_changes_nothing(name, shop):
     assert parsed == plain, name
 
 
+def with_stats(data, **changes):
+    data["map_point_history"][0][1]["player_stats"][0].update(changes)
+    return data
+
+
+@pytest.mark.parametrize("key, value", [
+    ("potion_choices", [{"choice": POTION}, {"choice": {"a": 1}}, {"choice": ["x"]}, {"choice": 5}]),
+    ("card_choices", [{"card": {"id": c}} for c in (NEW, MID, DEAR)] + [{"card": {"id": {"a": 1}}, "was_picked": True}]),
+    ("cards_gained", [{"id": CHEAP}, {"id": {"a": 1}}]),
+    ("relics_removed", [{"a": 1}, ["x"]]),
+])
+@pytest.mark.parametrize("log", [True, False])
+def test_an_id_that_is_not_a_string_is_ignored(key, value, log):
+    data = with_stats(made([logged_shop()] if log else None), **{key: value})
+    assert parse(data)["timeline"][1]["potionsForSale"] == [POTION]
+
+
+@pytest.mark.parametrize("key, value", [
+    ("card_choices", [{"card": {"id": {"a": 1}}, "was_picked": True}]),
+    ("cards_gained", [{"id": {"a": 1}}, {"id": CHEAP}]),
+])
+def test_a_card_id_that_is_not_a_string_is_ignored_at_a_shop_without_a_shelf(key, value):
+    data = with_stats(made(), **{key: value})    # a Blitz shop folds cards_gained into the rows itself
+    data["game_mode"] = "blitz"
+    assert all(isinstance(card, str) for card in parse(data)["cardsOffered"])
+
+
+def test_gold_held_while_a_card_is_paid_for_counts():
+    shop = logged_shop(moves=[])
+    shop["shelf"][1] = [1, MID, 390]
+    shop["buys"][0].update(during=[400], after=364)    # 300 held on arrival, 400 before the price is taken
+    shop["buys"][1]["gold"], shop["buys"][1]["after"] = 364, 114
+    assert voids(parse(made([shop])), "cardsOffered", MID) == [(False, None)]
+
+
+def test_gold_gained_after_a_relic_is_paid_for_is_counted_net_of_the_price():
+    shop = logged_shop(moves=[])
+    shop["shelf"][1] = [1, MID, 340]
+    shop["buys"][1].update(gold=264, during=[364], after=114)    # 264 held, then 14, then 114
+    parsed = parse(made([shop]))
+    assert parsed["shopLog"]["used"] == 1
+    assert voids(parsed, "cardsOffered", MID) == [(False, "gold")]
+
+
+@pytest.mark.parametrize("name, shop", [
+    ("moves", logged_shop(moves=[[1, 364], [2, 999], [2, 114]])),
+    ("during", logged_shop()),
+])
+def test_gold_that_moves_in_a_way_the_run_file_does_not_show_is_refused(name, shop):
+    if name == "during":
+        shop["buys"][1].update(during=[999, 364])
+    assert parse(made([shop]))["shopLog"] == {"used": 0, "fallback": 1}
+
+
+def test_a_card_restocked_with_itself_at_a_higher_price_starts_over():
+    shop = logged_shop()
+    shop["buys"][0]["set"] = [[0, CHEAP, 390]]
+    data = with_stats(made([shop]),
+                      card_choices=[{"card": {"id": c}, "was_picked": False} for c in (CHEAP, MID, DEAR)])
+    assert voids(parse(data), "cardsOffered", CHEAP) == [(False, "gold"), (True, None)]
+
+
+def test_two_of_one_card_get_a_verdict_each():
+    shop = logged_shop()
+    shop["shelf"][2] = [6, MID, 500]
+    data = with_stats(made([shop]),
+                      card_choices=[{"card": {"id": c}, "was_picked": False} for c in (NEW, MID, MID)])
+    assert sorted(voids(parse(data), "cardsOffered", MID), key=str) == [(False, "gold"), (False, None)]
+
+
+def test_a_dearer_price_on_the_same_unsold_item_keeps_it_affordable():
+    shop = logged_shop()
+    shop["buys"][0]["set"].append([1, MID, 999])
+    assert voids(parse(made([shop])), "cardsOffered", MID) == [(False, None)]
+
+
 def test_two_entries_for_one_floor_are_not_used():
     assert parse(made([logged_shop(), logged_shop()]))["shopLog"] == {"used": 0, "fallback": 1}
 

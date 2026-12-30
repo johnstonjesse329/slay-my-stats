@@ -325,6 +325,13 @@ def local_player_index(data: dict, steam_id: str | None) -> int:
     return 0
 
 
+def _card_choice_rows(ps: dict) -> list:
+    """[[card id, was picked]] of a node's card_choices rows that name a card."""
+    return [[cid, bool(cc.get("was_picked"))] for cc in ps.get("card_choices") or []
+            if isinstance(cc, dict) and isinstance(cc.get("card"), dict)
+            for cid in [cc["card"].get("id")] if isinstance(cid, str) and cid]
+
+
 def player_stats_at(node: dict, idx: int) -> dict:
     """The local player's entry in a map node's `player_stats`, by index.
 
@@ -437,7 +444,7 @@ def screen_picks(node: dict, ps: dict, *, blitz_start: bool = False, hoarder: bo
     # One entry per card taken: the Hoarder modifier adds every card three times in a row.
     # Without it three equal cards in a row are three cards (Scroll Boxes can hand those over).
     gained = []
-    for cid, run_of in groupby(c.get("id") for c in ps.get("cards_gained") or []):
+    for cid, run_of in groupby(shop_prices_seed._card_ids(ps.get("cards_gained"))):
         size = len(list(run_of))
         gained += [cid] * (size // 3 if hoarder and size % 3 == 0 else size)
     for choice in choices:      # a card reward on the same node records its own pick
@@ -657,14 +664,10 @@ def extract_timeline(data: dict, local_idx: int = 0, *, strict_seat: bool = Fals
             split = splits.get(floor_idx) if ntype == "shop" else None
             bought = {}
             if ntype == "shop" and split is None and shop_cards:
-                for c in ps.get("cards_gained", []):
-                    cid = c.get("id", "")
-                    if cid:
-                        cards_bought.append(cid)
-                        bought[cid] = bought.get(cid, 0) + 1
-            entries = [[cid, bool(cc.get("was_picked"))]
-                       for cc in ps.get("card_choices", [])
-                       for cid in [cc.get("card", {}).get("id", "")] if cid]
+                for cid in shop_prices_seed._card_ids(ps.get("cards_gained")):
+                    cards_bought.append(cid)
+                    bought[cid] = bought.get(cid, 0) + 1
+            entries = _card_choice_rows(ps)
             if split is not None:
                 cards_bought = list(split["bought"])
                 cards_rewarded = [c for c, p in split["rewards"] if p] + split["granted"]
@@ -723,8 +726,8 @@ def extract_timeline(data: dict, local_idx: int = 0, *, strict_seat: bool = Fals
             potions_for_sale  = []
             potions_rewarded  = []
             for pc in ps.get("potion_choices", []):
-                pid = pc.get("choice", "") or None
-                if not pid:
+                pid = pc.get("choice")
+                if not isinstance(pid, str) or not pid:
                     continue
                 if pc.get("was_picked"):
                     if ntype == "shop" and paid_for(listed_potions, pid):
@@ -747,7 +750,7 @@ def extract_timeline(data: dict, local_idx: int = 0, *, strict_seat: bool = Fals
                 if declined_relics:
                     relics_for_sale = []
             held.update(rc["choice"] for rc in shop_prices_seed.relic_rows(ps) if rc.get("was_picked"))
-            held.difference_update(r for r in ps.get("relics_removed", []) if r)
+            held.difference_update(_ids(ps.get("relics_removed")))
 
             rest_choices = ps.get("rest_site_choices", [])
             rest_choice = rest_choices[0] if rest_choices else None
@@ -839,7 +842,7 @@ def extract_deck_history(data: dict, player: dict, local_idx: int = 0) -> dict:
                 if c.get("id"):
                     cards_lost.append([c["id"], c.get("floor_added_to_deck", 1), floor])
             for rid in ps.get("relics_removed", []):
-                if rid:
+                if isinstance(rid, str) and rid:
                     relics_lost.append([rid, picked_at.pop(rid, 1), floor])
     return {
         "deckAdded":   [c.get("floor_added_to_deck", 1) for c in player.get("deck", []) if c.get("id")],
@@ -1125,13 +1128,15 @@ def _shop_splits(data: dict, local_idx: int, walk: tuple | None = None, logged: 
                 relic_paid=next(iter(dolly)) if dolly and len(dolly) == 1 else None,
                 screen=screen_picks(node, ps, hoarder=hoarder))
         held = held | got
-        held.difference_update(r for r in ps.get("relics_removed", []) if r)
+        held.difference_update(_ids(ps.get("relics_removed")))
     return out
 
 
-def _gold_range(ps: dict, gold_before, entry_gold: int, later_gold: int):
-    """(least, most) gold the player could have had for a shelf; None when the save lacks it. Gold
-    gained in the room may have come before or after the choice, unless a relic says which."""
+def _gold_range(ps: dict, gold_before, entry_gold: int):
+    """(least, most) gold the player could have had for a shelf; None when the save lacks it. Gold gained in the
+    room may have come before or after the choice: only what a relic pays on walking in is certainly first. A
+    purchase can pay out too (Lucky Fysh pays before the card's price is taken), so every gain counts towards
+    the most."""
     start = gold_before
     if start is None:
         if ps.get("current_gold") is None:
@@ -1140,7 +1145,7 @@ def _gold_range(ps: dict, gold_before, entry_gold: int, later_gold: int):
                  - _plain_number(ps.get("gold_gained")))
     gain = _plain_number(ps.get("gold_gained"))
     entry = min(entry_gold, gain)
-    return start + entry, start + gain - min(later_gold, gain - entry)
+    return start + entry, start + gain
 
 
 def _sure_of_end(gold, ps: dict):
@@ -1429,8 +1434,7 @@ def ancient_handed_over(relics_offered: dict, char: str | None) -> dict:
 
 
 def _node_relics(*, ps: dict, ntype: str, rtype: str, enc: str, held: set, gold_before, build, blitz: bool,
-                 multiplayer: bool, chest: bool, vote, quotes, entry_gold: int, later_gold: int,
-                 logged=None) -> list:
+                 multiplayer: bool, chest: bool, vote, quotes, entry_gold: int, logged=None) -> list:
     """[(relic, row flags)] for one map node: the relicsOffered rows without their place.
 
     A row is picked or not, plus at most one of "granted" (obtained with no recorded choice, so
@@ -1441,8 +1445,7 @@ def _node_relics(*, ps: dict, ntype: str, rtype: str, enc: str, held: set, gold_
     (relic_choices was_picked) gives one picked row. held is what the player had on entering,
     gold_before the previous node's gold (None on the first), chest whether any of the node's rooms is a
     treasure room, vote the chest vote of this floor. quotes is shop_prices_seed's possible prices per
-    relic row of this shop (None without a replay), entry_gold the gold relics pay on walking in and
-    later_gold what they pay for things done inside the room. logged is the shop visit as the mod's log tells
+    relic row of this shop (None without a replay) and entry_gold the gold relics pay on walking in. logged is the shop visit as the mod's log tells
     it (shop_balance.Logged), which then decides what was bought and what could be afforded."""
     relic_rows = shop_prices_seed.relic_rows(ps)      # the replay's quotes are indexed by these
     obtained = Counter(rc["choice"] for rc in relic_rows if rc.get("was_picked"))
@@ -1492,11 +1495,13 @@ def _node_relics(*, ps: dict, ntype: str, rtype: str, enc: str, held: set, gold_
             bought = Counter(logged.relics)
             for rid in obtained.elements():
                 picked(rid, granted=done[rid] >= bought[rid])
+            can = Counter(logged.affordable)
             for rid in unpicked:
-                passed(rid, None if rid in logged.affordable else "gold")
+                passed(rid, None if can[rid] > 0 else "gold")
+                can[rid] -= 1
             return rows
         courier = "RELIC.THE_COURIER" in held
-        gold = _sure_of_end(_gold_range(ps, gold_before, entry_gold, later_gold), ps)
+        gold = _sure_of_end(_gold_range(ps, gold_before, entry_gold), ps)
         # The Courier restocks a bought relic, so what is left may have arrived after the purchases: only the
         # gold left shows it could be bought.
         if courier and obtained:
@@ -1529,7 +1534,7 @@ def _node_relics(*, ps: dict, ntype: str, rtype: str, enc: str, held: set, gold_
             return granted_rest()
         for rid in obtained.elements():
             picked(rid)
-        gold = _gold_range(ps, gold_before, entry_gold, later_gold)
+        gold = _gold_range(ps, gold_before, entry_gold)
         fake = shop_prices_seed.bounds(shop_prices_seed.FAKE_BASE)     # no discount applies here
         for rid in unpicked:
             passed(rid, _judged(gold, *fake))
@@ -2818,9 +2823,6 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
             ps    = player_stats_at(node, local_idx)  # local player only
             rtype = rooms[0].get("room_type", "") if rooms else ""
             entry_gold = 12 if "RELIC.MAW_BANK" in held_relics and not maw_spent else 0   # MawBank.cs
-            # Lucky Fysh pays for every card added to the deck, free copies too (it runs after each card
-            # changes piles), so the count is every card gained.
-            later_gold = 15 * len(ps.get("cards_gained") or []) if "RELIC.LUCKY_FYSH" in held_relics else 0
             split = splits.get(floor_idx) if ntype == "shop" else None
             # Which of this node's relics were chosen, handed over or out of reach (_node_relics).
             node_relics = _node_relics(
@@ -2829,13 +2831,13 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
                 chest=ntype == "treasure" or any(
                     isinstance(r, dict) and r.get("room_type") == "treasure" for r in rooms),
                 vote=chest_votes.get(floor_idx), quotes=shop_quotes.get(floor_idx),
-                entry_gold=entry_gold, later_gold=later_gold,
+                entry_gold=entry_gold,
                 logged=logged.get(floor_idx) if ntype == "shop" else None)
             if split is not None:
                 # The shelf, the purchases, the reward screens and the free cards (card_shelf).
                 for cid, picked in split["rewards"]:
                     cards_offered.setdefault(cid, []).append({**loc, "picked": picked, "reward": True})
-                gold = _sure_of_end(_gold_range(ps, gold_before, entry_gold, later_gold), ps)
+                gold = _sure_of_end(_gold_range(ps, gold_before, entry_gold), ps)
                 voids = ([left.void for left in split["left"]] if floor_idx in logged
                          else [_card_void(left, ps, gold) for left in split["left"]])
                 if "price_unknown" in voids or any(f.get("void") == "price_unknown" for _, f in node_relics):
@@ -2858,13 +2860,9 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
                 # screen becomes its own picked entry. Elsewhere, card_choices and the screen picks.
                 bought = {}
                 if ntype == "shop":
-                    for card in ps.get("cards_gained", []):
-                        cid = card.get("id", "")
-                        if cid:
-                            bought[cid] = bought.get(cid, 0) + 1
-                entries = [[cid, bool(cc.get("was_picked"))]
-                           for cc in ps.get("card_choices", [])
-                           for cid in [cc.get("card", {}).get("id", "")] if cid]
+                    for cid in shop_prices_seed._card_ids(ps.get("cards_gained")):
+                        bought[cid] = bought.get(cid, 0) + 1
+                entries = _card_choice_rows(ps)
                 entries += [[cid, True] for cid in screen_picks(
                     node, ps, blitz_start=data.get("game_mode") == "blitz" and floor_idx == 0, hoarder=hoarder)]
                 for e in entries:                       # flagged picks claim first
@@ -2888,7 +2886,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
             for rid, flags in node_relics:
                 relics_offered.setdefault(rid, []).append({**loc, **flags})
             held_relics.update(rc["choice"] for rc in shop_prices_seed.relic_rows(ps) if rc.get("was_picked"))
-            held_relics.difference_update(r for r in ps.get("relics_removed", []) if r)
+            held_relics.difference_update(_ids(ps.get("relics_removed")))
             if "RELIC.MAW_BANK" in held_relics and _plain_number(ps.get("gold_spent")) > 0 and (
                     "shop" in (ntype, rtype) or enc == "EVENT.FAKE_MERCHANT"):
                 maw_spent = True
@@ -2903,7 +2901,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
                 # Dialogue rewards and Ancient relics (Sea Glass, Arcane Scroll) can put
                 # cards in the deck without a card_choices row. Where both logs show a
                 # pickup, keep its reward row once.
-                gained = Counter(c["id"] for c in ps.get("cards_gained", []) if c.get("id"))
+                gained = Counter(shop_prices_seed._card_ids(ps.get("cards_gained")))
                 gained.subtract(cid for cid, picked in entries if picked)
                 for cid in gained.elements():
                     event_cards_gained.setdefault(cid, []).append({**loc, "picked": True})

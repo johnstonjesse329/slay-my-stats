@@ -21,10 +21,12 @@ removal costs 75 plus 25 per removal bought, 100 plus 50 from the Inflation asce
 """
 import re
 from collections import Counter, namedtuple
+from itertools import accumulate
 
 import shop_prices_seed as sps
 
-MAX_STATES = 100_000       # far past a real visit; a longer search is given up
+MAX_WORK = 200_000         # sets of affordable items the search of one visit may follow, over every order it tries
+MAX_PURCHASES = 100        # far past what a visit can buy
 INFLATION_ASCENSION = 6    # AscensionLevel.Inflation
 INFLATION_FROM = (0, 102, 0)
 BOWLER = "RELIC.BOWLER_HAT"
@@ -156,6 +158,9 @@ class _Visit:
             raise Refused("a gold gain nothing explains")
         self.chunks = free // self.foul if free else 0
 
+        if len(self.cards) + len(self.relics) + self.potions + self.removal + self.chunks > MAX_PURCHASES:
+            raise Refused("too many histories to try")
+        self.work = 0
         need = self.draws
         if self.courier:
             new = self.new
@@ -261,13 +266,13 @@ class _Visit:
         three = (ORIGINAL,) * 3
         gold0 = self.start + self.entry
         state = (0, 0, 0, 0, 0, cards0, three, three, gold0)
+        card_at = list(accumulate((self.card_draws(c) for c in self.cards), initial=0)) if self.courier else []
         level = {state: {affordable(cards0, three, gold0, discount(0), 0)}}
         total = len(self.cards) + len(self.relics) + self.potions + self.removal + self.chunks
-        seen = 1
         for _ in range(total):
             after: dict = {}
 
-            def step(ic, ir, ip, rm, g, cards, relics, potions, gold, masks, cleared):
+            def step(ic, ir, ip, rm, g, cards, relics, potions, gold, masks, cleared, during=None):
                 paid = (self.start + self.entry + self.foul * g + self.fysh_card * ic
                         + sum(self.fysh_relic.get(r, 0) for r in self.relics[:ir]) - gold)
                 if paid > self.spent:
@@ -275,15 +280,19 @@ class _Visit:
                 off = discount(ir)
                 key = (ic, ir, ip, rm, g, cards, relics, potions, gold)
                 found = after.setdefault(key, set())
+                self.work += len(masks)
+                if self.work > MAX_WORK:
+                    raise Refused("too many histories to try")
                 for mask in masks:
+                    if during:    # (cards, relics, gold, discount) while the purchase was under way
+                        mask = affordable(*during, mask)
                     found.add(affordable(cards, relics, gold, off, mask & ~cleared))
 
             for (ic, ir, ip, rm, g, cards, relics, potions, gold), masks in level.items():
                 off = discount(ir)
                 at = self.draws    # where the next restock starts
                 if self.courier:
-                    at += (ir * sps.RESTOCK_RELIC[self.new] + ip * sps.RESTOCK_POTION[self.new]
-                           + sum(self.card_draws(c) for c in self.cards[:ic]))
+                    at += ir * sps.RESTOCK_RELIC[self.new] + ip * sps.RESTOCK_POTION[self.new] + card_at[ic]
                 content = at if self.courier else EMPTY
                 if g < self.chunks:
                     step(ic, ir, ip, rm, g + 1, cards, relics, potions, gold + self.foul, masks, 0)
@@ -299,7 +308,9 @@ class _Visit:
                         if gold >= cost:
                             cleared = 1 << card_item[s][0] if s in card_item else 0
                             step(ic + 1, ir, ip, rm, g, cards[:s] + (content,) + cards[s + 1:], relics, potions,
-                                 gold - cost + self.fysh_card, masks, cleared)
+                                 gold - cost + self.fysh_card, masks, cleared,
+                                 # the card is in the deck, and Lucky Fysh has paid, before its price is taken
+                                 (cards, relics, gold + self.fysh_card, off) if self.fysh_card else None)
                 if ir < len(self.relics):
                     relic = self.relics[ir]
                     for s in range(3) if self.courier else (where[ir],):
@@ -308,8 +319,11 @@ class _Visit:
                         cost = int(self.relic_cost(relic, s, relics[s]) * off + 1e-9)
                         if gold >= cost:
                             cleared = 1 << relic_item[s][0] if s in relic_item else 0
+                            gain = self.fysh_relic.get(relic, 0)
                             step(ic, ir + 1, ip, rm, g, cards, relics[:s] + (content,) + relics[s + 1:], potions,
-                                 gold - cost + self.fysh_relic.get(relic, 0), masks, cleared)
+                                 gold - cost + gain, masks, cleared,
+                                 # what the relic hands over arrives before its slot restocks
+                                 (cards, relics, gold - cost + gain, off) if gain else None)
                 if ip < self.potions:
                     for s in range(3):
                         if potions[s] == EMPTY:
@@ -319,9 +333,6 @@ class _Visit:
                             step(ic, ir, ip + 1, rm, g, cards, relics, potions[:s] + (content,) + potions[s + 1:],
                                  gold - cost, masks, 0)
             level = after
-            seen += len(level)
-            if seen > MAX_STATES:
-                raise Refused("too many histories to try")
             if not level:
                 return
         for (ic, ir, ip, rm, g, cards, relics, potions, gold), masks in level.items():
@@ -375,7 +386,7 @@ def solve(ps, *, held, got, split, version, ascension, rolls, removals, card_inf
 LOG_ENTRIES, LOG_ROWS, LOG_GOLD = 100, 40, 10 ** 9
 _LOG_ID = re.compile(r'(?:CARD|RELIC|POTION|BLITZ)\.[^"\\]{1,80}|CARD_REMOVAL')
 # One visit as the log tells it: the cards, relics and potions bought (in order), those still on the shelf at the
-# end, and the ids the player held the price of at some moment they were on the shelf.
+# end, and how many of each id still there the player held the price of at some moment it was on the shelf.
 Logged = namedtuple("Logged", "cards relics potions cards_left relics_left potions_left affordable")
 
 
@@ -401,9 +412,19 @@ def _offer(row) -> tuple:
     return _amount(slot), (item, _amount(price))
 
 
+def _drops(path) -> int:
+    return sum(max(a - b, 0) for a, b in zip(path, path[1:]))
+
+
 def _follow(entry) -> tuple:
-    """(arrival gold, final gold, [(id, price)] bought, final shelf {slot: (id, price)}, affordable ids) of one
-    entry, followed purchase by purchase. Refused where the gold or the shelf chain does not add up."""
+    """(arrival gold, final gold, [(id, price)] bought, final shelf {slot: (id, price)}, gold that went down other
+    than by paying a price, Counter of the ids on the final shelf the player held the price of) of one entry,
+    followed purchase by purchase. Refused where the gold or the shelf chain does not add up.
+
+    Affordability belongs to what a slot holds: a slot bought from, emptied or given another item starts over,
+    a new price on the same unsold item does not. A card is paid for once it is in the deck
+    (MerchantCardEntry.cs), so gold gained during its purchase was held on top of the price; anything else is
+    paid for first (MerchantRelicEntry.cs, MerchantPotionEntry.cs)."""
     if entry.get("gap"):
         raise Refused("the log has a gap")
     shelf = dict(_offer(row) for row in _rows(entry.get("shelf")))
@@ -416,13 +437,16 @@ def _follow(entry) -> tuple:
     if any(k > len(buys) for k, _ in moves) or [k for k, _ in moves] != sorted(k for k, _ in moves):
         raise Refused("gold moves out of order")
     arrival = gold = _amount(entry.get("gold"))
-    bought, affordable = [], set()
+    bought, can, fell = [], set(), 0    # can: the slots whose item the player has held the price of
+
+    def holding(most, but=None):
+        can.update(slot for slot, (_, price) in shelf.items() if most >= price and slot != but)
+
     for done in range(len(buys) + 1):
-        most = max([gold] + [held for k, held in moves if k == done])
-        affordable.update(item for item, price in shelf.values() if most >= price)
-        for k, held in moves:
-            if k == done:
-                gold = held
+        path = [gold] + [held for k, held in moves if k == done]
+        fell += _drops(path)
+        holding(max(path))
+        gold = path[-1]
         if done == len(buys):
             break
         buy = buys[done]
@@ -435,14 +459,24 @@ def _follow(entry) -> tuple:
         during = [_amount(x) for x in _rows(buy.get("during", []))]
         if _amount(buy.get("gold")) != gold or _amount(buy.get("after")) != (during[-1] if during else gold) - price:
             raise Refused("the gold does not add up")
+        fell += _drops([gold] + during)
+        if during:
+            if item.startswith("CARD."):
+                holding(max(during))
+            else:
+                holding(max(during) - price, but=slot)
         gold = buy["after"]
         bought.append((item, price))
+        can.discard(slot)
         for row in _rows(buy.get("set", [])):
             place, offer = _offer(row)
+            if place not in shelf or shelf[place][0] != offer[0]:
+                can.discard(place)
             shelf[place] = offer
         for place in _rows(buy.get("gone", [])):
             shelf.pop(_amount(place), None)
-    return arrival, gold, bought, shelf, affordable
+            can.discard(place)
+    return arrival, gold, bought, shelf, fell, Counter(shelf[slot][0] for slot in can if slot in shelf)
 
 
 def _strings(value) -> Counter:
@@ -455,7 +489,7 @@ def _kind(ids, prefix) -> list:
 
 def _agreed(entry, ps, solo: bool) -> Logged:
     """The entry as a Logged visit, checked against ps, the player's stats on that floor of the run file."""
-    arrival, final, bought, shelf, affordable = _follow(entry)
+    arrival, final, bought, shelf, fell, affordable = _follow(entry)
 
     def number(key):
         value = ps.get(key, 0)
@@ -469,8 +503,12 @@ def _agreed(entry, ps, solo: bool) -> Logged:
     start = have + out - gained
     if "current_gold" not in ps or final != have or not start <= arrival <= start + gained:
         raise Refused("the gold differs from the run file")
-    if not spent <= sum(price for _, price in bought) <= out:
+    paid = sum(price for _, price in bought)
+    if not spent <= paid <= out:
         raise Refused("the prices paid differ from the run file")
+    # With the final gold and the arrival bounded above, this also keeps every rise within the run file's gains.
+    if fell > out - paid:
+        raise Refused("gold moved in a way the run file does not show")
 
     ids = [item for item, _ in bought]
     cards, relics, potions = _kind(ids, "CARD."), _kind(ids, "RELIC."), _kind(ids, "POTION.")
@@ -562,6 +600,10 @@ def logged_split(visit, ps, screen=()) -> dict:
     rows = [(c["card"]["id"], bool(c.get("was_picked"))) for c in sps._dicts(ps.get("card_choices"))
             if isinstance(c.get("card"), dict) and isinstance(c["card"].get("id"), str) and c["card"]["id"]]
     gained = sps._card_ids(ps.get("cards_gained"))
+    can, left = Counter(visit.affordable), []
+    for card in visit.cards_left:    # two of one card are alike in the run file: one verdict each
+        left.append(sps.Left(card, void=None if can[card] > 0 else "gold"))
+        can[card] -= 1
     wanted, kept = Counter(visit.cards), []
     for i, card in enumerate(gained):
         if wanted[card]:
@@ -569,6 +611,6 @@ def logged_split(visit, ps, screen=()) -> dict:
             kept.append(i)
     taken = sps._taken(gained, kept, [c for c, picked in rows if picked] + list(screen))
     return {"rewards": rows[:len(rows) - len(visit.cards_left)] + [(c, True) for c in screen],
-            "left": [sps.Left(c, void=None if c in visit.affordable else "gold") for c in visit.cards_left],
+            "left": left,
             "bought": [gained[i] for i in kept],
             "granted": [c for i, c in enumerate(gained) if i not in taken]}

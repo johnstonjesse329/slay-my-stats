@@ -233,6 +233,23 @@ def nonoffer_run(start_time):
     return minimal_run(start_time, map_point_history=[[event, rest, {}]])
 
 
+class ShopPriceBound(unittest.TestCase):
+    def test_gold_a_purchase_paid_out_is_never_ruled_out(self):
+        # Lucky Fysh: 140 on arrival, 37 paid and 15 gained, so up to 155 was held for a relic asking 149 to 201
+        fysh = {"map_point_type": "elite", "rooms": [{"room_type": "elite"}],
+                "player_stats": [{"current_gold": 140, "relic_choices": [{"choice": "RELIC.LUCKY_FYSH",
+                                                                          "was_picked": True}]}]}
+        shop = {"map_point_type": "shop", "rooms": [{"room_type": "shop"}],
+                "player_stats": [{"current_gold": 118, "gold_spent": 37, "gold_gained": 15,
+                                  "cards_gained": [{"id": "CARD.ANGER"}],
+                                  "relic_choices": [{"choice": "RELIC.ANCHOR", "was_picked": False}]}]}
+        parsed = run.parse_run_data({"start_time": 1, "build_id": "v0.116.0", "ascension": 0,
+                                     "players": [{"character": "CHARACTER.IRONCLAD"}],
+                                     "map_point_history": [[fysh, shop]]})
+        [row] = parsed["relicsOffered"]["RELIC.ANCHOR"]
+        self.assertEqual(row.get("void"), "price_unknown")
+
+
 class VerifyOpenIdTests(unittest.TestCase):
     def verify(self, params, post=None):
         return handler.verify_openid(params, ALLOWED, now=NOW, post=post or steam_says())
