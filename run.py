@@ -1170,7 +1170,7 @@ def _shop_splits(data: dict, local_idx: int, walk: tuple | None = None, logged: 
     return out
 
 
-def _gold_range(ps: dict, gold_before, entry_gold: int, held=(), hoarder: bool = False):
+def _gold_range(ps: dict, gold_before, entry_gold: int, held=(), hoarder: bool = False, off: float = 1):
     """(least, most) gold the player could have had for a shelf; None when the save lacks it. Gold gained in the
     room may have come before or after the choice: only what a relic pays on walking in is certainly first.
     What a purchase pays out (Lucky Fysh, held on entering) is only there to buy with once the price is taken,
@@ -1195,7 +1195,7 @@ def _gold_range(ps: dict, gold_before, entry_gold: int, held=(), hoarder: bool =
         added = len(shop_prices_seed._card_ids(ps.get("cards_gained")))
         if not got & {shop_prices_seed.BING_BONG, shop_prices_seed.DOLLY, shop_balance.ORRERY} and not added % copies:
             # 23 is the cheapest card a shop sells, a Common on sale
-            later = added // copies * min(shop_balance._gain(15, held) * copies, int(23 * discount))
+            later = added // copies * min(shop_balance._gain(15, held) * copies, int(23 * discount * off))
     return start + entry, start + gain - min(later, gain - entry)
 
 
@@ -1233,14 +1233,18 @@ def _judged(gold, low, high, reach=None):
     return "gold"
 
 
-def _gold_reach(ps: dict, gold_before, entry_gold: int):
-    """(most gold, price cut) no order of the visit can exceed: every gain held at once, whatever paid it,
-    and prices halved when the Membership Card was obtained there. None without the gold on record."""
-    gold = _sure_of_end(_gold_range(ps, gold_before, entry_gold), ps)
+def _gold_reach(ps: dict, gold_before, entry_gold: int, held=(), hoarder: bool = False):
+    """(most gold, price cut) to hold a bounds-only "gold" verdict against: _gold_range with each purchase
+    that paid out taken to be half the cheapest price, and prices halved when the Membership Card was paid
+    for there. None without the gold on record."""
+    gold = _sure_of_end(_gold_range(ps, gold_before, entry_gold, held, hoarder, off=0.5), ps)
     if gold is None:
         return None
     got = {r["choice"] for r in shop_prices_seed.relic_rows(ps) if r.get("was_picked")}
-    return gold[1], 0.5 if shop_prices_seed.MEMBERSHIP in got else 1
+    # The least the card itself costs: a visit that spent less did not buy it.
+    least = shop_prices_seed.bounds(shop_prices_seed.BASES["Shop"], 0.8 if "RELIC.THE_COURIER" in held else 1)[0]
+    paid = shop_prices_seed.MEMBERSHIP in got and _plain_number(ps.get("gold_spent")) >= least
+    return gold[1], 0.5 if paid else 1
 
 
 def _card_void(left, ps: dict, gold, reach=None) -> str | None:
@@ -1610,7 +1614,7 @@ def _node_relics(*, ps: dict, ntype: str, rtype: str, enc: str, held: set, gold_
             if courier and obtained:    # it may be a restock, which the shelf's replayed price is not for
                 prices = {*prices, *shop_prices_seed.bounds(listed_at, discount)}
             passed(rc["choice"], _judged(gold, min(prices), max(prices),
-                                         _gold_reach(ps, gold_before, entry_gold)))
+                                         _gold_reach(ps, gold_before, entry_gold, held, hoarder)))
         return rows
 
     if enc == "EVENT.FAKE_MERCHANT":
@@ -2949,7 +2953,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
                 for cid, picked in split["rewards"]:
                     cards_offered.setdefault(cid, []).append({**loc, "picked": picked, "reward": True})
                 gold = _sure_of_end(_gold_range(ps, gold_before, entry_gold, held_relics, hoarder), ps)
-                reach = _gold_reach(ps, gold_before, entry_gold)
+                reach = _gold_reach(ps, gold_before, entry_gold, held_relics, hoarder)
                 voids = ([left.void for left in split["left"]] if floor_idx in logged
                          else [_card_void(left, ps, gold, reach) for left in split["left"]])
                 if "price_unknown" in voids or any(f.get("void") == "price_unknown" for _, f in node_relics):

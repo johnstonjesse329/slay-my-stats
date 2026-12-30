@@ -189,9 +189,9 @@ class NoVerdictWithoutAReplay(unittest.TestCase):
         held = {sb.LUCKY_FYSH}
         gold = run._sure_of_end(run._gold_range(ps, 126, 0, held), ps)
         left = sps.Left("CARD.A1", bounds=(130, 144))
-        self.assertEqual(run._card_void(left, ps, gold, run._gold_reach(ps, 126, 0)), "price_unknown")
+        self.assertEqual(run._card_void(left, ps, gold, run._gold_reach(ps, 126, 0, held)), "price_unknown")
         self.assertEqual(run._card_void(sps.Left("CARD.A1", bounds=(157, 170)), ps, gold,
-                                        run._gold_reach(ps, 126, 0)), "gold")
+                                        run._gold_reach(ps, 126, 0, held)), "gold")
 
 
 class PossibleRestock(unittest.TestCase):
