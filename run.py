@@ -991,7 +991,7 @@ def parse_run(path: Path) -> dict:
 # v36: records.damageInTurn counts pet hits and damage with no dealer (Poison, Doom, Demise, Haunt, Strangle,
 # Judgement) and carries "parts", and records.overkillTotal counts pet overkill (infra/lambda/ingest/records.py).
 # v36 affects: a run with a mod log.
-# v37: a shop in a multiplayer run before v0.107.1 is replayed with the uploader's account ID (a website upload rounds
+# v39: a shop in a multiplayer run before v0.107.1 is replayed with the uploader's account ID (a website upload rounds
 # the ID in the file), and what is left on a shelf counts the gold left as held.
 # A shelf card or relic the bounds leave "price_unknown" is also judged from the whole visit, every order its
 # purchases could have been made in (shop_balance.py).
@@ -1002,8 +1002,8 @@ def parse_run(path: Path) -> dict:
 # relic, is not listed as for sale there (_shop_declined).
 # A shop visit the mod logged ("slay_my_stats_mod"."shops") is read from the log where it agrees with the run
 # file (shop_balance.logged_visits), and "shopLog" counts the visits used and not used.
-# v37 affects: a run with a shop.
-PARSER_VERSION = 37
+# v39 affects: a run with a shop.
+PARSER_VERSION = 39
 
 # What the ancient's pick upgrades the starter relic into (Touch of Orobas).
 TOUCH_UPGRADES = {

@@ -194,7 +194,7 @@ UNCOUNTED_MODES = ("daily", "blitz", "custom")  # site totals count these in all
 # Relics and events whose own screen offers cards (game source: Models/Relics/LeadPaperweight.cs,
 # HeftyTablet.cs, MassiveScroll.cs; Models/Events/RoomFullOfCheese.cs, BrainLeech.cs).
 CARD_VOID_PARSER = 35  # the first parser that writes "void" and "reward" card rows as the card rules read them
-SHOP_BOUGHT_PARSER = 37  # the first parser that reads a potion or relic given at a shop as given
+SHOP_BOUGHT_PARSER = 39  # the first parser that reads a potion or relic given at a shop as given
 CARD_SHOP = ROOT / "card_shop.json"  # what the site prices cards from; only card_table reads it
 # Shop card list prices (game source: Entities/Merchant/MerchantCardEntry.cs, Factories/CardFactory.cs); a
 # colourless card costs 1.15 of it. The shop rolls 0.95 to 1.05 of the list price.
@@ -4259,7 +4259,7 @@ FLOOR_CARD_EXCEPTIONS = (
 # shop's own number: 0 to 6 the cards, 7 to 9 the relics, 10 to 12 the potions, 13 the card removal.
 
 SHOPLOG = "shop log"  # key of the counts of rule_shop_log: (SHOPLOG, what)
-SHOP_LOG_PARSER = 37  # the first parser that reads the log
+SHOP_LOG_PARSER = 39  # the first parser that reads the log
 SHOPLOG_REFUSED_MOST = 0.05  # of the logged visits; any refusal counts when none is used
 # Where a potion slot's rarity and price are in the shop's own draws, before and from v0.113.0.
 POTION_AT = {False: ((19, 25), (21, 26), (23, 27)), True: ((5, 11), (7, 12), (9, 13))}

@@ -201,7 +201,7 @@ def same(published, expected):
     return published == sorted(expected, key=repr)
 
 
-UNPAID_UNTIL = 37  # the first parser that shows a potion or relic given at a shop as rewarded
+UNPAID_UNTIL = 39  # the first parser that shows a potion or relic given at a shop as rewarded
 
 
 def unpaid_shown_bought(kind):

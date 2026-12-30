@@ -1661,7 +1661,7 @@ def test_a_shop_with_nothing_listed_as_bought_keeps_the_pick(bought):
     assert not judged(cp.rule_relics_afford, floors, rows((1, "RELIC.U", "picked")))[1]
 
 
-def bought_run(timeline, offered=None, players=1, parser=37, **stats):
+def bought_run(timeline, offered=None, players=1, parser=39, **stats):
     """shop_bought over one shop node where a relic and a potion were obtained."""
     got = {"relic_choices": [{"choice": "RELIC.U", "was_picked": True}],
            "potion_choices": [{"choice": "POTION.X", "was_picked": True}] * 2}
@@ -1701,7 +1701,7 @@ def test_shop_bought_judges_a_list_a_multiplayer_node_has(timeline, stats, check
     assert (count, bool(bad)) == (checked, fails)
 
 
-def for_sale_run(published, taken=2, players=1, parser=37, after=True, relics=("RELIC.CAULDRON",), extra=(), **stats):
+def for_sale_run(published, taken=2, players=1, parser=39, after=True, relics=("RELIC.CAULDRON",), extra=(), **stats):
     """shop_for_sale over a shop where `taken` of Cauldron's five potions were taken, the rest declined, and the
     shelf's three were left."""
     potions = [{"choice": f"POTION.T{i}", "was_picked": True} for i in range(taken)] + [
@@ -2940,7 +2940,7 @@ def cauldron_items(row, players=1):
            "relic_choices": [{"choice": "RELIC.U", "was_picked": True}, {"choice": "RELIC.C", "was_picked": True}],
            "bought_potions": ["POTION.T0"], "bought_relics": ["RELIC.U"]}
     doc = {"players": [{}] * players, "map_point_history": [[node("shop", 50, **got)]]}
-    run = cp.Run({"timeline": [row]}, doc, 0, None, RELIC_GAME, parser=37)
+    run = cp.Run({"timeline": [row]}, doc, 0, None, RELIC_GAME, parser=39)
     return [field for field, _, _ in number_run_file.rule_floor_items(run)[1]]
 
 
@@ -2963,7 +2963,7 @@ def test_cauldron_potions_and_given_relics_are_rewards_not_purchases():
 
 
 @pytest.mark.parametrize("kind", ["potion", "relic"])
-@pytest.mark.parametrize("parser, excused", [(36, True), (37, False)])
+@pytest.mark.parametrize("parser, excused", [(38, True), (39, False)])
 def test_given_items_shown_as_bought_are_excused_only_on_old_records(kind, parser, excused):
     got = {f"{kind}_choices": [{"choice": "X", "was_picked": True}]}
     run = cp.Run({}, {"players": [{}], "map_point_history": [[node("shop", 50, **got)]]}, 0, None, RELIC_GAME,

@@ -273,7 +273,7 @@ def priced():
     return data
 
 
-def judged(data, pub=None, parser=37):
+def judged(data, pub=None, parser=39):
     published = parse(data) if pub is None else pub
     checked = cp.Run(published, data, 0, None, GAME, parser=parser)
     n, bad, *rest = cp.rule_shop_log(checked)
