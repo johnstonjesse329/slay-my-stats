@@ -470,7 +470,7 @@ UNTESTED = {
     **{f"tools/{n}.py": _BROWSER for n in (
         "check_bundle_smoke", "check_charts", "check_cls", "check_daily_only", "check_keyboard", "check_layout_shift",
         "check_nav_overlap", "check_numbers", "check_overflow", "check_partners_sections", "check_polish",
-        "check_popups", "check_run_link", "check_sibling_pages", "check_table_clip", "partners_pages",
+        "check_popups", "check_portraits", "check_run_link", "check_sibling_pages", "check_table_clip", "partners_pages",
         "preview_server")},
     **{f"tools/{n}.py": _REFRESH for n in (
         "bake_card_chrome", "bake_char_icons", "bake_thumbs", "downscale_art", "downscale_portraits",
