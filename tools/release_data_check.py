@@ -11,13 +11,27 @@ test data: {"rule", "version", "field", "reason"}, never runs or players.
 With --all each rule's `least` (sized for prod's PROD_RUNS runs) is scaled to the runs gamma holds; with --rules
 only a rule that checked nothing fails for it. --budget is the rules' time, the download not included.
 
-Exit codes: 0 passed; 1 a failure that is not accepted, a rule that checked too little or a rule that crashed;
+Rows a rule could not judge do not change the exit code: the ceilings are report only (ENFORCE_CEILINGS). Every run
+that judged prints "Not proven: N rows", N being all of them, and the last line carries N, so a pass never reads as
+clean. An entry under "unjudged" in the accepted file holds the ceiling for one rule and reason:
+{"rule", "unjudged", "rows" or "share", "reason"}. Rows over a ceiling or with no entry are listed as rows that would
+fail once ceilings are enforced, and then they do fail. "unjudged" is the reason as printed (counts left out); "rows" is the
+most rows allowed (a ceiling is only raised with a "raised because" field), "share" the most as a fraction of the rule's rows (checked plus not judged). Every (rule, reason) is
+printed with its count, pass or fail. --data FOLDER judges data already downloaded, with no AWS at all.
+
+An entry with "open": true is a reason still to be settled (the sources differ, or why it cannot be judged is not
+traced). It may hold "rows" beside "share" and is then over only when over both. The open reasons are listed under
+"Not proven". A row built before the data was rebuilt is not one of these: it fails unless excepted.
+
+Exit codes: 0 passed; 1 a failure that is not accepted, a rule that checked too little or a rule that crashed (and,
+with the ceilings enforced, a row not judged that no ceiling covers);
 2 could not judge (AWS sign-in expired, the download never settled, gamma serves another commit, or the tool
 itself failed); 3 ran out of time. The last line printed is a one-line summary; `failed_rules` reads it.
 """
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -49,6 +63,9 @@ EXCEPTIONS = [{"player": "jessejustfixit", "expected": "uploader not in the run"
 PROD_RUNS = 22_291  # what each rule's `least` was sized on
 SHOWN = 20
 SUMMARY = "release data check:"
+# True makes a row not judged over its ceiling, or with no entry, fail the check. Off: the ceilings in the accepted
+# file were measured on prod's data, and gamma's rebuilt data does not stay within them.
+ENFORCE_CEILINGS = False
 
 
 def failed_rules(output: str) -> list:
@@ -66,6 +83,88 @@ def served_commit(root: Path) -> str:
 def count_runs(data: Path) -> int:
     import check_published as cp
     return sum(len(cp.read_gz(path)["runs"]) for path in (data / "users").glob(f"*/{cp.MONTHS}"))
+
+
+def reason_of(why) -> tuple:
+    """(reason without its counts, rows it stands for): "why", "why (N)" (base.Rows) or a page rule's "why: N"."""
+    text, rows = str(why), getattr(why, "rows", None)
+    counted = re.fullmatch(r"(.*): (\d+)(?: \(.*\))?", text)
+    if counted:
+        text, rows = counted[1], rows or int(counted[2])
+    return re.sub(r"\s*\(\d+\)", "", text), rows or 1
+
+
+def load_unjudged(path: Path) -> list:
+    """The written exceptions for rows not judged, per rule and reason."""
+    entries = json.loads(path.read_text(encoding="utf-8")).get("unjudged", [])
+    seen = set()
+    for e in entries:
+        rows, share = e.get("rows"), e.get("share")
+        kinds = set(e) & {"rows", "share"}
+        sound = {"rows": type(rows) is int and rows > 0, "share": type(share) in (int, float) and 0 < share <= 1}
+        limit = (set(e) - {"raised because", "open", *kinds} == {"rule", "unjudged", "reason"}
+                 and e.get("open", True) is True and all(sound[k] for k in kinds)
+                 and (len(kinds) == 1 or len(kinds) == 2 and "open" in e))
+        if not (limit and e["rule"] in ddc.cp.BY_NAME and e["unjudged"] and e["reason"]):
+            raise ddc.Failure('an "unjudged" entry needs a known rule, an unjudged reason, a reason and one of rows '
+                              'or share only (both only with "open": true)')
+        if (e["rule"], e["unjudged"]) in seen:
+            raise ddc.Failure(f'two "unjudged" entries for {e["rule"]}: {e["unjudged"]}')
+        seen.add((e["rule"], e["unjudged"]))
+    return entries
+
+
+def unjudged_rows(found: list) -> Counter:
+    """{(rule, reason): rows not judged}."""
+    left_out = Counter()
+    for f in found:
+        if f["unjudged"] and not f.get("stale"):
+            why, rows = reason_of(f["unjudged"])
+            left_out[f["rule"], why] += rows
+    return left_out
+
+
+def print_not_proven(found: list, entries: list) -> int:
+    """Prints how many rows were not judged, then those under open entries, biggest first; returns the count."""
+    open_ = {(e["rule"], e["unjudged"]): e["reason"] for e in entries if e.get("open")}
+    left_out = unjudged_rows(found)
+    mine = sorted(((n, *key) for key, n in left_out.items() if key in open_), key=lambda x: (-x[0], x[1:]))
+    total = sum(left_out.values())
+    print(f"Not proven: {total} rows")
+    for count, rule, why in mine:
+        print(f"  {count}  {rule}: {why}: {open_[rule, why]}")
+    return total
+
+
+def judge_unjudged(found: list, checked: Counter, entries: list) -> Counter:
+    """Prints every (rule, reason) not judged with its count; returns {rule: rows that fail the check}, which is
+    the rows no ceiling covers when ENFORCE_CEILINGS is on and none when it is off."""
+    left_out, totals, over, later = unjudged_rows(found), Counter(), Counter(), []
+    failed = "FAILED, " if ENFORCE_CEILINGS else ""
+    for (rule, _), count in left_out.items():
+        totals[rule] += count
+    for (rule, why), count in sorted(left_out.items()):
+        total = checked[rule] + totals[rule]
+        line = f"{rule}: {why}: {count} of {total} rows ({count / total:.2%})"
+        e = next((e for e in entries if (e["rule"], e["unjudged"]) == (rule, why)), None)
+        if e is None:
+            said = f"{failed}not judged, no written exception, {line}"
+        elif (("rows" not in e or count > e["rows"]) and ("share" not in e or count / total > e["share"])):
+            limit = " and ".join(([f"{e['rows']} rows"] if "rows" in e else [])
+                                 + ([f"{e['share']:.3%}"] if "share" in e else []))
+            said = f"{failed}not judged, over the written ceiling of {limit}, {line}"
+        else:
+            print(f"not judged, excepted in writing, {line}")
+            continue
+        if ENFORCE_CEILINGS:
+            print(said)
+            over[rule] += count
+        else:
+            later.append(said)
+    if later:
+        print("These would fail once ceilings are enforced:")
+        print("\n".join(later))
+    return over
 
 
 def excepted(f: dict):
@@ -86,12 +185,15 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, served=served
     which = ap.add_mutually_exclusive_group(required=True)
     which.add_argument("--all", action="store_true")
     which.add_argument("--rules")
-    ap.add_argument("--expect-commit", required=True)
+    ap.add_argument("--expect-commit", help="required unless --data is given")
+    ap.add_argument("--data", type=Path, help="judge this downloaded data folder instead of gamma's bucket")
     ap.add_argument("--workers", type=int, required=True)
     ap.add_argument("--budget", type=float, required=True)
     args = ap.parse_args(argv)
+    if not (args.expect_commit or args.data):
+        ap.error("--expect-commit is required")
     began = time.monotonic()
-    ran, runs, by_rule, timings, note = 0, 0, {}, Counter(), ""
+    ran, runs, by_rule, timings, note, unproved = 0, 0, {}, Counter(), "", None
     try:
         import check_published as cp
         import deploy
@@ -106,43 +208,54 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, served=served
         names = cp.with_relied(asked - set(NOT_ON_GAMMA), cp.RULES) - set(NOT_ON_GAMMA)
         ran = len(names)
         entries = ddc.load_accepted(ACCEPTED)
+        allowed = load_unjudged(ACCEPTED)
 
         def same_commit():
             seen = served(root)
             if not (seen.startswith(args.expect_commit) or args.expect_commit.startswith(seen)):
                 raise ddc.Failure(f"gamma serves {seen[:7]}, not {args.expect_commit[:7]}")
 
-        same_commit()
-        cache_root = Path(cache_root or os.environ.get("SMST_S3_CACHE")
-                          or worktree_setup.main_checkout(root).parent / "smst-s3-cache")
-        cache_root.mkdir(parents=True, exist_ok=True)
-        lock = run_lock._Lock(cache_root / "release-data-check.lock")
-        if not lock.try_take():
-            raise ddc.Failure("another release data check is running")
-        scratch = cache_root / "release-data-check"
-        deploy_lock = deploy_lock or run_lock.lock_dir(root).parent / ddc.DEPLOY_LOCK
-
-        def wait():
-            for _ in range(ddc.WAIT_S // ddc.POLL_S):
-                if not deploy_lock.exists():
-                    return
-                sleep(ddc.POLL_S)
-            raise ddc.Failure("gave up waiting for a deploy to finish")
-
-        try:
-            shutil.rmtree(scratch, ignore_errors=True)  # a run that died left its folder
-            wait()
-            work = scratch / "data"
-            checked, passed, found, _ = ddc.check(
-                ddc.Watched(client or ddc.connect(), deploy_lock), None, work, cache_root, ddc.now(), print,
-                args.workers, wait, sleep, rules=names, votes=False, budget=args.budget, timings=timings,
-                bucket=deploy.DATA_BUCKETS["gamma"], stage="gamma")
-            runs = count_runs(max(work.glob("first-*")))
+        if args.data:
+            checked, passed, found = cp.check(args.data, None, names, None, args.workers, args.budget)
+            runs = count_runs(args.data)
+        else:
             same_commit()
-        finally:
-            shutil.rmtree(scratch, ignore_errors=True)
-            lock.drop()
+            cache_root = Path(cache_root or os.environ.get("SMST_S3_CACHE")
+                              or worktree_setup.main_checkout(root).parent / "smst-s3-cache")
+            cache_root.mkdir(parents=True, exist_ok=True)
+            lock = run_lock._Lock(cache_root / "release-data-check.lock")
+            if not lock.try_take():
+                raise ddc.Failure("another release data check is running")
+            scratch = cache_root / "release-data-check"
+            deploy_lock = deploy_lock or run_lock.lock_dir(root).parent / ddc.DEPLOY_LOCK
 
+            def wait():
+                for _ in range(ddc.WAIT_S // ddc.POLL_S):
+                    if not deploy_lock.exists():
+                        return
+                    sleep(ddc.POLL_S)
+                raise ddc.Failure("gave up waiting for a deploy to finish")
+
+            try:
+                shutil.rmtree(scratch, ignore_errors=True)  # a run that died left its folder
+                wait()
+                work = scratch / "data"
+                checked, passed, found, _ = ddc.check(
+                    ddc.Watched(client or ddc.connect(), deploy_lock), None, work, cache_root, ddc.now(), print,
+                    args.workers, wait, sleep, rules=names, votes=False, budget=args.budget, timings=timings,
+                    bucket=deploy.DATA_BUCKETS["gamma"], stage="gamma")
+                runs = count_runs(max(work.glob("first-*")))
+                same_commit()
+            finally:
+                shutil.rmtree(scratch, ignore_errors=True)
+                lock.drop()
+
+        over = judge_unjudged(found, checked, allowed)
+        unproven = cp.stale(found)
+        for f in unproven:
+            word = "excepted in writing" if ddc.accepted(f, entries) else "FAILED"
+            print(f"{word}, could not judge ({cp.STALE_WHY}), {f['rule']}: {short(f['field'])}: "
+                  f"shown {short(f['published'])}, expected {short(f['expected'])}")
         unaccepted = [f for f in cp.failures(found) if not ddc.accepted(f, entries)]
         bad = [f for f in unaccepted if not excepted(f)]
         for e in EXCEPTIONS:
@@ -151,7 +264,13 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, served=served
                 print(f"written exception, gamma only, {e['player']}: {e['reason']}: skipped {len(skips)} failures "
                       f"of {len({(f['run'], f['ts']) for f in skips})} runs")
         scale = min(1, runs / PROD_RUNS) * 0.9 if args.all else 1
-        empty = cp.unchecked(names, checked, check_least=args.all, scale=scale)
+        # A rule whose every row is excepted in writing did check: those rows are not counted as checked.
+        written = {}
+        for f in found:
+            ok = ddc.accepted(f, entries) or not f.get("stale") and excepted(f)
+            written[f["rule"]] = written.get(f["rule"], True) and bool(ok)
+        empty = [rule for rule in cp.unchecked(names, checked, check_least=args.all, scale=scale)
+                 if checked[rule] or not written.get(rule)]
         skipped, crashed, unfinished = ddc.not_run(checked)
         for (rule, reason), count in cp.known_mistakes(found).items():
             print(f"known mistake, not a failure: {rule}: {reason}: {count}")
@@ -170,11 +289,14 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, served=served
         for f in sorted(bad, key=lambda f: (f["rule"], str(f["run"]), str(f["ts"]), f["field"]))[:SHOWN]:
             print(f"FAILED, {f['rule']} [{f['version']}]: run {f['run']} {f['ts']}: {short(f['field'])}: "
                   f"shown {short(f['published'])}, expected {short(f['expected'])}")
-        by_rule = Counter(x[0] for x in {ddc.item(f) for f in bad})
+        by_rule = Counter(x[0] for x in {ddc.item(f) for f in
+                                        [*bad, *(f for f in unproven if not ddc.accepted(f, entries))]})
+        by_rule.update(over)
         by_rule.update({rule: 1 for rule in (*empty, *crashed) if rule not in by_rule})
         code = FAILED if by_rule else OUT_OF_TIME if unfinished else UNJUDGED if idle else PASSED
         if code == UNJUDGED:
             print(f"could not judge: skipped and checked nothing: {', '.join(idle)}")
+        unproved = print_not_proven(found, allowed)
     except KeyboardInterrupt:
         raise
     except BaseException as e:  # noqa: BLE001 - SystemExit too: anything else says nothing about the numbers
@@ -182,7 +304,8 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, served=served
         code = UNJUDGED
         print(f"could not judge: {note}")
     named = ", ".join(f"{rule}={count}" for rule, count in sorted(by_rule.items()))
-    print(f"{SUMMARY} {WORDS[code]}: {ran} rules, {runs} runs, {time.monotonic() - began:.0f} s "
+    short_of = "" if unproved is None else f", {unproved} rows not proven"
+    print(f"{SUMMARY} {WORDS[code]}{short_of}: {ran} rules, {runs} runs, {time.monotonic() - began:.0f} s "
           f"(download {timings['download']:.0f} s)" + (f"; failed: {named}" if named else ""))
     return code
 

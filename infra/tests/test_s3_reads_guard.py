@@ -26,6 +26,7 @@ ALLOWLIST = {
     "intent_check.py",        # its raw/ paths are local files under local_data on disk; it never calls S3
     # its raw/ and telemetry/ paths are files under the local data folder, dated by the local listing.json
     "site_files.py",          # it never calls S3
+    "compare_data.py",        # compares two local folders; "raw/" only names what it leaves out; never calls S3
 }
 
 READS = re.compile(r"get_object|list_objects_v2|\.paginate\(|\.list\(|\.get\(")

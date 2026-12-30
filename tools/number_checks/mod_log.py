@@ -1295,12 +1295,27 @@ def _same_screen(row, entry):
     return _kept(options, raw)
 
 
+def _new_cards(stats, floor):
+    """cards_gained without the cards given back: a stolen card (SwipePower.cs) is listed as removed and,
+    once the thief dies and it is taken again, as gained on the same floor with its earlier
+    floor_added_to_deck. That is the old card returning, not a pick."""
+    removed = Counter((c.get("id"), c.get("floor_added_to_deck")) for c in stats.get("cards_removed") or [])
+    out = []
+    for c in stats.get("cards_gained") or []:
+        added = c.get("floor_added_to_deck") if isinstance(c, dict) else None
+        if type(added) is int and added < floor and removed[c.get("id"), added] > 0:
+            removed[c.get("id"), added] -= 1
+        else:
+            out.append(c)
+    return out
+
+
 def run_picks(run, floor):
     """Card ids the run file says were gained on a floor."""
     stats = run.stats[floor - 1] if type(floor) is int and 0 < floor <= len(run.stats) else {}
     got = [(c.get("card") or {}).get("id") for c in stats.get("card_choices") or [] if c.get("was_picked")]
     got += [c.get("id") if isinstance(c, dict) else c
-            for key in ("cards_gained", "bought_colorless") for c in stats.get(key) or []]
+            for c in [*_new_cards(stats, floor), *(stats.get("bought_colorless") or [])]]
     return {x for x in got if x}
 
 

@@ -15,6 +15,18 @@ class Skipped(Exception):
         self.reason = str(reason)
 
 
+class Rows(str):
+    """A not-judged reason that stands for `rows` rows."""
+
+    def __new__(cls, text, rows):
+        out = super().__new__(cls, text)
+        out.rows = rows
+        return out
+
+    def __getnewargs__(self):
+        return str(self), self.rows
+
+
 def differs(field, published, expected):
     return [] if published == expected else [(field, published, expected)]
 

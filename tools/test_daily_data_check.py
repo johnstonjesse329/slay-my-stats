@@ -568,6 +568,17 @@ def test_the_data_folder_gets_when_each_key_changed_without_a_second_listing(tmp
     assert s3._client.listed == ["users/", "users/", "mod/", "mod/", "ids/", "raw/"]
 
 
+def test_the_data_folder_names_the_runs_of_a_set_aside_upload(tmp_path):
+    objects = bucket()
+    stamp = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=1)).strftime("%Y%m%dT%H%M%SZ")
+    name = f"raw/{made.ACCOUNT}/{stamp}-b.ndjson.gz"
+    objects[name] = packed({**run_file(), "start_time": made.TS + 1})
+    ddc.cp = cp
+    ddc.download(ddc.Counted(FakeS3(objects)), tmp_path / "cache", tmp_path / "data", ddc.now())
+    assert json.loads((tmp_path / "data" / "aside.json").read_text(encoding="utf-8")) == {name: [made.TS + 1]}
+    assert not (tmp_path / "data" / name).exists()
+
+
 def test_votes_are_counts_only():
     doc = ddc.count_votes(FakeDB())
     assert doc == {"feedback": [{"note": NOTE, "plus_count": 1, "votes": 1, "reply_count": 1, "replies": 1}],
@@ -666,3 +677,13 @@ def test_a_finished_check_records_what_the_ignored_inputs_held(tmp_path, monkeyp
     record = tmp_path / "home" / "local_data" / "daily_data_check" / Path(registry.HASHES).name
     assert json.loads(record.read_text(encoding="utf-8")) == {"card_data.json": "abc"}
     assert record.parent.as_posix().endswith(Path(registry.HASHES).parent.as_posix())
+
+
+def test_a_row_the_check_cannot_judge_fails_the_day(tmp_path, monkeypatch, capsys):
+    rules = [replace(r, fn=None, least=0, finish=lambda data, partials: (1, [], [], [("held[0].n", 7, 8)]))
+             if r.name == "gold_gained" else r for r in cp.RULES]
+    monkeypatch.setattr(cp, "RULES", rules)
+    monkeypatch.setattr(cp, "BY_NAME", {r.name: r for r in rules})
+    rc, shown, last, _ = run(tmp_path, bucket())
+    assert (rc, last["verdict"], last["failures_by_rule"]) == (1, "failed", {"gold_gained": 1})
+    assert "could not judge 1 rows" in capsys.readouterr().out and "gold_gained 1" in shown[0]

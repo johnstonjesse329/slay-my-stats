@@ -153,7 +153,7 @@ def test_released_runs_read_their_logs_again_and_one_at_a_time_keeps_them():
         assert not {"events", "raw_log"} & set(run.__dict__)
     assert [run.events for run in runs] == [events, events] and runs[0].raw_log == log()
     assert ["events" in run.__dict__ for run in runs] == [False, True]
-    assert set(runs[0].log) == {"unjudged", "undone"}
+    assert set(runs[0].log) == {"unjudged", "undone", "gained", "numbers"}  # the last two are for peaks()
 
 
 LOGGED_CHEST = {"floor": 2, "relics": ["ANCHOR"], "votes": [0, 0], "got": [0],
