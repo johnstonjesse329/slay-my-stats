@@ -425,15 +425,6 @@ def rebuilt_by_listing(data):
     listing(data, rewritten=["ann", "bob"])
 
 
-def rebuilt_by_stats_time(data):
-    os.utime(data / "users" / "_stats.json.gz", (AT, AT))
-
-
-def rebuilt_by_upload_stamp(data):
-    raw_file(data, ACCOUNTS["bob"], "20231115T120000")
-
-
-@pytest.mark.parametrize("rebuild", [rebuilt_by_listing, rebuilt_by_stats_time, rebuilt_by_upload_stamp])
 @pytest.mark.parametrize("rule, name, change", [
     ("hall", HALL, put(("feats", "damage", 0), "n", 999)),
     ("op_runs", OP, put(("runs", 0), "asc", 9)),
@@ -441,14 +432,25 @@ def rebuilt_by_upload_stamp(data):
     ("fight_lines", DEMAND, put(("ratings", CHAR, "1"), 3, 2)),
     ("mod_pack", PACK, put(("lanes", "solo", "chars"), CHAR, [4, 3])),
 ])
-def test_a_file_older_than_a_rebuild_is_not_judged(site, rebuild, rule, name, change):
+def test_a_file_older_than_a_rebuild_is_not_judged(site, rule, name, change):
     plant(site, name, change)
     assert check(site, rule)[1]
-    rebuild(site)
+    rebuilt_by_listing(site)
     n, bad, unjudged = check(site, rule)
     assert bad == [] and unjudged
-    if rebuild is not rebuilt_by_listing:  # there every run is also newer than the file
-        assert "not judged: built before the data was rebuilt (1)" in unjudged
+
+
+@pytest.mark.parametrize("newer", ["stats file", "upload stamp"])
+def test_without_a_listing_a_mistake_is_not_excused_as_built_before_a_rebuild(site, newer):
+    """A copy without listing.json whose file and upload times are later than the build."""
+    plant(site, PACK, put(("ruler", "encounters", "ENCOUNTER.E0", "tiers", 1), "turns", 4))
+    if newer == "stats file":
+        os.utime(site / "users" / "_stats.json.gz", (AT, AT))
+    else:
+        raw_file(site, ACCOUNTS["bob"], "20231115T120000")
+    _, bad, unjudged = check(site, "mod_pack")
+    assert bad and sf.NO_LISTING in unjudged
+    assert not any("built before the data was rebuilt (" in why for why in unjudged)
 
 
 def test_a_rebuild_read_off_the_listing_is_named(site):
