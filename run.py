@@ -1095,7 +1095,8 @@ def _shop_splits(data: dict, local_idx: int, walk: tuple | None = None) -> dict:
                           if index in quotes and r["choice"] == shop_prices_seed.DOLLY and r.get("was_picked")), None)
             screen = screen_picks(node, ps, hoarder=hoarder)
             buys = [] if modded else shop_prices_seed.lost_gold_buys(
-                ps, held, got, version, info, lambda rid: relic_shop_rarity(rid, build), screen)
+                ps, held, got, version, info, lambda rid: relic_shop_rarity(rid, build),
+                _card_shop()["potions"].get, screen)
             out[index] = shop_prices_seed.card_shelf(
                 ps, held, got, hoarder, version, info, rolls=rolls.get(index),
                 relic_paid=next(iter(dolly)) if dolly and len(dolly) == 1 else None,

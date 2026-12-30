@@ -59,6 +59,8 @@ DOLLY = "RELIC.DOLLYS_MIRROR"      # copies one deck card when obtained
 # Cards (MerchantInventory.cs): the shelf is seven slots, two Attacks, two Skills, a Power, then an Uncommon and
 # a Rare colourless card. MerchantCardEntry.GetCost is the base price.
 CARD_BASES = {"Common": 50, "Uncommon": 75, "Rare": 150}
+CAULDRON = "RELIC.CAULDRON"        # hands out free potions when obtained
+POTION_BASES = {"Common": 50, "Uncommon": 75, "Rare": 100}    # MerchantPotionEntry.GetCost; any other rarity: 50
 COLOURLESS = "Colourless"          # a colourless card's kind, in place of its type
 COLOURLESS_FACTOR = 1.15
 SHELF = 7
@@ -466,10 +468,11 @@ def _arrangements(left, bought, card_info):
     return out
 
 
-def lost_gold_buys(ps, held, got, version, card_info, relic_rarity, screen=()) -> list:
+def lost_gold_buys(ps, held, got, version, card_info, relic_rarity, potion_rarity, screen=()) -> list:
     """The picked card rows of a shop that are proven purchases, or []. A run file written on another
     player's PC books a purchase as a picked row with the gold in gold_lost. Proof: no other card source
-    on the floor, and gold_lost covers the lowest price of every card and relic taken (potions exempt).
+    on the floor, and gold_lost covers the lowest price of every card, relic and potion taken (potions are
+    free on a floor that got a Cauldron).
     The caller rules out modded runs and Blitz."""
     picked = [c["card"]["id"] for c in _dicts(ps.get("card_choices"))
               if c.get("was_picked") and isinstance(c.get("card"), dict) and c["card"].get("id")]
@@ -498,6 +501,14 @@ def lost_gold_buys(ps, held, got, version, card_info, relic_rarity, screen=()) -
         if rarity not in bases:
             return []
         least += bounds(bases[rarity], discount)[0]
+    if CAULDRON not in got:
+        for potion in _dicts(ps.get("potion_choices")):
+            if potion.get("was_picked"):
+                rarity = potion_rarity(potion.get("choice"))
+                if not rarity:
+                    return []
+                # MerchantPotionEntry.cs: the price rolls between the same edges as a card's
+                least += card_bounds(POTION_BASES.get(rarity, POTION_BASES["Common"]), discount)[0]
     return picked if lost >= least - saving else []
 
 

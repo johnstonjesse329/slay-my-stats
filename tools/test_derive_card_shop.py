@@ -26,7 +26,7 @@ class Table(unittest.TestCase):
         card_data = cards.snapshot_cards()
         if not card_data:
             self.skipTest("no game_builds snapshots")
-        want = cards.table_from_sources(card_data, cards.read(cards.SHOP_PRICES), cards.read(cards.RETIRED_IDS))
+        want = cards.table_from_sources(card_data, cards.read(cards.SHOP_PRICES), cards.read(cards.RETIRED_IDS), cards.snapshot_potions())
         self.assertEqual(cards.read(cards.OUT), want,
                          "card_shop.json is stale: python tools/derive_card_shop.py --write")
 

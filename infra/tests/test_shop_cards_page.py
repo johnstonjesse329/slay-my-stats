@@ -162,6 +162,16 @@ class PurchasesBookedAsLostGold(unittest.TestCase):
     def test_a_covered_purchase_is_bought_and_its_shelf_copy_not_skipped(self):
         self.assertEqual(self.shop(), (["CARD.SHRUG_IT_OFF"], [], ["CARD.ANGER", "CARD.INFLAME"]))
 
+    def test_the_lost_gold_must_also_cover_potions_taken(self):
+        potion = [{"choice": "POTION.ATTACK_POTION", "was_picked": True}]
+        self.assertEqual(self.shop(potion_choices=potion)[1], ["CARD.SHRUG_IT_OFF"])    # 80 pays one, not both
+        self.assertEqual(self.shop(potion_choices=potion, gold_lost=130)[0], ["CARD.SHRUG_IT_OFF"])
+        cauldron = [{"choice": "RELIC.CAULDRON", "was_picked": True}]    # its potions are free
+        self.assertEqual(self.shop(potion_choices=potion, relic_choices=cauldron, gold_lost=250)[0],
+                         ["CARD.SHRUG_IT_OFF"])
+        self.assertEqual(self.shop(potion_choices=potion * 5, relic_choices=cauldron, gold_lost=250)[0],
+                         ["CARD.SHRUG_IT_OFF"])
+
     def test_unproven_ones_stay_as_before(self):
         for over in ({"gold_lost": 1}, {"gold_lost": 0},
                      {"relic_choices": [{"choice": "RELIC.ORRERY", "was_picked": True}]}):
