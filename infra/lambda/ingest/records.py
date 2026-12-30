@@ -171,16 +171,17 @@ def _party_size(events):
     return size
 
 
-def read_damage(events):
+def read_damage(events, build=None):
     """(causes, touched, split, receipts): measured.read_fights plus, for every counted loss no seat is
-    named for, fight_hp.owners()'s exact split of it, and the hits only a receipt shows."""
+    named for, fight_hp.owners()'s exact split of it, and the hits only a receipt shows.
+    `build` is the run's game version, for owners()."""
     slots = 1 if _solo(events) else _party_size(events)
     cause, touched, split, receipts = {}, set(), {}, set()
     for fight_events in party_fights(events):
         reading = dt.fight_hp.read(fight_events, receipts)
         cause.update(reading.causes)
         touched.update((fight_events[0].get("f"), turn) for turn in reading.touched)
-        dt.fight_hp.owners(fight_events, reading, slots, split)
+        dt.fight_hp.owners(fight_events, reading, slots, split, build=build)
     return cause, touched, split, receipts
 
 
@@ -232,7 +233,7 @@ def _own_turns(events, view, touched):
             if (opened or not windows) and (e["f"], e["t"]) in touched}
 
 
-def records(log, slot, timeline=None, *, log_health=None, final=None, reading=None):
+def records(log, slot, timeline=None, *, log_health=None, final=None, reading=None, build=None):
     """Largest-of-the-run numbers for one player's slot, from one run's event log (None when
     the log has no event that may be public). In a solo run, turns a player took back are left out
     of the log first (measured.read_final, which `timeline`'s turn counts settle ties for), so the
@@ -241,7 +242,8 @@ def records(log, slot, timeline=None, *, log_health=None, final=None, reading=No
     out (None) when such a fight could beat it: any of its turns or hits, as logged with the undone
     plays included (an upper bound on what stood), is higher than the best settled one. A tie keeps
     the record. `final` is read_final's result for this log, when the caller has it, and `reading`
-    is (events, read_damage(events)), used when those are the very events read here."""
+    is (events, read_damage(events)), used when those are the very events read here. `build` is the run's game
+    version (default: the log's), which decides Concoct's Poison (fight_hp.owners)."""
     # Attempts the player quit and replayed are for private study: never part of a record.
     final = final or read_final(log, timeline, log_health)
     ev = final.projected.get("log") or []
@@ -265,7 +267,8 @@ def records(log, slot, timeline=None, *, log_health=None, final=None, reading=No
 
     # fight_hp.py's reading of every hit on a creature, and the turns a player took back: those
     # give no turn records, since the log holds both versions of them.
-    cause, touched, split, receipts = reading[1] if reading and reading[0] is ev else read_damage(ev)
+    cause, touched, split, receipts = (reading[1] if reading and reading[0] is ev
+                                       else read_damage(ev, build or log.get("build")))
     raw_touched = set(touched)
 
     plays = defaultdict(set)      # (fight, turn) -> cards played by hand

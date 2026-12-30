@@ -415,6 +415,43 @@ class OnlyLivingEnemiesCount(unittest.TestCase):
         self.assertEqual((got["cardsInTurn"]["n"], got["damageInTurn"]["n"], got["blockTotal"]), (1, 11, 5))
 
 
+class ConcoctNeedsACheckedVersion(unittest.TestCase):
+    """The run's game version reaches fight_hp.owners() from the floor numbers, records and turn peaks."""
+
+    @staticmethod
+    def log():
+        power = {"targetId": 4, "c": "toad", "p": "POWER.POISON_POWER"}
+        items = [("fight0", {"enc": "ENCOUNTER.TOAD", "damageSlots": 2}), ("turn0", {"targetSlot": 0}),
+                 ("pow", {"c": "P", "p": "POWER.CONCOCT_POWER", "d": 3, "n": 3, "sourceSlot": 0, "targetSlot": 1}),
+                 ("hp", {"c": "toad", "targetId": 4, "d": -5, "hp": 40}),
+                 ("hit", {"by": "P", "t": "toad", "targetId": 4, "enemy": True, "total": 5, "unb": 5, "ovk": 0, "action": 7,
+                          "sourceSlot": 1, "card": "CARD.BASH"}),
+                 ("pow", {**power, "d": 3, "n": 3, "sourceSlot": 1, "action": 7}),
+                 ("hp", {"c": "toad", "targetId": 4, "d": -3, "hp": 37}),
+                 ("hit", {"t": "toad", "targetId": 4, "enemy": True, "unb": 3, "ovk": 0}),
+                 ("pow", {**power, "d": -1, "n": 2}), ("fight1", {})]
+        return [{"q": q, "f": 0, "t": 1, "k": k, "a": a} for q, (k, a) in enumerate(items, 1)]
+
+    def test_each_path_credits_only_a_checked_version(self):
+        import records
+        import showcase
+        for build, seats in (("v0.115.0", [3, 5]), ("v0.114.0", [3, 5]), ("v0.113.1", [0, 8]), (None, [0, 8])):
+            with self.subTest(build=build):
+                log = {"v": 3, "log": self.log(), **({"build": build} if build else {})}
+                derived = measured.dt.derive(log, {}, junk=frozenset())
+                self.assertEqual(derived["fights"][0]["damageBySlot"], seats)
+                self.assertEqual(records.records(log, 1)["damageInTurn"]["n"], seats[1])
+                self.assertEqual(showcase.turn_peaks(log, 1)["hit"], seats[1])
+                bare = {"v": 3, "log": self.log()}  # the run's version, where the log names none
+                self.assertEqual(records.records(bare, 1, build=build)["damageInTurn"]["n"], seats[1])
+                self.assertEqual(showcase.turn_peaks(bare, 1, build=build)["hit"], seats[1])
+                self.assertEqual(handler._slot_records(bare, 1, strict=True, build=build)["damageInTurn"]["n"],
+                                 seats[1])
+                row = _measured(bare, [{"floor": 1, "turns": 1, "enc": "ENCOUNTER.TOAD"}],  # unwrapped: no build stays none
+                                run={"mp": True, "build": build})[0]
+                self.assertEqual(row["damageBySlot"], seats)
+
+
 class TurnRecordsCountEachPlayOnce(unittest.TestCase):
     @staticmethod
     def records_of(*items):
@@ -1241,13 +1278,17 @@ class DerivationVersionGuard(unittest.TestCase):
 
     FILES = ("tools/power_curve/derive_telemetry.py", "tools/power_curve/fight_hp.py", "tools/power_curve/kept.py",
              "infra/lambda/ingest/measured.py",
-             "infra/lambda/ingest/records.py")
+             "infra/lambda/ingest/records.py", "tools/power_curve/concoct_checked.json")
     # A run.PARSER_VERSION bump also rebuilds records and measured rows, from the raw uploads; 33 does that here,
     # so the version stays 5 (moving it would re-read every stored log).
     # The co-op split of damage with no dealer (fight_hp.owners) moved the hash under 5 too: it must ship with a parser
     # bump that rebuilds everything from raw uploads in the same release.
     # Parser 36 rebuilds records from raw uploads for every upload with a fight log (scope "line_contains telemetry"); only records change, and records need a log.
-    PINNED_AT = (5, "8fe56d657a3d8150eb9ed885a59f31afff1f75408a892e7356a15b8e791a4556")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
+    # Parser 37 (Concoct's Poison goes to who played Concoct) rebuilds from raw uploads every upload whose log holds
+    # Concoct's power (scope "line_contains POWER.CONCOCT_POWER"); no other log reads differently, so the version stays 5.
+    # The same unshipped parser 37 gates that credit on the game versions in concoct_checked.json. Listing or unlisting a
+    # version later needs its own parser bump with that scope (line_contains "POWER.CONCOCT_POWER").
+    PINNED_AT = (5, "209da5f7b280d37ee0076bb1599b019dd3391ec93e7bae75af143d5e5813b292")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
 
     def digest(self):
         import hashlib
@@ -1259,7 +1300,7 @@ class DerivationVersionGuard(unittest.TestCase):
     def test_the_reading_and_its_version_move_together(self):
         self.assertEqual(
             (handler.DERIVATION_VERSION, self.digest()), self.PINNED_AT,
-            "The text of derive_telemetry.py, fight_hp.py, kept.py, measured.py or records.py changed. If what a run publishes "
+            "The text of derive_telemetry.py, fight_hp.py, kept.py, measured.py, records.py or concoct_checked.json changed. If what a run publishes "
             "can differ, bump DERIVATION_VERSION in handler.py (the deploy then re-derives every run's "
             "numbers and records from its stored log), unless the same change bumps run.PARSER_VERSION with an "
             "\"all\" scope, which rebuilds them from the raw uploads; either way put the new pair in PINNED_AT.")

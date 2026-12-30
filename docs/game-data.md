@@ -199,11 +199,15 @@ only the badges.
 | Poison tick, including extra ones from Accelerant or Outbreak | No dealer is passed, so no one is credited. | `PoisonPower.Trigger` | Differs: shared by whose Poison is on the enemy. |
 | Doom kill | A plain kill, not damage: no damage is recorded or credited. | `DoomPower.DoomKill`, `CreatureCmd.Kill` | Differs: shared by whose Doom is on the enemy. |
 | Time's Up | An ordinary attack by the player who played it; the enemy's Doom sets its size, then Vulnerable, Weak and the like apply. | `TimesUp`, `CreatureCmd.Damage` | Follows: all to the player who played it. |
-| Concoct's Poison | The attacking ally is its applier. Its ticks are Poison: no one. | `ConcoctPower.AfterDamageGiven` | Follows for the applier: the attacker. |
+| Concoct's Poison | The attacking ally is its applier. Its ticks are Poison: no one. | `ConcoctPower.AfterDamageGiven` | Differs: where the log proves the Poison was Concoct's, it is the Concoct player's (the game names the attacker); otherwise the attacker's. The Concoct player gets it only in game versions whose code for this has been checked (`tools/concoct_fingerprint.py`). Listing a version needs a `PARSER_VERSION` bump with a rebuild scope `line_contains` `"POWER.CONCOCT_POWER"` (`tools/rebuild_scope.py`), so published runs are read again. |
 | Debuffs applied | One per time a player puts a debuff on someone else, whatever the amount. A temporary power itself isn't counted, but the Strength loss it applies is. | `DebufferModel.AfterPowerAmountChanged` | Not shown. |
 | Damage Leader badge | The highest `damage_dealt` (first player on a tie); multiplayer only, and only if Act 1's history has at least 5 map points. | `Models/Badges/DamageLeader` | Shown as the game awarded it. |
 
 Where the log can't show who applied a stack, that share goes to no one on the site.
+
+Crediting Poison and Doom to the players who applied them, and counting pet hits (Osty) as their owner's, are
+deliberate differences from the game: a player built around them should not lose that
+damage. Do not "correct" them to match the game.
 
 Checked against stored runs (2026-12-30): of 299 multiplayer runs with a usable log, 18 have a different top
 player with and without Poison and Doom. The badge agreed with the count without them in all 18.

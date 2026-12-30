@@ -736,6 +736,7 @@ def log_facts(log, seat, solo, flagged=(), party=1, bread=()):
     plays, blocked, energy = Counter(), Counter(), {}  # per (fight, turn) of `seat`
     paid, played = defaultdict(Counter), defaultdict(set)  # payments and plays by instance, per (fight, turn) of `seat`
     fights, gained, finals = Counter(), [], []
+    dealt, seatless = [], False  # per fight (HP each seat's own hits took, whether it has its fight1)
     marked, rose = set(), set()  # fights with an HP take-back or a card out of place; with an unlogged rise
     blocks = {}  # fight: (least, most) block its final version can have gained
     indexed = seats = hand = False
@@ -746,7 +747,9 @@ def log_facts(log, seat, solo, flagged=(), party=1, bread=()):
         later = events[starts[n + 1]].get("f") if n + 1 < len(starts) else None
         enc = (fight_events[0].get("a") or {}).get("enc")
         fights[enc] += 1
-        undone = fight_hp.read(fight_events).touched
+        reading = fight_hp.read(fight_events)
+        undone = reading.touched
+        hits, closed = [0] * party, False
         number, top, last_reset, dead = {}, {}, {}, 0
         if party == 1:
             if undone or card_out_of_place(fight_events, seat):
@@ -792,8 +795,17 @@ def log_facts(log, seat, solo, flagged=(), party=1, bread=()):
                 if s == seat:
                     blocked[key[1:]] += whole(a.get("n"))
                 continue
-            if k == "fight1":
-                over = True
+            if k == "hit":
+                # what the game adds to a player's DamageDealt: its own unblocked hits on anything but a player
+                hp = a.get("unb")
+                if (a.get("by") == "P" and a.get("t") != "P" and type(hp) is int and hp > 0
+                        and reading.causes.get(fight_hp.ref(e)) != "undone"):
+                    if type(source) is int and 0 <= source < party:
+                        hits[source] += hp
+                    else:
+                        seatless = True
+            elif k == "fight1":
+                over = closed = True
                 for s in list(book.open):
                     book.close(s)
             elif k == "side0":
@@ -948,6 +960,7 @@ def log_facts(log, seat, solo, flagged=(), party=1, bread=()):
             figure = figure and all(type(a.get("n")) is int for a in grants)
         gained.append((enc, {s: total for s, (total, _) in got.items()}, figure, f))
         finals.append(final_turns(fight_events) if party == 1 else None)
+        dealt.append((hits, closed))
 
     unjudged = None if solo or seats else "no seats"
     # A rise with nothing logged is a take-back when the same fight shows one another way. A run that
@@ -1016,6 +1029,7 @@ def log_facts(log, seat, solo, flagged=(), party=1, bread=()):
            "gaps": gaps if ledger_on else [], "balance": bool(ledger_on and book.turns), "ledger": ledger,
            "gained": [(enc, got, figure, f in hit | rose) for enc, got, figure, f in gained],
            "finals": finals, "undone": bool(hit) and party == 1, "numbers": [f for *_, f in gained],
+           "dealt": None if seatless else dealt,
            "raw": {"cards": cards, "energy": most_held, "block": blocked},
            "reached": {"cards": cards, "energy": reached, "block": blocked},  # what a turn shows as logged
            "block_total": sum(blocked.values()),
@@ -1079,6 +1093,26 @@ class PackedLog:
         return pickle.loads(zlib.decompress(self.data))
 
 
+def _floors_by_encounter(timeline):
+    """{encounter: the floors (from 1) it was fought on, in order}."""
+    out = defaultdict(list)
+    for e in timeline:
+        if type(e.get("floor")) is int and e.get("turns"):
+            out[e.get("fight") or e.get("enc")].append(e["floor"] + 1)
+    return {enc: sorted(floors) for enc, floors in out.items()}
+
+
+def _floors_of(timeline, encounters):
+    """Each logged fight's floor, matched by occurrence; None where the log and the page hold a different
+    number of fights with that encounter."""
+    floors, total, seen, out = _floors_by_encounter(timeline), Counter(encounters), Counter(), []
+    for enc in encounters:
+        found = floors.get(enc, [])
+        out.append(found[seen[enc]] if len(found) == total[enc] else None)
+        seen[enc] += 1
+    return out
+
+
 class Run:
     """One published run beside its source copy."""
 
@@ -1110,6 +1144,31 @@ class Run:
         return f"profile parsed before version {needed}" if type(self.parser) is not int or self.parser < needed \
             else None
 
+    def concoct_skulls(self, floor):
+        """The seats the run file shows holding Snecko Skull on arriving at `floor` (None: ever), for _Owners,
+        which takes the log's snapshots over this; None for a profile parsed before Concoct's Poison was
+        credited to its giver, or a game version whose code for it is unchecked (fight_hp.concoct_checked)."""
+        if (type(self.parser) is not int or self.parser < CONCOCT_PARSER
+                or not fight_hp.concoct_checked(self.doc.get("build_id"))):
+            return None
+        return frozenset(seat for seat, player in enumerate(self.doc.get("players") or [])
+                         if self._held_skull(seat, player, floor))
+
+    def _held_skull(self, seat, player, floor):
+        if any(r.get("id") == SNECKO_SKULL and (floor is None or (r.get("floor_added_to_deck") or 0) < floor)
+               for r in player.get("relics") or []):
+            return True
+        picked = None  # the first floor a pick of it is recorded on
+        for n, node in enumerate(self.nodes, 1):
+            stats = node.get("player_stats") or []
+            s = stats[seat] if seat < len(stats) and isinstance(stats[seat], dict) else {}
+            if picked is None and SNECKO_SKULL in ids(_picked(s, "relic_choices"), "choice"):
+                picked = n
+            if SNECKO_SKULL in (s.get("relics_removed") or []):  # traded away since
+                if floor is None or (n >= floor and (picked is None or picked < floor)):
+                    return True
+        return False
+
     def peaks(self):
         """Each logged fight's peak damage walk (_peak_fight), for peak_damage and log_records: (fight number,
         encounter, events, whether a turn in it may have been undone, *_peak_fight's figures). Walked once and
@@ -1124,10 +1183,12 @@ class Run:
                 elif logged:
                     logged[-1][2].append(e)
             marked = {f for (*_, flag), f in zip(self.log["gained"], self.log["numbers"]) if flag}
+            floors = _floors_of(self.timeline, [enc for _, enc, _ in logged])
             cached = self.__dict__["_nc_peaks"] = [
                 (f, enc, events,
                  bool(f in marked or fight_hp.read(events).touched or card_out_of_place(events, self.seat)),
-                 *_peak_fight(events, self.seat if party > 1 else 0, party)) for f, enc, events in logged]
+                 *_peak_fight(events, self.seat if party > 1 else 0, party, self.concoct_skulls(floor)))
+                for (f, enc, events), floor in zip(logged, floors)]
         return cached
 
     def peak_value(self, parts):
@@ -1709,6 +1770,13 @@ def _coverage(run, facts):
 # figure that differs, is negative or adds up to more than `removed` fails. HP nobody gets must have one of the
 # reasons in OWNER_REASONS; any other fails, naming the fight, the kind of event and the HP. It shares only
 # fight_hp's reading of which losses count. A co-op log with no seat numbers is not judged.
+# From parser CONCOCT_PARSER on, the Poison that Concoct adds is credited to whoever played Concoct, not to
+# the holder who attacked (Models/Powers/ConcoctPower.cs), but only where the log proves it (_Owners._concocted)
+# and only for the game versions in tools/power_curve/concoct_checked.json.
+
+CONCOCT_PARSER = 37
+CONCOCT, ENVENOM = "POWER.CONCOCT_POWER", "POWER.ENVENOM_POWER"
+CORROSIVE_WAVE, SNECKO_SKULL = "POWER.CORROSIVE_WAVE_POWER", "RELIC.SNECKO_SKULL"
 
 def _creature(a, name):
     key = a.get("targetId")
@@ -1719,12 +1787,30 @@ def _count(v):
     return v if type(v) is int and v > 0 else 0
 
 
+def _skulls_at(events, skulls):
+    """`skulls`, corrected by what the fight's snapshots show each seat holding."""
+    out = set(skulls)
+    for e in events:
+        if e.get("k") != "snap":
+            continue
+        for p in (e.get("a") or {}).get("you") or []:
+            relics = p.get("relics") if isinstance(p, dict) else None
+            if isinstance(relics, list):
+                held = SNECKO_SKULL in ids(relics)
+                (out.add if held else out.discard)(p.get("slot"))
+    return frozenset(out)
+
+
 class _Owners:
     """One fight's damage by seat, from the log alone. A stack is {owner: Fraction}, an owner being a seat
     or the reason from OWNER_REASONS that nobody is."""
 
-    def __init__(self, events, party):
+    def __init__(self, events, party, skulls=None):
+        """`skulls`: the seats the run file shows holding Snecko Skull, or None to leave Concoct's Poison with
+        the holder."""
         self.events, self.party = events, party
+        self.skulls = None if skulls is None else _skulls_at(events, skulls)
+        self.concoct, self.envenom, self.corrosive = {}, {}, set()  # by holder's seat
         self.causes = fight_hp.read(events).causes  # only for which losses count
         self.owned = [Fraction(0)] * party
         self.direct = 0
@@ -1737,6 +1823,8 @@ class _Owners:
             a, kind = e.get("a") or {}, e.get("k")
             if kind == "pow":
                 self._power(i, a)
+            elif kind == "side1":  # ConcoctPower and CorrosiveWavePower, AfterSideTurnEnd
+                (self.concoct if a.get("side") == "Enemy" else self.corrosive).clear()
             elif kind == "action0":
                 self._action(a)
             elif kind == "play1" and self.repeats[a.get("action")] > 1:
@@ -1755,6 +1843,7 @@ class _Owners:
         self.sides, self.turn_marks, self.demise_marks = [], [], []  # positions, in order
         self.hits, self.ticks, self.hps, self.resolved = (defaultdict(list) for _ in range(4))
         self.hit_ids = set()
+        self.attacks = Counter()  # (action, creature, seat): unblocked attack hits not yet matched to a Poison
         self.has_actions = False
         for i, e in enumerate(self.events):
             a, kind = e.get("a") or {}, e.get("k")
@@ -1777,6 +1866,10 @@ class _Owners:
                 self.hits[_creature(a, a.get("t"))].append(i)
                 if a.get("damageId") is not None:
                     self.hit_ids.add(a["damageId"])
+                seat = self._seat(a.get("sourceSlot"))
+                if (seat is not None and a.get("action") is not None and a.get("by") == "P" and a.get("card")
+                        and a.get("t") != "P" and a.get("enemy") is True and _count(a.get("unb"))):
+                    self.attacks[a["action"], _creature(a, a.get("t")), seat] += 1
             elif kind == "pow" and a.get("p") == POISON and a.get("d") == -1 and a.get("sourceSlot") is None:
                 self.ticks[_creature(a, a.get("c"))].append(i)
             elif kind == "hp":
@@ -1808,6 +1901,7 @@ class _Owners:
                 self.haunt[seat] = n
             return
         if a.get("c") == "P":
+            self._held(a, power, n, d)
             return
         key = _creature(a, a.get("c"))
         if power == STRANGLE:
@@ -1837,12 +1931,46 @@ class _Owners:
             stack = {owner: amount * n / total for owner, amount in stack.items()}
         self.stacks[key, power] = stack
 
+    def _held(self, a, power, n, d):
+        """A player's own power that decides whose Poison follows."""
+        holder = self._seat(a.get("targetSlot"))
+        if holder is None:
+            return
+        if power == ENVENOM:
+            self.envenom[holder] = n
+        elif power == CORROSIVE_WAVE:
+            (self.corrosive.add if n > 0 else self.corrosive.discard)(holder)
+        elif power == CONCOCT:
+            shares = {} if n == d else dict(self.concoct.get(holder, {}))
+            missed = n != sum(shares.values()) + d
+            giver = self._seat(a.get("sourceSlot"))
+            if d > 0:
+                shares[giver] = shares.get(giver, 0) + d
+            if n <= 0:
+                self.concoct.pop(holder, None)
+            else:  # a stack the log does not add up has no known giver
+                self.concoct[holder] = {None: n} if missed or d < 0 else shares
+
+    def _concocted(self, a, key, d):
+        """The givers' shares of a Poison gain that Concoct added, or None where that is not proven."""
+        holder, action = self._seat(a.get("sourceSlot")), a.get("action")
+        shares = self.concoct.get(holder)
+        if self.skulls is None or not shares or None in shares or a.get("card") or action is None:
+            return None
+        stacked = sum(shares.values())
+        if (d != stacked + (holder in self.skulls) or self.envenom.get(holder) == stacked
+                or holder in self.corrosive or not self.attacks[action, key, holder]):
+            return None
+        self.attacks[action, key, holder] -= 1
+        return [(giver, Fraction(d * amount, stacked)) for giver, amount in shares.items()]
+
     def _gained(self, i, a, key, power, d):
         """(owner, amount) of a gain. Misery hands on the shares its target held before the attack."""
         seat = self._seat(a.get("sourceSlot"))
         applier = seat if seat is not None else NO_APPLIER
         if a.get("card") != "CARD.MISERY":
-            return [(applier, Fraction(d))]
+            found = self._concocted(a, key, d) if power == POISON else None
+            return found or [(applier, Fraction(d))]
         if a.get("action") is not None:
             origin, frozen = self.frozen.get(a["action"], (None, {}))
         else:
@@ -2062,8 +2190,8 @@ def rule_damage_owner(run):
             current.append(e)
             if e.get("k") == "fight1":
                 current = None
-    by_floor = {e["floor"] + 1: e.get("fight") or e.get("enc") for e in run.timeline
-                if type(e.get("floor")) is int and e.get("turns")}
+    on = _floors_by_encounter(run.timeline)
+    by_floor = {floor: enc for enc, floors in on.items() for floor in floors}
     bad, unjudged, checked = [], [], 0
     for row in rows:
         floor, shown, removed = row.get("floor"), row["damageBySlot"], row.get("removed")
@@ -2072,12 +2200,11 @@ def rule_damage_owner(run):
         if not fights:
             unjudged.append("the row's fight cannot be found in the log")
             continue
-        floors = sorted(f for f, e in by_floor.items() if e == enc)
-        if len(fights) == len(floors):
-            fights = [fights[floors.index(floor)]]
+        if len(fights) == len(on[enc]):
+            fights = [fights[on[enc].index(floor)]]
         checked += 1
-        judged = [_judge_owners(f"measured floor {floor} {enc}", shown, removed, _Owners(f, party))
-                  for f in fights]
+        judged = [_judge_owners(f"measured floor {floor} {enc}", shown, removed,
+                                _Owners(f, party, run.concoct_skulls(floor))) for f in fights]
         found, walk = min(judged, key=lambda j: len(j[0]))
         bad += found
         run.tally[OWNER, "owned directly"] += walk.direct
@@ -2133,9 +2260,9 @@ PEAK_UNDONE = "the peak turn is in a fight with an undone turn"
 class _PeakOwners(_Owners):
     """_Owners, also keeping each no-dealer loss's split: {event index: (HP per seat, source)}."""
 
-    def __init__(self, events, party):
+    def __init__(self, events, party, skulls=None):
         self.split, self.source = {}, "other"
-        super().__init__(events, party)
+        super().__init__(events, party, skulls)
 
     def _credit(self, source, hp, shares):
         self.source = source
@@ -2155,12 +2282,12 @@ class _PeakOwners(_Owners):
         self._keep(i, lambda: super(_PeakOwners, self)._loss(i, e, a))
 
 
-def _peak_fight(events, seat, party):
+def _peak_fight(events, seat, party, skulls=None):
     """One fight's ({turn: {part: damage}}, {turn: damage nobody can be named for}, enemy HP removed,
     HP of the counted hits that show no HP loss, {turn: overkill in own and pet hits}, whether a pet hit with
     overkill has no owner)."""
     closed = next((k + 1 for k, e in enumerate(events) if e.get("k") == "fight1"), len(events))
-    walk = _PeakOwners(events[:closed], party)
+    walk = _PeakOwners(events[:closed], party, skulls)
     waiting, receipt_only = defaultdict(list), {}
     silent = 0
     emptied, doomed = {}, set()  # losses to 0 HP with no hit yet: {index: name}; those a `doom` event names
@@ -2370,6 +2497,59 @@ def rule_log_coverage(run):
     if run.log is None:
         raise NotJudged("no event log to compare with")
     return 1, _coverage(run, run.log)
+
+
+# -- Damage leader ------------------------------------------------------------
+# The game's Damage Leader badge is a second witness of who hit hardest (Models/Badges/DamageLeader.cs): the
+# first player with the most ExtraFields.DamageDealt, the unblocked HP its own hits took off enemies
+# (CreatureCmd.cs: no pet, Poison, Doom or other damage without a player dealing it), from 5 map points in
+# Act 1 on.
+
+DAMAGE_LEADER, LEADER_POINTS = "DAMAGE_LEADER", 5
+
+
+def rule_damage_leader(run):
+    """The uploader of a multiplayer run has the Damage Leader badge exactly when the log says they hit
+    hardest. Judged only where the log holds every fight of the run file."""
+    party, badges = len(run.doc.get("players") or []), run.pub.get("badges")
+    if party < 2 or badges is None:
+        return 0, []
+    me = run.pub.get("partySlot")
+    if type(me) is not int:
+        raise NotJudged("the record names no seat for the uploader")
+    if run.log is None:
+        raise NotJudged("no event log to compare with")
+    if run.log["unjudged"]:
+        raise NotJudged(run.log["unjudged"])
+    if _lacks_fight(run, run.log) or run.log["cut"]:
+        raise NotJudged("the log does not hold every fight of the run")
+    done = run.log["dealt"]  # log_facts, per fight
+    if done is None:
+        raise NotJudged("a player's hit in the log has no seat")
+    if not done:
+        raise NotJudged("the log holds no fight")
+    totals = [sum(seat) for seat in zip(*(hits for hits, _ in done))]
+    leader = totals.index(max(totals))
+    last, closed = done[-1]
+    if not closed:
+        # the game may have saved the run before this fight or after it
+        earlier = [total - own for total, own in zip(totals, last)]
+        if earlier.index(max(earlier)) != leader:
+            raise NotJudged("the unfinished last fight decides who leads")
+    acts = run.doc.get("map_point_history") or [[]]
+    expected = leader == me and len(acts[0]) >= LEADER_POINTS
+    published = any(b.get("id") == DAMAGE_LEADER for b in badges)
+    return 1, [] if published == expected else [(f"badges {DAMAGE_LEADER}", published, expected)]
+
+
+def abandoned_no_badges(run, field, published, expected):
+    """An abandoned run is saved with no badges (RunHistoryUtilities.GetBadgesForPlayer)."""
+    return published is False and bool(run.doc.get("was_abandoned"))
+
+
+def blitz_no_badges(run, field, published, expected):
+    """A Blitz run has no badges (ScoreUtility.GetBadges)."""
+    return published is False and run.doc.get("game_mode") == "blitz"
 
 
 def _relic_rows(run):
@@ -3733,6 +3913,9 @@ RULES = [
     Rule("damage_owner", "measured[].damageBySlot", "log hits, power stacks and HP losses", rule_damage_owner),
     Rule("peak_damage", "records.damageInTurn", "log hits, power stacks and HP losses", rule_peak_damage,
          ((NO_HP_LOSS, lambda run, field, published, expected: field.endswith(NO_HP_LOSS)),) + SHORTER_COPY),
+    Rule("damage_leader", "badges DAMAGE_LEADER of the uploader (partySlot)", "log hits by each player",
+         rule_damage_leader, (("abandoned run, the game awards no badges", abandoned_no_badges),
+                              ("Blitz run, the game awards no badges", blitz_no_badges)), log=True),
     Rule("site_totals", "users/_stats.json.gz", "a count of the published runs"),
     Rule("answer_key", "the published run", "tools/answer_key.json, read by hand"),
 ]

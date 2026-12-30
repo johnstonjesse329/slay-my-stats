@@ -119,7 +119,8 @@ def key():
 
 # The tiny run can't feed the number_checks rules, which have their own planted-mistake tests. votes stays:
 # it shows that what this tool writes reaches a rule.
-ELSEWHERE = {r.name for r in all_rules()} - {"votes"}
+# damage_leader needs a multiplayer run; its own tests are in test_check_published.py
+ELSEWHERE = {r.name for r in all_rules()} - {"votes"} | {"damage_leader"}
 NOTE = "feedback/1700000000-" + "a" * 32 + ".json"
 
 

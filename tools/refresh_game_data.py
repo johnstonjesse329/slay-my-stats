@@ -673,6 +673,11 @@ def main():
         shutil.rmtree(old, ignore_errors=True)
         print(f"--- recovery ok ({time.time()-t0:.0f}s)")
 
+    # Warns only: the Concoct credit waits for this version's game code to be checked.
+    if subprocess.run([sys.executable, str(ROOT / "tools" / "concoct_fingerprint.py"), "--game", str(game)], cwd=ROOT).returncode:
+        print("\n!!! WARNING: the game code behind Concoct's Poison credit changed or could not be read. "
+              "See tools/concoct_fingerprint.py. !!!\n")
+
     # Keep the data this refresh is about to overwrite, so the patch can be diffed
     # afterwards (tools/diff_game_data.py). Named by the version it was built from,
     # and never overwritten: after a half-finished refresh the provenance still

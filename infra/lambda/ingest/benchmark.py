@@ -111,7 +111,7 @@ def _code_version():
     `run_fights` doesn't."""
     h = hashlib.sha256(b"upload-cache-1")
     for path in (__file__, fight_demand.__file__, showcase.__file__, run_module.__file__, showcase._SYNERGY_FILE,
-                 pick_screens.__file__, PICK_CARDS_FILE, measured.dt.__file__, measured.dt.fight_hp.__file__, measured.kept_log.__file__, measured.__file__, run_records.__file__,
+                 pick_screens.__file__, PICK_CARDS_FILE, measured.dt.__file__, measured.dt.fight_hp.__file__, measured.dt.fight_hp.CHECKED_FILE, measured.kept_log.__file__, measured.__file__, run_records.__file__,
                  hall.__file__):
         try:
             h.update(Path(path).read_bytes())
@@ -460,6 +460,7 @@ def _parse_upload(key, body, showcase_since, shared):
                         "ts": raw["start_time"], "char": player.get("character"),
                         "asc": raw.get("ascension") or 0, "deck": sum(1 for c in player.get("deck") or [] if c.get("id")),
                         "slot": slot,
+                        "build": raw.get("build_id"),
                         "mode": raw.get("game_mode", "standard"),
                         "standard": raw.get("game_mode", "standard") == "standard"}
                     facts["boss_no_damage"] = no_damage()
@@ -836,7 +837,8 @@ def publish_showcase(store, by_run, facts, benchmark, now):
                  "op": f["standard"] and showcase.is_op(fights, benchmark["encounters"], benchmark["cuts"], slot),
                  "boss_no_damage": f["boss_no_damage"]}
             if got:
-                c.update(showcase.turn_peaks(_unpack(got[0]), slot, f.get("timeline"), f.get("logHealth")))
+                c.update(showcase.turn_peaks(_unpack(got[0]), slot, f.get("timeline"), f.get("logHealth"),
+                                             f.get("build")))
             candidates.append(c)
         previous = store.get(SHOWCASE_KEY)
         store.put(SHOWCASE_KEY, _pack(showcase.build(candidates, now)), {}, previous[2] if previous else None)

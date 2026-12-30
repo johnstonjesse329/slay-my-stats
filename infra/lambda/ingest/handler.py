@@ -611,21 +611,21 @@ def _run_records(cleaned: dict, data: dict, steam_id: str, *, final=None) -> dic
     try:
         slot = run.local_player_index(data, steam_id)
         if final is not None:
-            return _slot_records(cleaned, slot, final=final)
+            return _slot_records(cleaned, slot, final=final, build=data.get("build_id"))
         return _slot_records(cleaned, slot, timeline=run.extract_timeline(data, slot, shop_cards=False),
-                             log_health=run._log_health(data))
+                             log_health=run._log_health(data), build=data.get("build_id"))
     except Exception:  # noqa: BLE001 -- derived from game-process input; never fail an upload over it
         return None
 
 
 def _slot_records(cleaned: dict, slot: int, *, strict: bool = False, timeline: list | None = None,
-                  log_health: dict | None = None, final=None) -> dict | None:
+                  log_health: dict | None = None, final=None, build: str | None = None) -> dict | None:
     """`records` of one player's seat, or none for a log with no events (a summary-shaped one).
     `strict` lets the exception through, as for _measured_rows."""
     if not isinstance(cleaned.get("log"), list):
         return None
     try:
-        return run_records.records(cleaned, slot, timeline, log_health=log_health, final=final)
+        return run_records.records(cleaned, slot, timeline, log_health=log_health, final=final, build=build)
     except Exception:  # noqa: BLE001 -- derived from game-process input
         if strict:
             raise

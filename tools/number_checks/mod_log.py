@@ -37,7 +37,7 @@ DEBUFFS = frozenset(f"POWER.{n}_POWER" for n in """
 # Counter powers that may go negative, and are a debuff when they do (PowerModel.GetTypeForAmount).
 SIGNED_DEBUFFS = frozenset(f"POWER.{n}_POWER" for n in ("DEXTERITY", "FOCUS", "SHRIEK", "SHRINK", "STRENGTH"))
 _NEEDS = ("tools/number_checks/*.py", "tools/power_curve/derive_telemetry.py", "tools/power_curve/fight_hp.py",
-          "tools/game_data_resolver.py", "tools/game_builds.py", "tools/pck_root.py")
+          "tools/power_curve/concoct_checked.json", "tools/game_data_resolver.py", "tools/game_builds.py", "tools/pck_root.py")
 _MEASURED = ("infra/lambda/ingest/measured.py", "infra/lambda/ingest/records.py", "infra/lambda/ingest/handler.py")
 
 
