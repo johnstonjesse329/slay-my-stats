@@ -834,6 +834,12 @@ class Suite(World):
         self.assertEqual(self.go("a"), 2, self.out())
         self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "unchecked")
 
+    def test_an_OSError_copying_game_data_is_recorded_unchecked(self):
+        self.add()
+        with mock.patch.object(release_run, "copy_game_data", side_effect=OSError("nope")):
+            self.assertEqual(self.go("a"), 2, self.out())
+        self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "unchecked")
+
     def test_failed_gamma_deploy_kills_it(self):
         self.add()
         self.fake.fail["ship gamma"] = 1

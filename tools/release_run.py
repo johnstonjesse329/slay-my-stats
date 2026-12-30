@@ -666,6 +666,7 @@ class Run:
         self.main_dir = release.common_dir(repo).parent
         self.py = ship.venv_python()
         self.watching, self.moved, self.suite_base = False, "", ""   # the suite this run waits for
+        self.scope, self.data = None, ""
         self.job = progress.OFF
 
     def daily_warning(self) -> str:
