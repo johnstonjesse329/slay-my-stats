@@ -660,6 +660,7 @@
     const read = () => { try { return JSON.parse(sessionStorage.getItem(key())); } catch { return null; } };
     const spot = performance.getEntriesByType("navigation")[0]?.type === "back_forward" ? read() : null;
     history.scrollRestoration = "manual";  // the browser's own would ignore which list is shown
+    document.documentElement.dataset.scrollSpot = "tab";  // read by the intent check, which cannot go Back
     addEventListener("pagehide", () => {
       try { sessionStorage.setItem(key(), JSON.stringify({ y: scrollY, list: listShown() })); } catch { /* storage off: the top */ }
     });
