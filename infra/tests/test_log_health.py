@@ -353,6 +353,16 @@ class OtherAttempts(unittest.TestCase):
         found, floors = self.two(1, error=True)
         self.assertEqual(floors, [])
 
+    def test_a_fight_the_mod_lists_as_incomplete_leaves_the_floor_unproven(self):
+        first, second = t.attempt(0, 0), t.attempt(100, 1)
+        second.insert(-1, {**next(e for e in second if e["k"] == "turn0"), "q": 125.5,
+                           "a": {"turn": 2, "energy": 3}})
+        tl = [{"floor": 0, "turns": 1, "enc": "ENCOUNTER.X"}]
+        log, health = log_of(first, second), {"v": 1, "incompleteFights": [1]}
+        self.assertEqual(read(log, tl)[0], [1])
+        self.assertEqual(read(log, tl, health)[0], [])
+        self.assertTrue(measured.read_final(log, tl, health).doubtful)
+
 
 if __name__ == "__main__":
     unittest.main()

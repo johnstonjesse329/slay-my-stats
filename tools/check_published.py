@@ -3289,12 +3289,15 @@ def _lost_buys(run, visit):
         if price is None:
             return []
         least += price
-    if "RELIC.CAULDRON" not in got:    # its potions are free; any other potion taken was paid for too
-        for potion in _picked(s, "potion_choices"):
-            rarity = _potion_rarities().get(potion.get("choice"))
-            if not rarity:
-                return []
-            least += int(round({"Uncommon": 75, "Rare": 100}.get(rarity, 50) * 0.95) * discount)
+    potions = [_potion_rarities().get(p.get("choice")) for p in _picked(s, "potion_choices")]
+    paid = len(potions)    # every potion taken was paid for, except the five a Cauldron gives
+    if "RELIC.CAULDRON" in got:
+        paid = min(paid, max(paid - 5, len(s.get("bought_potions") or [])))
+    if paid:
+        if None in potions:
+            return []
+        prices = sorted(int(round({"Uncommon": 75, "Rare": 100}.get(r, 50) * 0.95) * discount) for r in potions)
+        least += sum(prices[:paid])    # which were the free ones is not recorded
     return picked if lost >= least - saving else []
 
 

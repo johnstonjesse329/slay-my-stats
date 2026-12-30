@@ -60,6 +60,7 @@ DOLLY = "RELIC.DOLLYS_MIRROR"      # copies one deck card when obtained
 # a Rare colourless card. MerchantCardEntry.GetCost is the base price.
 CARD_BASES = {"Common": 50, "Uncommon": 75, "Rare": 150}
 CAULDRON = "RELIC.CAULDRON"        # hands out free potions when obtained
+CAULDRON_POTIONS = 5
 POTION_BASES = {"Common": 50, "Uncommon": 75, "Rare": 100}    # MerchantPotionEntry.GetCost; any other rarity: 50
 COLOURLESS = "Colourless"          # a colourless card's kind, in place of its type
 COLOURLESS_FACTOR = 1.15
@@ -472,7 +473,7 @@ def lost_gold_buys(ps, held, got, version, card_info, relic_rarity, potion_rarit
     """The picked card rows of a shop that are proven purchases, or []. A run file written on another
     player's PC books a purchase as a picked row with the gold in gold_lost. Proof: no other card source
     on the floor, and gold_lost covers the lowest price of every card, relic and potion taken (potions are
-    free on a floor that got a Cauldron).
+    free on a floor that got a Cauldron, up to the five it gives and none when potions are listed as bought).
     The caller rules out modded runs and Blitz."""
     picked = [c["card"]["id"] for c in _dicts(ps.get("card_choices"))
               if c.get("was_picked") and isinstance(c.get("card"), dict) and c["card"].get("id")]
@@ -501,14 +502,18 @@ def lost_gold_buys(ps, held, got, version, card_info, relic_rarity, potion_rarit
         if rarity not in bases:
             return []
         least += bounds(bases[rarity], discount)[0]
-    if CAULDRON not in got:
-        for potion in _dicts(ps.get("potion_choices")):
-            if potion.get("was_picked"):
-                rarity = potion_rarity(potion.get("choice"))
-                if not rarity:
-                    return []
-                # MerchantPotionEntry.cs: the price rolls between the same edges as a card's
-                least += card_bounds(POTION_BASES.get(rarity, POTION_BASES["Common"]), discount)[0]
+    potions = [p.get("choice") for p in _dicts(ps.get("potion_choices")) if p.get("was_picked")]
+    paid = len(potions)
+    if CAULDRON in got:    # Cauldron.cs: it gives five; a potion beyond those, or listed as bought, was paid for
+        paid = min(max(paid - CAULDRON_POTIONS, len(ps.get("bought_potions") or [])), paid)
+    if paid:
+        rarities = [potion_rarity(p) for p in potions]
+        if not all(rarities):
+            return []
+        # MerchantPotionEntry.cs: the price rolls between the same edges as a card's. Which potions were
+        # the free ones is not recorded, so the cheapest count as the paid ones
+        least += sum(sorted(card_bounds(POTION_BASES.get(r, POTION_BASES["Common"]), discount)[0]
+                            for r in rarities)[:paid])
     return picked if lost >= least - saving else []
 
 

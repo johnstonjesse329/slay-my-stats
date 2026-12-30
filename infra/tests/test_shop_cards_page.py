@@ -172,6 +172,18 @@ class PurchasesBookedAsLostGold(unittest.TestCase):
         self.assertEqual(self.shop(potion_choices=potion * 5, relic_choices=cauldron, gold_lost=250)[0],
                          ["CARD.SHRUG_IT_OFF"])
 
+    def test_a_cauldrons_five_potions_are_free_and_no_more(self):
+        potion = [{"choice": "POTION.ATTACK_POTION", "was_picked": True}]
+        cauldron = [{"choice": "RELIC.CAULDRON", "was_picked": True}]
+        # gold_lost covers the card and the Cauldron, not a potion on top
+        lost = next(n for n in range(1, 400)
+                    if self.shop(relic_choices=cauldron, gold_lost=n)[0] == ["CARD.SHRUG_IT_OFF"])
+        for over, covered in (({"potion_choices": potion * 5}, True), ({"potion_choices": potion * 6}, False),
+                              ({"potion_choices": potion, "bought_potions": ["POTION.ATTACK_POTION"]}, False)):
+            with self.subTest(over=over):
+                got = self.shop(relic_choices=cauldron, gold_lost=lost, **over)
+                self.assertEqual(got[0] == ["CARD.SHRUG_IT_OFF"], covered)
+
     def test_unproven_ones_stay_as_before(self):
         for over in ({"gold_lost": 1}, {"gold_lost": 0},
                      {"relic_choices": [{"choice": "RELIC.ORRERY", "was_picked": True}]}):

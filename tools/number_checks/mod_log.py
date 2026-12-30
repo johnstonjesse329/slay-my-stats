@@ -1099,6 +1099,15 @@ def record_table(run, causes):
     return start, gains, own, pet_over, hits, block_total, encs
 
 
+def crowded(run):
+    """Whether the log holds more fights of an encounter (finished, or open and last) than the run file has
+    floors of it: the site then leaves attempts out, which these walks of the log do not tell apart."""
+    floors = Counter(floor_encounter(run, n) for n in range(1, len(run.nodes) + 1))
+    fights = fights_of(run)
+    held = Counter(f.enc for f in fights if f.closed or f is fights[-1])
+    return any(enc and floors[enc] and held[enc] > floors[enc] for enc in held)
+
+
 def rule_records(run):
     """The run's records against the log. Own hits in damageInTurn and overkillTotal are also counted here
     (record_table) without fight_hp.read's causes, so a wrong cause that drops one is found. Pet hits and
@@ -1112,10 +1121,7 @@ def rule_records(run):
         raise NotJudged(run.log["unjudged"])
     if records.get("events") != len(run.events):
         return 1, differs("records.events", records.get("events"), len(run.events))
-    floors = Counter(floor_encounter(run, n) for n in range(1, len(run.nodes) + 1))
-    fights = fights_of(run)
-    held = Counter(f.enc for f in fights if f.closed or f is fights[-1])
-    if any(enc and floors[enc] and held[enc] > floors[enc] for enc in held):
+    if crowded(run):
         # the records leave out the attempts no floor took, which this walk of the log does not tell apart
         raise NotJudged("the log holds more fights of an encounter than the run file has floors")
     solo = party_of(run) < 2

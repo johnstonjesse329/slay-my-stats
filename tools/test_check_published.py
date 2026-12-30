@@ -3028,3 +3028,31 @@ def test_records_of_a_floor_with_two_fights_are_not_judged():
     from number_checks import mod_log
     with pytest.raises(mod_log.NotJudged, match="more fights"):
         mod_log.rule_records(run)
+
+
+@pytest.mark.parametrize("taken, bought, proven", [(5, 0, True), (6, 0, False), (1, 1, False)])
+def test_a_cauldrons_five_potions_are_free_and_no_more(taken, bought, proven):
+    def shop(lost, **potions):
+        floors = booked_as_lost(lost)
+        stats = floors[-1]["player_stats"][0]
+        stats["relic_choices"] = [{"choice": "RELIC.CAULDRON", "was_picked": True}]
+        stats.update(potions)
+        run_ = card_run(floors, {})
+        run_.game = cp.Game(CARD_GAME.card_types, CARD_GAME.known, card_info=CARD_GAME.card_info,
+                            relic_rarity={"RELIC.CAULDRON": "Shop"})
+        return [p for v, _ in cp._card_shops(run_) for p in cp._lost_buys(run_, v)]
+
+    lost = next(n for n in range(1, 1000) if shop(n))    # covers the card and the Cauldron only
+    potion = {"choice": "POTION.ATTACK_POTION", "was_picked": True}
+    got = shop(lost, potion_choices=[potion] * taken, bought_potions=[potion["choice"]] * bought)
+    assert bool(got) == proven
+
+
+def test_showcase_peaks_of_a_floor_with_two_fights_are_not_judged():
+    events = seat_log((0, "fight1", {}), (1, "fight0", {"enc": "ENCOUNTER.TWICE"}), (1, "fight1", {}))
+    events[0]["a"]["enc"] = "ENCOUNTER.TWICE"
+    doc = {"players": [{}], "map_point_history": [[{"rooms": [{"model_id": "ENCOUNTER.TWICE", "turns_taken": 1}]}]]}
+    run = cp.Run({"timeline": []}, doc, 0, cp.log_facts(events, 0, solo=True), GAME)
+    run.raw_log = events
+    from number_checks import site_files
+    assert site_files.log_peaks(run, False) == (None, None)
