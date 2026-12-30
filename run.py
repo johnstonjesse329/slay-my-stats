@@ -3598,9 +3598,9 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
 </div>
 
 <div class="chart-box">
-  <div class="fav-head"><h2>Favorites</h2><div class="fav-selects" id="cards-fav-selects"></div></div>
+  <h2>Favorites</h2>
   <p class="chart-caption" id="cards-fav-caption">Your most-picked, best win rate and most-bought card of each rarity, beside the same for all players. Every card shows its win rate, with the count behind it underneath.</p>
-  <div class="fav-panels" id="cards-favorites"></div>
+  <div id="cards-favorites"></div>
 </div>
 
 <div class="chart-box">
@@ -3610,10 +3610,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
   <p class="chart-caption" id="cards-explainer" aria-live="polite">Card rewards from fights, events and Ancients. Shop cards are under Shops.</p>
   <div class="empty-action" id="cards-empty-action" hidden></div>
   <input type="text" class="seeds-input" id="cards-name-filter" placeholder="Filter by card name…" aria-label="Filter cards by name" style="max-width:260px;margin-bottom:0.75rem">
-  <div class="filter-group cards-who" id="cards-who" hidden>
-    <button class="toggle-btn active" id="cards-who-you">You</button>
-    <button class="toggle-btn" id="cards-who-all">All players</button>
-  </div>
+  <div class="roster-seg" id="cards-who" role="group" aria-label="Table population" hidden><button type="button" class="roster-seg-btn" id="cards-who-you" aria-pressed="true">You</button><button type="button" class="roster-seg-btn" id="cards-who-all" aria-pressed="false">All players</button></div>
   <div class="pivot-wrap cards-list">
     <table class="pivot" id="cards-table-main">
       <thead id="cards-thead"></thead>
@@ -3626,17 +3623,24 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
 
 <div id="page-relics" style="display:none">
 
-<div class="filter-bar" id="relics-filter-bar" data-act-bar hidden>
+<div class="filter-bar" id="relics-filter-bar">
   <div class="filter-group" id="relics-act-group" hidden></div>
+  <div class="filter-group">
+    <span class="filter-label">Rarity</span>
+    <button class="toggle-btn active" id="relics-rarity-all">All</button>
+    <button class="toggle-btn" id="relics-rarity-common">Common</button>
+    <button class="toggle-btn" id="relics-rarity-uncommon">Uncommon</button>
+    <button class="toggle-btn" id="relics-rarity-rare">Rare</button>
+    <button class="toggle-btn" id="relics-rarity-shop">Shop</button>
+    <button class="toggle-btn" id="relics-rarity-event">Event</button>
+    <button class="toggle-btn" id="relics-rarity-ancient">Ancient</button>
+    <button class="toggle-btn" id="relics-rarity-starter">Starter</button>
+  </div>
 </div>
 
 <div class="chart-box">
-  <div class="fav-head"><h2>Favorites</h2><div class="fav-selects" id="relics-fav-selects"></div></div>
+  <h2>Favorites</h2>
   <p class="chart-caption" id="relics-fav-caption">Each character's most-picked, best win rate and most-bought relic.</p>
-  <div class="filter-group relics-who" id="relics-who" hidden>
-    <button class="toggle-btn active" id="relics-who-you">You</button>
-    <button class="toggle-btn" id="relics-who-all">All players</button>
-  </div>
   <div id="relics-favorites"></div>
 </div>
 
@@ -3646,10 +3650,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
   <p class="chart-caption" id="relics-explainer">Obtained is every time you got a relic during a run. Picked and skipped only count real choices: shop relics you could afford, event and Ancient offers, and multiplayer chest votes our mod recorded.</p>
   <div class="empty-action" id="relics-empty-action" hidden></div>
   <input type="text" class="seeds-input" id="relics-name-filter" placeholder="Filter by relic name…" aria-label="Filter relics by name" style="max-width:260px;margin-bottom:0.75rem">
-  <div class="filter-group relics-table-who" id="relics-table-who" hidden>
-    <button class="toggle-btn active" id="relics-table-who-you">You</button>
-    <button class="toggle-btn" id="relics-table-who-all">All players</button>
-  </div>
+  <div class="roster-seg" id="relics-table-who" role="group" aria-label="Table population" hidden><button type="button" class="roster-seg-btn" id="relics-table-who-you" aria-pressed="true">You</button><button type="button" class="roster-seg-btn" id="relics-table-who-all" aria-pressed="false">All players</button></div>
   <div class="edge-fade">
     <div class="pivot-wrap relics-list">
       <table class="pivot" id="relics-table">

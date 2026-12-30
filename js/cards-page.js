@@ -2,14 +2,110 @@
 // Cards page
 // =========================================================================
 
+// ---- Shared with the Relics page (relics-page.js): the two tabs show the same kinds of thing the same way. ----
+
+// Both pick tables open sorted by this.
+const PICK_SORT = { key: "offered", dir: -1 };
+// The figure columns both pick tables start with, in this order: [key, label].
+const PICK_FIGURES = [["offered", "Offered"], ["pickRate", "Pick rate"], ["winPicked", "Win % picked"], ["winSkipped", "Win % skipped"]];
+// The same figure's column in the All players block: "offered" -> "gOffered".
+const allKey = key => "g" + key[0].toUpperCase() + key.slice(1);
+// Below this width a pick table shows one block of figures at a time, under the You / All players switch
+// (dashboard.css has the same width).
+const PICK_ONE_BLOCK_MQ = window.matchMedia("(max-width: 900px)");
+// Phones hide the text columns after the name: a sort by one would be out of sight.
+const pickSortHidden = key => PHONE_MQ.matches && ["owner", "type", "rarity"].includes(key);
+
+// Under this many all-players offers (or, for Win % obtained, times obtained) a rate is mostly luck, so it
+// can't top a sort in either direction. Rate column -> the count behind it.
+const PICK_THIN = 50;
+const PICK_RATE_COUNTS = { gPickRate: "gOffered", gWinPicked: "gOffered", gWinSkipped: "gOffered", gWinObtained: "gObtained" };
+// Sorts a pick table's rows in place by the chosen column.
+function sortPickRows(rows, key, dir) {
+  const count = PICK_RATE_COUNTS[key];
+  const thin = r => !!count && !(r[count] >= PICK_THIN);
+  const text = ["title", "owner", "type", "rarity"].includes(key);
+  return rows.sort((a, b) => {
+    if (thin(a) !== thin(b)) return thin(a) ? 1 : -1;
+    const av = a[key], bv = b[key];
+    const cmp = text ? String(av ?? "").localeCompare(String(bv ?? "")) : (av ?? -Infinity) - (bv ?? -Infinity);
+    return dir * (cmp || a.title.localeCompare(b.title));
+  });
+}
+
+// `key` moved into one audience's block, when it is one of the table's figure columns (`figures`, their keys).
+function sortKeyFor(key, showAll, figures) {
+  const base = figures.find(k => k === key || allKey(k) === key);
+  return base ? (showAll ? allKey(base) : base) : key;
+}
+
+const pickPct = (v, none = "—") => v == null ? `<span class="cards-none">${none}</span>` : `<span>${v}%</span>`;
+// "Win % skipped": offers none of which were skipped read "never".
+const pickSkipPct = (v, offers, wait = "—") => pickPct(v, offers ? "never" : wait);
+
+// Marks the pressed button of a segmented control (.roster-seg).
+const markSeg = (buttons, isOn) => buttons.forEach(b => b.setAttribute("aria-pressed", String(isOn(b))));
+
+// The You / All players switch above a pick table (#<id>, its buttons #<id>-you and #<id>-all), shown where one
+// block of figures is on screen at a time. A sort by a figure moves to the same figure of the block now shown.
+function setTableWho(id, table, showAll) {
+  table.classList.toggle("show-all", showAll);
+  ["you", "all"].forEach(w =>
+    document.getElementById(`${id}-${w}`).setAttribute("aria-pressed", String((w === "all") === showAll)));
+}
+function bindTableWho(id, tableId, figures, getKey, setKey, redraw) {
+  ["you", "all"].forEach(w => document.getElementById(`${id}-${w}`).addEventListener("click", () => {
+    setTableWho(id, document.getElementById(tableId), w === "all");
+    const key = sortKeyFor(getKey(), w === "all", figures);
+    if (key === getKey()) return;
+    setKey(key);
+    redraw();
+  }));
+}
+// Before a draw: the switch exists only when there is an All players block. Returns the sort key to draw with,
+// which is always a column on screen.
+function syncTableWho(id, table, hasAll, oneBlock, key, figures) {
+  document.getElementById(id).hidden = !hasAll;
+  if (!hasAll) setTableWho(id, table, false);
+  if (hasAll && !oneBlock) return key;
+  return sortKeyFor(key, hasAll && table.classList.contains("show-all"), figures);
+}
+
+// The same switch over the favorites, where only one of the two fits (dashboard.css).
+const favWhoHtml = showAll => `<div class="roster-seg fav-who" role="group" aria-label="Favorites population">${["you", "all"].map(w =>
+  `<button type="button" class="roster-seg-btn" aria-pressed="${(w === "all") === showAll}" data-fav-who="${w}">${w === "all" ? "All players" : "You"}</button>`).join("")}</div>`;
+function bindFavWho(box, pick) {
+  box.querySelectorAll("[data-fav-who]").forEach(btn => btn.addEventListener("click", () => {
+    const showAll = btn.dataset.favWho === "all";
+    pick(showAll);
+    box.querySelector(".fav-card-table").classList.toggle("show-all", showAll);
+    markSeg(box.querySelectorAll("[data-fav-who]"), control => control === btn);
+  }));
+}
+
+// A row of filter chips, their ids "<prefix>-<value>", "all" first.
+const markChips = (prefix, value) => document.querySelectorAll(`[id^="${prefix}-"]`).forEach(b =>
+  b.classList.toggle("active", b.id === `${prefix}-${value}`));
+function bindChips(prefix, values, pick) {
+  values.forEach(v => document.getElementById(`${prefix}-${v}`).addEventListener("click", () => {
+    markChips(prefix, v);
+    pick(v);
+  }));
+}
+// The shared bar's pill for a picked chip; removing it goes back to "all".
+const chipPill = (prefix, value, set) => ({ label: document.getElementById(`${prefix}-${value}`).textContent,
+  remove: () => { set("all"); markChips(prefix, "all"); } });
+
+// ---- The Cards page itself ----
+
 let cardsIncludeColorless   = true;
 let cardsIncludeOtherChars = false;
 let cardsActiveType   = "all";
 let cardsActiveRarity = "all";
 let cardsNameFilter   = "";
 let cardsSinceChange  = true; // count each card only from the build of its last change
-let cardsSortKey      = "offered";
-let cardsSortDir      = -1; // -1 = descending
+let cardsSortKey      = PICK_SORT.key;
+let cardsSortDir      = PICK_SORT.dir; // -1 = descending
 // The oldest handler.py SINCE_VERSION whose cardsSince tallies count runs the way runCountsSince does.
 const CARDS_SINCE_MIN_VERSION = 2;
 // Which offers the table counts, "rewards" or "shops". A view, not a filter: no pill, and clearing filters keeps it.
@@ -18,8 +114,6 @@ const CARDS_VIEW_TEXT = {
   rewards: "Card rewards from fights, events and Ancients. Shop cards are under Shops.",
   shops: "Shop cards you could afford. Gold also goes to relics, potions and removals, so buy rates run low.",
 };
-const CARDS_THIN_OFFERS = 50; // under this many all-players offers a rate is mostly luck, so it can't top a sort
-const CARDS_RATE_KEYS = new Set(["gPickRate", "gWinPicked", "gWinSkipped"]);
 
 (function initCardsFilters() {
   // A choice the shared bar names on phones (cardsPagePills): redraw the page, then the bar.
@@ -61,33 +155,11 @@ const CARDS_RATE_KEYS = new Set(["gPickRate", "gWinPicked", "gWinSkipped"]);
 
   // You / All players: phones have room for four of the eight figure columns,
   // so this swaps which four the table shows (the CSS does the rest).
-  ["you","all"].forEach(w => {
-    document.getElementById(`cards-who-${w}`).addEventListener("click", () => {
-      document.getElementById("cards-table-main").classList.toggle("show-all", w === "all");
-      ["you","all"].forEach(x =>
-        document.getElementById(`cards-who-${x}`).classList.toggle("active", x === w));
-    });
-  });
+  bindTableWho("cards-who", "cards-table-main", PICK_FIGURES.map(([key]) => key),
+    () => cardsSortKey, key => { cardsSortKey = key; }, renderCardsTable);
 
-  // Type buttons
-  ["all","attack","skill","power"].forEach(t => {
-    document.getElementById(`cards-type-${t}`).addEventListener("click", () => {
-      cardsActiveType = t;
-      ["all","attack","skill","power"].forEach(x =>
-        document.getElementById(`cards-type-${x}`).classList.toggle("active", x === t));
-      redrawChoice();
-    });
-  });
-
-  // Rarity buttons
-  ["all","common","uncommon","rare"].forEach(r => {
-    document.getElementById(`cards-rarity-${r}`).addEventListener("click", () => {
-      cardsActiveRarity = r;
-      ["all","common","uncommon","rare"].forEach(x =>
-        document.getElementById(`cards-rarity-${x}`).classList.toggle("active", x === r));
-      redrawChoice();
-    });
-  });
+  bindChips("cards-type", ["all","attack","skill","power"], t => { cardsActiveType = t; redrawChoice(); });
+  bindChips("cards-rarity", ["all","common","uncommon","rare"], r => { cardsActiveRarity = r; redrawChoice(); });
 })();
 
 function cardsPageFiltered() {
@@ -104,8 +176,7 @@ function clearCardsPageFilters() {
 function clearCardsPageChoices() {
   cardsActiveType = cardsActiveRarity = "all";
   sharedActiveAct = 0;
-  ["type", "rarity"].forEach(kind => document.querySelectorAll(`[id^="cards-${kind}-"]`).forEach(b =>
-    b.classList.toggle("active", b.id === `cards-${kind}-all`)));
+  ["type", "rarity"].forEach(kind => markChips(`cards-${kind}`, "all"));
 }
 
 // The two ticks on by default and the one off by default, as [checkbox id, default, name when changed, setter].
@@ -129,13 +200,7 @@ function cardsPagePills() {
   const pills = [];
   if (activeAct()) pills.push({ label: `Act ${activeAct()}`, remove: () => { sharedActiveAct = 0; } });
   [["type", cardsActiveType, v => { cardsActiveType = v; }], ["rarity", cardsActiveRarity, v => { cardsActiveRarity = v; }]]
-    .forEach(([kind, value, set]) => {
-      if (value === "all") return;
-      pills.push({ label: document.getElementById(`cards-${kind}-${value}`).textContent, remove: () => {
-        set("all");
-        document.querySelectorAll(`[id^="cards-${kind}-"]`).forEach(b => b.classList.toggle("active", b.id === `cards-${kind}-all`));
-      } });
-    });
+    .forEach(([kind, value, set]) => { if (value !== "all") pills.push(chipPill(`cards-${kind}`, value, set)); });
   CARDS_TOGGLES.forEach(([id, def, label, set, get]) => {
     // "Other characters' cards" does nothing, and is not offered, with every character showing.
     if (get() === def || (id === "cards-include-other-chars" && sharedActiveChar === "ALL")) return;
@@ -245,21 +310,8 @@ function globalCardTallies() {
   return byId;
 }
 
-// Sorts the table's rows in place by the chosen column.
 function sortCardRows(rows) {
-  const STRING_COLS = new Set(["title", "owner", "type", "rarity"]);
-  const thin = r => CARDS_RATE_KEYS.has(cardsSortKey) && !(r.gOffered >= CARDS_THIN_OFFERS);
-  return rows.sort((a, b) => {
-    if (thin(a) !== thin(b)) return thin(a) ? 1 : -1;   // after all others, whichever the direction
-    const av = a[cardsSortKey], bv = b[cardsSortKey];
-    let cmp;
-    if (STRING_COLS.has(cardsSortKey)) {
-      cmp = String(av ?? "").localeCompare(String(bv ?? ""));
-    } else {
-      cmp = (av ?? -Infinity) - (bv ?? -Infinity);
-    }
-    return cardsSortDir * (cmp || a.title.localeCompare(b.title));
-  });
+  return sortPickRows(rows, cardsSortKey, cardsSortDir);
 }
 
 function renderCardsPage() {
@@ -275,13 +327,9 @@ function renderCardsTable() {
   const raw  = aggregateCards();
   const global = globalCardTallies();
   const wait = global && actPending() ? "…" : "—";
-  // The You / All players switch only exists when there is something to switch to.
-  document.getElementById("cards-who").hidden = !global;
-  if (!global) {
-    document.getElementById("cards-table-main").classList.remove("show-all");
-    document.getElementById("cards-who-you").classList.add("active");
-    document.getElementById("cards-who-all").classList.remove("active");
-  }
+  if (pickSortHidden(cardsSortKey)) ({ key: cardsSortKey, dir: cardsSortDir } = PICK_SORT);
+  cardsSortKey = syncTableWho("cards-who", document.getElementById("cards-table-main"), !!global, PICK_ONE_BLOCK_MQ.matches,
+    cardsSortKey, PICK_FIGURES.map(([key]) => key));
   const cardData = DATA.cardData || {};
   const cardChar = DATA.cardChar || {};
 
@@ -346,25 +394,18 @@ function renderCardsTable() {
 
   // Header
   // Widths are shares of the table; the figure columns are even, the name column leads.
-  const [rateLabel, pickedLabel, skippedLabel] = cardsView === "shops"
-    ? ["Buy rate", "Win % bought", "Win % unbought"] : ["Pick rate", "Win % picked", "Win % skipped"];
+  const shopLabels = { pickRate: "Buy rate", winPicked: "Win % bought", winSkipped: "Win % unbought" };
+  const figures = PICK_FIGURES.map(([key, label]) => [key, (cardsView === "shops" && shopLabels[key]) || label]);
   const cols = [
     { key: "title",      label: "Card",            align: "left",  width: "20%" },
     { key: "owner",      label: "Pool",            align: "left",  width: "9%"  },
     { key: "type",       label: "Type",            align: "left",  width: "7%"  },
     { key: "rarity",     label: "Rarity",          align: "left",  width: "8%"  },
-    { key: "offered",    label: "Offered",         align: "right", width: "7%"  },
-    { key: "pickRate",   label: rateLabel,         align: "right", width: "7%"  },
-    { key: "winPicked",  label: pickedLabel,       align: "right", width: "7%"  },
-    { key: "winSkipped", label: skippedLabel,      align: "right", width: "7%"  },
+    ...figures.map(([key, label]) => ({ key, label, align: "right", width: "7%" })),
     // Everybody's, when the site totals have them: the same four figures, under
     // their own heading, to compare against.
-    ...(global ? [
-      { key: "gOffered",    label: "Offered",        align: "right", width: "7%", all: true, groupStart: true },
-      { key: "gPickRate",   label: rateLabel,        align: "right", width: "7%", all: true },
-      { key: "gWinPicked",  label: pickedLabel,      align: "right", width: "7%", all: true },
-      { key: "gWinSkipped", label: skippedLabel,     align: "right", width: "7%", all: true },
-    ] : []),
+    ...(global ? figures.map(([key, label], i) => (
+      { key: allKey(key), label, align: "right", width: "7%", all: true, groupStart: !i })) : []),
   ];
 
   // A fixed-layout table takes its column widths from the first row, which is
@@ -380,7 +421,9 @@ function renderCardsTable() {
       colgroup = document.createElement("colgroup");
       table.insertBefore(colgroup, table.firstChild);
     }
-    colgroup.innerHTML = cols.map(c => `<col style="width:${c.width}">`).join("");
+    // With one block on show its columns line up with the first cols either way.
+    const shown = PICK_ONE_BLOCK_MQ.matches ? cols.slice(0, cols.length - (global ? figures.length : 0)) : cols;
+    colgroup.innerHTML = shown.map(c => `<col style="width:${c.width}">`).join("");
   }
   const thClass = (col) => [col.align === "right" && "cards-num", col.all && "cards-all-col", col.groupStart && "cards-all-start",
     cardsSortKey === col.key && "cards-sorted"].filter(Boolean).join(" ");
@@ -413,8 +456,6 @@ function renderCardsTable() {
   // resolves itself as more runs are uploaded, and flagging it made this page
   // disagree with the rest of the app about what a sample size was worth
   // warning about.
-  const pct = (v, none = "—") => v == null ? `<span class="cards-none">${none}</span>` : `<span>${v}%</span>`;
-
   // Several hundred card rows, each with a baked card face: built a chunk at a
   // time (fillTableProgressively) so opening or re-sorting the page lays out
   // only what is on screen. The preview pane follows the pointer over the whole
@@ -439,24 +480,26 @@ function renderCardsTable() {
     <td style="color:${TYPE_COLOR[r.type] || "var(--text-dim)"}">${r.type}</td>
     <td style="color:${RARITY_COLOR[r.rarity] || "var(--text-dim)"}">${r.rarity}${isCoopCard(r.id) ? `<span class="cards-coop-tag">Multi</span>` : ""}</td>
     <td class="relics-num cards-count">${fmtInt(r.offered)}</td>
-    <td class="relics-num cards-key">${pct(r.pickRate)}</td>
-    <td class="relics-num cards-key">${pct(r.winPicked)}</td>
-    <td class="relics-num cards-count">${pct(r.winSkipped)}</td>${global ? `
+    <td class="relics-num cards-key">${pickPct(r.pickRate)}</td>
+    <td class="relics-num cards-key">${pickPct(r.winPicked)}</td>
+    <td class="relics-num cards-count">${pickSkipPct(r.winSkipped, r.offered)}</td>${global ? `
     <td class="relics-num cards-count cards-all cards-all-start">${r.gOffered == null ? wait : fmtInt(r.gOffered)}</td>
-    <td class="relics-num cards-key cards-all">${pct(r.gPickRate, wait)}</td>
-    <td class="relics-num cards-key cards-all">${pct(r.gWinPicked, wait)}</td>
-    <td class="relics-num cards-count cards-all">${pct(r.gWinSkipped, wait)}</td>` : ""}
+    <td class="relics-num cards-key cards-all">${pickPct(r.gPickRate, wait)}</td>
+    <td class="relics-num cards-key cards-all">${pickPct(r.gWinPicked, wait)}</td>
+    <td class="relics-num cards-count cards-all">${pickSkipPct(r.gWinSkipped, r.gOffered, wait)}</td>` : ""}
   </tr>`;
   };
   const tbody = document.getElementById("cards-tbody");
   fillTableProgressively(tbody, rows, cardRowHtml);
 }
 
-// Phones show four figure columns at widths of their own (dashboard.css), so
-// the table's pinned column widths follow the breakpoint.
-PHONE_MQ.addEventListener("change", () => {
-  if (currentPage === "cards") renderCardsPage();
-});
+// Both pick tables' columns, colgroups and sort follow these widths. The tab on screen redraws now, the
+// other on its next visit.
+[PHONE_MQ, PICK_ONE_BLOCK_MQ].forEach(mq => mq.addEventListener("change", () => ["cards", "relics"].forEach(page => {
+  if (currentPage !== page) pageDirty[page] = true;
+  else if (page === "cards") renderCardsPage();
+  else renderRelicsTable();
+})));
 
 // =========================================================================
 // Favourites: the player's most picked, best win % and most bought card of
@@ -653,11 +696,6 @@ function favPicksFor(tallies, slot, chars) {
 // opens on hover or tap as a floating tooltip (bound in renderCardFavorites),
 // like the card table below: one hidden inside the cell would still widen a
 // phone's page.
-function favCellHtml(kind, item, winPct, detail) {
-  if (!item) return `<td class="fav-cell fav-empty">—</td>`;
-  return `<td class="fav-cell">${favItemHtml(kind, item, winPct, detail)}</td>`;
-}
-
 function favItemHtml(kind, item, winPct, detail, { cohort = "", comparison = null } = {}) {
   const isCard = kind === "cards";
   const label = isCard ? fmtCardLabel(item.id) : fmtRelicLabel(item.id);
@@ -683,30 +721,10 @@ function favItemHtml(kind, item, winPct, detail, { cohort = "", comparison = nul
   </span>`;
 }
 
-function favPanelHtml(title, tallies, chars) {
-  const picks = n => `${fmtInt(n)} pick${n !== 1 ? "s" : ""}`;
-  const rows = favSlots().map(slot => {
-    const f = favPicksFor(tallies, slot, chars);
-    const p = f.picked, w = f.win, b = f.bought;
-    return `<tr><th>${slot.label}</th>
-      ${favCellHtml(slot.kind, p, p && favMetricFigures("picked", p)[0], p && picks(p.real))}
-      ${favCellHtml(slot.kind, w, w && w.winPct, w && `${fmtInt(w.wins)} of ${fmtInt(w.picks)}`)}
-      ${favCellHtml(slot.kind, b, b && b.buyWins / b.buys * 100, b && `${fmtInt(b.buys)} bought`)}
-    </tr>`;
-  }).join("");
-  return `<div class="fav-panel ${title === "You" ? "fav-panel-you" : "fav-panel-all"}">
-    <h3>${title}</h3>
-    <table class="pivot fav-table">
-      <thead><tr><th></th><th>Most picked</th><th>Best win %</th><th>Most bought</th></tr></thead>
-      <tbody>${rows}</tbody>
-    </table>
-  </div>`;
-}
-
-// With every character in view, one row per character instead of one pool
-// for all of them: the columns are the slots (the rarities, and Multi), and a
-// switch picks which of the three choices (most picked, best win %, most
-// bought) fills them. Each rarity compares the two favorites in the same cell.
+// The favorites grid: the columns are the slots (the rarities, and Multi) and each cell compares the two
+// favorites. With every character in view there is one row per character and a switch picks which of the
+// three choices (most picked, best win %, most bought) fills them; with one character there is one row per
+// choice.
 let favByCharMetric = "picked";
 const FAV_METRICS = [
   { key: "picked", label: "Most picked" },
@@ -715,7 +733,7 @@ const FAV_METRICS = [
 ];
 
 // The figures one metric shows for its item: the win rate and the count
-// behind it, as in the panels.
+// behind it.
 function favMetricFigures(metric, it) {
   if (!it) return [null, null];
   const picks = n => `${fmtInt(n)} pick${n !== 1 ? "s" : ""}`;
@@ -726,8 +744,9 @@ function favMetricFigures(metric, it) {
 
 // One character's row of the favorites grid (Cards and Relics): the character, then per column a
 // cell with You above All players. cellsFor("you" | "all") gives each column's item markup ("" for none).
-function favCharRowHtml(char, n, hasAll, cellsFor) {
-  const head = `<th scope="row" class="fav-char">${charLabelHtml(char)}<span class="fav-runs">${fmtInt(n)} run${n !== 1 ? "s" : ""}</span></th>`;
+// A `title` heads the row in place of the character and their run count.
+function favCharRowHtml(char, n, hasAll, cellsFor, title = "") {
+  const head = `<th scope="row" class="fav-char">${title ? `<span class="char-label">${title}</span>` : `${charLabelHtml(char)}<span class="fav-runs">${fmtInt(n)} run${n !== 1 ? "s" : ""}</span>`}</th>`;
   const label = hasAll ? `<th scope="row" class="fav-who-label"><span class="fav-who-you">You</span><span class="fav-who-all">All players</span></th>` : "";
   // A character with no runs of yours keeps its You row, showing a dash rather than a blank band.
   const half = (who, item) => `<div class="fav-half fav-half-${who}${item ? "" : " fav-empty"}">${item || (who === "you" && !n ? "—" : "")}</div>`;
@@ -736,25 +755,29 @@ function favCharRowHtml(char, n, hasAll, cellsFor) {
   return `<tr class="fav-row">${head}${label}${cells}</tr>`;
 }
 
-function favByCharHtml(you, all) {
+function favGridHtml(you, all) {
+  const single = sharedActiveChar !== "ALL";
   // Characters with runs in either set, in the site's roster order.
-  const chars = DATA.characters.filter(c => you.runs[c] || (all && all.runs[c]));
+  const chars = single ? [sharedActiveChar] : DATA.characters.filter(c => you.runs[c] || (all && all.runs[c]));
   const slots = favSlots();
-  // One row per character; each cell holds You above All players, the same figures for each, and
-  // a rarity nobody has a favorite for stays blank.
-  const cellsFor = (char, tallies) => slots.map(slot => {
-    const it = favPicksFor(tallies, slot, [char])[favByCharMetric];
-    return it ? favItemHtml(slot.kind, it, ...favMetricFigures(favByCharMetric, it)) : "";
-  });
-  const rows = chars.map(char => favCharRowHtml(char, you.runs[char] || 0, !!all, who => cellsFor(char, who === "you" ? you : all))).join("");
-  const switcher = `<div class="filter-group fav-metric">${FAV_METRICS.map(m =>
-    `<button class="toggle-btn${m.key === favByCharMetric ? " active" : ""}" data-fav-metric="${m.key}">${m.label}</button>`).join("")}</div>`;
-  const who = all ? `<div class="filter-group fav-who" role="group" aria-label="Favorites population">${["you", "all"].map(w => {
-    const active = (w === "all") === favByCharShowAll;
-    return `<button type="button" class="toggle-btn${active ? " active" : ""}" aria-pressed="${active}" data-fav-who="${w}">${w === "all" ? "All players" : "You"}</button>`;
-  }).join("")}</div>` : "";
+  // Each cell holds You above All players, the same figures for each, and a rarity nobody has a favorite for
+  // stays blank.
+  const rowsFor = (char, metrics) => {
+    const picksFor = tallies => slots.map(slot => favPicksFor(tallies, slot, [char]));
+    const picks = { you: picksFor(you), all: all && picksFor(all) };
+    return metrics.map(m => favCharRowHtml(char, you.runs[char] || 0, !!all, who => picks[who].map((f, i) => {
+      const it = f[m.key];
+      return it ? favItemHtml(slots[i].kind, it, ...favMetricFigures(m.key, it)) : "";
+    }), single ? m.label : "")).join("");
+  };
+  const metrics = single ? FAV_METRICS : FAV_METRICS.filter(m => m.key === favByCharMetric);
+  const rows = chars.map(char => rowsFor(char, metrics)).join("");
+  const switcher = single ? "" : `<div class="roster-seg fav-metric" role="group" aria-label="Favorites">${FAV_METRICS.map(m =>
+    `<button type="button" class="roster-seg-btn" aria-pressed="${m.key === favByCharMetric}" data-fav-metric="${m.key}">${m.label}</button>`).join("")}</div>`;
+  const who = all ? favWhoHtml(favByCharShowAll) : "";
+  const bar = switcher || who ? `<div class="fav-bychar-bar${single ? " fav-bar-who" : ""}">${switcher}${who}</div>` : "";
   return `<div class="fav-bychar">
-    <div class="fav-bychar-bar">${switcher}${who}</div>
+    ${bar}
     <div class="pivot-wrap fav-bychar-wrap"><table class="pivot fav-table fav-bychar-table fav-card-table${favByCharShowAll && all ? " show-all" : ""}">
       <thead><tr><th class="fav-char-head"></th>${all ? `<th class="fav-who-head"></th>` : ""}${slots.map(slot => `<th scope="col">${slot.label}</th>`).join("")}</tr></thead><tbody>${rows}</tbody>
     </table></div>
@@ -765,43 +788,21 @@ let favByCharShowAll = false; // which distinct pick to show when both cannot fi
 const favCoopNote = () => favSlots().some(s => s.coop) ? ", and of the cards only multiplayer runs offer (Multi)" : "";
 
 function renderCardFavorites() {
-  drawCardFavorites();
-  const box = document.getElementById("cards-favorites");
-  mirrorFavSelects(document.getElementById("cards-fav-selects"), [
-    ["Favorites", box.querySelectorAll("[data-fav-metric]")],
-    ["Favorites population", box.querySelectorAll("[data-fav-who]")]]);
-}
-
-function drawCardFavorites() {
   loadSiteStatsForFavs();
   const act = activeAct();
   // While an act's totals load, All players is left out rather than shown for every act.
   const all = actPending() ? null : favTalliesAll(act);
   const box = document.getElementById("cards-favorites");
   const caption = document.getElementById("cards-fav-caption");
-  if (sharedActiveChar === "ALL") {
-    box.classList.add("fav-panels-bychar");
-    box.innerHTML = favByCharHtml(favTalliesYou(act), all);
-    if (caption) caption.textContent = `Each character's ${FAV_METRICS.find(m => m.key === favByCharMetric).label.toLowerCase()} card of each rarity${favCoopNote()}${all ? ", yours beside all players'" : ""}. Every card shows its win rate, with the count behind it underneath.`;
-    box.querySelectorAll("[data-fav-metric]").forEach(btn => btn.addEventListener("click", () => {
-      favByCharMetric = btn.dataset.favMetric;
-      renderCardFavorites();
-    }));
-    box.querySelectorAll("[data-fav-who]").forEach(btn => btn.addEventListener("click", () => {
-      favByCharShowAll = btn.dataset.favWho === "all";
-      box.querySelector(".fav-card-table").classList.toggle("show-all", favByCharShowAll);
-      box.querySelectorAll("[data-fav-who]").forEach(control => {
-        const active = control === btn;
-        control.classList.toggle("active", active);
-        control.setAttribute("aria-pressed", String(active));
-      });
-    }));
-  } else {
-    box.classList.remove("fav-panels-bychar");
-    const chars = [sharedActiveChar];
-    box.innerHTML = favPanelHtml("You", favTalliesYou(act), chars) + (all ? favPanelHtml("All players", all, chars) : "");
-    if (caption) caption.textContent = `Your most-picked, best win rate and most-bought card of each rarity${favCoopNote()}${all ? ", beside the same for all players" : ""}. Every card shows its win rate, with the count behind it underneath.`;
-  }
+  box.innerHTML = favGridHtml(favTalliesYou(act), all);
+  if (caption) caption.textContent = sharedActiveChar === "ALL"
+    ? `Each character's ${FAV_METRICS.find(m => m.key === favByCharMetric).label.toLowerCase()} card of each rarity${favCoopNote()}${all ? ", yours beside all players'" : ""}. Every card shows its win rate, with the count behind it underneath.`
+    : `Your most-picked, best win rate and most-bought card of each rarity${favCoopNote()}${all ? ", beside the same for all players" : ""}. Every card shows its win rate, with the count behind it underneath.`;
+  box.querySelectorAll("[data-fav-metric]").forEach(btn => btn.addEventListener("click", () => {
+    favByCharMetric = btn.dataset.favMetric;
+    renderCardFavorites();
+  }));
+  bindFavWho(box, showAll => { favByCharShowAll = showAll; });
   box.querySelectorAll(".fav-item[data-fav-id]").forEach(el => {
     // A card with a baked face opens the shared card pop from its art (the
     // markup carries it); a relic, or a card without the bake, opens the tooltip.
