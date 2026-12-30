@@ -27,6 +27,9 @@ import shop_prices_seed as sps
 
 MAX_WORK = 200_000         # sets of affordable items the search of one visit may follow, over every order it tries
 MAX_RUN_WORK = 600_000     # and of all the visits of one run together, so no run can outlast the Lambda
+# The same limit with The Courier, where what is left may be a restock that came after a purchase: a walk past
+# it gives no verdict.
+MAX_RESTOCK_WORK = 100_000
 MAX_PURCHASES = 100        # far past what a visit can buy
 INFLATION_ASCENSION = 6    # AscensionLevel.Inflation
 INFLATION_FROM = (0, 102, 0)
@@ -364,6 +367,8 @@ def solve(ps, *, held, got, split, version, ascension, rolls, removals, card_inf
                        hoarder, gold_before)
         if budget is not None:
             visit.allowed = min(MAX_WORK, budget[0])
+        if visit.courier:
+            visit.allowed = min(visit.allowed, MAX_RESTOCK_WORK)
         try:
             masks = visit.solve()
         finally:

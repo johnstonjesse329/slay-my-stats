@@ -194,6 +194,23 @@ class NoVerdictWithoutAReplay(unittest.TestCase):
                                         run._gold_reach(ps, 126, 0)), "gold")
 
 
+class PossibleRestock(unittest.TestCase):
+    def test_a_replayed_price_does_not_settle_what_may_be_a_restock(self):
+        # 162 left covers the replayed 156, not the 184 a restock of a 230 list price can ask
+        ps = {"current_gold": 162, "gold_spent": 796, "relic_choices": [
+            {"choice": "RELIC.LUNAR_PASTRY", "was_picked": True},
+            {"choice": "RELIC.NUNCHAKU", "was_picked": False}]}
+        rows = run._node_relics(ps=ps, ntype="shop", rtype="shop", enc="", held={sps.COURIER}, gold_before=958,
+                                build="v0.115.0", blitz=False, multiplayer=False, chest=False, vote=None,
+                                quotes=[None, {156}], entry_gold=0, logged=None, hoarder=False)
+        self.assertEqual(rows[-1][1], {"picked": False, "void": "price_unknown"})
+
+    def test_a_courier_walk_has_the_shorter_limit(self):
+        ps = shop(160, 10, relics=("RELIC.A", "RELIC.B", "RELIC.C"), bought=("RELIC.S",))
+        with patch.object(sb, "MAX_RESTOCK_WORK", 0):
+            self.assertIn("too many", solve(ps, held=[sps.COURIER], draws=rolls([0.2, 0.5]))[2])
+
+
 class Wiring(unittest.TestCase):
     def test_settled_rows_stay_as_they_were(self):
         rows = [("RELIC.S", {"picked": True}), ("RELIC.A", {"picked": False, "void": "gold"}),

@@ -1607,6 +1607,8 @@ def _node_relics(*, ps: dict, ntype: str, rtype: str, enc: str, held: set, gold_
                 passed(rc["choice"], "price_unknown")
                 continue
             prices = (quotes and quotes[i]) or shop_prices_seed.bounds(listed_at, discount)
+            if courier and obtained:    # it may be a restock, which the shelf's replayed price is not for
+                prices = {*prices, *shop_prices_seed.bounds(listed_at, discount)}
             passed(rc["choice"], _judged(gold, min(prices), max(prices),
                                          _gold_reach(ps, gold_before, entry_gold)))
         return rows
