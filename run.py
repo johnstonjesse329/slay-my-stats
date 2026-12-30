@@ -1062,6 +1062,9 @@ def _walk_shops(data: dict, local_idx: int) -> tuple:
     return shop_prices_seed.walk_shops(data, local_idx, lambda rid: relic_shop_rarity(rid, build))
 
 
+_MOD_ID = re.compile(r'"(?:CARD|RELIC|POTION)\.[A-Z0-9_]+-')
+
+
 def _shop_splits(data: dict, local_idx: int, walk: tuple | None = None) -> dict:
     """{node index: shop_prices_seed.card_shelf} for the player's shop visits, {} for a Blitz run (its shop
     sells no card shelf). walk is _walk_shops' result when the caller has it. A seat with no stats at a node
@@ -1075,7 +1078,9 @@ def _shop_splits(data: dict, local_idx: int, walk: tuple | None = None) -> dict:
     hoarder = "MODIFIER.HOARDER" in _run_modifiers(data)
     nodes = [n for act in data.get("map_point_history", []) if isinstance(act, list) for n in act]
     # a modded run can hand out cards in ways nothing here knows, so none of its purchases is proven
-    modded = bool(_run_modifiers(data)) or shop_prices_seed._gameplay_mod(data) or any(
+    # (a mod names its content "CARD.MODNAME-THING"; a .run file from another player's PC lists no mods)
+    modded = bool(_run_modifiers(data)) or shop_prices_seed._gameplay_mod(data) or bool(_MOD_ID.search(
+        json.dumps([data.get("players"), data.get("map_point_history")]))) or any(
         isinstance(c, dict) and info(c.get("id")) is None
         for p in data.get("players") or [] if isinstance(p, dict) for c in p.get("deck") or [])
     out, held = {}, set()

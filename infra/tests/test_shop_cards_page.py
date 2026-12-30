@@ -122,6 +122,8 @@ class PurchasesBookedAsLostGold(unittest.TestCase):
                      {"relic_choices": [{"choice": "RELIC.ORRERY", "was_picked": True}]}):
             with self.subTest(over=over):
                 self.assertEqual(self.shop(**over)[1], ["CARD.SHRUG_IT_OFF"])
+        data = booked_run(potion_choices=[{"choice": "POTION.SOMEMOD-BREW", "was_picked": False}])
+        self.assertEqual(run.extract_timeline(data, 0)[0]["cardsRewarded"], ["CARD.SHRUG_IT_OFF"])
         data = booked_run()
         data["modifiers"] = [{"id": "MODIFIER.X"}]
         self.assertEqual(run.extract_timeline(data, 0)[0]["cardsRewarded"], ["CARD.SHRUG_IT_OFF"])

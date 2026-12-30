@@ -3241,7 +3241,10 @@ def _lost_buys(run, visit):
             or any(n == visit["n"] for n, *_ in _screens(run)) or Counter(picked) - Counter(ids(s.get("cards_gained")))):
         return []
     mod = run.doc.get("slay_my_stats_mod") or {}
+    named = json.dumps([run.doc.get("players"), run.doc.get("map_point_history")])
     if (run.doc.get("modifiers") or any(m.get("affects_gameplay") is True for m in mod.get("mods") or [])
+            or any(f'"{kind}.' in value and "-" in value for kind in ("CARD", "RELIC", "POTION")
+                   for value in re.findall(r'"(?:CARD|RELIC|POTION)\.[^"]*"', named))
             or any(card_facts(run.game, c.get("id"), version) is None
                    for p in run.doc.get("players") or [] for c in p.get("deck") or [])):
         return []
