@@ -461,6 +461,19 @@ def test_a_file_older_than_a_rebuild_is_returned_as_not_judged(site, rule, name,
     assert bad == [] and unproven and unproven[0]
 
 
+@pytest.mark.parametrize("newer", ["stats file", "upload stamp"])
+def test_without_a_listing_a_mistake_is_not_excused_as_built_before_a_rebuild(site, newer):
+    """A copy without listing.json whose file and upload times are later than the build."""
+    plant(site, PACK, put(("ruler", "encounters", "ENCOUNTER.E0", "tiers", 1), "turns", 4))
+    (site / "listing.json").unlink()
+    if newer == "stats file":
+        os.utime(site / "users" / "_stats.json.gz", (AT, AT))
+    else:
+        raw_file(site, ACCOUNTS["bob"], "20231115T120000")
+    with pytest.raises(sf.NoListing):
+        check(site, "mod_pack")
+
+
 def test_a_rebuild_read_off_the_listing_is_named(site):
     plant(site, PACK, put(("ruler", "encounters", "ENCOUNTER.E0", "tiers", 1), "turns", 4))
     rebuilt_by_listing(site)
