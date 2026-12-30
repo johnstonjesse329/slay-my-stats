@@ -21,7 +21,7 @@ import shop_prices_seed as sps  # noqa: E402
 SEED = "SYNTHETIC1"
 # Parser version -> digest of the replay's eras, newest build and constants it shipped with. Stored runs are only
 # re-read on a parser bump.
-REPLAY_DIGESTS = {34: "4da97531ef3c4921"}
+REPLAY_DIGESTS = {34: "4da97531ef3c4921", 35: "877782a28ab264aa"}
 RARITY = {"C": "Common", "U": "Uncommon", "R": "Rare", "S": "Shop"}
 
 
@@ -241,18 +241,18 @@ class OldRarities(unittest.TestCase):
                "players": [{"character": "CHARACTER.IRONCLAD", "id": 1}],
                "map_point_history": [[shop(["BAG_OF_MARBLES", "AKABEKO", "BREAD"])]]}
         seen = []
-        real = sps.replay_shops
+        real = sps.walk_shops
 
         def spy(*args):
             seen.append(real(*args))
             return seen[-1]
 
-        with patch.object(sps, "replay_shops", spy):
+        with patch.object(sps, "walk_shops", spy):
             run.parse_run_data(raw)
         # The first row is priced from the Uncommon base of 250, not the Common base of 200.
         roll = next(itertools.islice(sps.shop_stream(sps.era_of((0, 99, 1)), SEED, 0, 1), 16, None))
-        self.assertIn(sps.price(250, roll), seen[0][0][0])
-        self.assertNotIn(sps.price(200, roll), seen[0][0][0])
+        self.assertIn(sps.price(250, roll), seen[0][0][0][0])
+        self.assertNotIn(sps.price(200, roll), seen[0][0][0][0])
 
     def test_the_price_range_uses_the_old_rarity(self):
         # No replay (a converted save): 250 rolls between 212 and 288, 200 between 170 and 230.
@@ -315,6 +315,223 @@ class Versions(unittest.TestCase):
         self.assertFalse(run._older_than("v0.100.0", "v0.100"))
         self.assertTrue(run._older_than("v0.99.1", "v0.100"))
         self.assertFalse(run._older_than(None, "v0.100.0"))
+
+
+# ---- cards: made-up ids, one per shop slot, then spares
+
+SHELF = ["A1", "A2", "K1", "K2", "P1", "UC", "RC"]
+INFO = {"A1": ("Common", "Attack"), "A2": ("Common", "Attack"), "A3": ("Rare", "Attack"),
+        "K1": ("Common", "Skill"), "K2": ("Uncommon", "Skill"), "P1": ("Rare", "Power"),
+        "UC": ("Uncommon", "Colourless"), "RC": ("Rare", "Colourless")}
+NEW, OLD = (0, 115, 0), (0, 111, 0)
+
+
+def info(card):
+    """() for a game card no shop sells; None for MODDED, which the game data lacks."""
+    name = card.removeprefix("CARD.")
+    return None if name == "MODDED" else INFO.get(name, ())
+
+
+def cards(*names):
+    return [{"id": f"CARD.{n}"} for n in names]
+
+
+def visit(left=(), got=(), picked=(), before=(), **ps):
+    """A shop's player stats: reward rows (picked, then unpicked `before`), the shelf, the cards gained."""
+    rows = [{"card": c, "was_picked": True} for c in cards(*picked)] + \
+           [{"card": c, "was_picked": False} for c in cards(*before, *left)]
+    return {"card_choices": rows, "cards_gained": cards(*got), **ps}
+
+
+def split(ps, held=(), got=(), hoarder=False, **kw):
+    out = sps.card_shelf(ps, {f"RELIC.{r}" for r in held}, {f"RELIC.{r}" for r in got}, hoarder,
+                         kw.pop("version", NEW), info, **kw)
+    short = lambda c: c.removeprefix("CARD.")
+    return {"left": [short(x.card) for x in out["left"]], "void": [x.void for x in out["left"]],
+            "bought": [short(c) for c in out["bought"]], "granted": [short(c) for c in out["granted"]],
+            "rewards": [(short(c), p) for c, p in out["rewards"]], "rows": out["left"]}
+
+
+def rolls(sale=0, **at):
+    """Rolls of a newest-era shop: every draw 0.5 (price factor 1.0), `sale` on sale, then the given draws."""
+    out = [0.5] * 42
+    out[40] = sale / 5
+    for name, value in at.items():
+        out[int(name[1:])] = value
+    return out
+
+
+class CardPrices(unittest.TestCase):
+    def test_each_slot_is_priced_at_its_own_draw_of_the_newest_era(self):
+        for slot, draw in enumerate((17, 21, 25, 29, 33, 36, 39)):
+            with self.subTest(slot):
+                self.assertEqual(sps.card_price(100, rolls(sale=0 if slot else 1, **{f"d{draw}": 0.0}), slot, NEW), 95)
+
+    def test_the_sale_card_is_rolled_again_and_halved(self):
+        self.assertEqual(sps.card_price(100, rolls(sale=2, d25=0.0, d41=1.0), 2, NEW), 52)
+
+    def test_older_eras_shift_the_draws_from_the_sale_slot_on(self):
+        draws = [0.5] * 28
+        draws[0] = 2 / 5                      # slot 2 is on sale
+        for slot, draw in enumerate((2, 4, 7, 9, 11, 13, 15)):
+            one = list(draws)
+            one[draw] = 0.0
+            with self.subTest(slot):
+                self.assertEqual(sps.card_price(100, one, slot, OLD), 47 if slot == 2 else 95)
+
+    def test_colourless_base_discount_and_bounds(self):
+        self.assertEqual((sps.card_base("Uncommon", "Colourless"), sps.card_base("Rare", "Colourless")), (86, 172))
+        self.assertEqual(sps.card_price(50, rolls(sale=1), 0, NEW, 0.5), 25)
+        self.assertEqual(sps.card_bounds(50, on_sale=True), (24, 52))
+        self.assertEqual(sps.card_bounds(50, 0.5), (24, 26))
+
+
+class CardShelf(unittest.TestCase):
+    def test_a_plain_visit(self):
+        got = split(visit(SHELF[:6], got=["RC"]))
+        self.assertEqual((got["left"], got["bought"], got["granted"]),
+                         (["A1", "A2", "K1", "K2", "P1", "UC"], ["RC"], []))
+
+    def test_reward_rows_come_before_the_shelf(self):
+        got = split(visit(SHELF, got=["A3"], picked=["A3"], before=["K1", "K2"]), got=["ORRERY"])
+        self.assertEqual((got["left"], got["bought"]), (SHELF, []))
+        self.assertEqual(got["rewards"], [("A3", True), ("K1", False), ("K2", False)])
+
+    def test_membership_and_the_replayed_prices(self):
+        got = split(visit(SHELF[1:], got=["A1"], gold_spent=25), rolls=rolls(sale=1), held=["MEMBERSHIP_CARD"])
+        self.assertEqual([x.prices for x in got["rows"]][:2], [{12}, {25}])     # A2 is on sale
+
+    def test_the_gold_paid_settles_which_slot_was_bought(self):
+        # A1 is bought: from slot 0 (25, on sale) or slot 1 (50); 25 paid leaves A2 in slot 1.
+        left = SHELF[1:]
+        for paid, prices in ((25, {50}), (50, {25})):
+            got = split(visit(left, got=["A1"], gold_spent=paid), rolls=rolls(sale=0))
+            self.assertEqual(got["rows"][0].prices, prices, paid)
+        got = split(visit(left, got=["A1"], gold_spent=99), rolls=rolls(sale=0))
+        self.assertEqual(got["rows"][0].prices, {25, 50})     # no arrangement fits the gold: none dropped
+        got = split(visit(left, got=["A1"], gold_spent=25, cards_removed=cards("A3")), rolls=rolls(sale=0))
+        self.assertEqual(got["rows"][0].prices, {25, 50})     # more than cards was paid for
+
+    def test_bing_bong_hoarder_and_both(self):
+        for held, hoarder, copies in ((["BING_BONG"], False, 2), ([], True, 3), (["BING_BONG"], True, 4)):
+            got = split(visit(SHELF[1:], got=["A1"] * copies), held=held, hoarder=hoarder)
+            with self.subTest(copies):
+                self.assertEqual((got["bought"], got["granted"]), (["A1"], ["A1"] * (copies - 1)))
+                self.assertEqual(got["left"], SHELF[1:])
+
+    def test_dollys_mirror_copies_one_card(self):
+        got = split(visit(SHELF[1:], got=["A1", "STRIKE"]), got=["DOLLYS_MIRROR"])
+        self.assertEqual((got["bought"], got["granted"]), (["A1"], ["STRIKE"]))
+        both = visit(SHELF[2:], got=["A1", "A2", "A3"], gold_spent=200 + 25 + 50)
+        open_ = split(both, got=["DOLLYS_MIRROR"])      # which was copied?
+        self.assertEqual(open_["void"], ["price_unknown"] * 5)
+        self.assertEqual((open_["bought"], open_["granted"]), ([], ["A1", "A2", "A3"]))   # none bought for certain
+        got = split(both, got=["DOLLYS_MIRROR"], rolls=rolls(sale=0), relic_paid=200)
+        self.assertEqual((got["bought"], got["granted"]), (["A1", "A2"], ["A3"]))
+
+    def test_dollys_mirror_with_no_single_fit_keeps_what_every_reading_bought(self):
+        # Two A1 and one A2 gained: an A1 is bought whichever card was copied; nothing else is certain.
+        got = split(visit(SHELF[2:], got=["A1", "A1", "A2"]), got=["DOLLYS_MIRROR"])
+        self.assertEqual((got["bought"], got["granted"]), (["A1"], ["A1", "A2"]))
+        # No reading fits (the shelf does not add up), and a reward pick is among the cards gained.
+        got = split(visit(SHELF[:2], got=["A3", "K1", "K2"], picked=["A3"]), got=["DOLLYS_MIRROR"])
+        self.assertEqual((got["bought"], got["granted"], got["rewards"]), ([], ["K1", "K2"], [("A3", True)]))
+
+    def test_dollys_mirror_copy_is_the_entry_with_the_lowest_floor(self):
+        left = ["A3", *SHELF[2:]]      # either of A1 and A2 could have been bought
+
+        def marked(*floors, got=("A1", "A2"), shelf=left, **kw):
+            ps = visit(shelf, got=got)
+            for card, floor in zip(ps["cards_gained"], floors):
+                if floor is not None:
+                    card["floor_added_to_deck"] = floor
+            out = split(ps, got=["DOLLYS_MIRROR"], **kw)
+            return out["bought"], out["granted"]
+
+        self.assertEqual(marked(3, None), (["A2"], ["A1"]))
+        self.assertEqual(marked(None, 3), (["A1"], ["A2"]))
+        # bought cards can carry this floor too: the copy's is still the older one
+        self.assertEqual(marked(9, 3), (["A1"], ["A2"]))
+        self.assertEqual(marked(3, 9), (["A2"], ["A1"]))
+        unmarked = marked(None, None)
+        self.assertEqual(unmarked, ([], ["A1", "A2"]))
+        self.assertEqual(marked(9, 9), unmarked)
+        self.assertEqual(marked("3", True), unmarked)
+        # the Hoarder's copies carry this floor, the copied card an older one
+        self.assertEqual(marked(9, 9, 9, 3, got=("A1", "A1", "A1", "A2"), hoarder=True), (["A1"], ["A1", "A1", "A2"]))
+        # the shelf does not add up: the purchases are still that one reading
+        self.assertEqual(marked(3, None, shelf=SHELF[:2]), (["A2"], ["A1"]))
+
+    def test_lords_parasol_takes_the_shop_for_nothing(self):
+        got = split(visit(["A3"], got=["A1", "A2"]), held=["LORDS_PARASOL"])
+        self.assertEqual((got["void"], got["bought"], got["granted"]), (["gold"], [], ["A1", "A2"]))
+
+    def test_the_courier_keeps_seven_cards_in_slot_order(self):
+        shelf = ["A3", "A2", "K1", "K2", "P1", "UC", "RC"]
+        got = split(visit(shelf, got=["A1"]), held=["THE_COURIER"], rolls=rolls(sale=4))
+        self.assertEqual((got["left"], got["bought"]), (shelf, ["A1"]))
+        first, second, third = got["rows"][:3]
+        # an Attack was bought, so both Attacks may be restocks (never on sale); the Skill is the original
+        # it may be the original of the other Attack slot, which can be on sale
+        self.assertEqual((first.restock, first.prices, first.bounds), (True, None, (56, 126)))
+        self.assertEqual((second.restock, third.restock, third.prices), (True, False, {40}))
+        got = split(visit(shelf), held=["THE_COURIER"])
+        self.assertEqual(got["rows"][0].bounds, (56, 126))     # no replay: it could have been on sale
+
+    def test_no_replay_gives_bounds_with_half_the_lowest_roll(self):
+        got = split(visit(SHELF[1:], got=["A1"]))
+        self.assertEqual(got["rows"][0].bounds, (24, 52))
+        self.assertEqual(got["rows"][-1].bounds, (163, 181))     # a colourless card is never on sale
+
+    def test_what_does_not_fit_is_price_unknown_and_nothing_bought_is_dropped(self):
+        for ps in (visit(SHELF[:3], got=["RC"]),                       # seven cards do not add up
+                   visit(["A1", "A2", "A3", "K1", "K2", "P1"], got=["RC"]),    # three Attacks
+                   visit(SHELF[1:], got=["MODDED"])):                   # bought a card no slot is known for
+            got = split(ps)
+            self.assertEqual(set(got["void"]), {"price_unknown"})
+            self.assertEqual(len(got["bought"]), 1)
+
+    def test_a_card_of_another_mod_anywhere_in_the_visit_leaves_no_fit(self):
+        for ps in (visit(["MODDED", *SHELF[2:]], got=["A1"]), visit(SHELF[1:], got=["A1"], before=["MODDED"]),
+                   visit(SHELF, got=["MODDED"], picked=["MODDED"])):
+            got = split(ps)
+            self.assertEqual(set(got["void"]), {"price_unknown"})
+
+    def test_without_a_fit_the_rows_before_a_pick_stay_reward_rows(self):
+        ps = visit(["A1"], got=["A3"])
+        ps["card_choices"] = [{"card": {"id": f"CARD.{c}"}, "was_picked": c == "A3"} for c in ("K1", "A3", "A1")]
+        got = split(ps)
+        self.assertEqual((got["rewards"], got["left"], got["void"]),
+                         ([("K1", False), ("A3", True)], ["A1"], ["price_unknown"]))
+
+    def test_picks_only_leaves_no_shelf(self):
+        got = split(visit(got=["A1", "A3"], picked=["A3"]))
+        self.assertEqual((got["left"], got["bought"], got["rewards"]), ([], ["A1"], [("A3", True)]))
+
+
+class PartnerSeats(unittest.TestCase):
+    def test_a_partner_missing_at_a_node_never_reads_another_seats_stats(self):
+        # Seat 0 takes Lord's Parasol where the partner (seat 1) has no stats; the partner then buys a card.
+        parasol = {"relic_choices": [{"choice": sps.PARASOL, "was_picked": True}]}
+        buy = {"cards_gained": [{"id": "CARD.ANGER"}]}
+        for stats in ([parasol, None], [parasol], None):
+            elite = {"map_point_type": "elite", "rooms": [{"room_type": "elite"}], "player_stats": stats}
+            shop_node = {"map_point_type": "shop", "rooms": [{"room_type": "shop"}], "player_stats": [{}, buy]}
+            data = a_run("v0.115.0", elite, shop_node, players=2)
+            with self.subTest(stats=stats):
+                node = run.extract_timeline(data, 1, strict_seat=True)[1]
+                self.assertEqual((node["cardsBought"], node["cardsRewarded"]), (["CARD.ANGER"], []))
+
+
+class CardRolls(unittest.TestCase):
+    def test_rolls_are_the_shops_own_draws_courier_visits_included(self):
+        data = a_run("v0.115.0", held("THE_COURIER"), shop(got=("C2",), gold_lost=5), shop())
+        quotes, own = sps.walk_shops(data, 0, rarity_of)
+        self.assertEqual((sorted(own), len(own[1])), ([1], 42))     # the draws after it cannot be counted
+        data = a_run("v0.115.0", shop(left=("C1",)), shop())
+        quotes, own = sps.walk_shops(data, 0, rarity_of)
+        self.assertEqual(sorted(own), [0, 1])                       # three relic rows are not needed
+        self.assertEqual(quotes, sps.replay_shops(data, 0, rarity_of))
 
 
 class Digest(unittest.TestCase):

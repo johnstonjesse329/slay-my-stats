@@ -98,6 +98,7 @@ def made_up_key(tmp_path_factory, monkeypatch):
     path = tmp_path_factory.mktemp("key") / "answer_key.json"
     path.write_text(json.dumps(key()), encoding="utf-8")
     monkeypatch.setattr(cp, "KEY", path)
+    monkeypatch.setattr(cp, "CARD_SHOP", path.parent / "card_shop.json")  # none unless a test writes one
     return path
 
 
@@ -124,7 +125,8 @@ def failed(data):
 def test_a_right_page_passes_every_rule(tmp_path):
     checked, passed, found = cp.check(folder(tmp_path), GAME)
     assert found == []
-    rules = set(cp.BY_NAME) - {"choice_gain", "relic_rolls", "relics_afford", "relics_vote", "shop_replay", "shop_verdict"}  # no chest log on the made-up run
+    rules = set(cp.BY_NAME) - {"choice_gain", "relic_rolls", "relics_afford", "relics_vote", "shop_replay", "shop_verdict",
+                               "card_replay", "card_rows", "card_verdict", "card_table"}  # no chest or shop
     ledger = {(cp.LEDGER, "turns balanced"), (cp.LEDGER, "spend missing")}
     assert set(checked) == rules | ledger and passed == {rule: checked[rule] for rule in rules}
 
@@ -889,7 +891,7 @@ def test_a_pick_with_no_turned_down_cards_is_a_gain_and_no_offer(tmp_path, made_
     pub = {**page(), "eventCardsGained": at if gained else {}, "cardsOffered": at if offered else {}}
     assert len(key_failures(folder(tmp_path, pub))) == bad
     made_up_key.write_text(json.dumps(key(choose_a_card_picks=[{**pick, "screen": "SEA_GLASS"}])), encoding="utf-8")
-    assert not key_failures(folder(tmp_path, pub))
+    assert len(key_failures(folder(tmp_path, pub))) == bad
 
 
 def test_the_committed_key_names_one_player_and_no_account():
@@ -1704,6 +1706,423 @@ def test_ten_courier_purchases_are_searched_quickly():
 
 def test_a_missing_player_id_before_v0_107_1_is_not_replayed():
     assert replay(build="v0.105.0", spent=1) == {}
+
+
+# -- Shop cards -----------------------------------------------------------------
+
+# one card per slot, then a second attack for Dolly and reward screens, and a card no shop sells
+SHELF = ["CARD.A1", "CARD.A2", "CARD.S1", "CARD.S2", "CARD.P", "CARD.CU", "CARD.CR"]
+CARD_GAME = cp.Game(
+    card_types={**dict(zip(SHELF, ["Attack", "Attack", "Skill", "Skill", "Power", "Skill", "Attack"])),
+                "CARD.A3": "Attack", "CARD.BASIC": "Attack"},
+    known=frozenset(SHELF) | {"CARD.A3", "CARD.BASIC"},
+    card_info={**{c: ("Common", "TESTER") for c in SHELF[:5]}, "CARD.A3": ("Common", "TESTER"),
+               "CARD.CU": ("Uncommon", "colorless"), "CARD.CR": ("Rare", "colorless"),
+               "CARD.BASIC": ("Basic", "TESTER")})
+HOARDER = [{"id": "MODIFIER.HOARDER"}]
+
+
+def card_rolls(build="v0.114.0", seed="SEED1"):
+    era, u = rolls_of(seed, build)
+    return u[:era[3]], cp.shop_prices_seed.version_of(build)
+
+
+def prices(cards=SHELF, discount=1.0, build="v0.114.0"):
+    """The price of each card in the slot of its place in `cards`."""
+    rolls, version = card_rolls(build)
+    return [cp.card_price(rolls, version, slot, cp._list_price(cp.card_facts(CARD_GAME, c, version)), discount)
+            for slot, c in enumerate(cards)]
+
+
+def median_gold(discount=1.0):
+    """Gold that covers some cards of the shelf and not others."""
+    left = sorted(p for i, p in enumerate(prices(discount=discount)) if i != 4)
+    return max(left[2], prices(discount=discount)[4])
+
+
+def visit(bought=("CARD.P",), gained=None, screens=(), shelf=SHELF, gold=None, spent=None, held=(), got=(),
+          after=None, **stats):
+    """A monster floor holding `held` with `gold`, then a shop where `bought` were paid for."""
+    gold = median_gold() if gold is None else gold
+    spent = sum(prices()[SHELF.index(c)] for c in bought) if spent is None else spent
+    choices = [{"card": {"id": c}, "was_picked": p} for c, p in screens]
+    choices += [{"card": {"id": c}, "was_picked": False} for c in shelf if c not in bought]
+    floors = [floor("monster", gold, held),
+              floor("shop", gold - spent if after is None else after, got, gold_spent=spent, card_choices=choices,
+                    cards_gained=[{"id": c} for c in (bought if gained is None else gained)], **stats)]
+    return floors
+
+
+def record(floors, void=(), bought=("CARD.P",), rewards=(), granted=(), reward_rows=0, unknown=()):
+    """The page's record of the shop of `floors`: the first reward_rows unpicked rows are reward screens,
+    the cards in `void` are void "gold", those in `unknown` void "price_unknown"."""
+    choices = floors[-1]["player_stats"][0]["card_choices"]
+    unpicked = [c["card"]["id"] for c in choices if not c["was_picked"]]
+    offered = {}
+    add = lambda card, **row: offered.setdefault(card, []).append({"floor": 1, "type": "shop", **row})
+    for card in bought:
+        add(card, picked=True)
+    for card in rewards:
+        add(card, picked=True, reward=True)
+    for i, card in enumerate(unpicked):
+        row = {"picked": False}
+        if i < reward_rows:
+            row["reward"] = True
+        elif card in void:
+            row["void"] = "gold"
+        elif card in unknown:
+            row["void"] = "price_unknown"
+        add(card, **row)
+    timeline = [{}, {"cardsBought": list(bought), "cardsRewarded": [*rewards, *granted], "cardsSkipped": unpicked}]
+    return {"cardsOffered": offered, "timeline": timeline,
+            "eventCardsGained": {c: [{"floor": 1, "picked": True}] * granted.count(c) for c in set(granted)}}
+
+
+def dear(gold, cards=SHELF, discount=1.0):
+    """The cards of the shelf, but the bought power, that gold does not cover."""
+    return [c for i, (c, p) in enumerate(zip(cards, prices(cards, discount))) if i != 4 and p > gold]
+
+
+def card_run(floors, pub, parser=35, seed="SEED1", build="v0.114.0", **doc):
+    doc = {"build_id": build, "seed": seed, "players": [{}], "map_point_history": [floors], **doc}
+    return cp.Run(pub, doc, 0, None, CARD_GAME, parser=parser)
+
+
+def card_judged(floors, pub, **kwargs):
+    """(rows failures, verdict failures, unjudged reasons) of one made-up shop."""
+    rows_ = cp.rule_card_rows(card_run(floors, pub, **kwargs))
+    verdicts = cp.rule_card_verdict(card_run(floors, pub, **kwargs))
+    return rows_[1], verdicts[1], rows_[2] + verdicts[2]
+
+
+def right_visit():
+    floors = visit()
+    return floors, record(floors, void=dear(median_gold()))
+
+
+def test_a_right_card_record_passes():
+    floors, pub = right_visit()
+    assert 0 < len(dear(median_gold())) < 6
+    assert card_judged(floors, pub) == ([], [], [])
+
+
+def change_rows(pub, change):
+    out = copy.deepcopy(pub)
+    for card_rows_ in out["cardsOffered"].values():
+        for row in card_rows_:
+            if not row["picked"]:
+                change(row)
+    return out
+
+
+@pytest.mark.parametrize("change", [
+    lambda row: row.pop("void", None),                 # nothing void
+    lambda row: row.update(void="gold"),               # everything void
+    lambda row: row.update(void="price_unknown"),      # everything unknown
+])
+def test_a_parser_that_voids_wrongly_fails_the_verdict(change):
+    floors, pub = right_visit()
+    rows_bad, verdict_bad, _ = card_judged(floors, change_rows(pub, change))
+    assert verdict_bad and not rows_bad
+
+
+def test_one_wrong_certain_verdict_fails():
+    floors, pub = right_visit()
+    for card in SHELF:
+        if card == "CARD.P":
+            continue
+        out = copy.deepcopy(pub)
+        row = out["cardsOffered"][card][0]
+        if "void" in row:
+            del row["void"]
+        else:
+            row["void"] = "gold"
+        assert len(card_judged(floors, out)[1]) == 1
+
+
+def test_a_missing_or_extra_shelf_row_fails():
+    floors, pub = right_visit()
+    for change in (lambda o: o.pop("CARD.CR"), lambda o: o["CARD.CR"].append(dict(o["CARD.CR"][0])),
+                   lambda o: o.update({"CARD.A3": [{"floor": 1, "type": "shop", "picked": False}]})):
+        out = copy.deepcopy(pub)
+        change(out["cardsOffered"])
+        assert card_judged(floors, out)[0]
+
+
+@pytest.mark.parametrize("key", ["cardsBought", "cardsRewarded", "cardsSkipped"])
+def test_a_wrong_timeline_list_fails(key):
+    floors, pub = right_visit()
+    pub["timeline"][1][key] = [*pub["timeline"][1][key], "CARD.A3"]
+    assert card_judged(floors, pub)[0]
+
+
+def test_a_shop_row_on_a_floor_with_no_shop_fails():
+    floors, pub = right_visit()
+    pub["cardsOffered"]["CARD.A3"] = [{"floor": 0, "type": "shop", "picked": False}]
+    assert card_judged(floors, pub)[0]
+
+
+@pytest.mark.parametrize("held, modifiers, copies", [
+    (["RELIC.BING_BONG"], [], 2), ([], HOARDER, 3), (["RELIC.BING_BONG"], HOARDER, 4)])
+def test_a_copy_left_as_bought_fails(held, modifiers, copies):
+    floors = visit(held=held, gained=["CARD.P"] * copies)
+    right = record(floors, void=dear(median_gold()), granted=["CARD.P"] * (copies - 1))
+    assert card_judged(floors, right, modifiers=modifiers)[:2] == ([], [])
+    wrong = record(floors, void=dear(median_gold()), bought=["CARD.P"] * copies)
+    assert card_judged(floors, wrong, modifiers=modifiers)[0]
+
+
+def test_dollys_copy_is_not_a_purchase():
+    floors = visit(gained=["CARD.P", "CARD.BASIC"], got=["RELIC.DOLLYS_MIRROR"])
+    right = record(floors, void=dear(median_gold()), granted=["CARD.BASIC"])
+    assert card_judged(floors, right)[:2] == ([], [])
+    wrong = record(floors, void=dear(median_gold()), bought=["CARD.P", "CARD.BASIC"])
+    assert card_judged(floors, wrong)[0]
+
+
+def test_dollys_copy_in_doubt_counts_no_purchase_that_a_reading_lacks():
+    shelf = [c for c in SHELF if c != "CARD.A2"]  # either attack gained can be the second slot's purchase
+    floors = visit(bought=(), shelf=shelf, gained=["CARD.A2", "CARD.A3"], got=["RELIC.DOLLYS_MIRROR"], spent=50)
+    both = ["CARD.A2", "CARD.A3"]
+    right = record(floors, unknown=shelf, bought=(), granted=both)
+    assert card_judged(floors, right) == ([], [], [])
+    one = record(floors, unknown=shelf, bought=["CARD.A2"], granted=["CARD.A3"])
+    assert card_judged(floors, one)[0] and card_judged(floors, record(floors, unknown=shelf, bought=both))[0]
+    assert card_judged(floors, record(floors, unknown=shelf, bought=()))[0]  # a gain lost
+    assert card_judged(floors, record(floors, void=shelf, bought=(), granted=both))[1]
+
+
+def marked_visit(*marks):
+    """A Dolly's Mirror visit gaining two attacks, either of which fits as the purchase, with these floors."""
+    shelf = [c for c in SHELF if c != "CARD.A2"]
+    floors = visit(bought=(), shelf=shelf, gained=["CARD.A2", "CARD.A3"], got=["RELIC.DOLLYS_MIRROR"],
+                   spent=prices()[1])
+    for card, mark in zip(floors[-1]["player_stats"][0]["cards_gained"], marks):
+        card["floor_added_to_deck"] = mark
+    void = [c for c, p in zip(SHELF, prices()) if c != "CARD.A2" and p > median_gold()]
+    return floors, lambda bought, granted: record(floors, void=void, bought=bought, granted=granted)
+
+
+def test_the_run_files_mark_says_which_card_dolly_copied():
+    floors, pub = marked_visit(2, 1)  # the second card is the older one, so the copy
+    assert card_judged(floors, pub(["CARD.A2"], ["CARD.A3"])) == ([], [], [])
+    assert card_judged(floors, pub([], ["CARD.A2", "CARD.A3"]))[0]  # the purchase dropped
+    assert card_judged(floors, pub(["CARD.A3"], ["CARD.A2"]))[0]  # the copy taken as bought
+
+
+@pytest.mark.parametrize("marks", [(), (2, 2)])
+def test_without_a_mark_that_names_one_card_dollys_copy_stays_in_doubt(marks):
+    floors, pub = marked_visit(*marks)
+    assert card_judged(floors, pub([], ["CARD.A2", "CARD.A3"]))[0] == []
+    assert card_judged(floors, pub(["CARD.A2", "CARD.A3"], []))[0]
+
+
+def test_a_card_bought_under_every_reading_of_dollys_copy_is_bought():
+    shelf = [*SHELF[:6], "CARD.A3"]  # no slot pattern fits
+    floors = visit(shelf=shelf, gained=["CARD.P", "CARD.P", "CARD.S1"], got=["RELIC.DOLLYS_MIRROR"])
+    unknown = [c for c in shelf if c != "CARD.P"]
+    right = record(floors, unknown=unknown, granted=["CARD.P", "CARD.S1"])
+    assert card_judged(floors, right)[:2] == ([], [])
+    assert card_judged(floors, record(floors, unknown=unknown, bought=(), granted=["CARD.P", "CARD.P", "CARD.S1"]))[0]
+
+
+def test_a_courier_visit_takes_the_card_no_shop_sells_as_dollys_copy():
+    floors = visit(bought=(), held=["RELIC.THE_COURIER"], got=["RELIC.DOLLYS_MIRROR"], gold=1000,
+                   gained=["CARD.P", "CARD.BASIC"], spent=60, after=940)
+    right = record(floors, bought=["CARD.P"], granted=["CARD.BASIC"])
+    assert card_judged(floors, right) == ([], [], [])
+
+
+@pytest.mark.parametrize("screens, gained", [
+    ([("CARD.MOD", True)], ["CARD.MOD", "CARD.P"]),                        # picked on a reward screen
+    ([("CARD.MOD", False), ("CARD.BASIC", True)], ["CARD.BASIC", "CARD.P"]),  # turned down on one
+    ([], ["CARD.P", "CARD.MOD"])])                                         # only among the gains
+def test_a_card_the_game_data_lacks_leaves_every_price_unknown(screens, gained):
+    floors = visit(screens=screens, gained=gained, gold=500)
+    picks = [c for c, picked in screens if picked]
+    before = sum(not picked for _, picked in screens)
+    rest = [c for c in gained if c != "CARD.P" and c not in picks]
+    shelf = [c for c in SHELF if c != "CARD.P"]
+    kwargs = {"rewards": picks, "reward_rows": before, "bought": ["CARD.P", *rest]}
+    assert card_judged(floors, record(floors, unknown=shelf, **kwargs))[:2] == ([], [])
+    assert len(card_judged(floors, record(floors, **kwargs))[1]) == len(shelf)
+
+
+def test_reward_screens_need_no_shelf():
+    floors = visit(bought=(), shelf=(), screens=[("CARD.A3", False), ("CARD.BASIC", True)],
+                   gained=["CARD.BASIC"], spent=0)
+    right = record(floors, bought=(), rewards=["CARD.BASIC"], reward_rows=1)
+    assert card_judged(floors, right) == ([], [], [])
+    voided = record(floors, bought=(), rewards=["CARD.BASIC"], unknown=["CARD.A3"])
+    assert card_judged(floors, voided)[0] and card_judged(floors, voided)[1]
+
+
+def test_rows_before_the_last_pick_are_reward_screens_when_no_shelf_fits():
+    floors = visit(bought=(), shelf=["CARD.A1"], screens=[("CARD.A3", False), ("CARD.BASIC", True)],
+                   gained=["CARD.BASIC"], spent=0)
+    right = record(floors, bought=(), rewards=["CARD.BASIC"], reward_rows=1, unknown=["CARD.A1"])
+    assert card_judged(floors, right)[:2] == ([], [])
+    assert card_judged(floors, record(floors, bought=(), rewards=["CARD.BASIC"], unknown=["CARD.A1", "CARD.A3"]))[1]
+
+
+def test_lords_parasol_sells_nothing():
+    floors = visit(bought=(), gained=SHELF, shelf=(), held=["RELIC.LORDS_PARASOL"], spent=0)
+    assert card_judged(floors, record(floors, bought=(), granted=list(SHELF)))[:2] == ([], [])
+    assert card_judged(floors, record(floors, bought=list(SHELF)))[0]
+
+
+def test_reward_screens_come_before_the_shelf():
+    screens = [("CARD.A3", False), ("CARD.BASIC", True)]
+    floors = visit(screens=screens, gained=["CARD.BASIC", "CARD.P"])
+    right = record(floors, void=dear(median_gold()), rewards=["CARD.BASIC"], reward_rows=1)
+    assert card_judged(floors, right) == ([], [], [])
+    unflagged = record(floors, void=dear(median_gold()), rewards=["CARD.BASIC"])
+    assert card_judged(floors, unflagged)[0]
+    as_bought = record(floors, void=dear(median_gold()), bought=["CARD.P", "CARD.BASIC"], reward_rows=1)
+    assert card_judged(floors, as_bought)[0]
+    voided = copy.deepcopy(right)
+    voided["cardsOffered"]["CARD.A3"][0]["void"] = "gold"
+    assert card_judged(floors, voided)[1]
+
+
+def test_a_shelf_that_fits_no_slots_has_no_price():
+    shelf = [*SHELF[:6], "CARD.A3"]  # three attacks and no rare colourless card
+    floors = visit(shelf=shelf)
+    unknown = [c for c in shelf if c != "CARD.P"]
+    assert card_judged(floors, record(floors, unknown=unknown))[:2] == ([], [])
+    assert card_judged(floors, record(floors))[1]
+    assert card_judged(floors, record(floors, void=unknown))[1]
+
+
+@pytest.mark.parametrize("seed", ["oldSEED", None])
+def test_without_a_replay_only_the_bounds_judge(seed):
+    low, high = cp.card_bounds(("Common", "Attack"))
+    assert (low, high) == (24, 52) and cp.card_bounds(("Rare", "Colourless")) == (163, 181)
+    floors = visit(gold=1000, spent=50)
+    assert card_judged(floors, record(floors), seed=seed)[:2] == ([], [])
+    assert len(card_judged(floors, record(floors, void=["CARD.A1"]), seed=seed)[1]) == 1
+    floors = visit(gold=10, spent=0, bought=())
+    everything = record(floors, void=SHELF, bought=())
+    assert card_judged(floors, everything, seed=seed)[:2] == ([], [])
+    assert card_judged(floors, record(floors, bought=()), seed=seed)[1]
+
+
+def test_membership_halves_the_price():
+    gold = median_gold(0.5)
+    floors = visit(held=["RELIC.MEMBERSHIP_CARD"], gold=gold, spent=prices(discount=0.5)[4])
+    right = record(floors, void=dear(gold, discount=0.5))
+    assert dear(gold, discount=0.5) and card_judged(floors, right) == ([], [], [])
+
+
+def test_a_courier_shelf_is_all_seven_slots_and_a_restock_is_judged_on_the_gold_left():
+    held = ["RELIC.THE_COURIER"]
+    shelf = list(SHELF)  # the power slot was restocked with another power
+    floors = visit(bought=(), shelf=shelf, held=held, gold=1000, gained=["CARD.P"], spent=60, after=940)
+    right = record(floors, bought=["CARD.P"])
+    assert card_judged(floors, right) == ([], [], [])
+    assert card_judged(floors, record(floors, void=["CARD.A1"]))[1]     # an original: its price is replayed
+    assert card_judged(floors, record(floors, void=["CARD.P"]))[1]      # a restock the gold left covers
+    poor = visit(bought=(), shelf=shelf, held=held, gold=100, gained=["CARD.P"], spent=60, after=30)
+    for state in ({"void": ["CARD.P"]}, {"unknown": ["CARD.P"]}, {}):   # 30 left: nothing to disprove
+        bad = card_judged(poor, record(poor, bought=["CARD.P"], **state))[1]
+        assert not [b for b in bad if "CARD.P " in b[0]]
+
+
+def test_an_older_parser_is_not_judged_and_blitz_is_left_alone():
+    floors, pub = right_visit()
+    for rule in (cp.rule_card_rows, cp.rule_card_verdict):
+        with pytest.raises(cp.NotJudged):
+            rule(card_run(floors, pub, parser=34))
+        assert rule(card_run(floors, pub, game_mode="blitz"))[:2] == (0, [])
+
+
+def card_tally(floors, **kwargs):
+    run = card_run(floors, {}, **kwargs)
+    cp.rule_card_replay(run)
+    return {(key[2], key[3]): n for key, n in run.tally.items() if key[0] == cp.CARD_REPLAY}
+
+
+def test_the_card_replay_counts_a_right_record_and_a_wrong_payment():
+    floors = visit()
+    assert card_tally(floors) == {("fit", True): 1, ("within", True): 1, ("paid", True): 1, ("single", True): 1}
+    assert card_tally(visit(spent=1))[("paid", False)] == 1
+    assert card_tally(visit(gold=1, spent=prices()[4], after=0))[("within", False)] == 1
+    assert card_tally(visit(shelf=[*SHELF[:6], "CARD.A3"]))[("fit", False)] == 1
+    assert ("paid", True) not in card_tally(visit(bought_potions=["POTION.X"]))
+
+
+@pytest.mark.parametrize("matched, seen, fails", [(48, 50, True), (49, 50, False), (0, 49, False)])
+def test_a_card_build_below_the_share_fails_once_there_are_samples(matched, seen, fails):
+    tally = cp.Counter({(cp.CARD_REPLAY, "v0.114.0", "paid", True): matched,
+                        (cp.CARD_REPLAY, "v0.114.0", "paid", False): seen - matched})
+    assert bool(cp.card_replay_findings(tally)) is fails
+    assert ("too few" in cp._card_lines({"card_replay"}, tally)[0]) is (seen < 50)
+
+
+def test_card_prices_and_the_card_on_sale():
+    rolls = [0.5] * 42                                  # a roll of 0.5 asks the list price
+    new = [cp.card_price(rolls, (0, 113, 0), slot, 50) for slot in range(7)]
+    assert new == [50, 50, 25, 50, 50, 50, 50]          # int(0.5 * 5): the third slot is on sale
+    rolls[41] = 1.0
+    assert cp.card_price(rolls, (0, 113, 0), 2, 50) == 26   # its price is rolled again
+    old = [0.0] + [0.5] * 27                            # the first slot is on sale, later draws move up one
+    old[5] = 0.0
+    assert [cp.card_price(old, (0, 111, 0), slot, 100) for slot in range(3)] == [50, 95, 100]
+    assert cp.card_price([0.5] * 42, (0, 113, 0), 0, 75, 0.4) == 30
+    assert cp._list_price(("Rare", "Colourless")) == 172
+
+
+def test_older_cards_have_their_older_facts():
+    game = cp.Game.load()
+    assert cp.card_facts(game, "CARD.ARCHERY", (0, 113, 1))[0] == "Uncommon"
+    assert cp.card_facts(game, "CARD.ARCHERY", (0, 114, 0))[0] == "Rare"
+    assert cp.card_facts(game, "CARD.OUTBREAK", (0, 109, 0)) == ("Uncommon", "Power")
+    assert cp.card_facts(game, "CARD.OUTBREAK", (0, 110, 0))[1] == "Skill"
+    assert cp.card_facts(game, "CARD.GRAPPLE", None) == ("Uncommon", "Attack")
+    assert cp.card_facts(game, "CARD.NOT_IN_THE_GAME", None) is None
+
+
+def card_shop_file(tmp_path, **changes):
+    cards = {c: [r, "Colourless" if p == "colorless" else CARD_GAME.card_types[c]]
+             for c, (r, p) in CARD_GAME.card_info.items() if r != "Basic"}
+    cards.update({c: list(v) for c, v in cp.RETIRED_CARDS.items()})
+    doc = {"bases": dict(cp.CARD_BASES), "colourless": 1.15, "cards": cards, "earlier": {}, **changes}
+    path = tmp_path / "card_shop.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    return path, cards
+
+
+def test_card_shop_json_is_compared_with_the_card_facts(tmp_path):
+    path, cards = card_shop_file(tmp_path)
+    assert cp.card_table_findings(CARD_GAME, path) == (len(cards), len(cards), [])
+    path, _ = card_shop_file(tmp_path, cards={**cards, "CARD.A1": ["Rare", "Attack"]})
+    assert [f["field"] for f in cp.card_table_findings(CARD_GAME, path)[2]] == ["CARD.A1 at v999.0.0"]
+    path, _ = card_shop_file(tmp_path, cards={c: v for c, v in cards.items() if c != "CARD.A1"})
+    assert [f["field"] for f in cp.card_table_findings(CARD_GAME, path)[2]] == ["CARD.A1"]
+    path, _ = card_shop_file(tmp_path, earlier={"CARD.A1": [{"before": "v0.100.0", "rarity": "Rare"}]})
+    assert cp.card_table_findings(CARD_GAME, path)[2]
+    assert cp.card_table_findings(CARD_GAME, tmp_path / "none.json") == (0, 0, [])
+
+
+def test_the_card_rules_run_over_a_data_folder(tmp_path, monkeypatch):
+    floors, pub = right_visit()
+    pad = node("monster", 60)
+    raw = {**run_file(), "build_id": "v0.114.0", "seed": "SEED1",
+           "map_point_history": [[floors[0], floors[1], pad]]}
+    data = folder(tmp_path, pub={**page(), **pub, "build": "v0.114.0", "seed": "SEED1"}, raw=raw)
+    write(data / "users" / f"{SLUG}.json.gz", {"parser": 35})
+    monkeypatch.setattr(cp, "CARD_SHOP", card_shop_file(tmp_path)[0])
+    game = cp.Game(CARD_GAME.card_types, CARD_GAME.known | GAME.known, card_info=CARD_GAME.card_info)
+    checked, passed, found = cp.check(data, game, ["card_replay", "card_rows", "card_verdict", "card_table"])
+    assert found == []
+    assert [passed[r] for r in ("card_replay", "card_rows", "card_verdict")] == [1, 1, 1] and passed["card_table"]
+
+
+def test_a_reward_pick_in_a_shop_is_not_bought():
+    total = cp.Counter()
+    offered = {"CARD.X": [{"floor": 1, "type": "shop", "picked": True, "reward": True}]}
+    cp.add_to_totals(total, {"floor": 9, "won": True, "char": "TESTER", "asc": 0, "cardsOffered": offered})
+    assert [total[f"solo.picks.TESTER.cards.CARD.X.{s}"] for s in ("picked", "offers", "bought")] == [1, 1, 0]
 
 
 # -- floor_cards --------------------------------------------------------------

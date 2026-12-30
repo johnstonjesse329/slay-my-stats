@@ -17,14 +17,20 @@ import test_check_published as made
 from test_check_published import made_up_key  # noqa: F401  (autouse)
 
 RAW = f"raw/{made.ACCOUNT}/20200101T000000Z-a.ndjson.gz"
-# The relic and shop rules need what the shared made-up run lacks: a shop with gold and three priced relics on
-# a build and seed the prices can be replayed from, and a multiplayer chest with a logged vote. Both floors
+# The relic and shop rules need what the shared made-up run lacks: a shop with gold, a shelf of cards and three
+# priced relics on a build and seed the prices can be replayed from, and a multiplayer chest with a logged vote. Both floors
 # follow its boss.
 BUILD = "v0.114.0"
 SEED = made.rolled_seed()  # rolls a Common then an Uncommon on the first two slots
 SHELF = {"RELIC.LEFT": "Common", "RELIC.BOUGHT": "Uncommon", "RELIC.SHELF": "Shop"}  # in slot order
-GAME = cp.Game(made.GAME.card_types,
-               made.GAME.known | {*SHELF, "RELIC.VOTED", "RELIC.PASSED"}, relic_rarity=SHELF)
+# one card per shop slot, as card_shop.json has them: (type, rarity, pool)
+CARDS = {"CARD.ANGER": ("Attack", "Common", "TESTER"), "CARD.ARROW_STAB": ("Attack", "Common", "TESTER"),
+         "CARD.ANTICIPATE": ("Skill", "Common", "TESTER"), "CARD.ARMAMENTS": ("Skill", "Common", "TESTER"),
+         "CARD.ACCURACY": ("Power", "Uncommon", "TESTER"), "CARD.AUTOMATION": ("Skill", "Uncommon", "colorless"),
+         "CARD.ALCHEMIZE": ("Skill", "Rare", "colorless")}
+GAME = cp.Game({**made.GAME.card_types, **{card: kind for card, (kind, _, _) in CARDS.items()}},
+               made.GAME.known | {*SHELF, *CARDS, "RELIC.VOTED", "RELIC.PASSED"}, relic_rarity=SHELF,
+               card_info={card: (rarity, pool) for card, (_, rarity, pool) in CARDS.items()})
 NEW_RELICS = ("RELIC.BOUGHT", "RELIC.VOTED")
 
 
@@ -39,7 +45,8 @@ def run_file():
     # 310 to buy with: the 300 held and the floor's 10. It covers each relic left on the shelf.
     shop = made.node("shop", 50, current_gold=310 - spent, gold_spent=spent, bought_relics=["RELIC.BOUGHT"],
                      relic_choices=[{"choice": relic, "was_picked": relic == "RELIC.BOUGHT"}
-                                    for relic in ("RELIC.BOUGHT", "RELIC.LEFT", "RELIC.SHELF")])
+                                    for relic in ("RELIC.BOUGHT", "RELIC.LEFT", "RELIC.SHELF")],
+                     card_choices=[{"card": {"id": card}, "was_picked": False} for card in CARDS])
     chest = made.node("treasure", 50, relic_choices=[{"choice": "RELIC.VOTED", "was_picked": True}])
     shop["rooms"][0]["room_type"], chest["rooms"][0]["room_type"] = "shop", "treasure"
     floors += [shop, chest]
@@ -55,24 +62,29 @@ def log():
     return events
 
 
-def shop_rows():
-    """The shop's relicsOffered rows as the site's parser makes them from the run file."""
+def parsed_shop():
+    """(relic rows, card rows, timeline entry) of the shop as the site's parser makes them from the run file."""
     table = site_parser._relic_prices()
     priced = {relic: cp.shop_prices_seed.BASES[rarity] for relic, rarity in SHELF.items()}
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(site_parser, "_relic_prices",
                       lambda: {**table, "prices": {**table["prices"], **priced}})
-        offered = site_parser.parse_run_data(run_file(), made.ACCOUNT)["relicsOffered"]
-    return {relic: [row for row in offered[relic] if row["type"] == "shop"] for relic in SHELF}
+        parsed = site_parser.parse_run_data(run_file(), made.ACCOUNT)
+    relics, cards = ({name: [row for row in parsed[table][name] if row["type"] == "shop"] for name in names}
+                     for table, names in [("relicsOffered", SHELF), ("cardsOffered", CARDS)])
+    floor = next(f for f in parsed["timeline"] if f["type"] == "shop")
+    return relics, cards, {k: v for k, v in floor.items() if k.startswith("cards")}
 
 
 def page():
     pub = made.page()
     pub.update(mp=True, floor=5, goldGained=50, seed=SEED, build=BUILD,
                measured=[{"floor": 3, "resourcesBySlot": [{"gained": 4, "resourceTurns": 1}, None]}])
-    pub["timeline"] += [{"type": "shop", "hpBefore": 50}, {"type": "treasure", "hpBefore": 50}]
+    relics, cards, shop = parsed_shop()
+    pub["timeline"] += [{"type": "shop", "hpBefore": 50, **shop}, {"type": "treasure", "hpBefore": 50}]
     pub["finalRelics"] += [{"id": relic} for relic in NEW_RELICS]
-    pub["relicsOffered"].update(shop_rows())
+    pub["relicsOffered"].update(relics)
+    pub["cardsOffered"] = cards
     for relic, picked in [("RELIC.VOTED", True), ("RELIC.PASSED", False)]:
         pub["relicsOffered"][relic] = [{"floor": 4, "type": "treasure", "picked": picked}]
     return pub
@@ -82,7 +94,9 @@ def totals():
     stats = made.totals()
     stats["multi"], stats["solo"] = stats["solo"], {}
     turned_down, taken = [0, 0, 0, 0, 1, 1, 0, 0], [1, 1, 0, 0, 1, 0, 0, 0]
+    offered = [card for card, rows in parsed_shop()[1].items() if any("void" not in row for row in rows)]
     for picks in (stats["multi"]["picks"], stats["multi"]["ascPicks"]["3"]["picks"]):
+        picks["TESTER"].setdefault("cards", {}).update({card: list(turned_down) for card in offered})
         picks["TESTER"]["relics"].update({"RELIC.BOUGHT": [1, 1, 1, 1, 1, 0, 0, 0], "RELIC.LEFT": turned_down,
                                           "RELIC.VOTED": taken, "RELIC.PASSED": turned_down,
                                           "RELIC.SHELF": turned_down})
@@ -129,7 +143,7 @@ def bucket(pub=None):
     return {RAW: packed({**run_file(), "telemetry": {"log": log()}}),
             f"ids/{made.ACCOUNT}.json.gz": packed({"slug": made.SLUG}),
             f"users/{made.SLUG}/2026-09.json.gz": packed({"runs": [pub or page()]}),
-            f"users/{made.SLUG}.json.gz": packed({"parser": cp.VOID_PARSER}),
+            f"users/{made.SLUG}.json.gz": packed({"parser": cp.CARD_VOID_PARSER}),
             "users/_stats.json.gz": packed(totals())}
 
 

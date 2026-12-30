@@ -429,23 +429,58 @@ function shopDiscountOf(relicIds) {
   return best;
 }
 
+// A run's shop rows in cardsOffered, by floor (the timeline node's) and card id. `flagged` is true when
+// any row carries "void" or "reward": only then do the rows say what was within reach, since a run parsed
+// before parser 35 has neither.
+function shopCardRows(cardsOffered) {
+  const floors = new Map();
+  floors.flagged = false;
+  Object.entries(cardsOffered || {}).forEach(([id, locs]) => locs.forEach(l => {
+    if (l.void || l.reward) floors.flagged = true;
+    if (l.type !== "shop") return;
+    if (!floors.has(l.floor)) floors.set(l.floor, new Map());
+    const at = floors.get(l.floor);
+    if (!at.has(id)) at.set(id, []);
+    at.get(id).push(l);
+  }));
+  return floors;
+}
+
+// A card passed over on a reward screen opened in a shop, and not on the shelf, was never for sale.
+const declinedRewardOnly = rows => !!rows?.length && rows.every(l => l.reward);
+
+// What the rows of a card left on a shelf say: "reach" (it could be bought), "gold" (it could not),
+// "unknown", or null when there is no shelf row.
+function shelfReach(rows) {
+  const shelf = (rows || []).filter(l => !l.reward && !l.picked);
+  if (!shelf.length) return null;
+  if (shelf.some(l => !l.void)) return "reach";
+  return shelf.every(l => l.void === "gold") ? "gold" : "unknown";
+}
+
 // A shop's shelf with what each card cost that run: the shop's price less the
-// discount the run already held. A card priced above the gold the run walked in
-// with was out of reach, so its price is shown in the loss colour -- unless the
-// visit also sold the discount relic, where the order of the purchases (and so
-// the price) is not recorded.
-function deckShelfRowHtml(ids, gold, discount, boughtHere) {
+// discount the run already held. The card's row says whether it was out of reach
+// (price in the loss colour; the hover text comparing it with the gold held is only
+// given when the listed price is above that gold). One within reach that is listed above the gold held
+// was on sale, so the listed price is wrong and is left off. Without rows that say
+// (rows is null), a price above the gold the run walked in with is out of reach,
+// unless the visit also sold the discount relic, where the order of the purchases
+// (and so the price) is not recorded.
+function deckShelfRowHtml(ids, gold, discount, boughtHere, rows = null) {
   const pct = discount?.pct || 0;
   const cells = ids.map(id => {
     const list = shopPriceOf(id);
     const price = list == null ? null : Math.round(list * (100 - pct) / 100);
-    const over = price != null && gold != null && !boughtHere && price > gold;
-    const why = over ? `More than the ${gold} gold the run had`
+    const reach = rows ? shelfReach(rows.get(id)) : null;
+    const above = price != null && gold != null && price > gold;
+    const over = reach ? reach === "gold" : above && !boughtHere;
+    const wrong = reach === "reach" && above;
+    const why = over ? (above ? `More than the ${gold} gold the run had` : "")
       : boughtHere ? `The shop also sold ${boughtHere.title}, so this may have cost less`
         : pct ? `${list} before ${discount.title}'s ${pct}% off` : "";
     return `<div class="nt-cardface deck-shop-card" data-card="${id}" ${cardPopAttrs(id)}>`
       + renderCardFace(id, 0, "l")
-      + (price == null ? ""
+      + (price == null || wrong ? ""
         : `<div class="deck-shop-price${over ? " deck-shop-price-over" : ""}"${
           why ? ` title="${why}"` : ""}>${price}</div>`)
       + "</div>";
@@ -459,13 +494,15 @@ function deckShelfRowHtml(ids, gold, discount, boughtHere) {
 // over it, so hovering one of them pops it full size. A shop's shelf is not the
 // same kind of choice, so it is headed as a shop and priced per card: a shelf
 // card the run's gold could not cover is priced in the loss colour, which is
-// what the visit was really choosing between.
-function deckOffersTipHtml(node, floor, goldBefore = null, discount = null, boughtHere = null) {
-  const ids = [...new Set(node.cardsSkipped || [])];
-  if (!ids.length) return "";
+// what the visit was really choosing between. Cards declined on a reward screen
+// opened there were not for sale and are left out. shopRows is shopCardRows'.
+function deckOffersTipHtml(node, floor, goldBefore = null, discount = null, boughtHere = null, shopRows = null) {
   const shop = node.type === "shop";
+  const at = shop ? shopRows?.get(node.floor) : null;
+  const ids = [...new Set(node.cardsSkipped || [])].filter(id => !declinedRewardOnly(at?.get(id)));
+  if (!ids.length) return "";
   const row = shop
-    ? deckShelfRowHtml(ids, goldBefore, discount, boughtHere)
+    ? deckShelfRowHtml(ids, goldBefore, discount, boughtHere, shopRows?.flagged ? at : null)
     : typeof nodeCardRow === "function"
       ? nodeCardRow(ids)
       : `<div class="nt-cardrow">${ids.map(id => `<span>${fmtCardLabel(id)}</span>`).join("")}</div>`;
@@ -505,7 +542,8 @@ document.addEventListener("focusin", e => fitDeckOffersTipOf(e.target.closest?.(
 // A card the run upgraded later keeps the face it was added with and says under it which floor
 // upgraded it, so the sequence reads as one card getting better rather than a better card
 // arriving. A card taken from a floor that offered others carries those others in a hover panel.
-function renderCardsByFloorHtml(deck, added, timeline = [], relics = []) {
+function renderCardsByFloorHtml(deck, added, timeline = [], relics = [], cardsOffered = null) {
+  const shopRows = shopCardRows(cardsOffered);
   const upgrades = cardUpgradeFloors(deck, added, timeline);
   const byFloor = new Map();
   deck.forEach((c, i) => {
@@ -533,7 +571,7 @@ function renderCardsByFloorHtml(deck, added, timeline = [], relics = []) {
       ? shopDiscountOf(relicsHeldBefore(timeline, relics, floor)) : null;
     const boughtHere = node?.type === "shop" ? shopDiscountOf(node.relicsBought || []) : null;
     const offers = floor && node?.cardsSkipped?.length
-      ? deckOffersTipHtml(node, floor, goldBefore, discount, boughtHere) : "";
+      ? deckOffersTipHtml(node, floor, goldBefore, discount, boughtHere, shopRows) : "";
     return dedupeCardCounts(cards, ["upgradedAt"])
       .map(c => renderCardTile({
         ...c, seqMark: floor ? `F${floor}` : "Start",
@@ -583,7 +621,7 @@ function renderDetailDeckRelics(run) {
     <h2>Final deck</h2>
     ${tabs}
     <div data-deck-panel="type"${view === "type" ? "" : " hidden"}>${groupsHtml}</div>
-    ${hasFloors ? `<div data-deck-panel="floor"${view === "floor" ? "" : " hidden"}>${renderCardsByFloorHtml(deck, run.deckAdded, run.timeline, run.finalRelics)}</div>` : ""}
+    ${hasFloors ? `<div data-deck-panel="floor"${view === "floor" ? "" : " hidden"}>${renderCardsByFloorHtml(deck, run.deckAdded, run.timeline, run.finalRelics, run.cardsOffered)}</div>` : ""}
     <div class="detail-section-heading" style="margin-top:16px">Relics <span class="deck-group-count">${fmtInt(relics.length)}</span></div>
     <div class="deck-relic-list">${relicHtml}</div>
     </section>`;

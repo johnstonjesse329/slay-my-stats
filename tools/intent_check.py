@@ -76,7 +76,7 @@ QUIET_CAP_S = 10.0       # a page still busy after this long is inconclusive
 UI_PATHS = (
     "build_site.py", "run.py", "relic_rolls.py", "shop_prices_seed.py", "dashboard.css", "js/", "site/", "vendor/",
     "badge_catalog.json", "card_versions.json", "encounter_slots.json", "event_catalog.json", "shop_prices.json",
-    "relic_prices.json",
+    "relic_prices.json", "card_shop.json",
     "encounter_art/",
     "tools/game_builds.py", "tools/game_builds_policy.json", "tools/game_data_resolver.py",
     "tools/synergy_precision.py", "tools/power_curve/",

@@ -279,7 +279,7 @@ def peak_inputs(raw):
     """What showcase.turn_peaks needs from a solo run file to read its log as the run page does: each
     combat floor's encounter and turn count, and the mod's logHealth."""
     try:
-        nodes = run_module.extract_timeline(raw, 0)
+        nodes = run_module.extract_timeline(raw, 0, shop_cards=False)
         return {"timeline": [{k: n[k] for k in ("floor", "enc", "fight", "turns") if k in n}
                              for n in nodes if n.get("turns")],
                 "logHealth": run_module._log_health(raw)}
@@ -297,7 +297,7 @@ def read_log(raw, steam_id):
         cleaned = clean_telemetry(raw.get("telemetry"))
         if cleaned:
             slot = local_player_index(raw, steam_id)
-            final = _final_log(cleaned, {"timeline": run_module.extract_timeline(raw, slot),
+            final = _final_log(cleaned, {"timeline": run_module.extract_timeline(raw, slot, shop_cards=False),
                                          "logHealth": run_module._log_health(raw)})
             found = _run_records(cleaned, raw, steam_id, final=final)
     except Exception as e:  # noqa: BLE001 -- the records are extra; never cost the refresh

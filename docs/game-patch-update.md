@@ -117,6 +117,9 @@ commit than its snapshot is flagged as a collision for the owner.
 - [ ] `python tools/derive_relic_prices.py --write` (shop list prices from the new decompile). A changed
       `relic_prices.json` needs a `PARSER_VERSION` bump, since stored runs are only re-read then
       (`tools/test_derive_relic_prices.py` fails until both are done).
+- [ ] `python tools/derive_card_shop.py --write` (the cards a shop sells, with rarity and type). A changed
+      `card_shop.json` needs a `PARSER_VERSION` bump too (`tools/test_derive_card_shop.py` fails until
+      both are done).
 - [ ] When a character is added or a starting deck changes, update `STARTING_DECKS` in `js/run-detail.js`
       and `STARTING_CARDS` in `tools/check_published.py` from `Models/Characters/*.cs`.
 - [ ] Check `shop_prices_seed.py` against the new decompile's merchant and random code, then raise its

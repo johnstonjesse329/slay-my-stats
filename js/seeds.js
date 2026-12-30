@@ -174,7 +174,7 @@ function renderCardChips() {
     `<div class="seeds-chip">
       <span class="seeds-chip-label">${f.label}</span>
       <span class="seeds-chip-qty">
-        <span class="seeds-chip-qty-label" title="Offers and direct event pickups">found</span>
+        <span class="seeds-chip-qty-label" title="Offers and cards given for free">found</span>
         <button class="seeds-chip-adj" data-idx="${i}" data-field="minFound" data-delta="-1" ${f.minFound <= 1 ? "disabled" : ""}>−</button>
         <span class="seeds-chip-min">≥${f.minFound}</span>
         <button class="seeds-chip-adj" data-idx="${i}" data-field="minFound" data-delta="1">+</button>

@@ -121,7 +121,15 @@ Tables (all keyed by run_id; idx is list order, 0-based):
   deck_at_fight    run_id, floor, card, upgrade_final, copies: the deck going into each fight
   card_choices     cardsOffered: one row per card offered at a floor (source = room type,
                    encounter, picked, reward_skipped = nothing was picked from that room's
-                   offers). The record has no upgrade level for offers.
+                   offers, void, reward). The record has no upgrade level for offers.
+                   void (parser v35) marks a shop shelf card that was never a choice: 'gold' (could not
+                   afford it, or nothing was for sale) or 'price_unknown' (the price is not known closely
+                   enough to say whether it was affordable). A void row has picked = false, reward_skipped =
+                   false and was NOT skipped: never count it as skipped or offered. Skipped is: NOT picked
+                   AND void IS NULL. reward (parser v35) marks a card reward screen opened in a shop
+                   (Orrery and the like): offered, picked or skipped like any reward, but never a buy.
+                   A shop's shelf and its reward screens are judged apart for reward_skipped. Free copies
+                   are not rows here.
   relics           finalRelics + relicsAdded + relicsLost: relic, obtained_floor (+1
                    convention), lost_floor, kept
   relic_choices    relicsOffered: floor, source, encounter, relic, picked, granted, void. void (parser v34) marks a
@@ -145,7 +153,10 @@ Tables (all keyed by run_id; idx is list order, 0-based):
                    with no screen at floor 0 (see check_ancient_screens).
   floor_items      narrow per-floor lists from the timeline: kind (card_skipped, card_bought,
                    card_rewarded, card_upgraded, card_removed, relic_for_sale, relic_bought,
-                   relic_rewarded, potion_for_sale, potion_bought, potion_rewarded), item
+                   relic_rewarded, potion_for_sale, potion_bought, potion_rewarded), item. At a shop,
+                   card_skipped lists every card not taken, void ones included (count skips from
+                   card_choices); card_bought is purchases only and card_rewarded the reward screen picks
+                   and free copies (runs parsed before v35 list both under card_bought).
   events           one row per `events` entry: event, option, outcomes (JSON), text_keys (JSON)
   rest_choices     restChoices: act, choice, n
   badges           badges: badge, rarity
@@ -260,6 +271,7 @@ Tables (all keyed by run_id; idx is list order, 0-based):
                    and max_price a ceiling, never the price shown. affordable = coalesce(paid_price,
                    max_price) <= entry_gold: it is never true for something the player could not pay for,
                    but each item is judged alone against the gold on arriving, before anything was bought.
+                   A card only on a reward screen opened there (card_choices.reward) is not an item.
                    Cards are the floor's card_skipped + card_bought, relics and potions the *_for_sale +
                    *_bought lists. Prices are NULL when the item has no rarity or no merchant price.
                    paid_price: the published record has no gold_spent, so a visit's spend is entry_gold -
@@ -281,7 +293,7 @@ Profiles in EXCLUDE_PROFILES (case-insensitive; "rightneow", a local copy of the
 are skipped when files are found and listed in meta as `excluded_profiles`.
 
 Not loaded: partySeats, maps, measured (beyond measured_removed), records, mods / modifiers detail (only the flags and
-counts), eventCardsGained (cards an event added with no offer on record; cardsOffered leaves
+counts), eventCardsGained (cards an event or Ancient added with no offer on record; cardsOffered leaves
 them out, so they are not in card_choices or anywhere else here), per-floor timeline
 fields `cardPicked` / `relicPicked` beyond the card / relic id kept in timeline. relicRolls (the mod's
 multiplayer chest log: votes and rock paper scissors throws) is only drawn on the Partners page.
@@ -401,7 +413,7 @@ SCHEMA = {
         removed BOOLEAN""",
     "deck_at_fight": "run_id VARCHAR, floor INTEGER, card VARCHAR, upgrade_final INTEGER, copies INTEGER",
     "card_choices": """run_id VARCHAR, floor INTEGER, source VARCHAR, encounter VARCHAR, card VARCHAR,
-        picked BOOLEAN, reward_skipped BOOLEAN""",
+        picked BOOLEAN, reward_skipped BOOLEAN, void VARCHAR, reward BOOLEAN""",
     "relics": """run_id VARCHAR, relic VARCHAR, obtained_floor INTEGER, lost_floor INTEGER, kept BOOLEAN""",
     "relic_choices": """run_id VARCHAR, floor INTEGER, source VARCHAR, encounter VARCHAR, relic VARCHAR,
         picked BOOLEAN, granted BOOLEAN, void VARCHAR""",
@@ -786,10 +798,12 @@ def parse_run(profile, r):
     offers = []
     for card, lst in (r.get("cardsOffered") or {}).items():
         for o in lst:
-            offers.append((o.get("floor"), o.get("type"), o.get("enc"), card, bool(o.get("picked"))))
-    got = {(f, s, e) for f, s, e, _c, p in offers if p}
-    for f, s, e, card, p in offers:
-        out["card_choices"].append((run_id, f, s, e, card, p, (f, s, e) not in got))
+            offers.append((o.get("floor"), o.get("type"), o.get("enc"), card, bool(o.get("picked")),
+                           o.get("void"), bool(o.get("reward"))))
+    # a shop's shelf and a reward screen opened there are separate choices; a void card was never skipped
+    got = {(f, s, e, rw) for f, s, e, _c, p, _v, rw in offers if p}
+    for f, s, e, card, p, void, rw in offers:
+        out["card_choices"].append((run_id, f, s, e, card, p, not void and (f, s, e, rw) not in got, void, rw))
     for card, lst in (r.get("relicsOffered") or {}).items():
         for o in lst:
             out["relic_choices"].append((run_id, o.get("floor"), o.get("type"), o.get("enc"), card,
@@ -1150,12 +1164,17 @@ def load_shop(con, args, only=None):
         entry_gold INTEGER, affordable BOOLEAN, bought BOOLEAN)""")
     con.execute("DELETE FROM shop_items WHERE run_id IN (SELECT run_id FROM _only)")
     con.execute("""INSERT INTO shop_items
-        WITH seen AS (
+        WITH reward_only AS (  -- on a reward screen opened in the shop and not on its shelf: not merchandise
+          SELECT run_id, floor, card FROM card_choices WHERE run_id IN (SELECT run_id FROM _only)
+          GROUP BY run_id, floor, card HAVING bool_and(coalesce(reward, false))),
+        seen AS (
           SELECT f.run_id, f.floor, CASE split_part(f.kind, '_', 1) WHEN 'card' THEN 'card' WHEN 'relic' THEN 'relic'
                  ELSE 'potion' END AS kind, f.item, f.kind IN ('card_bought', 'relic_bought', 'potion_bought') AS bought
           FROM floor_items f JOIN _shop s ON s.run_id = f.run_id AND s.floor = f.floor
           WHERE f.kind IN ('card_skipped', 'card_bought', 'relic_for_sale', 'relic_bought', 'potion_for_sale',
-                           'potion_bought')),
+                           'potion_bought')
+            AND NOT (f.kind = 'card_skipped' AND EXISTS (SELECT 1 FROM reward_only w
+                     WHERE w.run_id = f.run_id AND w.floor = f.floor AND w.card = f.item))),
         dedup AS (SELECT * FROM seen a WHERE a.bought OR NOT EXISTS (
                     SELECT 1 FROM seen b WHERE b.bought AND b.run_id = a.run_id AND b.floor = a.floor
                     AND b.kind = a.kind AND b.item = a.item))

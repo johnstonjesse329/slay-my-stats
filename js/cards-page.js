@@ -160,7 +160,7 @@ function aggregateCards() {
   const act = activeAct();
   const byCard = {};
   filterRuns().forEach(run => {
-    Object.entries(run.cardsOffered || {}).forEach(([id, locs]) => {
+    Object.entries(countedCardRows(run.cardsOffered)).forEach(([id, locs]) => {
       if (act && !locs.some(loc => offerAct(run, loc.floor) === act)) return;
       // Runs of a build before the card's last change played another card, so they are left out.
       const since = DATA.cardLastChange?.[id];
@@ -171,7 +171,7 @@ function aggregateCards() {
       b.runs++;
       if (buildBefore(run.build, b.first)) b.first = run.build;
       if (buildBefore(b.last, run.build)) b.last = run.build;
-      // Each entry in locs is one time the card appeared in a reward screen in this run.
+      // Each entry in locs is one time the card was a choice in this run (a reward screen or a shop shelf).
       // A card can appear multiple times in a run (e.g. offered twice). Count each appearance.
       locs.forEach(loc => {
         if (act && offerAct(run, loc.floor) !== act) return;
@@ -479,13 +479,13 @@ function favTalliesYou(act = 0) {
   filterRuns().forEach(run => {
     runs[run.char] = (runs[run.char] || 0) + 1;
     const byKind = picks[run.char] || (picks[run.char] = { cards: {}, relics: {} });
-    [["cards", run.cardsOffered], ["relics", countedRelicRows(run.relicsOffered)]].forEach(([kind, offered]) => {
+    [["cards", countedCardRows(run.cardsOffered)], ["relics", countedRelicRows(run.relicsOffered)]].forEach(([kind, offered]) => {
       Object.entries(offered || {}).forEach(([id, locs]) => locs.forEach(loc => {
         if (!loc.picked || (act && offerAct(run, loc.floor) !== act)) return;
         const q = byKind[kind][id] || (byKind[kind][id] = [0, 0, 0, 0, 0, 0, 0, 0]);
         q[0]++; q[1] += run.won ? 1 : 0;
         if (loc.granted) { q[6]++; q[7] += run.won ? 1 : 0; }
-        else if (loc.type === "shop") { q[2]++; q[3] += run.won ? 1 : 0; }
+        else if (loc.type === "shop" && !loc.reward) { q[2]++; q[3] += run.won ? 1 : 0; }
       }));
     });
   });

@@ -65,7 +65,7 @@ class TotalsTests(unittest.TestCase):
     def test_published_layout(self):
         stats = handler.empty_stats()
         self.assertEqual((stats["pickSlots"], stats["givenVersion"]), (7, 1))
-        self.assertEqual((handler.PICK_SLOTS, handler.OFFERS_VERSION), (8, 4))
+        self.assertEqual((handler.PICK_SLOTS, handler.OFFERS_VERSION), (8, 5))
 
     def test_eight_slot_tallies_merge_onto_a_seven_slot_total_which_gains_no_given_version(self):
         old = {"pickSlots": 7, "solo": {"picks": {"IRONCLAD": {"relics": {"RELIC.ELITE": [3, 2, 0, 0, 1, 0, 1]}}}}}

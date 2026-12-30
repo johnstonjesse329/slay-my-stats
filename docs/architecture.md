@@ -136,7 +136,7 @@ then waits 2 s, reads the summary again and loads what it now lists, at most twi
 |-----|--------|----------|
 | `users/<slug>.json.gz` | yes | profile summary: `{"v":2, "name", "parser", "months": {"YYYY-MM": [start times]}, "noRaw"}` |
 | `users/<slug>/<YYYY-MM>.json.gz` | yes | that month's parsed runs: `{"v":2, "runs"}` |
-| `users/<slug>/_seeds.json.gz` | yes | each run's seed, result and the cards and relics it offered, compact, for the Seeds page's All players toggle |
+| `users/<slug>/_seeds.json.gz` | yes | each run's seed, result and the cards and relics it offered (plus cards an event or Ancient put straight in the deck), compact, for the Seeds page's All players toggle |
 | `users/_index.json.gz` | yes | every player's slug, name, run count and last upload, plus the totals the Players page shows (wins, A10 wins, Dread wins, newest run, best ascension and Dread win per character), for the home page's recent uploads and the Players page |
 | `users/_stats.json.gz` | yes | site-wide running totals for the home page (see below) |
 | `users/_stats_acts.json.gz` | yes | the card and relic pick tallies split by act, kept apart so the home page does not fetch them |
@@ -425,8 +425,12 @@ can change without recounting. It also counts each character's card and relic pi
 buys, for the All players favorites on the Cards and Relics pages, plus how often each was offered and how often a skipped
 offer went on to win, for the "All" columns of the card and relic pick rate tables. Each id is eight numbers: obtained,
 wins, bought, wins of bought, offers, wins when skipped, obtained without a recorded choice ("granted"), wins of granted
-(`handler.PICK_SLOTS`). Picks from an offer are obtained minus granted; a "void" row (a shop relic the player could not
-afford or whose price is not known closely enough to tell, or a multiplayer chest vote for a relic not got) is counted nowhere. A shop relic
+(`handler.PICK_SLOTS`). Picks from an offer are obtained minus granted; a "void" row (a shop card or relic the player could not
+afford or whose price is not known closely enough to tell, or a multiplayer chest vote for a relic not got) is counted nowhere. A shop card counts as
+offered only when the player could have bought it: `run.py` picks the shelf out of the shop's card list by the slot
+pattern (with `card_shop.json`, shipped beside it) and marks an unaffordable card, or one it cannot judge, "void" the
+same way. A card reward screen opened in a shop (Orrery) is marked `reward`: offered and picked count, a buy does not.
+Free copies (Dolly's Mirror, Bing Bong, Hoarder) are in `eventCardsGained` only. A shop relic
 left on the shelf is judged against the price it was asked at, replayed from the run's seed by `shop_prices_seed.py`
 (shipped beside `run.py` in the ingest Lambda); where a shop cannot be replayed, against the lowest and highest price
 the relic can be asked at. The file's `pickSlots` stays 7, the layout open tabs check for (a

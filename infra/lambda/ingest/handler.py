@@ -612,7 +612,7 @@ def _run_records(cleaned: dict, data: dict, steam_id: str, *, final=None) -> dic
         slot = run.local_player_index(data, steam_id)
         if final is not None:
             return _slot_records(cleaned, slot, final=final)
-        return _slot_records(cleaned, slot, timeline=run.extract_timeline(data, slot),
+        return _slot_records(cleaned, slot, timeline=run.extract_timeline(data, slot, shop_cards=False),
                              log_health=run._log_health(data))
     except Exception:  # noqa: BLE001 -- derived from game-process input; never fail an upload over it
         return None
@@ -1622,7 +1622,9 @@ EVENTS_VERSION = 1
 # list and player-list count; the recount (stats, seeds and the player list) is the whole change: no parser bump.
 # 4: relic picks count real choices apart from relics merely obtained (slot 7, "void" rows left out, bought
 # without granted ones, a partial Ancient node's relic counts as granted), and seed files mark "void" rows.
-OFFERS_VERSION = 4
+# 5: card rows count real choices too (parser v35): a shop card out of reach is "void", and a "reward" row (a
+# reward screen's pick at a shop) is offered and picked but not bought.
+OFFERS_VERSION = 5
 PICK_KINDS = (("cards", "cardsOffered"), ("relics", "relicsOffered"))
 # picks[char]["cardsSince"][id]: the same slots as picks[char]["cards"][id], counting only the runs of a build at
 # or after the card's last change (card_versions.json, tools/build_card_versions.py), beta builds included, for
@@ -1734,7 +1736,7 @@ def _tally_picks(picks: dict, r: dict, won: bool) -> None:
                         continue
                     q[0] += 1
                     q[1] += won
-                    if loc.get("type") == "shop" and not loc.get("granted"):
+                    if loc.get("type") == "shop" and not loc.get("granted") and not loc.get("reward"):
                         q[2] += 1
                         q[3] += won
     for event_id, opt, grants, *history in r.get("events") or []:
@@ -2004,8 +2006,8 @@ def _update_stats(store, delta: dict) -> None:
 # month files already hold: tools/rebuild_stats.py rewrites it from them.
 # A location is [floor, node type, encounter, picked 0/1], plus a 1 when the relic was obtained without
 # a recorded choice ("granted": elite or chest relics, Capsule contents, Touch of Orobas' upgrade;
-# run.ancient_handed_over). A "void" row (no choice to be had) is [floor, type, enc, 0, 0, 1]. Direct event card
-# pickups use the same shape under "g", separate from the "o" offer data.
+# run.ancient_handed_over). A "void" row (no choice to be had) is [floor, type, enc, 0, 0, 1]. Cards an event or Ancient
+# put straight in the deck use the same shape under "g", separate from the "o" offer data.
 
 def seeds_key(slug: str) -> str:
     return f"users/{slug}/_seeds.json.gz"
