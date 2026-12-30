@@ -4330,9 +4330,9 @@ def unproven_share(rule_names, checked, check_least=False):
     return (unsure, rows) if rows >= CARD_UNSURE_FROM and unsure > rows * CARD_UNSURE_MOST else None
 
 
-def unchecked(rule_names, checked, check_least=False):
+def unchecked(rule_names, checked, check_least=False, scale=1):
     """The rules among rule_names that checked nothing without an excuse, and with check_least (for a
-    check of the full data) those that checked fewer items than their `least`. A skipped rule that
+    check of the full data) those that checked fewer items than their `least` times `scale`. A skipped rule that
     checked nothing is excused, and one that raised or ran out of time is reported as that instead. relic_rolls is excused while no
     run has a chest log, or while every run that has one was quit before the game saved the chest;
     damage_owner while no multiplayer run publishes a fight's damage by seat; card_table without card_shop.json."""
@@ -4340,7 +4340,7 @@ def unchecked(rule_names, checked, check_least=False):
     broken = {k[1] for k in checked if isinstance(k, tuple) and k[0] in (CRASHED, UNFINISHED)}
     empty = [r.name for r in RULES if r.name in rule_names and r.name not in broken
              and (not checked[r.name] and r.name not in skipped
-                  or check_least and 0 < checked[r.name] < r.least)]
+                  or check_least and 0 < checked[r.name] < r.least * scale)]
     if "relic_rolls" in empty and checked[ROLLS_LOGGED, "runs"] == checked[ROLLS_LOGGED, "quit before the save"]:
         empty.remove("relic_rolls")
     if "damage_owner" in empty and not checked[OWNER, "runs with shares"]:

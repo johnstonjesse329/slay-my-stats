@@ -102,6 +102,7 @@ class Fake:
         self.upload_rcs, self.problems, self.broke_by_deploy, self.cdk_out = [], [], [], CDK
         self.prod_check_timeouts = []
         self.tests_rc, self.tests_out, self.tests_cmds = 0, "TOTAL collected=1 passed=1 failed=0\n", []
+        self.published_rcs, self.published_args, self.published_run, self.nightly_rc = [], [], None, 0
 
     def start(self, cmd, cwd, env, log):
         fake = self
@@ -154,7 +155,20 @@ class Fake:
             self.cdk_timeout = timeout
             self.calls.append("cdk")
             return self.fail.get("cdk", 0), self.cdk_out
+        if cmd == release_run.NIGHTLY:
+            self.calls.append("nightly")
+            return self.nightly_rc, ""
         name, args = Path(cmd[1]).name, cmd[2:]
+        if name == "release_data_check.py":
+            self.calls.append("published")
+            self.published_args.append(args)
+            if self.published_run:   # the real tool on made-up gamma data
+                rc, out = self.published_run(args)
+            else:
+                rc = self.published_rcs.pop(0) if self.published_rcs else 0
+                out = f"release data check: x: 1 rules, 1 runs, 1 s{'; failed: gold_gained=1' if rc == 1 else ''}"
+            self.point("published")
+            return rc, out
         if name == "release.py":
             label = f"intent {args[2]}"
             self.calls.append(label)
@@ -246,6 +260,14 @@ class World(Env):
             self.fake.calls.append("merge")
             self.fake.point("merge")
             return rc
+
+        # prod's and gamma's rebuild markers, and what the release would rebuild with: all the same, so no rebuild
+        self.inputs, self.markers = {"parser_version": 1}, {"prod": {"parser_version": 1}, "gamma": {"parser_version": 1}}
+        for owner, target, new in ((release_run, "rebuild_inputs", lambda wt: dict(self.inputs)),
+                                   (release_run.ship, "read_rebuild_marker", lambda stage, env=None: self.markers[stage])):
+            p = mock.patch.object(owner, target, new)
+            p.start()
+            self.addCleanup(p.stop)
 
         exports = tempfile.TemporaryDirectory()
         self.addCleanup(exports.cleanup)
@@ -1316,6 +1338,193 @@ class Beside(World):
         self.assertIn("could not fetch", self.out())
         self.assertNotIn("tests kill", self.fake.calls)
         self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "passed")
+
+
+class Published(World):
+    """The published-number rules on gamma (release_data_check.py): when they run and what their result does."""
+
+    def rebuilding(self):
+        """A release whose parser moved: prod's marker differs, gamma's deploy wrote the new one."""
+        self.inputs = self.markers["gamma"] = {"parser_version": 2}
+
+    def page(self):
+        self.add({"js/aggregation.js": "// x\n"})
+
+    def checks(self):
+        return self.rel()["checks"]
+
+    def test_a_page_script_runs_the_rules_that_list_it(self):
+        self.page()
+        self.assertEqual(self.go("a"), 3, self.out())
+        args = self.fake.published_args[0]
+        self.assertEqual(args[0], "--rules")
+        self.assertIn("page_overview", args[1].split(","))
+        self.assertEqual(args[2:], ["--expect-commit", self.rel()["tip"], "--workers", "5", "--budget", "180"])
+        self.assertEqual(self.checks()["published"]["verdict"], "passed")
+        self.assertEqual(self.cont(), 0, self.out())
+        self.assertNotIn("nightly", self.fake.calls)
+        self.assertEqual(self.fake.calls.count("published"), 1)
+
+    def test_a_rebuild_runs_every_rule_and_then_the_nightly(self):
+        self.rebuilding()
+        self.add()
+        self.assertEqual(self.go("a"), 3, self.out())
+        self.assertEqual(self.fake.published_args[0][0], "--all")
+        self.assertEqual(self.fake.published_args[0][-1], "600")
+        self.assertNotIn("nightly", self.fake.calls)
+        self.markers["prod"] = self.inputs   # prod's deploy writes it, so the answer must be the saved one
+        self.assertEqual(self.cont(), 0, self.out())
+        self.assertEqual((self.go(), self.fake.calls.count("nightly"), self.fake.calls.count("published")), (0, 1, 1))
+
+    def test_a_rolled_back_prod_marker_is_a_rebuild(self):
+        self.markers["prod"] = {"parser_version": 1, "rolled_back": True}
+        self.add()
+        self.assertEqual(self.go("a"), 3, self.out())
+        self.assertEqual(self.fake.published_args[0][0], "--all")
+
+    def test_files_no_page_rule_lists_need_no_check(self):
+        for k, files in enumerate(("dashboard.css", "site/whats-new/x.md", "docs/x.md", "infra/tests/test_x.py",
+                                   "infra/slay_my_stats/x.py")):
+            with self.subTest(files):
+                self.assertEqual(release_run.page_rules([files]), [])
+        self.add({"dashboard.css": "a{}\n", "docs/x.md": "x\n"})
+        self.assertEqual(self.go("a"), 3, self.out())
+        self.assertNotIn("published", self.fake.calls)
+        self.assertIn("run: published numbers: not needed.", self.out())
+        self.assertEqual(self.cont(), 0, self.out())
+
+    def test_the_checks_own_code_picks_every_page_rule(self):
+        import check_published  # noqa: F401
+        from number_checks import registry
+        every = sorted(registry.BRANCH_CODE)
+        for path in ("tools/check_published.py", "tools/number_checks/page.py", "tools/number_checks/page_harness.js"):
+            self.assertEqual(release_run.page_rules([path]), every, path)
+
+    def test_a_failure_stops_the_run_and_cannot_be_waived(self):
+        self.page()
+        self.fake.published_rcs = [1]
+        self.assertEqual(self.go("a"), 1, self.out())
+        self.assertIn("gold_gained", self.out().splitlines()[-2] + self.out().splitlines()[-1])
+        self.assertIn("tests kill", self.fake.calls)
+        with self.assertRaisesRegex(release.Refused, "COULD NOT run"):
+            release_run.cmd_waive(self.work, "published", "looks fine", say=self.sayfn)
+        ok, why = self.ship_prod()
+        self.assertFalse(ok)
+        self.assertIn("published numbers", why)
+
+    def ship_prod(self):
+        """check_ship("prod") with everything else in order, so only the numbers can refuse."""
+        tip = self.rel()["tip"]
+        sh(self.work, "git", "push", "-q", "-f", "origin", f"{tip}:refs/heads/gamma")
+        self.fake.intent("gamma", 0)
+        record = release_run.record
+        record(self.work, self.rel(), "tests", "passed", "", base=self.rel()["base"])
+        note = Path(self.work) / "output" / "approval.md"
+        note.parent.mkdir(exist_ok=True)
+        note.write_text("x", encoding="utf-8")
+        release_run.update(self.work, self.rel(),
+                           lambda c: c.__setitem__("approval", {"tip": tip, "path": str(note)}))
+        return release.check_ship(self.work, "prod", tip, tip[:7])
+
+    def test_ship_prod_by_hand_with_no_saved_answer_is_refused(self):
+        self.page()
+        self.fake.fail["ship gamma"] = 1
+        self.assertEqual(self.go("a"), 1, self.out())
+        ok, why = self.ship_prod()
+        self.assertFalse(ok)
+        self.assertIn("no answer yet", why)
+
+    def test_could_not_judge_can_be_waived_and_leaves_the_suite_running(self):
+        self.page()
+        self.fake.published_rcs = [2]
+        self.assertEqual(self.go("a"), 2, self.out())
+        self.assertIn("release.py waive published", self.out())
+        self.assertNotIn("tests kill", self.fake.calls)
+        release_run.cmd_waive(self.work, "published", "AWS is down", say=self.sayfn)
+        self.assertEqual(self.go(), 3, self.out())
+        self.assertEqual(self.fake.calls.count("published"), 1)
+        self.assertEqual(self.cont(), 0, self.out())
+
+    def test_out_of_time_runs_again_after_the_suite(self):
+        self.page()
+        self.fake.published_rcs = [3, 0]
+        self.assertEqual(self.go("a"), 3, self.out())
+        self.assertEqual([x for x in self.fake.calls if x in ("published", "tests wait")],
+                         ["published", "tests wait", "published"])
+        self.assertEqual(self.checks()["published"]["verdict"], "passed")
+
+    def test_out_of_time_twice_is_unchecked(self):
+        self.page()
+        self.fake.published_rcs = [3, 3]
+        self.assertEqual(self.go("a"), 2, self.out())
+        self.assertEqual(self.checks()["published"]["verdict"], "unchecked")
+        release_run.cmd_waive(self.work, "published", "slow PC", say=self.sayfn)
+
+    def test_an_unreadable_marker_is_unchecked_not_not_needed(self):
+        self.page()
+        self.markers["prod"] = None
+        self.assertEqual(self.go("a"), 2, self.out())
+        self.assertEqual(self.checks()["published"]["verdict"], "unchecked")
+        self.assertNotIn("published numbers: not needed", self.out())
+        self.markers["prod"] = {"parser_version": 1}
+        self.assertEqual(self.go(), 3, self.out())
+
+    def test_a_failed_gamma_rebuild_is_unchecked(self):
+        self.inputs = {"parser_version": 2}   # gamma's marker is still the old one
+        self.add()
+        self.assertEqual(self.go("a"), 2, self.out())
+        self.assertIn("Deploy gamma again", self.out())
+        self.assertNotIn("published", self.fake.calls)
+        self.markers["gamma"] = self.inputs
+        self.assertEqual(self.go(), 3, self.out())
+        self.assertEqual(self.fake.published_args[0][0], "--all")
+
+    def test_stopped_and_started_again_runs_it_once_per_tip(self):
+        for point in ("gamma:deploy", "published", "prod:deploy", "compare"):
+            with self.subTest(point):
+                self.fake.crash = {point}
+                self.setUp()
+                self.rebuilding()
+                self.add()
+                self.fake.crash = {point}
+                done = 0
+                for _ in range(3):
+                    try:
+                        done = self.go("a") if not self.rel() else self.go(confirm=None)
+                        if done == 3:
+                            self.cont()
+                    except Crash:
+                        continue
+                    if self.rel()["state"] == "deployed" and release_run.settled(self.rel(), "prod"):
+                        break
+                self.assertEqual(self.go(), 0, self.out())
+                # a stop inside the tool leaves no result, so that one run is repeated
+                self.assertEqual(self.fake.calls.count("published"), 2 if point == "published" else 1)
+                self.assertEqual(self.fake.calls.count("nightly"), 1)
+
+    def test_a_nightly_that_will_not_start_is_one_line(self):
+        self.rebuilding()
+        self.fake.nightly_rc = 1
+        self.approve()
+        self.assertEqual(self.cont(), 0, self.out())
+        self.assertIn("could not be started", self.out())
+        self.assertNotIn("nightly_started", self.rel())
+
+    def test_an_undo_release_is_checked_like_any_other(self):
+        self.page()
+        self.assertEqual((self.go("a"), self.cont()), (3, 0), self.out())
+        self.assertEqual(release.cmd_undo(self.work, ["a"], say=self.sayfn), 0)
+        del self.fake.calls[:]
+        self.assertEqual(self.go(), 3, self.out())
+        self.assertIn("published", self.fake.calls)
+
+    def test_dry_run_has_the_line_and_runs_nothing(self):
+        self.page()
+        self.assertEqual(self.go("a"), 3, self.out())
+        before, calls = self.state(), list(self.fake.calls)
+        self.assertEqual(self.go(dry_run=True), 0)
+        self.assertIn("published numbers check: done", self.out())
+        self.assertEqual((self.state(), self.fake.calls), (before, calls))
 
 
 class Upload(World):

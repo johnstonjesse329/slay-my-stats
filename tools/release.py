@@ -8,7 +8,7 @@
     python tools/release.py run [<branch>...] [--also <sha>] [--continue <sha7>] [--dry-run]   # site only: the whole
                                   release with one approval stop; exit 0 done, 1 failed, 2 unchecked, 3 approval
                                   (tools/release_run.py)
-    python tools/release.py waive <upload|aws|prod> --reason "..."   # a person only, never an agent on its own
+    python tools/release.py waive <upload|published|aws|prod> --reason "..."   # a person only, never an agent on its own
     python tools/release.py merge <branch>... [--also <sha>] [--worktree <path>] [--wait-quiet <min> [--wait-max <min>]]
                                                        # the shipper only
     python tools/release.py undo <branch>... [--merge <sha7>]... [--all] [--keep <branch>] [--also <sha>] [--data-ok "<reason>"]

@@ -7,7 +7,9 @@
     release.py waive <check> --reason "..."     accept a check that COULD NOT run (never one that failed)
 
 Every step is "done" only from evidence read at the time (git, what the stage serves, the gamma pass file, results
-recorded for this exact tip), so a run can be interrupted anywhere and started again. The full test suite runs once
+recorded for this exact tip), so a run can be interrupted anywhere and started again. When the release rebuilds gamma's runs, or
+changes a file a page rule of the published-number checks lists, tools/release_data_check.py runs those rules on
+gamma's data beside the suite, and prod needs it passed (see published_needed). The full test suite runs once
 per release tip, alongside the gamma deploy, and prod needs it passed (it cannot be waived). The cdk diff for the
 approval file starts after gamma and the upload check, beside what is left of the suite. A failed gamma intent check
 stops the release only after the suite has finished and its verdict is recorded.
@@ -35,6 +37,7 @@ import export_check
 import local_game_data
 import progress
 import release
+import release_data_check
 import ship
 import upload_check
 import worktree_setup
@@ -44,7 +47,11 @@ DONE, FAILED, UNCHECKED, APPROVAL = 0, 1, 2, 3
 CMD = "python tools/release.py run"
 STACK = "SlayMyStatsStack"
 RETRY_AFTER_S = 65   # the upload check's account has a 60 s cooldown, which the gamma smoke test also starts
-CHECKS = ("upload", "aws", "prod")
+CHECKS = ("upload", "published", "aws", "prod")
+PUBLISHED_WORKERS = 5   # the suite beside it uses 6
+PUBLISHED_BUDGET_S = {"all": 600, "some": 180}
+NIGHTLY = ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+           "Start-ScheduledTask -TaskName 'SlayMyStats daily data check' -ErrorAction Stop"]
 PROD_OK_FILE = "slay-my-stats-prod-ok"   # written by deploy.py after a prod deploy's last step
 CDK_TIMEOUT_S = 600
 PROD_CHECK_TIMEOUT_S = 300
@@ -329,6 +336,46 @@ def upload_needed(repo, c: dict) -> bool:
     return any(n in UPLOAD_FILES or infra_change(n) for n in names)
 
 
+def rebuild_inputs(wt: Path) -> dict:
+    """deploy.profile_rebuild_inputs() of the release worktree: what its deploy compares a rebuild marker with."""
+    import deploy
+    old = deploy.SRC
+    deploy.SRC = Path(wt)
+    try:
+        return deploy.profile_rebuild_inputs()
+    finally:
+        deploy.SRC = old
+
+
+def page_rules(files: list) -> list[str]:
+    """The page rules (registry.BRANCH_CODE) that list one of `files`, or all of them when the checks' own code
+    changed. Not registry.select: it runs every rule for a file no rule lists."""
+    import check_published  # noqa: F401  (puts what the rules import on sys.path)
+    from number_checks import registry
+    if any(registry.checks_changed(f) and not f.endswith(".json") for f in files):
+        return sorted(registry.BRANCH_CODE)
+    return sorted(r.name for r in registry.all_rules() if r.name in registry.BRANCH_CODE
+                  and any(registry.matches(f, p) for f in files for p in registry.needs_of(r)))
+
+
+def published_needed(repo, c: dict, wt: Path) -> tuple | None:
+    """Which published-number rules this release needs: ("all", []) when it rebuilds runs, ("some", rules) for the
+    page rules whose files it changed, None when neither. Right only before prod ships: the markers match after."""
+    try:
+        inputs = rebuild_inputs(wt)
+    except Exception as e:  # noqa: BLE001
+        raise Stop(UNCHECKED, f"whether this release rebuilds runs is unknown: its rebuild inputs cannot be read "
+                              f"({type(e).__name__}).")
+    prod = ship.read_rebuild_marker("prod")
+    if prod is None:   # missing and unreadable look the same, and neither means "no rebuild"
+        raise Stop(UNCHECKED, "whether this release rebuilds runs is unknown: prod's rebuild marker cannot be read.")
+    if prod.get("rolled_back") or prod != inputs:
+        return "all", []
+    base = release.rev(repo, f"origin/{release.settings(repo)['BASE']}")
+    rules = page_rules(release.glines(repo, "diff", "--name-only", "--no-renames", f"{base}..{c['tip']}"))
+    return ("some", rules) if rules else None
+
+
 def settled(c: dict, name: str, base: str | None = None) -> bool:
     """A "passed" result for this tip, or a waiver for this tip of one that could not run (or of a prod failure that
     is only one-off events. With `base` (for "tests"), a pass against another base does not count."""
@@ -419,6 +466,13 @@ def prod_refusal(repo, c: dict) -> str:
         return f"release {c['id']} has no passing full test suite run for tip {c['tip'][:7]}. {fix}"
     if upload_needed(repo, c) and not settled(c, "upload"):
         return f"release {c['id']} touches the upload path and has no passing upload check for tip {c['tip'][:7]}. {fix}"
+    if not settled(c, "published"):
+        need = c.get("published") or {}
+        if need.get("tip") != c["tip"]:
+            return (f"release {c['id']} has no answer yet on whether tip {c['tip'][:7]} needs the published numbers "
+                    f"check. {fix}")
+        if need.get("gate") != "none":
+            return f"release {c['id']} has no passing published numbers check for tip {c['tip'][:7]}. {fix}"
     if not approval_written(c):
         return f"no approval file was written for release {c['id']} tip {c['tip'][:7]}. {fix}"
     return ""
@@ -867,6 +921,82 @@ class Run:
             raise Stop(UNCHECKED, "the upload check could not run. A person may accept that with "
                                   '`release.py waive upload --reason "..."`.')
 
+    def game_data(self, c: dict) -> Path:
+        """The release worktree, with the ignored game data copied in where it is missing. Nothing there is
+        copied over: the suite may be reading it."""
+        wt = self.worktree(c)
+        names = (*worktree_setup.REQUIRED, *worktree_setup.COPY_ONLY)
+        if not all((wt / n).is_file() for n in names) or not any(wt.glob(local_game_data.SNAPSHOTS)):
+            copy_game_data(self.main_dir, wt)
+        return wt
+
+    def published_answer(self, c: dict) -> dict:
+        """published_needed for this tip, decided once and kept in the release record."""
+        saved = c.get("published") or {}
+        if saved.get("tip") == c["tip"]:
+            return saved
+        got = published_needed(self.repo, c, self.game_data(c))
+        saved = {"tip": c["tip"], "gate": got[0] if got else "none", "rules": got[1] if got else []}
+        update(self.repo, c, lambda cur: cur.__setitem__("published", saved))
+        return saved
+
+    def published_proof(self, again: bool = False) -> bool:
+        """The published-number rules on gamma's data. True when they ran out of time and are to be run `again`,
+        once the suite is done."""
+        c = self.rel()
+        if settled(c, "published"):
+            self.say("run: published numbers check: done.")
+            return False
+        waive = ' A person may accept that with `release.py waive published --reason "..."`.'
+        self.job.step("published")
+        try:
+            need = self.published_answer(c)
+            if need["gate"] == "none":
+                self.say("run: published numbers: not needed.")
+                return False
+            wt = self.game_data(c)
+            # the deploy only writes the marker after a rebuild, and a failed one is just a warning there
+            if need["gate"] == "all" and ship.read_rebuild_marker("gamma") != rebuild_inputs(wt):
+                raise Stop(UNCHECKED, "gamma's runs were not rebuilt by this release (its rebuild marker cannot be read "
+                                      "or does not match). Deploy gamma again from the release worktree: python "
+                                      f"tools/ship.py gamma --redeploy {c['tip']}.")
+        except Stop as e:
+            record(self.repo, c, "published", "unchecked", e.why)
+            raise Stop(e.code, e.why + waive, e.nxt) from e
+        rules = "all" if need["gate"] == "all" else need["rules"]
+        which = ["--all"] if rules == "all" else ["--rules", ",".join(rules)]
+        rc, out = self.tool(c, "release_data_check.py", *which, "--expect-commit", c["tip"],
+                            "--workers", str(PUBLISHED_WORKERS), "--budget", str(PUBLISHED_BUDGET_S[need["gate"]]),
+                            capture=True)
+        for text in out.splitlines():
+            self.say(text)
+        if rc == release_data_check.OUT_OF_TIME and not again:
+            self.say("run: the published numbers check ran out of time: it runs once more after the test suite.")
+            return True
+        verdict = {0: "passed", 1: "failed"}.get(rc, "unchecked")
+        record(self.repo, c, "published", verdict, f"release_data_check.py exit {rc}", rules=rules)
+        if verdict == "failed":
+            named = ", ".join(release_data_check.failed_rules(out)) or "see the lines above"
+            raise Stop(FAILED, f"the published numbers check FAILED on gamma: {named}.")
+        if verdict == "unchecked":
+            raise Stop(UNCHECKED, "the published numbers check could not judge." + waive)
+        return False
+
+    def start_nightly(self) -> None:
+        """After a release that rebuilt runs is live and compared, start the daily data check once. Never waited
+        for."""
+        c = self.rel()
+        need = c.get("published") or {}
+        if (need.get("tip") != c["tip"] or need.get("gate") != "all" or c.get("nightly_started") == c["tip"]
+                or not settled(c, "prod")):
+            return
+        rc, _ = self.runner.run(NIGHTLY, self.repo, _env(), True, timeout=60)
+        if rc:
+            self.say(f"run: the daily data check could not be started (exit {rc}); it runs on its schedule.")
+            return
+        update(self.repo, c, lambda cur: cur.__setitem__("nightly_started", c["tip"]))
+        self.say("run: started the daily data check.")
+
     @contextlib.contextmanager
     def export(self, tip: str):
         """A clean export of the tip with the ignored inputs cdk needs (the release worktree lacks them)."""
@@ -1135,6 +1265,7 @@ class Run:
                 self.still_live(c)
                 if not settled(c, "prod") or release.intent_state(c, "prod", tip) == "missing":
                     self.prod()
+                self.start_nightly()
             return
         gamma = self.origin("GAMMA")
         if gamma not in (tip, c["base"]):
@@ -1155,6 +1286,7 @@ class Run:
             raise
         try:
             self.upload_proof()
+            again = self.published_proof()
         except Stop as e:
             if e.code == UNCHECKED and tests and tests[0]:   # says nothing about the suite: leave it and its record
                 raise Stop(e.code, f"{e.why} The test suite is left to finish and the next run uses its result.",
@@ -1170,6 +1302,8 @@ class Run:
                 if confirm is None:
                     early = self.start_diff()
                 self.finish_tests(tests)
+                if again:
+                    self.published_proof(again=True)
             except KeyboardInterrupt:
                 self.stop_tests(tests)
                 raise
@@ -1178,6 +1312,7 @@ class Run:
         finally:
             self.end_diff(early)
         self.prod()
+        self.start_nightly()
 
     def dry(self, names: list) -> None:
         release.fetch_all(self.repo)
@@ -1206,6 +1341,9 @@ class Run:
             if stage == "prod":
                 line("full test suite", deployed or settled(c, "tests", self.origin("BASE")))
                 line("upload check", deployed or not upload_needed(self.repo, c) or settled(c, "upload"))
+                need = c.get("published") or {}
+                line("published numbers check", deployed or settled(c, "published")
+                     or (need.get("tip") == c["tip"] and need.get("gate") == "none"))
                 line("approval file", approval_written(c))
                 self.say("  approval: " + ("given" if deployed or c.get("approved") == c["tip"] else "waiting"))
             line(f"{stage} push", deployed or self.origin(key) == c["tip"])
