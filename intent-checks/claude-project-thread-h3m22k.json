@@ -33,7 +33,7 @@
       "viewport": [1920, 1080],
       "ready_when": "#detail-timeline .node-card",
       "expect": [
-        {"selector": "#detail-timeline .node-card:has(.node-floor:text-is(\"F22\")) .node-tooltip .nt-section:text-is(\"Rewards:\") + .nt-itemrow [data-pick=\"relic:RELIC.POTION_BELT\"]", "min": 1, "new": true},
+        {"selector": "#detail-timeline .node-card:has(.node-floor:text-is(\"F22\")) .node-tooltip .nt-section:text-is(\"Rewards:\") + .nt-cardrow + .nt-itemrow [data-pick=\"relic:RELIC.POTION_BELT\"]", "min": 1, "new": true},
         {"selector": "#detail-timeline .node-card:has(.node-floor:text-is(\"F22\")) .node-tooltip", "text": "Floor 22"}
       ]
     },
