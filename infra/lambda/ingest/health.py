@@ -46,6 +46,7 @@ BUDGET_TRIES = 3
 BUDGET_HELP = ("Find what drove it: the S3 access logs (log bucket, s3-data/, kept 14 days) and Cost Explorer "
                "by service and usage type, for the days since the 1st")
 BUDGET_ACTUAL_FLAG = Decimal("0.70")      # flag actual spend at this share of the budget's limit
+BUDGET_FORECAST_FLAG = Decimal("0.80")    # flag the month's forecast at this share of it
 MOD_MIN_RUNS = 5               # a mod version needs this many runs before its share is judged
 MOD_BAD_SHARE = 0.10
 DIGEST_MISSED_AFTER_S = 30 * 3600
@@ -260,7 +261,7 @@ def upload_stall_rows(client, groups: list[tuple[str, str]], now: float, pages: 
 def budget_rows(account: str, name: str, client=None, tries: int = BUDGET_TRIES, sleep=time.sleep) -> list[dict]:
     """The kill-switch budget's actual and forecast spend against its limit (budgets:DescribeBudget,
     us-east-1). Run first in the Health section, with a few quick tries, so the slower log checks
-    can never starve it. Flags at BUDGET_ACTUAL_FLAG of the limit actual or the forecast at the limit,
+    can never starve it. Flags at BUDGET_ACTUAL_FLAG of the limit actual or BUDGET_FORECAST_FLAG of it forecast,
     and flags a call that fails, a missing actual or an unusable limit. Only a spend flag adds the
     BUDGET_HELP line; the other flags are about the check itself, not about spend. Billing figures
     lag by up to a day, and the text says so."""
@@ -303,7 +304,7 @@ def budget_rows(account: str, name: str, client=None, tries: int = BUDGET_TRIES,
     text = f"${actual:.2f} of ${limit:.2f} ({actual / limit:.0%})"
     text += f", forecast ${forecast:.2f}" if forecast is not None else ", no forecast yet"
     text += " (figures lag by up to a day)"
-    flag = actual >= limit * BUDGET_ACTUAL_FLAG or (forecast is not None and forecast >= limit)
+    flag = actual >= limit * BUDGET_ACTUAL_FLAG or (forecast is not None and forecast >= limit * BUDGET_FORECAST_FLAG)
     if flag:
         text = (f"{CHECK} - {text}. Past the limit, uploads, mod uploads and run processing stop on prod "
                 "until the functions' concurrency is restored (undo steps: docs/architecture.md).\n" + BUDGET_HELP)

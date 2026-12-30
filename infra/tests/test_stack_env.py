@@ -126,6 +126,14 @@ class BenchmarkSelfInvoke(unittest.TestCase):
         self.assertIn([{"Ref": fn["Role"]["Fn::GetAtt"][0]}], grants)
 
 
+class BenchmarkMemory(unittest.TestCase):
+    def test_the_benchmark_has_3008_mb(self):
+        from test_secrets_not_in_lambda_env import synth_templates
+        [fn] = [r["Properties"] for r in synth_templates()["prod"]["Resources"].values()
+                if r["Type"] == "AWS::Lambda::Function" and r["Properties"].get("Handler") == "benchmark.refresh"]
+        self.assertEqual(fn["MemorySize"], 3008)
+
+
 def digest_policy(resources, digest):
     """The statements of the digest Lambda's role policy."""
     role = digest["Role"]["Fn::GetAtt"][0]

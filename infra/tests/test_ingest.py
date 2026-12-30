@@ -5466,9 +5466,11 @@ class BudgetHealthTests(unittest.TestCase):
     def test_text_and_thresholds(self):
         self.assertEqual(self.check_budget("0.99", "1.58"),
                          health.row("Kill-switch budget", "$0.99 of $3.00 (33%), forecast $1.58 (figures lag by up to a day)"))
-        self.assertFalse(self.check_budget("2.09", "2.99")["flag"])  # just under 70%
-        self.assertTrue(self.check_budget("2.10", "2.99")["flag"])   # actual at exactly 70%
-        self.assertFalse(self.check_budget("1", "2.99")["flag"])     # forecast just under the limit
+        self.assertFalse(self.check_budget("2.09", "2.39")["flag"])  # just under 70% and 80%
+        self.assertTrue(self.check_budget("2.10", "2.39")["flag"])   # actual at exactly 70%
+        self.assertFalse(self.check_budget("1", "2.37")["flag"])     # forecast at 79%
+        self.assertTrue(self.check_budget("1", "2.40")["flag"])      # forecast at exactly 80%
+        self.assertTrue(self.check_budget("1", "2.43")["flag"])      # forecast at 81%
         self.assertTrue(self.check_budget("1", "3")["flag"])         # forecast at 100%
         self.assertTrue(self.check_budget("1", "3.50")["flag"])      # forecast over the limit
         flagged = self.check_budget("2.50", "2.60")
@@ -5476,10 +5478,10 @@ class BudgetHealthTests(unittest.TestCase):
             self.assertIn(words, flagged["text"])
 
     def test_only_a_spend_flag_adds_the_find_what_drove_it_line(self):
-        for flagged in (self.check_budget("2.10", "2.99"), self.check_budget("1", "3"), self.check_budget("1", "3.50")):
+        for flagged in (self.check_budget("2.10", "2.39"), self.check_budget("1", "3"), self.check_budget("1", "3.50")):
             self.assertTrue(flagged["text"].endswith(health.BUDGET_HELP))
             self.assertTrue(flagged["text"].split("\n")[-1].startswith("Find what drove it:"))
-        self.assertNotIn("Find what drove it", self.check_budget("2.09", "2.99")["text"])
+        self.assertNotIn("Find what drove it", self.check_budget("2.09", "2.39")["text"])
         self.assertNotIn("Find what drove it", self.check_budget("0.99")["text"])
 
     def test_no_forecast_is_shown_and_does_not_flag(self):
