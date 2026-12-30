@@ -39,6 +39,7 @@ The bucket modes need AWS credentials (`aws login`).
 """
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -139,14 +140,19 @@ class _LocalTelemetry:
         if got is None and key.startswith("telemetry/"):
             path = self._fallback / key.split("/", 1)[1]
             if path.is_file():
-                return (path.read_bytes(), path.stat().st_mtime, "fallback", {})
+                body = path.read_bytes()
+                return (body, path.stat().st_mtime, self._digest(body), {})
         return got
 
     def etag(self, key):
         tag = self._store.etag(key)
         if tag is None and key.startswith("telemetry/") and (self._fallback / key.split("/", 1)[1]).is_file():
-            return "fallback"
+            return self._digest((self._fallback / key.split("/", 1)[1]).read_bytes())
         return tag
+
+    @staticmethod
+    def _digest(body):
+        return "fallback-" + hashlib.sha256(body).hexdigest()[:16]
 
 
 def main() -> None:

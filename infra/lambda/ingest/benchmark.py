@@ -29,8 +29,9 @@ parsing on every thread only cost memory and time).
 `null` is an upload that can't be read (skipped, as before). An upload's entry holds every run in it
 that passes the shape checks, whoever has published it: which runs count is decided each night from
 the players' profiles, so a run unpublished later drops out and one published later returns without
-a re-read. `facts` (the showcase's) exist for every winning run, whenever its upload was read, so an
-entry does not depend on the day it was made; the showcase's date window is applied when publishing.
+a re-read. `facts` (the showcase's) exist for a winning run that started within the showcase window
+before its upload was stored (the time in its raw key). The window only moves forward, so no run that
+could be shown lacks them, and an entry does not depend on the day it was read.
 `tile` (the OP runs page's) exists for every won run that is not Dread, whenever it was played:
 what the profile's OP board tile draws (character, ascension, final deck and relics, turn
 records) and the uploader's seat. A run of another mode than standard (daily, custom, Blitz) has
@@ -53,6 +54,7 @@ changes the parsing starts the next run from an empty cache."""
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache, partial
+from datetime import datetime, timezone
 import gzip
 import hashlib
 import inspect
@@ -363,7 +365,8 @@ def upload_fights(store, key, shared=None):
     """The runs of one upload, `{start_time: {"fights": [...], "facts": {...}}}`, or None when the
     upload can't be read (logged, counted by refresh). A run whose fights can't be parsed is
     logged (`benchmark_skipped_run`) and left out; the rest of the upload is kept. Every run that passes the shape checks is
-    here whether or not it is published. `facts` is the run's showcase facts, for every win. `tile` is the OP runs page's facts (tile_facts) for every win that
+    here whether or not it is published. `facts` is the run's showcase facts, only for a win that
+    started within the showcase window before the upload was stored. `tile` is the OP runs page's facts (tile_facts) for every win that
     is not Dread, `hall` the Hall of Fame's for every win it counts. `streak` (hall.streak_record)
     is on every run with a start time; a run left out of everything else has no `fights`. The entries are passed through JSON and back, so a first read and a
     later read from the cache give the benchmark identical values. The fetch runs on the caller's
@@ -375,9 +378,20 @@ def upload_fights(store, key, shared=None):
         return _parse_upload(key, body[0], {} if shared is None else shared)
 
 
+def _facts_since(key):
+    """The earliest run start an upload can put in the showcase: the window before the time it was
+    stored, which its raw key carries."""
+    try:
+        stored = datetime.strptime(RAW_KEY_RE.fullmatch(key)[2], "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:  # a stamp that is no date: keep the facts, publishing applies the window anyway
+        return 0
+    return stored.timestamp() - showcase.WINDOW_DAYS * 86400
+
+
 def _parse_upload(key, body, shared):
     """upload_fights' parsing of a fetched body."""
     steam_id = RAW_KEY_RE.fullmatch(key)[1]
+    facts_since = _facts_since(key)
     runs = {}
     try:
         for line in iter_upload_lines(body):
@@ -459,24 +473,28 @@ def _parse_upload(key, body, shared):
                             entry["tile"] = tile_facts(raw, steam_id, slot, player, own[0] if own else None, rated, log)
                         except Exception as e:  # noqa: BLE001 -- extra; never cost the refresh
                             print(json.dumps({"op_runs_tile_failed": f"{type(e).__name__}: {e}"}))
-                if raw.get("win"):
-                    # for every win, however old: an entry must not depend on the day it was read
-                    # `slot`, `player` and `confirmed` are those just read
-                    facts = entry["facts"] = {
-                        "ts": raw["start_time"], "char": player.get("character"),
-                        "asc": raw.get("ascension") or 0, "deck": sum(1 for c in player.get("deck") or [] if c.get("id")),
-                        "slot": slot,
-                        "build": raw.get("build_id"),
-                        "mode": raw.get("game_mode", "standard"),
-                        "standard": raw.get("game_mode", "standard") == "standard"}
-                    facts["boss_no_damage"] = no_damage()
-                    if slot is None:
-                        facts.update(peak_inputs(raw))
+                entry.pop("facts", None)  # as `hall`: the later copy decides
+                if raw.get("win") and raw["start_time"] >= facts_since:
                     try:
-                        facts["syn"] = showcase.deck_synergies(
-                            player.get("character"), player.get("deck"), player.get("relics"))
-                    except Exception as e:  # noqa: BLE001 -- the names are extra; never cost the refresh
-                        print(json.dumps({"showcase_synergy_failed": f"{type(e).__name__}: {e}"}))
+                        # `slot`, `player` and `confirmed` are those just read
+                        facts = {
+                            "ts": raw["start_time"], "char": player.get("character"),
+                            "asc": raw.get("ascension") or 0, "deck": sum(1 for c in player.get("deck") or [] if c.get("id")),
+                            "slot": slot,
+                            "build": raw.get("build_id"),
+                            "mode": raw.get("game_mode", "standard"),
+                            "standard": raw.get("game_mode", "standard") == "standard"}
+                        facts["boss_no_damage"] = no_damage()
+                        if slot is None:
+                            facts.update(peak_inputs(raw))
+                        try:
+                            facts["syn"] = showcase.deck_synergies(
+                                player.get("character"), player.get("deck"), player.get("relics"))
+                        except Exception as e:  # noqa: BLE001 -- the names are extra; never cost the refresh
+                            print(json.dumps({"showcase_synergy_failed": f"{type(e).__name__}: {e}"}))
+                        entry["facts"] = facts
+                    except Exception as e:  # noqa: BLE001 -- extra; never cost the refresh
+                        print(json.dumps({"showcase_facts_failed": f"{type(e).__name__}: {e}"}))
     except IngestError as e:
         print(json.dumps({"benchmark_skipped_upload": key, "error": f"{e.code}: {e}"}))
         return None
@@ -865,16 +883,18 @@ def load_peaks(store):
 
 def peaks_of(store, saved, item):
     """(peaks, entry to save) of one (run id, fights, facts): {} and None for a run with no event log.
-    The log's version tag is asked for without its body, which is fetched only when the saved
-    reading is of another log, other inputs or other reading code."""
+    For a run with a saved reading, the log's version tag is asked for without its body, which is
+    fetched only when the reading is of another log, other inputs or other reading code."""
     (steam_id, _), _, f = item
     key = telemetry_key(steam_id, f["ts"])
-    tag = store.etag(key)
-    if tag is None:
-        return {}, None
+    entry = saved.get(f"{steam_id}/{f['ts']}")
+    tag = None
+    if entry is not None:  # with nothing saved there is nothing to compare the tag with
+        tag = store.etag(key)
+        if tag is None:
+            return {}, None
     inputs = (f["slot"], f.get("timeline"), f.get("logHealth"), f.get("build"))
     hashed = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()[:16]
-    entry = saved.get(f"{steam_id}/{f['ts']}")
     if (isinstance(entry, list) and len(entry) == 2 and entry[0] == [tag, hashed, CACHE_VERSION]
             and isinstance(entry[1], dict)
             and all(k in ("blocked", "held", "hit") and type(n) in (int, float) for k, n in entry[1].items())):
@@ -882,7 +902,8 @@ def peaks_of(store, saved, item):
     got = store.get(key)
     if got is None:
         return {}, None
-    peaks = showcase.turn_peaks(_unpack(got[0]), *inputs)
+    with _PARSE_LOCK:  # one unpacked log at a time; only the downloads overlap
+        peaks = showcase.turn_peaks(_unpack(got[0]), *inputs)
     return peaks, [[got[2], hashed, CACHE_VERSION], peaks]  # the tag of the body that was read
 
 

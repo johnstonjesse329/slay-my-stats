@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 import benchmark
 from handler import StoreConflict
 
-KEY = "raw/76561198000000001/20261101T000000Z-abcdefghijklmnop.ndjson.gz"
+KEY = "raw/76561198000000001/19700101T000000Z-abcdefghijklmnop.ndjson.gz"
 RUN = {"start_time": 1, "map_point_history": [[]], "players": [{}]}
 
 
@@ -76,6 +76,27 @@ class UploadFights(unittest.TestCase):
                 got.append(benchmark.upload_fights(FakeStore({KEY: gz(json.dumps(raw).encode())}), KEY))
         self.assertIn("facts", got[0][1])
         self.assertEqual(got[0], got[1])
+
+    def test_facts_are_kept_only_for_runs_the_showcase_could_still_show(self):
+        stored = 1_793_491_200  # 2026-11-01, the key's time
+        key = KEY.replace("19700101", "20261101")
+        window = benchmark.showcase.WINDOW_DAYS * 86400
+        raw = {**RUN, "win": True, "players": [{"character": "CHARACTER.SILENT"}]}
+        docs = [{**raw, "start_time": stored - window - 1}, {**raw, "start_time": stored - window}]
+        with mock.patch.object(benchmark, "run_fights", return_value=[[{"each": [1], "build": (0, 106)}]]):
+            got = benchmark.upload_fights(
+                FakeStore({key: gz(*(json.dumps(r).encode() for r in docs))}), key)
+        self.assertEqual([("facts" in got[r["start_time"]]) for r in docs], [False, True])
+
+    def test_a_win_whose_facts_cannot_be_read_keeps_the_rest_and_is_logged(self):
+        raw = {**RUN, "win": True, "players": [{"character": "CHARACTER.SILENT", "deck": ["CARD.A"]}]}
+        out = io.StringIO()
+        with mock.patch.object(benchmark, "run_fights", return_value=[[{"each": [1], "build": (0, 106)}]]), \
+                contextlib.redirect_stdout(out):
+            got = benchmark.upload_fights(FakeStore({KEY: gz(json.dumps(raw).encode())}), KEY)
+        self.assertNotIn("facts", got[1])
+        self.assertTrue(got[1]["fights"])
+        self.assertIn('"showcase_facts_failed"', out.getvalue())
 
     def test_showcase_facts_and_file_carry_the_game_mode(self):
         uploader = "76561198000000001"
@@ -380,7 +401,7 @@ NOW = 100 * 86400
 
 
 def raw_key(player, day, tag="a"):
-    return f"raw/{player}/202611{day:02d}T000000Z-{tag * 16}.ndjson.gz"
+    return f"raw/{player}/197001{day:02d}T000000Z-{tag * 16}.ndjson.gz"
 
 
 def run_doc(start, taken=5, win=True, enc="ENCOUNTER.A"):
@@ -474,6 +495,34 @@ class SavedPeaks(unittest.TestCase):
                 self.store.objects[benchmark.PEAKS_KEY] = bad
                 self.assertEqual(self.publish(), cold)
                 self.assertEqual(self.store.objects[benchmark.PEAKS_KEY], good)
+
+    def test_a_run_with_nothing_saved_is_not_asked_for_its_version_tag(self):
+        with mock.patch.object(self.store, "etag", wraps=self.store.etag) as etag:
+            self.publish()
+            etag.assert_not_called()
+            self.publish()
+            etag.assert_called_once_with(self.LOG_KEY)
+
+    def test_logs_are_unpacked_one_at_a_time(self):
+        runs = [(PLAYER_A, NOW - 10 - i) for i in range(8)]
+        store = MemStore(profile(PLAYER_A, [ts for _, ts in runs]))
+        for _, ts in runs:
+            store.add(benchmark.telemetry_key(PLAYER_A, ts), benchmark._pack({}))
+        running, most = [], []
+
+        def peaks(*args):
+            running.append(1)
+            time.sleep(0.02)
+            most.append(len(running))
+            running.pop()
+            return {}
+
+        with mock.patch.object(benchmark.showcase, "turn_peaks", peaks), \
+                mock.patch.object(benchmark.showcase, "is_op", return_value=False), \
+                contextlib.redirect_stdout(io.StringIO()):
+            benchmark.publish_showcase(store, {r: [] for r in runs}, {r: {**self.facts, "ts": r[1]} for r in runs},
+                                       {"encounters": {}, "cuts": {}}, NOW)
+        self.assertEqual((len(most), max(most)), (8, 1))
 
     def test_a_replaced_log_is_read_again(self):
         self.publish()

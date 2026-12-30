@@ -326,9 +326,9 @@ class Growth(unittest.TestCase):
         fetched = recent if fetched is None else fetched
         self.assertEqual(set(logs), fetched, f"{what}: {len(logs)} event logs read, expected {len(fetched)}")
         self.once_each(f"{what}, event logs", logs, len(fetched))
-        # Every run in the window is asked for its log's version tag once, without the body.
+        # A run with a saved reading is asked for its log's version tag once, without the body.
         tagged = collections.Counter(k for k in store.heads if k.startswith("telemetry/"))
-        self.assertEqual(tagged, collections.Counter(recent), f"{what}: version tags asked")
+        self.assertEqual(tagged, collections.Counter(recent - fetched), f"{what}: version tags asked")
         # Each player's id and profile are read twice: for the published runs (whose names the OP runs
         # and Hall of Fame files reuse) and, today, again for the showcase.
         everyone = 2 * (players(n) + 1)

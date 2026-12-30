@@ -625,7 +625,8 @@ class SlayMyStatsStack(Stack):
                 # rebuilt (tools/rebuild.py --stats-only, the nightly benchmark), and a month of
                 # full copies outgrew the uploads. Where two rules match, S3 uses the shorter one.
                 s3.LifecycleRule(prefix=prefix, noncurrent_version_expiration=Duration.days(1))
-                for prefix in ("users/_stats", "cache/benchmark-uploads", "cache/pick-screens")
+                for prefix in ("users/_stats", "cache/benchmark-uploads", "cache/pick-screens",
+                               "cache/showcase-peaks")
             ] + [
                 # A stats recount (tools/rebuild.py) writes one file per player here, then deletes it.
                 # On a versioned bucket a delete leaves the old copy and a marker behind.

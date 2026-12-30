@@ -161,8 +161,8 @@ then waits 2 s, reads the summary again and loads what it now lists, at most twi
 
 The nightly benchmark job (`benchmark.py`) builds `users/_fight-demand.json.gz`, the showcase, OP runs, Hall of Fame,
 mod snapshot and pick screens. It keeps each upload's parsed reading in `cache/benchmark-uploads.json.gz`, so a night
-reads only new uploads. A reading does not depend on the day it was made (the showcase's 30 days are applied when
-publishing). The showcase's reading of each recent win's event log is kept in `cache/showcase-peaks.json.gz` and used
+reads only new uploads. A reading does not depend on the day it was made: the showcase's facts are kept for wins
+that started within 30 days before their upload was stored, and the 30 days up to today are applied when publishing. The showcase's reading of each recent win's event log is kept in `cache/showcase-peaks.json.gz` and used
 again while the log's ETag, the other inputs and the reading code are unchanged; deleting the file makes the next
 night read every log again. The job logs one `benchmark_seconds` line with the time each stage took.
 

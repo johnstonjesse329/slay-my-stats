@@ -219,5 +219,23 @@ class DeckSynergies(unittest.TestCase):
         self.assertEqual(page, showcase.SYNERGY_FAMILIES)
 
 
+class FallbackTelemetry(unittest.TestCase):
+    def test_the_version_tag_follows_the_files_content(self):
+        import tempfile
+        from unittest import mock
+        from tools import build_showcase
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "1" / "2.json.gz"
+            path.parent.mkdir()
+            empty = mock.Mock(**{"get.return_value": None, "etag.return_value": None})
+            store = build_showcase._LocalTelemetry(empty, Path(folder))
+            tags = []
+            for body in (b"one", b"two"):
+                path.write_bytes(body)
+                tags.append(store.etag("telemetry/1/2.json.gz"))
+                self.assertEqual(store.get("telemetry/1/2.json.gz")[2], tags[-1])
+        self.assertNotEqual(*tags)
+
+
 if __name__ == "__main__":
     unittest.main()

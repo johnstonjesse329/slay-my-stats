@@ -10,7 +10,8 @@ sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPO / "infra" / "lamb
 from test_secrets_not_in_lambda_env import synth_templates  # noqa: E402
 from slay_my_stats import slay_my_stats_stack as stack  # noqa: E402
 
-ONE_DAY = ("users/_stats", "cache/benchmark-uploads", "cache/pick-screens", "rebuild-tmp/")
+ONE_DAY = ("users/_stats", "cache/benchmark-uploads", "cache/pick-screens", "cache/showcase-peaks",
+           "rebuild-tmp/")
 
 
 class DataBucketLifecycle(unittest.TestCase):
@@ -36,7 +37,7 @@ class DataBucketLifecycle(unittest.TestCase):
         import benchmark
         import handler
         for key in (handler.STATS_KEY, handler.ACTS_KEY, benchmark.UPLOAD_CACHE_KEY,
-                    benchmark.PICK_SCREENS_KEY, handler.STATS_TMP_PREFIX):
+                    benchmark.PICK_SCREENS_KEY, benchmark.PEAKS_KEY, handler.STATS_TMP_PREFIX):
             self.assertTrue(key.startswith(ONE_DAY), key)
 
     def test_player_and_source_data_keep_thirty_days(self):
@@ -53,7 +54,7 @@ class DataBucketLifecycle(unittest.TestCase):
         rules = self.rules("prod")
         prefixes = [r["Prefix"] for r in rules]
         self.assertEqual(len(prefixes), len(set(prefixes)))
-        self.assertEqual(len(rules), 15)
+        self.assertEqual(len(rules), 16)
         self.assertIn("users/_uploads/", prefixes)
         expected = dict.fromkeys(ONE_DAY, 1)
         expected.update(dict.fromkeys(("users/", "mod/", "ids/", "coop/", "limits/", "analytics/",
