@@ -2038,6 +2038,8 @@ class _Owners:
         return out
 
 
+# What the game itself credits, and where the site differs on purpose: docs/game-data.md,
+# "How the game credits damage and debuffs".
 def rule_damage_owner(run):
     """Every seat's damage in a multiplayer fight row is its own hits plus the damage with no dealer that it
     caused, and what nobody gets has a known reason."""

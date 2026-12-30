@@ -182,3 +182,32 @@ card scene. The source lives in this repo because the recovery is rebuilt on eve
 `tools/import_game_data.py` folds the result into the data files above. It needs the **Godot 4.5 .NET** editor
 (the non-.NET build cannot run the game's C#) and refuses to copy an export that this run didn't write.
 `tools/bake_finished_cards.py` and the hand-ported grammar are kept only as a fallback.
+
+## How the game credits damage and debuffs
+
+The reference for anything the site says about who did what in multiplayer. Read from game v0.115.0
+(commit 5b7e59a8). The game's code is described here, never copied.
+
+The game keeps two per-player counts, `damage_dealt` and `debuffs_applied` (`ExtraPlayerFields`). They pick
+the Damage Leader and Debuffer badges. They are saved with a run in progress; a finished run's file keeps
+only the badges.
+
+| What | The game's rule | Where in the game | The site |
+| --- | --- | --- | --- |
+| Damage dealt | HP taken off an enemy by a hit whose dealer is a player. No Block, no overkill. | `CreatureCmd.Damage` | Differs: also counts pet, Poison, Doom and other damage, so it matches what the players' cards did. |
+| Osty and other pets | Not counted: the dealer is the pet, not a player. | `CreatureCmd.Damage` | Differs: a pet's hits are its owner's. |
+| Poison tick, including extra ones from Accelerant or Outbreak | No dealer is passed, so no one is credited. | `PoisonPower.Trigger` | Differs: shared by whose Poison is on the enemy. |
+| Doom kill | A plain kill, not damage: no damage is recorded or credited. | `DoomPower.DoomKill`, `CreatureCmd.Kill` | Differs: shared by whose Doom is on the enemy. |
+| Time's Up | An ordinary attack by the player who played it; the enemy's Doom sets its size, then Vulnerable, Weak and the like apply. | `TimesUp`, `CreatureCmd.Damage` | Follows: all to the player who played it. |
+| Concoct's Poison | The attacking ally is its applier. Its ticks are Poison: no one. | `ConcoctPower.AfterDamageGiven` | Follows for the applier: the attacker. |
+| Debuffs applied | One per time a player puts a debuff on someone else, whatever the amount. Temporary powers don't count. | `DebufferModel.AfterPowerAmountChanged` | Not shown. |
+| Damage Leader badge | The highest `damage_dealt`; multiplayer only. | `Models/Badges/DamageLeader` | Shown as the game awarded it. |
+
+Checked against stored runs (2026-12-30): of 299 multiplayer runs with a usable log, 18 have a different top
+player with and without Poison and Doom. The badge agreed with the count without them in all 18.
+
+The number checks that recompute the site's own split (`damage_owner` and `peak_damage` in
+`tools/check_published.py`) differ from this table only where "The site" says so.
+
+**When this is out of date:** the version above is older than `release_info.json` in the game folder. After a
+game update, re-read the classes in the third column and repeat the badge comparison on runs from the new build.
