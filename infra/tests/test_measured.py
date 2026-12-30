@@ -1288,7 +1288,8 @@ class DerivationVersionGuard(unittest.TestCase):
     # Concoct's power (scope "line_contains POWER.CONCOCT_POWER"); no other log reads differently, so the version stays 5.
     # The same unshipped parser 37 gates that credit on the game versions in concoct_checked.json. Listing or unlisting a
     # version later needs its own parser bump with that scope (line_contains "POWER.CONCOCT_POWER").
-    PINNED_AT = (5, "209da5f7b280d37ee0076bb1599b019dd3391ec93e7bae75af143d5e5813b292")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
+    # Parser 38 (turns_taken picks between two finished fights for one floor) has an "all" scope, so the version stays 5.
+    PINNED_AT = (5, "573edec50575ed4c94e652bfb88ea604938c6bb3d2297796a6417cdee22fb978")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
 
     def digest(self):
         import hashlib

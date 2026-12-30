@@ -277,11 +277,11 @@ def _restore(entry, shared):
     return entry
 
 
-def peak_inputs(raw):
-    """What showcase.turn_peaks needs from a solo run file to read its log as the run page does: each
+def peak_inputs(raw, slot=0):
+    """What showcase.turn_peaks needs from a run file to read one seat's log as the run page does: each
     combat floor's encounter and turn count, and the mod's logHealth."""
     try:
-        nodes = run_module.extract_timeline(raw, 0, shop_cards=False)
+        nodes = run_module.extract_timeline(raw, slot, shop_cards=False)
         return {"timeline": [{k: n[k] for k in ("floor", "enc", "fight", "turns") if k in n}
                              for n in nodes if n.get("turns")],
                 "logHealth": run_module._log_health(raw)}
@@ -300,7 +300,8 @@ def read_log(raw, steam_id):
         if cleaned:
             slot = local_player_index(raw, steam_id)
             final = _final_log(cleaned, {"timeline": run_module.extract_timeline(raw, slot, shop_cards=False),
-                                         "logHealth": run_module._log_health(raw)})
+                                         "logHealth": run_module._log_health(raw),
+                                         "partySlot": slot if len(raw["players"]) > 1 else None})
             found = _run_records(cleaned, raw, steam_id, final=final)
     except Exception as e:  # noqa: BLE001 -- the records are extra; never cost the refresh
         print(json.dumps({"op_runs_records_failed": f"{type(e).__name__}: {e}"}))
@@ -466,8 +467,7 @@ def _parse_upload(key, body, showcase_since, shared):
                         "mode": raw.get("game_mode", "standard"),
                         "standard": raw.get("game_mode", "standard") == "standard"}
                     facts["boss_no_damage"] = no_damage()
-                    if slot is None:
-                        facts.update(peak_inputs(raw))
+                    facts.update(peak_inputs(raw, slot or 0))
                     try:
                         facts["syn"] = showcase.deck_synergies(
                             player.get("character"), player.get("deck"), player.get("relics"))

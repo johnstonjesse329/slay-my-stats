@@ -2921,3 +2921,138 @@ def test_too_many_unproven_card_verdicts_fail_the_full_check():
         assert cp.unchecked({"card_verdict"}, checked, check_least=True) == (["card_verdict"] if fails else [])
         text, failed = cp.report({"card_verdict"}, checked, Counter(), [], check_least=True)
         assert failed == fails and ("too many rows unproven" in text) == fails
+
+
+@pytest.mark.parametrize("turns, row_of, failed", [((4, 6), 6, False), ((4, 6), 4, True), ((6, 6), 6, True),
+                                                   ((4, 5), 4, True)],
+                         ids=["the file's fight", "planted: the other attempt", "no telling which", "no fight fits"])
+def test_a_row_read_from_the_other_attempt_fails(turns, row_of, failed):
+    """Two finished fights for one floor (the file says 6 turns): the row must be the 6 turn one's."""
+    items = []
+    for f, n in enumerate(turns):
+        items += [(f, "fight0", {"enc": "ENCOUNTER.TWICE"})] if f else []
+        for turn in range(1, n + 1):
+            items += [turn0(turn, f=f), (f, "side0", {"side": "Enemy"})]
+        items.append((f, "fight1", {}))
+    events = seat_log(*items)
+    events[0]["a"]["enc"] = "ENCOUNTER.TWICE"
+    pub = {"measured": [{"floor": 1, "enemyTurns": row_of, "removed": 0}], "timeline": []}
+    doc = {"players": [{}], "map_point_history": [[{"rooms": [{"model_id": "ENCOUNTER.TWICE", "turns_taken": 6}]}]]}
+    run = cp.Run(pub, doc, 0, cp.log_facts(events, 0, solo=True), GAME)
+    run.raw_log = events
+    from number_checks import mod_log
+    assert bool(mod_log.rule_fight_turns(run)[1]) is failed
+
+
+def booked_as_lost(lost=None):
+    """A shop as a run file from another player's PC records a purchase: a picked row, its shelf copy
+    still listed, the gold in gold_lost."""
+    cost = sum(prices()[SHELF.index(c)] for c in ("CARD.P",))
+    floors = visit(spent=0, after=median_gold() - cost)
+    shop = floors[-1]["player_stats"][0]
+    shop["card_choices"] = [{"card": {"id": "CARD.P"}, "was_picked": True}] + [
+        {"card": {"id": c}, "was_picked": False} for c in SHELF]
+    shop["gold_lost"] = cost if lost is None else lost
+    return floors
+
+
+def published_as(floors, bought):
+    """The record of that shop: CARD.P bought, or (the planted mistake) Rewarded."""
+    offered = {c: [{"floor": 1, "type": "shop", "picked": False, **({"void": "gold"} if c in dear(median_gold()) else {})}]
+               for c in SHELF if c != "CARD.P"}
+    offered["CARD.P"] = [{"floor": 1, "type": "shop", "picked": True, **({} if bought else {"reward": True})}]
+    timeline = [{}, {"cardsBought": ["CARD.P"] if bought else [], "cardsRewarded": [] if bought else ["CARD.P"],
+                     "cardsSkipped": [c for c in SHELF if c != "CARD.P"]}]
+    return {"cardsOffered": offered, "timeline": timeline, "eventCardsGained": {}}
+
+
+def test_a_proven_purchase_booked_as_lost_gold_must_not_show_as_rewarded():
+    floors = booked_as_lost()
+    assert cp.rule_card_rows(card_run(floors, published_as(floors, True)))[1] == []
+    assert any("reward picks" in f for f, *_ in cp.rule_card_rows(card_run(floors, published_as(floors, False)))[1])
+
+
+@pytest.mark.parametrize("lost, paying", [(None, [True, True, False]), (1, [True, True, True])])
+def test_maw_bank_stops_on_a_proven_purchase_only(lost, paying):
+    taken = floor("treasure", 100, got=("RELIC.MAW_BANK",))
+    other = floor("shop", 40, gold_lost=72, gold_gained=12)    # gold lost to something that is not a purchase
+    floors = [taken, other, booked_as_lost(lost)[1], floor("shop", 112)]
+    assert [v["maw"] for v in cp._card_nodes(card_run(floors, {}))] == paying
+
+
+def test_a_proven_purchases_shelf_copy_is_not_counted_as_skipped():
+    run_ = card_run(booked_as_lost(), {})
+    assert run_.shelf_sold(0) == {1: Counter({"CARD.P": 1})}
+    assert run_.shelf_sold(0) is run_.shelf_sold(0)    # cached per seat
+    assert card_run(booked_as_lost(lost=1), {}).shelf_sold(0) == {1: Counter()}
+
+
+def test_lost_gold_that_does_not_cover_the_card_proves_nothing():
+    run_ = card_run(booked_as_lost(lost=1), {})
+    assert [cp._lost_buys(run_, v) for v, _ in cp._card_shops(run_)] == [[]]
+
+
+def test_a_row_from_a_won_fight_that_was_replayed_to_death_fails():
+    """A won 5 turn fight, then an open last fight of the file's 3 turns: the won fight's row is wrong."""
+    items = []
+    for f, n in enumerate((5, 3)):
+        items += [(f, "fight0", {"enc": "ENCOUNTER.TWICE"})] if f else []
+        for turn in range(1, n + 1):
+            items += [turn0(turn, f=f), (f, "side0", {"side": "Enemy"})]
+        items += [] if f else [(f, "fight1", {})]
+    events = seat_log(*items)
+    events[0]["a"]["enc"] = "ENCOUNTER.TWICE"
+    pub = {"measured": [{"floor": 1, "enemyTurns": 5, "removed": 0}], "timeline": []}
+    doc = {"players": [{}], "map_point_history": [[{"rooms": [{"model_id": "ENCOUNTER.TWICE", "turns_taken": 3}]}]]}
+    run = cp.Run(pub, doc, 0, cp.log_facts(events, 0, solo=True), GAME)
+    run.raw_log = events
+    from number_checks import mod_log
+    assert mod_log.rule_fight_turns(run)[1]
+
+
+def test_lost_gold_must_also_cover_a_potion_taken():
+    floors = booked_as_lost()
+    floors[-1]["player_stats"][0]["potion_choices"] = [{"choice": "POTION.ATTACK_POTION", "was_picked": True}]
+    run_ = card_run(floors, {})
+    assert [cp._lost_buys(run_, v) for v, _ in cp._card_shops(run_)] == [[]]
+
+
+def test_records_of_a_floor_with_two_fights_are_not_judged():
+    items = [(0, "fight1", {}), (1, "fight0", {"enc": "ENCOUNTER.TWICE"}), (1, "fight1", {})]
+    events = seat_log(*items)
+    events[0]["a"]["enc"] = "ENCOUNTER.TWICE"
+    pub = {"records": {"events": len(events)}, "timeline": []}
+    doc = {"players": [{}], "map_point_history": [[{"rooms": [{"model_id": "ENCOUNTER.TWICE", "turns_taken": 1}]}]]}
+    run = cp.Run(pub, doc, 0, cp.log_facts(events, 0, solo=True), GAME)
+    run.raw_log = events
+    from number_checks import mod_log
+    with pytest.raises(mod_log.NotJudged, match="more fights"):
+        mod_log.rule_records(run)
+
+
+@pytest.mark.parametrize("taken, bought, proven", [(5, 0, True), (6, 0, False), (1, 1, False)])
+def test_a_cauldrons_five_potions_are_free_and_no_more(taken, bought, proven):
+    def shop(lost, **potions):
+        floors = booked_as_lost(lost)
+        stats = floors[-1]["player_stats"][0]
+        stats["relic_choices"] = [{"choice": "RELIC.CAULDRON", "was_picked": True}]
+        stats.update(potions)
+        run_ = card_run(floors, {})
+        run_.game = cp.Game(CARD_GAME.card_types, CARD_GAME.known, card_info=CARD_GAME.card_info,
+                            relic_rarity={"RELIC.CAULDRON": "Shop"})
+        return [p for v, _ in cp._card_shops(run_) for p in cp._lost_buys(run_, v)]
+
+    lost = next(n for n in range(1, 1000) if shop(n))    # covers the card and the Cauldron only
+    potion = {"choice": "POTION.ATTACK_POTION", "was_picked": True}
+    got = shop(lost, potion_choices=[potion] * taken, bought_potions=[potion["choice"]] * bought)
+    assert bool(got) == proven
+
+
+def test_showcase_peaks_of_a_floor_with_two_fights_are_not_judged():
+    events = seat_log((0, "fight1", {}), (1, "fight0", {"enc": "ENCOUNTER.TWICE"}), (1, "fight1", {}))
+    events[0]["a"]["enc"] = "ENCOUNTER.TWICE"
+    doc = {"players": [{}], "map_point_history": [[{"rooms": [{"model_id": "ENCOUNTER.TWICE", "turns_taken": 1}]}]]}
+    run = cp.Run({"timeline": []}, doc, 0, cp.log_facts(events, 0, solo=True), GAME)
+    run.raw_log = events
+    from number_checks import site_files
+    assert site_files.log_peaks(run, False) == (None, None)
