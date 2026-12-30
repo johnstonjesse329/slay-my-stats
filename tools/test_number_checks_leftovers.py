@@ -118,7 +118,7 @@ def test_a_tile_naming_another_turn_that_ties_is_the_same_record(monkeypatch, fi
     record = lambda f: {**place(f), "n": 4, "start": 3, "fromCards": 1, "mostFromCards": {**place(f), "n": 1}}
     start, gains = {(1, 1): 3, (2, 1): 3, (3, 1): 3}, {(1, 1): 1, (2, 1): 1, (3, 1): 0}
     monkeypatch.setattr(lo, "page_run", lambda run: run)
-    monkeypatch.setattr(lo, "record_table", lambda run: (None, start, gains, None, None, None,
+    monkeypatch.setattr(lo, "record_table", lambda run: (start, gains, None, None,
                                                          {1: "E", 2: "E", 3: "E"}))
     run = NS(pub={"records": {"events": 0}}, events=[], log={})
     assert lo._ties(run, record(fight), record(1)) is ties

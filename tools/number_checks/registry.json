@@ -46,6 +46,7 @@
   "run:records.energyInTurn.{start,fromCards}": {"rules": ["log_records"]},
   "run:records.energyInTurn.mostFromCards.{fight,n,turn}": {"rules": ["log_records"]},
   "run:records.damageInTurn.{dealt,fight,n,overkill,turn}": {"rules": ["log_records"]},
+  "run:records.damageInTurn.parts.{own,pet,doom,poison,other}": {"rules": ["log_records", "peak_damage"]},
   "run:records.largestHit.{dealt,fight,n,overkill,turn}": {"rules": ["log_records"]},
   "run:records.mostOverkill.{dealt,fight,n,turn}": {"rules": ["log_records"]},
   "run:records.events": {"rules": ["log_records"]},

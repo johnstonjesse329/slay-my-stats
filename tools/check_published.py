@@ -1104,6 +1104,36 @@ class Run:
         self.timeline = pub.get("timeline") or []
         self.fight_nodes = [i for i, n in enumerate(self.nodes) if n.get("map_point_type") in ("elite", "boss")]
 
+    def peak_unjudged(self):
+        """Why this run's damageInTurn and overkillTotal cannot be judged by their parser 36 meaning, or None."""
+        needed = int(os.environ.get("CHECK_PEAK_PARSER") or PEAK_PARSER)
+        return f"profile parsed before version {needed}" if type(self.parser) is not int or self.parser < needed \
+            else None
+
+    def peaks(self):
+        """Each logged fight's peak damage walk (_peak_fight), for peak_damage and log_records: (fight number,
+        encounter, events, whether a turn in it may have been undone, *_peak_fight's figures). Walked once and
+        kept under an _nc_ name, so release() and number_checks' page_run drop it."""
+        cached = self.__dict__.get("_nc_peaks")
+        if cached is None:
+            party = max(len(self.doc.get("players") or []), 1)
+            logged = []
+            for e in self.events:
+                if e.get("k") == "fight0":
+                    logged.append((e.get("f"), (e.get("a") or {}).get("enc"), [e]))
+                elif logged:
+                    logged[-1][2].append(e)
+            marked = {f for (*_, flag), f in zip(self.log["gained"], self.log["numbers"]) if flag}
+            cached = self.__dict__["_nc_peaks"] = [
+                (f, enc, events,
+                 bool(f in marked or fight_hp.read(events).touched or card_out_of_place(events, self.seat)),
+                 *_peak_fight(events, self.seat if party > 1 else 0, party)) for f, enc, events in logged]
+        return cached
+
+    def peak_value(self, parts):
+        """(n, parts) of a turn's exact damage, rounded as published."""
+        return _peak_value(parts)
+
     def shop_splits(self, seat=None):
         """{floor: what the run file proves a shop visit did, or None where it does not say} of one seat's
         shops, {} for a Blitz run, None for a record parsed before the card rules' parser. The card figures
@@ -2231,28 +2261,18 @@ def rule_peak_damage(run):
     the overkill of the uploader's own and pet hits."""
     if run.log is None:
         return 0, []
-    needed = int(os.environ.get("CHECK_PEAK_PARSER") or PEAK_PARSER)
-    if type(run.parser) is not int or run.parser < needed:
-        raise NotJudged(f"profile parsed before version {needed}")
-    if run.log["unjudged"]:
-        raise NotJudged(run.log["unjudged"])
+    why = run.peak_unjudged() or run.log["unjudged"]
+    if why:
+        raise NotJudged(why)
     party = max(len(run.doc.get("players") or []), 1)
-    logged = []  # (fight number, encounter, events)
-    for e in public_events(run.log["events_raw"]):
-        if e.get("k") == "fight0":
-            logged.append((e.get("f"), (e.get("a") or {}).get("enc"), [e]))
-        elif logged:
-            logged[-1][2].append(e)
-    marked = {f for (*_, flag), f in zip(run.log["gained"], run.log["numbers"]) if flag}
+    logged = run.peaks()
     by_floor = {e["floor"] + 1: e.get("fight") or e.get("enc") for e in run.timeline
                 if type(e.get("floor")) is int and e.get("turns")}
     rows = {r.get("floor"): r for r in run.pub.get("measured") or []}
     clean, unclear, hp_of, dirty = {}, Counter(), {}, set()
     overs, over_clean, over_dirty = {}, 0, 0
     unowned_over = False  # then records.py cannot say whose it was, and publishes no total
-    for f, enc, events in logged:
-        undone = f in marked or fight_hp.read(events).touched or card_out_of_place(events, run.seat)
-        turns, doubt, removed, silent, over, unowned = _peak_fight(events, run.seat if party > 1 else 0, party)
+    for f, enc, events, undone, turns, doubt, removed, silent, over, unowned in logged:
         unowned_over = unowned_over or unowned
         if undone:
             dirty.add(f)
@@ -2271,7 +2291,7 @@ def rule_peak_damage(run):
     if party == 1:
         for floor_number, enc in by_floor.items():
             floors = sorted(n for n, name in by_floor.items() if name == enc)
-            fights = [f for f, name, _ in logged if name == enc]
+            fights = [f for f, name, *_ in logged if name == enc]
             row = rows.get(floor_number) or {}
             if len(fights) != len(floors) or type(row.get("removed")) is not int:
                 continue
@@ -2289,7 +2309,7 @@ def rule_peak_damage(run):
                 raise NotJudged(PEAK_UNDONE)
             return (1, bad) if bad else (0, [])
         return 1, bad + [("records", None, f"a peak of at least {best}")]
-    has_ovk = any(e.get("k") == "hit" and "ovk" in (e.get("a") or {}) for _, _, events in logged for e in events)
+    has_ovk = any(e.get("k") == "hit" and "ovk" in (e.get("a") or {}) for _, _, events, *_ in logged for e in events)
     total = records.get("overkillTotal")
     if has_ovk:
         # an undone fight's log holds both versions: its overkill only widens what the total may be
