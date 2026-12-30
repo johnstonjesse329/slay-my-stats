@@ -1,6 +1,8 @@
 """The event log rules, on made-up logs: a right page passes, and each published figure changed alone
 fails exactly its rule."""
 import copy
+from collections import Counter
+from fractions import Fraction
 
 import pytest
 
@@ -611,7 +613,8 @@ def test_a_planted_peak_mistake_fails_both_rules(planted, field):
 def test_an_overkill_total_without_the_pet_fails_both_rules():
     page = pet_page()
     page["records"]["overkillTotal"] = 7
-    assert both(page) == {"log_records": ["records.overkillTotal"], "peak_damage": ["records.overkillTotal"]}
+    assert both(page) == {"log_records": ["records.overkillTotal", "records.overkillTotal (own hits)"],
+                          "peak_damage": ["records.overkillTotal"]}
 
 
 def test_a_peak_that_unowned_damage_could_change_is_not_recorded():
@@ -644,3 +647,83 @@ def test_an_unregistered_part_field_fails_the_coverage_check():
     found = dict.fromkeys(parts + ["run:records.damageInTurn.parts.thorns"], "made up")
     _, bad, _ = coverage.judge(found, registry, names, False)
     assert [field for field, _, _ in bad] == ["run:records.damageInTurn.parts.thorns"]
+
+
+def test_unowned_damage_in_a_fight_with_an_undone_turn_leaves_a_missing_peak_unjudged(monkeypatch):
+    events = two_events()
+    at = next(i for i, e in enumerate(events) if e["k"] == "side0")
+    events.insert(at, {"q": 0, "t": 1, "f": 0, "k": "hit", "a": {"t": "Nibbit", "by": "Osty", "total": 30, "unb": 30}})
+    events = numbered([(e["f"], e["k"], e["a"]) for e in events])
+    monkeypatch.setattr(mod_log, "replayed_card", lambda fight: True)
+    page = two_page()
+    page["records"]["events"] = len(events)
+    del page["records"]["damageInTurn"]
+    _, bad, unjudged = judge(2, page, events=events)["log_records"]
+    assert not [f for f, _, _ in bad if f.startswith("records.damageInTurn")] and unjudged
+
+
+def test_an_own_hit_a_wrong_cause_drops_is_found(monkeypatch):
+    real = mod_log.fight_hp.read
+    events = solo_events()
+    dropped = mod_log.fight_hp.ref(next(e for e in events if e["a"].get("card") == BASH and e["k"] == "hit"))
+
+    def wrong(events, *args):
+        reading = real(events, *args)
+        if dropped in reading.causes:
+            reading.causes[dropped] = "ally"
+        return reading
+
+    monkeypatch.setattr(mod_log.fight_hp, "read", wrong)
+    page = solo_page()  # what the parser would publish without the hit: turn 1's peak and no overkill
+    peak = page["records"]["damageInTurn"]
+    peak.update({"turn": 1, "n": 10, "parts": {"own": 10}, "dealt": 10, "overkill": 0})
+    page["records"]["overkillTotal"] = 0
+    fields = failing_fields_of(1, page, events)
+    assert "records.damageInTurn.n (own hits)" in fields and "records.overkillTotal (own hits)" in fields
+
+
+def failing_fields_of(party, page, events):
+    return [field for field, _, _ in judge(party, page, events=events)["log_records"][1]]
+
+
+def second_fight(*more):
+    """solo_events, then a fight holding a pet turn of 40 that the recorder failed in."""
+    events = [(e["f"], e["k"], e["a"]) for e in solo_events()]
+    enemy = {"t": "Nibbit", "targetId": 9, "enemy": True}
+    events += [(1, "fight0", {"enc": "ENCOUNTER.OTHER", "hp": 70}), (1, "turn0", {"turn": 1, "energy": 3}), *more,
+               (1, "hit", {**enemy, "by": "Osty", "total": 37, "unb": 37, "ovk": 3}), (1, "err", {}),
+               (1, "fight1", {})]
+    return numbered(events)
+
+
+def test_a_peak_below_a_pet_turn_of_an_incomplete_fight_fails():
+    events = second_fight()
+    page = solo_page()
+    page["records"].update({"events": len(events), "overkillTotal": 10})
+    assert failing_fields_of(1, page, events) == ["records.damageInTurn.n"]
+    del page["records"]["damageInTurn"]
+    assert failing_fields_of(1, page, events) == []
+
+
+def test_a_total_over_overkill_of_an_unsettled_fight_fails():
+    ally = {"c": "Nibbit", "targetId": 9}
+    events = second_fight((1, "hp", {**ally, "d": 0, "hp": 50}), (1, "hp", {**ally, "d": -6, "hp": 44}),
+                          (1, "hp", {**ally, "d": 0, "hp": 50}))  # back up with no event: an undo
+    assert mod_log.fight_hp.read([e for e in events if e["f"] == 1]).touched
+    page = solo_page()
+    page["records"].update({"events": len(events), "overkillTotal": 10})
+    del page["records"]["damageInTurn"]
+    assert "records.overkillTotal" in failing_fields_of(1, page, events)
+    del page["records"]["overkillTotal"]
+    assert "records.overkillTotal" not in failing_fields_of(1, page, events)
+
+
+def test_a_peak_that_rounds_to_zero_is_accepted(monkeypatch):
+    events = numbered([(0, "fight0", {"enc": "ENCOUNTER.NIBBITS_WEAK", "damageSlots": 2}),
+                       (0, "turn0", {"turn": 1, "energy": 3, "targetSlot": 0}), (0, "fight1", {})])
+    zero = ({1: Counter(other=Fraction(1, 3))}, Counter(), 0, 0, Counter(), False)
+    monkeypatch.setattr(cp, "_peak_fight", lambda *args: zero)
+    page = two_page()
+    page["records"] = {"events": len(events), "damageInTurn": {
+        "n": 0, "fight": 0, "turn": 1, "enc": "NIBBITS_WEAK", "parts": {}, "dealt": None, "overkill": None}}
+    assert not [f for f in failing_fields_of(2, page, events) if f.startswith("records.damageInTurn")]
