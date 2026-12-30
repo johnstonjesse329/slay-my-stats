@@ -2829,9 +2829,10 @@ def afford(state, gold, got=(), before=(), spent=0, gained=0, after=None, lost=0
               floor("shop", left, got, gold_spent=spent, gold_gained=gained, gold_lost=lost, **stats)]
     floors = leave(floors, "RELIC.U")
     run = relic_run(floors, rows((1, "RELIC.U", state)))
-    _, bad, unjudged = cp.rule_shop_afford(run)
+    bad = cp.rule_shop_afford(run)[1]
     result = next(k for k in ("proved", "failed", "unproved") if run.tally[cp.AFFORD, k])
-    assert bool(bad) == (result == "failed") and bool(unjudged) == (result == "unproved")
+    assert bool(bad) == (result != "proved")
+    assert [why.startswith("unproved: ") for _, _, why in bad] == [result == "unproved"] * len(bad)
     return result
 
 
@@ -2901,8 +2902,7 @@ def test_the_order_walk_buys_nothing_with_gold_held_during_a_purchase(monkeypatc
                    gold_gained=15)
     void = [c for c in SHELF if c != bought and prices()[SHELF.index(c)] > gold]
     run = card_run(floors, record(floors, bought=(bought,), void=void))
-    _, bad, unjudged = cp.rule_shop_afford(run)
-    assert (bad, unjudged) == ([], [])
+    assert cp.rule_shop_afford(run)[1] == []
 
 
 def test_the_bound_leaves_out_what_a_card_purchase_paid_back():
@@ -2946,7 +2946,8 @@ def test_shop_afford_a_courier_card_of_a_bought_type_may_be_a_restock(held, fail
     """Entered with enough for any Attack, left with less: out of reach is wrong unless it came later."""
     floors = visit(bought=("CARD.A1",), held=held, gold=200, spent=180)
     bad = cp.rule_shop_afford(card_run(floors, record(floors, bought=("CARD.A1",), void=("CARD.A2",)), seed="old"))[1]
-    assert any("CARD.A2" in at for at, _, _ in bad) is fails
+    why = next(why for at, _, why in bad if "CARD.A2" in at)  # a restock is never proved, so it fails as that
+    assert why.startswith("unproved: may be a restock") is not fails
 
 
 def test_shop_afford_one_gold_short_of_the_replayed_price_is_no_skip():
@@ -3009,10 +3010,11 @@ def test_too_many_refused_log_entries_fail_with_the_reasons():
     assert cp.shop_log_findings(Counter({(cp.SHOPLOG, "not used"): 1}))
 
 
-def test_too_many_unproved_shop_rows_fail_with_the_reasons():
-    tally = Counter({(cp.AFFORD, "proved"): 80, (cp.AFFORD, "unproved"): 20, (cp.AFFORD, "why", "a reason"): 20})
-    assert "a reason: 20" in cp.shop_afford_findings(tally)[0]["published"]
-    assert not cp.shop_afford_findings(Counter({(cp.AFFORD, "proved"): 95, (cp.AFFORD, "unproved"): 5}))
+def test_a_shop_verdict_that_cannot_be_proved_fails_with_its_reason():
+    floors = leave([floor("monster", 220), floor("shop", 220, gold_spent=0)], "RELIC.U")
+    bad = cp.rule_shop_afford(relic_run(floors, rows((1, "RELIC.U", "skipped"))))[1]
+    assert [why for _, _, why in bad] == ["unproved: the price is not one number and the gold falls inside its range; "
+                                          "the prices cannot be replayed"]
 
 
 def test_shop_afford_walks_the_orders_of_a_courier_visit(monkeypatch):
@@ -3026,7 +3028,7 @@ def test_shop_afford_walks_the_orders_of_a_courier_visit(monkeypatch):
     floors = visit(shelf=[*SHELF[:4], "CARD.P2", *SHELF[5:]], held=("RELIC.THE_COURIER",), gold=paid, spent=paid,
                    relic_choices=[{"choice": r, "was_picked": False} for r in relics])
     right = cp.rule_shop_afford(card_run(floors, record(floors, void=["CARD.P2", "CARD.CU", "CARD.CR"])))
-    assert right[1:] == ([], [])
+    assert right[1] == []
     bad = cp.rule_shop_afford(card_run(floors, record(floors, void=["CARD.CU", "CARD.CR"])))[1]
     assert [why for at, _, why in bad if "CARD.P2" in at] == ["an order of the replayed prices says otherwise"]
 

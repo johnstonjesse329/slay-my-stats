@@ -86,8 +86,8 @@ shop_log reads the mod's shop log apart from shop_balance.py: each logged openin
 bears out must equal the replayed one, and the published shop rows and "shopLog" counts must be the log's.
 
 shop_afford judges every unbought shelf row, card or relic, against the whole visit's gold: "skipped" and
-void "gold" must hold in every order of purchases, gains and losses that balances. What it cannot prove is
-counted as unproved and listed.
+void "gold" must hold in every order of purchases, gains and losses that balances. A verdict it cannot prove
+fails with why; only void "price_unknown", which claims nothing, is counted and passed over.
 
 The relic rules (relics_obtained, relics_afford, relics_vote) judge only profiles whose summary
 (users/<slug>.json.gz) says parser 34 or later: an older record has no "void" rows, so it is "not
@@ -3746,30 +3746,13 @@ def _settle_visit(run, visit, split, replay, removals):
     raise _Unsettled("no order of the replayed prices adds up to the visit's gold")
 
 
-# Some rows cannot be proved: a price range around the gold, a restock the walk cannot place, a gain with no
-# known time. Past this share the check is no longer judging shop verdicts, so it fails and lists the reasons.
-AFFORD_UNPROVED_MOST = 0.10
-AFFORD_UNPROVED_FEW = 10  # a handful of rows says nothing about the share
-
-
-def shop_afford_findings(checked):
-    """A failure where more affordability rows are left unproved than the ceiling allows, with why."""
-    unproved = checked[AFFORD, "unproved"]
-    rows = unproved + checked[AFFORD, "proved"] + checked[AFFORD, "failed"]
-    if unproved <= max(AFFORD_UNPROVED_FEW, AFFORD_UNPROVED_MOST * rows):
-        return []
-    why = sorted((k[2], n) for k, n in checked.items() if isinstance(k, tuple) and k[:2] == (AFFORD, "why"))
-    return [{"rule": "shop_afford", "run": "_shop_shelves", "ts": None, "version": "all", "field": "rows unproved",
-             "published": f"{unproved} of {rows}: " + "; ".join(f"{w}: {n}" for w, n in why),
-             "expected": f"at most {AFFORD_UNPROVED_MOST:.0%}", "exception": None, "unjudged": None}]
-
-
 def rule_shop_afford(run):
     """Every card and relic left on a shop shelf and published "skipped" (the player could afford it at some
     point of the visit) or void "gold" (never could) must hold in every order of purchases, gains and losses
     that balances the visit's gold, as far as the run file proves it. A row that an order or a fact
-    contradicts fails; one that cannot be proved either way is counted and listed, never passed. A void
-    "price_unknown" row claims nothing and is only counted. A row the gold bounds leave open is settled by
+    contradicts fails, and so does one that cannot be proved either way: a published verdict is a claim, and
+    no game rule makes one certain that the gold, the prices or the walk below do not already show, so there
+    is no exception. A void "price_unknown" row claims nothing and is only counted. A row the gold bounds leave open is settled by
     walking every order the run file allows at the replayed prices (_settle_visit): it holds when it does in all of them. On a
     visit the mod's shop log covers, the log says what was affordable, and the walked orders must agree."""
     shops = _card_shops(run)
@@ -3779,7 +3762,7 @@ def rule_shop_afford(run):
     cards, relics = _floor_rows(run, "cardsOffered"), _relic_rows(run)
     replays = {shop["n"]: shop for shop in _shop_walk(run)}
     logged = _logged(run)[0]
-    proved, bad, unjudged = 0, [], []
+    proved, bad = 0, []
     removals = 0
     before = {}
     for n, (node, s) in enumerate(zip(run.nodes, run.stats)):
@@ -3848,12 +3831,12 @@ def rule_shop_afford(run):
             run.tally[AFFORD, result] += 1
             if result == "proved":
                 proved += 1
-            elif result == "unproved":
-                run.tally[AFFORD, "why", why] += 1
-                unjudged.append(f"unproved: {why}")
             else:
+                if result == "unproved":
+                    run.tally[AFFORD, "why", why] += 1
+                    why = f"unproved: {why}"
                 bad.append((f"floor {n} shop {name} affordability", state, why))
-    return int(bool(proved or bad)), bad, unjudged
+    return int(bool(proved or bad)), bad
 
 
 def rule_shop_bought(run):
@@ -5417,7 +5400,7 @@ def check(data, game=None, rule_names=None, since=None, workers=0, budget=None):
         totals.update(t)
         partials.update(v)
     left = {r.name for r in RULES if r.name in names and r.finish}
-    left |= names & {"shop_replay", "card_replay", "shop_log", "shop_afford", "card_table", "answer_key", "site_totals"}
+    left |= names & {"shop_replay", "card_replay", "shop_log", "card_table", "answer_key", "site_totals"}
     if late:
         left = names  # no rule has seen every player
     else:
@@ -5443,10 +5426,6 @@ def check(data, game=None, rule_names=None, since=None, workers=0, budget=None):
                     with _guarded(checked, "shop_log"):
                         found += shop_log_findings(checked)
                     left.discard("shop_log")
-                if "shop_afford" in names:
-                    with _guarded(checked, "shop_afford"):
-                        found += shop_afford_findings(checked)
-                    left.discard("shop_afford")
                 if "card_table" in names:
                     with _guarded(checked, "card_table"):
                         if CARD_SHOP.is_file():
