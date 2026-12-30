@@ -4,20 +4,69 @@
   "acceptance": [
     "The switches on Cards and Relics are the same segmented control at every width",
     "Both tables start with Offered, Pick rate, Win % picked and Win % skipped",
-    "Relics has a Rarity filter"
+    "Relics has a Rarity filter",
+    "With one character picked, Cards favorites are one grid with Most picked, Best win % and Most bought rows",
+    "The separate You and All players panels are gone"
   ],
   "numbers": "none",
   "checks": [
     {
       "name": "Relics on a phone: segmented switches, shared columns first, rarity chips",
       "path": "/u/{player}#relics",
-      "viewport": [390, 844],
+      "viewport": [
+        390,
+        844
+      ],
       "ready_when": "#relics-tbody .relics-name",
       "expect": [
-        {"selector": "#page-relics select", "absent": true},
-        {"selector": "#relics-rarity-starter", "count": 1, "new": true},
-        {"selector": "#relics-table-who.roster-seg", "count": 1, "new": true},
-        {"selector": "#relics-thead th:nth-child(3)", "text": "Offered", "new": true}
+        {
+          "selector": "#page-relics select",
+          "absent": true
+        },
+        {
+          "selector": "#relics-rarity-starter",
+          "count": 1,
+          "new": true
+        },
+        {
+          "selector": "#relics-table-who.roster-seg",
+          "count": 1,
+          "new": true
+        },
+        {
+          "selector": "#relics-thead th:nth-child(3)",
+          "text": "Offered",
+          "new": true
+        }
+      ]
+    },
+    {
+      "name": "Cards favorites with Ironclad picked",
+      "path": "/u/{player}#cards",
+      "viewport": [
+        1920,
+        1080
+      ],
+      "ready_when": "#cards-favorites table",
+      "steps": [
+        {
+          "click": "#shared-filter-summary"
+        },
+        {
+          "click": ".char-btn[data-char='IRONCLAD']"
+        }
+      ],
+      "expect": [
+        {
+          "selector": "#cards-favorites .fav-card-table tbody tr",
+          "count": 3,
+          "new": true
+        },
+        {
+          "selector": "#cards-favorites .fav-panel",
+          "absent": true,
+          "new": true
+        }
       ]
     }
   ]
