@@ -27,7 +27,8 @@ load(cut(read('js/cards-page.js'), 'function favTalliesYou', '// Whether the tot
 load(cut(read('js/partners.js'), 'function partnersFavoriteCards', '// The synergies'));
 ctx.matched = input.map(run => ({ owner: { run }, players: [{ run }] }));
 console.log(JSON.stringify({
-  agg: load('aggregateCards()'), fav: load('favTalliesYou(0)').picks.IRONCLAD.cards,
+  agg: (ctx.cardsView = 'shops', load('aggregateCards()')),
+  rewards: (ctx.cardsView = 'rewards', load('aggregateCards()')), fav: load('favTalliesYou(0)').picks.IRONCLAD.cards,
   partners: load("partnersFavoriteCards(matched, 0, new Set(input_ids), 9, 1)".replace('input_ids', JSON.stringify(
     ['CARD.BUY', 'CARD.VOID', 'CARD.MIX', 'CARD.REWARD']))),
 }));
@@ -65,12 +66,13 @@ class CardRows(unittest.TestCase):
             raise AssertionError(out.stderr)
         cls.page = json.loads(out.stdout)
 
-    def figures(self, card):
-        b = self.page["agg"][card]
+    def figures(self, card, view="agg"):
+        b = self.page[view][card]
         return [b["runs"], b["offered"], b["picked"], b["skippedRuns"], b["wonWhenSkipped"]]
 
     def test_a_card_with_only_void_rows_counts_nowhere(self):
         self.assertNotIn("CARD.VOID", self.page["agg"])
+        self.assertNotIn("CARD.VOID", self.page["rewards"])
         self.assertNotIn("CARD.VOID", self.page["fav"])
 
     def test_void_rows_are_neither_offered_nor_skipped(self):
@@ -78,14 +80,15 @@ class CardRows(unittest.TestCase):
         self.assertEqual(self.page["agg"]["CARD.MIX"]["first"], "v0.1.0")
 
     def test_a_reward_row_is_offered_and_picked_but_not_a_buy(self):
-        self.assertEqual(self.figures("CARD.REWARD"), [1, 2, 1, 1, 1])
+        self.assertEqual(self.figures("CARD.REWARD", "rewards"), [1, 2, 1, 1, 1])
+        self.assertNotIn("CARD.REWARD", self.page["agg"])
         # [obtained, wins, buys, buy wins]
         self.assertEqual(self.page["fav"]["CARD.REWARD"][:4], [1, 1, 0, 0])
         self.assertEqual(self.page["fav"]["CARD.BUY"][:4], [1, 1, 1, 1])
 
-    def test_partners_leave_void_rows_out(self):
+    def test_partners_leave_void_and_shop_rows_out(self):
         got = {c["id"]: [c["offered"], c["picked"]] for c in self.page["partners"]}
-        self.assertEqual(got, {"CARD.BUY": [1, 1], "CARD.VOID": [0, 0], "CARD.MIX": [2, 1], "CARD.REWARD": [2, 1]})
+        self.assertEqual(got, {"CARD.BUY": [0, 0], "CARD.VOID": [0, 0], "CARD.MIX": [0, 0], "CARD.REWARD": [2, 1]})
 
 
 if __name__ == "__main__":

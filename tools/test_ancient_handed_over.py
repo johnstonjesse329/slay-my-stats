@@ -66,24 +66,24 @@ class TallyTests(unittest.TestCase):
 
     def test_touch_upgrade_is_handed_over_not_offered(self):
         got = tally("touch_of_orobas")
-        self.assertEqual(got["RELIC.INFUSED_CORE"], [1, 1, 0, 0, 0, 0, 1, 1])    # was [1, 1, 0, 0, 1, 0, 0, 0]
-        self.assertEqual(got["RELIC.TOUCH_OF_OROBAS"], [1, 1, 0, 0, 1, 0, 0, 0])
-        self.assertEqual(got["RELIC.SAND_CASTLE"], [0, 0, 0, 0, 1, 1, 0, 0])
+        self.assertEqual(got["RELIC.INFUSED_CORE"], [1, 1, 0, 0, 0, 0, 1, 1, 0, 0])    # was [1, 1, 0, 0, 1, 0, 0, 0, 0, 0]
+        self.assertEqual(got["RELIC.TOUCH_OF_OROBAS"], [1, 1, 0, 0, 1, 0, 0, 0, 0, 0])
+        self.assertEqual(got["RELIC.SAND_CASTLE"], [0, 0, 0, 0, 1, 1, 0, 0, 0, 0])
 
     def test_skipped_touch_has_no_upgrade_tally(self):
         got = tally("touch_skipped")
         self.assertNotIn("RELIC.BLACK_BLOOD", got)                              # was offered 1, skipped 1
-        self.assertEqual(got["RELIC.TOUCH_OF_OROBAS"], [0, 0, 0, 0, 1, 1, 0, 0])
+        self.assertEqual(got["RELIC.TOUCH_OF_OROBAS"], [0, 0, 0, 0, 1, 1, 0, 0, 0, 0])
 
     def test_capsule_contents_are_handed_over(self):
         got = tally("large_capsule")
-        self.assertEqual(got["RELIC.LARGE_CAPSULE"], [1, 1, 0, 0, 1, 0, 0, 0])
-        self.assertEqual(got["RELIC.BLOOD_VIAL"], [1, 1, 0, 0, 0, 0, 1, 1])
-        self.assertEqual(got["RELIC.POWER_CELL"], [1, 1, 0, 0, 0, 0, 1, 1])
-        self.assertEqual(tally("small_capsule")["RELIC.PETRIFIED_TOAD"], [1, 1, 0, 0, 0, 0, 1, 1])
+        self.assertEqual(got["RELIC.LARGE_CAPSULE"], [1, 1, 0, 0, 1, 0, 0, 0, 0, 0])
+        self.assertEqual(got["RELIC.BLOOD_VIAL"], [1, 1, 0, 0, 0, 0, 1, 1, 0, 0])
+        self.assertEqual(got["RELIC.POWER_CELL"], [1, 1, 0, 0, 0, 0, 1, 1, 0, 0])
+        self.assertEqual(tally("small_capsule")["RELIC.PETRIFIED_TOAD"], [1, 1, 0, 0, 0, 0, 1, 1, 0, 0])
 
     def test_fool_upgrade_was_and_stays_handed_over(self):
-        self.assertEqual(tally("touch_fool")["RELIC.STORYTELLER"], [1, 1, 0, 0, 0, 0, 1, 1])
+        self.assertEqual(tally("touch_fool")["RELIC.STORYTELLER"], [1, 1, 0, 0, 0, 0, 1, 1, 0, 0])
 
     def test_partial_old_node_with_touch_is_still_partial(self):
         # a node an old profile lists as only the relic taken (Touch + its upgrade) must not read as a 2-relic offer
@@ -92,7 +92,7 @@ class TallyTests(unittest.TestCase):
         picks = {}
         handler._tally_picks(picks, {"char": "DEFECT", "relicsOffered": offered}, True)
         self.assertEqual(picks["DEFECT"]["relics"], {   # obtained, but no offer: not a 2-relic one
-            rid: [1, 1, 0, 0, 0, 0, 1, 1] for rid in offered})
+            rid: [1, 1, 0, 0, 0, 0, 1, 1, 0, 0] for rid in offered})
 
 
 class ParserTests(unittest.TestCase):

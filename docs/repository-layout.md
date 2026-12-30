@@ -105,6 +105,7 @@ slay-my-stats/
 │   ├── rebuild_stats.py     recount users/_stats.json.gz and each player's _seeds.json.gz
 │   ├── relic_rolls_replay.py  the multiplayer relic rolls replayed from a run's seed, counted by check_published.py
 │   ├── check_published.py   published numbers against the run files and event logs (see "Checking published numbers")
+│   ├── number_checks/       more rules for check_published.py (base.py: what a rule is; registry.py: the list and --changed), and registry.json: which rule covers each published number
 │   ├── build_measured_cards.py  card costs and junk per game build for the ingest Lambda, cut from game_builds/ at bundle time
 │   ├── build_known_ids.py   the game's characters, cards and relics for the ingest Lambda, cut at bundle time
 │   ├── retired_ids.json     content the game has since removed, still in older runs

@@ -42,7 +42,8 @@ def main_checkout(root: Path = ROOT) -> Path:
     """The checkout the git directory belongs to, or root itself when there is none (an export)."""
     try:
         out = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=root,
-                             stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout.strip()
+                             stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
     except OSError:
         return root
     common = Path(out) if out else None

@@ -1585,12 +1585,12 @@ def reindex_players(store, report=None) -> int:
 MODES = ("solo", "multi")
 PAIR_KEYS = ("chars", "cards", "relics")
 # picks[char][kind][id] = [obtained, wins of obtained, bought, wins of bought, offers,
-# wins when skipped, granted, wins of granted], for the Cards and Relics pages' "all players"
+# wins when skipped, granted, wins of granted, shop offers, wins of shop offers not picked], for the Cards and Relics pages' "all players"
 # favourites and columns. "Obtained" is every time the character got the card or relic;
 # "granted" the ones that were no recorded choice (run.py's "granted" rows), so picks from an
 # offer are obtained - granted. "Bought" leaves granted ones out. A row with "void" (on the shop
 # shelf but not affordable, or voted for at a multiplayer chest and not got) counts nowhere. Totals recounted before
-# offers were kept carry four numbers, older ones seven; the page reads the missing as unknown.
+# offers were kept carry four numbers, older ones seven or eight; the page reads the missing as unknown.
 # picks[char]["events"][event id] = {"v": visits, "o": {option: [taken, wins, {grant: n}]}}:
 # each mystery event visit (the run's "events"), the option taken, the wins of those runs
 # and what the node recorded the option handing over, for the Events page's "all players".
@@ -1598,7 +1598,12 @@ PAIR_KEYS = ("chars", "cards", "relics")
 # no events) restricted to the offers made in that act; see _act_offers.
 # "h" counts visits with ordered history. "s" counts picks and wins by decision
 # stage, with visit-wide grant counts attached to the first decision only.
-PICK_SLOTS = 8
+# Slots 8 and 9 are the shop's share of slots 0-7: 8 = shop offers (every counted shop row, picked or not),
+# 9 = wins of shop offers not picked. A shop row is type "shop" and neither "reward" nor "granted"; its buys and
+# their wins are slots 2 and 3. Card rewards are the total minus the shop: offers q4-q8, picks q0-q6-q2, pick wins
+# q1-q7-q3, skip wins q5-q9. shopVersion says slots 8 and 9 are complete, which only a total counted from empty has.
+PICK_SLOTS = 10
+SHOP_VERSION = 1
 # The published "pickSlots" stays at the layout pages opened before slot 7 check for; givenVersion
 # says slot 7 is complete, which only a total counted from empty has.
 PUBLISHED_PICK_SLOTS = 7
@@ -1624,7 +1629,8 @@ EVENTS_VERSION = 1
 # without granted ones, a partial Ancient node's relic counts as granted), and seed files mark "void" rows.
 # 5: card rows count real choices too (parser v35): a shop card out of reach is "void", and a "reward" row (a
 # reward screen's pick at a shop) is offered and picked but not bought.
-OFFERS_VERSION = 5
+# 6: shop offers and the wins of those not picked are counted apart (slots 8 and 9), so card rewards and shops split.
+OFFERS_VERSION = 6
 PICK_KINDS = (("cards", "cardsOffered"), ("relics", "relicsOffered"))
 # picks[char]["cardsSince"][id]: the same slots as picks[char]["cards"][id], counting only the runs of a build at
 # or after the card's last change (card_versions.json, tools/build_card_versions.py), beta builds included, for
@@ -1731,12 +1737,15 @@ def _tally_picks(picks: dict, r: dict, won: bool) -> None:
                         q[7] += won
                     else:
                         q[4] += 1
+                    shop = loc.get("type") == "shop" and not loc.get("granted") and not loc.get("reward")
+                    q[8] += shop
                     if not loc.get("picked"):
                         q[5] += won
+                        q[9] += won and shop
                         continue
                     q[0] += 1
                     q[1] += won
-                    if loc.get("type") == "shop" and not loc.get("granted") and not loc.get("reward"):
+                    if shop:
                         q[2] += 1
                         q[3] += won
     for event_id, opt, grants, *history in r.get("events") or []:
@@ -1801,7 +1810,7 @@ def empty_stats() -> dict:
     # has it, so one recounted before offers were kept never reads as complete.
     # eventsVersion likewise: events are only complete in a total counted from empty.
     return {"v": 1, "pickSlots": PUBLISHED_PICK_SLOTS, "givenVersion": GIVEN_VERSION,
-            "ascPickVersion": ASC_PICK_VERSION,
+            "shopVersion": SHOP_VERSION, "ascPickVersion": ASC_PICK_VERSION,
             "actPickVersion": ACT_PICK_VERSION, "eventsVersion": EVENTS_VERSION,
             "sinceVersion": SINCE_VERSION, "allRuns": 0, **{m: _empty_mode() for m in MODES}}
 
@@ -1889,7 +1898,7 @@ def _merge_picks(total: dict, delta: dict) -> None:
                 continue
             for item_id, q in by_id.items():
                 have = into.setdefault(item_id, [0] * PICK_SLOTS)
-                have.extend([0] * (PICK_SLOTS - len(have)))  # a total from before offers or slot 7
+                have.extend([0] * (PICK_SLOTS - len(have)))  # a total from before offers, slot 7 or slots 8 and 9
                 for i, n in enumerate(q):
                     have[i] += n
 
@@ -1906,14 +1915,15 @@ def split_acts(stats: dict) -> dict:
     """Take the per-act picks out of a tally or total (what is stored as users/_stats.json.gz
     keeps the layout it had before them) and return them as the users/_stats_acts.json.gz document."""
     version = stats.pop("actPickVersion", None)
-    # givenVersion goes to both files: a total that lacks it gives the acts none either.
-    given = {k: stats[k] for k in ("givenVersion",) if k in stats}
+    # givenVersion and shopVersion go to both files: a total that lacks one gives the acts none either.
+    given = {k: stats[k] for k in ("givenVersion", "shopVersion") if k in stats}
     return {"v": 1, "actPickVersion": version, **given,
             **{m: {"actPicks": stats.get(m, {}).pop("actPicks", {})} for m in MODES}}
 
 
 def empty_acts() -> dict:
     return {"v": 1, "actPickVersion": ACT_PICK_VERSION, "givenVersion": GIVEN_VERSION,
+            "shopVersion": SHOP_VERSION,
             **{m: {"actPicks": {}} for m in MODES}}
 
 

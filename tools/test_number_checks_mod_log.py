@@ -1,0 +1,567 @@
+"""The event log rules, on made-up logs: a right page passes, and each published figure changed alone
+fails exactly its rule."""
+import copy
+
+import pytest
+
+import check_published as cp
+from number_checks import base, mod_log
+
+BUILD = "v0.115.0"
+STRIKE, BASH, ANGER = "CARD.STRIKE_IRONCLAD", "CARD.BASH", "CARD.ANGER"  # costs 1, 2
+SLIMED = "CARD.SLIMED"  # junk
+ENC = "ENCOUNTER.NIBBIT"
+
+
+def numbered(events):
+    return [{"q": q, "t": 1, "f": f, "k": k, "a": a} for q, (f, k, a) in enumerate(events)]
+
+
+def doc(party):
+    stats = {"card_choices": [{"card": {"id": BASH}, "was_picked": True}, {"card": {"id": ANGER}}],
+             "rest_site_choices": ["SMITH"]}
+    lost = [4, 2][:party]
+    node = {"map_point_type": "monster", "rooms": [{"model_id": ENC}],
+            "player_stats": [{**stats, "damage_taken": n} for n in lost]}
+    screen = [{"id": BASH, "mark": "green"}, {"id": ANGER}]
+    mod = {"bot_health": {"errors": 0},
+           "help": [{"kind": "card", "floor": 1, "options": screen, "call": {"pick": 0}},
+                    {"kind": "rest", "floor": 1, "options": ["SMITH", "HEAL"], "call": {"pick": 0}}]}
+    return {"build_id": BUILD, "players": [{"id": str(i + 1)} for i in range(party)],
+            "map_point_history": [[node]], "slay_my_stats_mod": mod}
+
+
+def help_rows():
+    return [{"kind": "card", "floor": 1, "options": [{"id": BASH, "mark": "green"}, {"id": ANGER}],
+             "call": {"pick": 0}, "asked": True, "repeats": [{"call": {"pick": 0}}], "taken": [BASH],
+             "takenFrom": "run", "followed": True, "followedCall": True},
+            {"kind": "rest", "floor": 1, "options": ["SMITH", "HEAL"], "call": {"pick": 0}, "taken": "SMITH",
+             "followedCall": True}]
+
+
+def solo_events():
+    enemy = {"t": "Nibbit", "targetId": 5, "by": "P", "enemy": True}
+    return numbered([(0, k, a) for k, a in [
+        ("fight0", {"enc": ENC}),
+        ("turn0", {"turn": 1, "energy": 3}),
+        ("action0", {"id": 1}),
+        ("draw1", {"card": STRIKE, "hand": True}),
+        ("draw1", {"card": BASH, "hand": True}),
+        ("energy+", {"n": 1}),
+        ("eps", {"n": 1}),
+        ("play1", {"card": STRIKE}),
+        ("enter", {"card": SLIMED}),
+        ("star", {"n": 2}),
+        ("hit", {**enemy, "total": 10, "unb": 8, "card": STRIKE}),
+        ("hp", {"c": "Nibbit", "targetId": 5, "d": -8, "hp": 6}),
+        ("blk", {"c": "P", "n": 5}),
+        ("side0", {"side": "Enemy"}),
+        ("hit", {"t": "P", "by": "Nibbit", "unb": 4, "blk": 3}),
+        ("hp", {"c": "P", "d": -4, "hp": 70}),
+        ("side0", {"side": "Player", "turn": 2}),
+        ("turn0", {"turn": 2, "energy": 3}),
+        ("eps", {"n": 2}),
+        ("play1", {"card": BASH}),
+        ("hit", {**enemy, "total": 6, "unb": 6, "ovk": 7, "card": BASH}),
+        ("hp", {"c": "Nibbit", "targetId": 5, "d": -6, "hp": 0}),
+        ("fight1", {}),
+    ]])
+
+
+def solo_page():
+    at = {"fight": 0, "enc": "NIBBIT"}
+    hit = {**at, "turn": 2, "dealt": 6, "card": BASH, "enemy": "Nibbit"}
+    row = {"floor": 1, "taken": 4, "enemyTurns": 1, "arrived": 7.0, "incomingBySlot": [{"taken": 4, "blocked": 3}],
+           "removed": 14, "overkillDealt": 7, "overkillBest": 7,
+           "draw": 1.0, "played": 1.0, "spent": 1.5, "listPrice": 1.5, "junk": 1, "stars": 2}
+    records = {"events": 23, "attributed": True,
+               "damageInTurn": {**at, "turn": 2, "n": 13, "dealt": 6, "overkill": 7},
+               "largestHit": {**hit, "n": 13, "overkill": 7}, "mostOverkill": {**hit, "n": 7},
+               "overkillTotal": 7, "blockTotal": 5,
+               "energyInTurn": {**at, "turn": 1, "n": 4, "start": 3, "fromCards": 1,
+                                "mostFromCards": {**at, "turn": 1, "n": 1}}}
+    return {"build": BUILD, "measured": [row], "records": records, "help": help_rows(),
+            "botHealth": {"errors": 0}}
+
+
+def two_events():
+    """Seat 0 gives seat 1 one of every kind of support in turn 1."""
+    hand = {"sourceSlot": 0, "targetSlot": 1}
+    calc = {"action": 8, "targetSlot": 1, "targetId": 101, "card": STRIKE}
+    boost = {"action": 9, "sourceSlot": 1, "targetId": 5, "card": STRIKE}
+    enemy = {"t": "Nibbit", "targetId": 5, "by": "P", "enemy": True}
+    return numbered([(0, k, a) for k, a in [
+        ("fight0", {"enc": ENC}),
+        ("turn0", {"turn": 1, "energy": 3, "targetSlot": 0}),
+        ("turn0", {"turn": 1, "energy": 3, "targetSlot": 1}),
+        ("action0", {"id": 1, "sourceSlot": 0}),
+        ("draw1", {"card": STRIKE, "hand": True, "targetSlot": 0}),
+        ("energy+", {"n": 1, "targetSlot": 0}),
+        ("eps", {"n": 1, "sourceSlot": 0}),
+        ("play1", {"card": STRIKE, "sourceSlot": 0}),
+        ("hit", {**enemy, "sourceSlot": 0, "total": 10, "unb": 8, "ovk": 7, "card": STRIKE}),
+        ("hp", {"c": "Nibbit", "targetId": 5, "d": -8, "hp": 20}),
+        ("blk", {"c": "P", "n": 5, "sourceSlot": 0, "targetSlot": 0}),
+        ("blk", {"c": "P", "n": 6, **hand}),
+        ("energy+", {"n": 2, "targetSlot": 1, "action": 1}),
+        ("draw1", {"card": SLIMED, "hand": False, "targetSlot": 1, "action": 1}),
+        ("gen", {**hand, "card": STRIKE, "instance": 11}),
+        ("cardTransfer", {**hand, "card": BASH, "instance": 12}),
+        ("pow", {"sourceSlot": 0, "targetId": 5, "p": "POWER.VULNERABLE_POWER", "d": 2, "n": 2}),
+        ("costReduction", {**hand, "instance": 21, "before": 2, "after": 0}),
+        ("play1", {"card": BASH, "sourceSlot": 1, "instance": 21, "playIndex": 0, "auto": False,
+                   "energySpent": 0}),
+        ("playCount", {"action": 7, "targetSlot": 1, "card": STRIKE, "before": 1, "after": 2,
+                       "modifiers": [{"sourceSlot": 0}]}),
+        ("play1", {"card": STRIKE, "sourceSlot": 1, "action": 7, "playIndex": 1}),
+        ("damageCalc", {**calc, "before": 10, "after": 7,
+                        "modifiers": [{"model": "POWER.COVERED_POWER", "sourceSlot": 0}]}),
+        ("damageResolved", {**calc, "originalTargetId": 101, "damageId": "a", "blocked": 0, "intendedHpLoss": 7}),
+        ("atk", {"side": "Player", "done": False, "by": "x"}),
+        ("damageResolved", {"targetSlot": 0, "originalTargetSlot": 1, "targetId": 100, "originalTargetId": 101,
+                            "damageId": "b", "blocked": 2, "intendedHpLoss": 3}),
+        ("atk", {"side": "Player", "done": True, "by": "x"}),
+        ("damageCalc", {**boost, "before": 10, "after": 15, "modifiers": [{"sourceSlot": 0}]}),
+        ("damageResolved", {**boost, "originalTargetId": 5, "damageId": "c", "blocked": 0, "intendedHpLoss": 15,
+                            "hpLost": 15}),
+        ("hit", {**enemy, "sourceSlot": 1, "total": 6, "unb": 6, "damageId": "c", "card": STRIKE}),
+        ("hp", {"c": "Nibbit", "targetId": 5, "d": -6, "hp": 14}),
+        ("side0", {"side": "Enemy"}),
+        ("hit", {"t": "P", "by": "Nibbit", "unb": 4, "blk": 3, "targetSlot": 0}),
+        ("hp", {"c": "P", "d": -4, "hp": 70, "targetSlot": 0}),
+        ("hit", {"t": "P", "by": "Nibbit", "unb": 2, "blk": 1, "targetSlot": 1}),
+        ("hp", {"c": "P", "d": -2, "hp": 60, "targetSlot": 1}),
+        ("side1", {"side": "Enemy"}),
+        ("turn0", {"turn": 2, "energy": 3, "targetSlot": 0}),
+        ("turn0", {"turn": 2, "energy": 3, "targetSlot": 1}),
+        ("fight1", {}),
+    ]])
+
+
+def two_page():
+    at = {"fight": 0, "enc": "NIBBIT", "turn": 1}
+    hit = {**at, "dealt": 10, "card": STRIKE, "enemy": "Nibbit"}
+    support = {"from": 0, "to": 1, "block": 6, "damage": 5, "damageReduced": 3, "damageRedirected": 5, "draw": 1,
+               "energy": 2, "energySaved": 2, "extraPlays": 1, "freePlays": 1, "generated": 1, "transferred": 1}
+    row = {"floor": 1, "taken": 6, "enemyTurns": 1, "arrived": 10.0,
+           "incomingBySlot": [{"taken": 4, "blocked": 3}, {"taken": 2, "blocked": 1}],
+           "removed": 14, "overkillDealt": 7, "overkillBest": 7,
+           "playBySlot": [{"draw": 0.5, "played": 0.5, "spent": 0.5, "listPrice": 0.5, "junk": 0.0},
+                          {"draw": 0.5, "played": 1.0, "spent": 0.0, "listPrice": 1.5, "junk": 0.5}],
+           "resourcesBySlot": [{"resourceTurns": 2}, {"resourceTurns": 2}],
+           "supportBySlot": [support],
+           "turnPeakBySlot": [{"from": 0, "to": 1, "damage": 5, "damageTurn": 1, "block": 6, "blockTurn": 1}],
+           "cardsGivenBySlot": [2, 0], "debuffsBySlot": [1, 0]}
+    records = {"events": 39, "attributed": True,
+               "damageInTurn": {**at, "n": 17, "dealt": 10, "overkill": 7},
+               "largestHit": {**hit, "n": 17, "overkill": 7}, "mostOverkill": {**hit, "n": 7},
+               "overkillTotal": 7, "blockTotal": 11,
+               "energyInTurn": {**at, "n": 4, "start": 3, "fromCards": 1, "mostFromCards": {**at, "n": 1}}}
+    return {"build": BUILD, "measured": [row], "records": records, "help": help_rows(),
+            "botHealth": {"errors": 0}}
+
+
+MADE = {1: (solo_events, solo_page), 2: (two_events, two_page)}
+
+
+def judge(party, pub=None, source=None, events=None, other_logs=()):
+    """{rule: (checked, failures, unjudged reasons)} of all six rules."""
+    make_events, make_page = MADE[party]
+    events = events or make_events()
+    source = source or doc(party)
+    run = cp.Run(pub or make_page(), source, 0, cp.facts_of(events, 0, source, source), None,
+                 other_logs=other_logs, raw_log=events)
+    out = {}
+    for rule in mod_log.RULES:
+        try:
+            n, bad, *unjudged = rule.fn(run)
+            out[rule.name] = n, bad, unjudged[0] if unjudged else []
+        except base.NotJudged as why:
+            out[rule.name] = 0, [], [str(why)]
+    return out
+
+
+def failing(results):
+    return {name for name, (_, bad, _) in results.items() if bad}
+
+
+@pytest.mark.parametrize("party", [1, 2])
+def test_a_right_page_passes_every_rule(party):
+    results = judge(party)
+    assert {name: (bad, unjudged) for name, (_, bad, unjudged) in results.items() if bad or unjudged} == {}
+    nothing = {name for name, (n, _, _) in results.items() if not n}
+    assert nothing == ({"log_support"} if party == 1 else set())
+
+
+ROW, REC = ("measured", 0), ("records",)
+
+
+def cases():
+    taken = [ROW + (k,) for k in ("taken", "enemyTurns", "arrived")]
+    damage = [ROW + (k,) for k in ("removed", "overkillDealt", "overkillBest")]
+    plays = ("draw", "played", "spent", "listPrice", "junk")
+    records = []
+    for name, keys in (("damageInTurn", ("n", "turn", "enc", "dealt", "overkill")),
+                       ("largestHit", ("n", "turn", "enc", "dealt", "card", "enemy", "overkill")),
+                       ("mostOverkill", ("n", "turn", "enc", "dealt", "card", "enemy")),
+                       ("energyInTurn", ("n", "turn", "enc", "start", "fromCards"))):
+        records += [REC + (name, k) for k in keys]
+    records += [REC + ("energyInTurn", "mostFromCards", k) for k in ("n", "turn", "enc")]
+    records += [REC + ("overkillTotal",), REC + ("blockTotal",)]
+    helps = [("botHealth", "errors"), ("help", 0, "options", 1, "id"), ("help", 0, "call", "pick"),
+             ("help", 0, "asked"), ("help", 0, "repeats", 0, "call", "pick"), ("help", 0, "taken", 0),
+             ("help", 0, "followed"), ("help", 0, "followedCall"), ("help", 1, "taken"),
+             ("help", 1, "followedCall")]
+    for party in (1, 2):
+        slots = range(party)
+        for path in taken + [ROW + ("incomingBySlot", s, k) for s in slots for k in ("taken", "blocked")]:
+            yield party, "log_taken", path
+        for path in damage:
+            yield party, "log_damage", path
+        for path in records:
+            yield party, "log_records", path
+        for path in helps:
+            yield party, "help_taken", path
+    for k in plays + ("stars",):
+        yield 1, "log_plays", ROW + (k,)
+    for s in (0, 1):
+        for k in plays:
+            yield 2, "log_plays", ROW + ("playBySlot", s, k)
+        yield 2, "log_plays", ROW + ("resourcesBySlot", s, "resourceTurns")
+        for name in ("cardsGivenBySlot", "debuffsBySlot"):
+            yield 2, "log_support", ROW + (name, s)
+    for k in mod_log.SUPPORT_KEYS:
+        yield 2, "log_support", ROW + ("supportBySlot", 0, k)
+    for k in ("damage", "damageTurn", "block", "blockTurn"):
+        yield 2, "log_support", ROW + ("turnPeakBySlot", 0, k)
+
+
+def wrong(value):
+    if isinstance(value, bool):
+        return not value
+    if isinstance(value, (int, float)):
+        return value + 1
+    return value + "_X"
+
+
+def change(page, path):
+    at = page
+    for key in path[:-1]:
+        at = at[key]
+    at[path[-1]] = wrong(at[path[-1]])
+    return page
+
+
+@pytest.mark.parametrize("party,rule,path", list(cases()),
+                         ids=lambda v: ".".join(map(str, v)) if isinstance(v, tuple) else str(v))
+def test_a_changed_figure_fails_only_its_rule(party, rule, path):
+    assert failing(judge(party, change(MADE[party][1](), path))) == {rule}
+
+
+@pytest.mark.parametrize("party,seat", [(1, 0), (2, 0), (2, 1)])
+def test_hp_lost_that_the_run_file_does_not_show_fails(party, seat):
+    source = doc(party)
+    source["map_point_history"][0][0]["player_stats"][seat]["damage_taken"] += 1
+    assert failing(judge(party, source=source)) == {"log_taken"}
+
+
+FIGHT_RULES = ("log_taken", "log_damage", "log_plays", "log_support")
+
+
+@pytest.mark.parametrize("party", [1, 2])
+def test_a_fight_with_a_turn_taken_back_is_not_judged(party):
+    events = [(e["f"], e["k"], e["a"]) for e in two_events() if party == 2] or \
+             [(e["f"], e["k"], e["a"]) for e in solo_events()]
+    slot = {} if party == 1 else {"targetSlot": 0}
+    events.insert(-1, (0, "turn0", {"turn": 1, "energy": 3, **slot}))  # the turn number goes down
+    results = judge(party, events=numbered(events))
+    for name in FIGHT_RULES[:3 if party == 1 else 4]:
+        assert results[name] == (0, [], ["a turn of the fight was taken back"]), name
+
+
+def test_a_log_that_names_no_seats_is_not_judged():
+    events = two_events()
+    for e in events:
+        for key in ("sourceSlot", "targetSlot"):
+            e["a"].pop(key, None)
+    results = judge(2, events=events)
+    for name in ("log_taken", "log_plays", "log_support"):
+        assert results[name] == (0, [], ["the log names no seats"]), name
+    assert results["log_records"] == (0, [], ["no seats"])
+
+
+@pytest.mark.parametrize("party", [1, 2])
+def test_a_fight_cut_off_in_the_log_is_not_judged(party):
+    # An unfinished fight with another after it is dropped from the public events, so the row has no fight.
+    events = [(e["f"], e["k"], e["a"]) for e in MADE[party][0]() if e["k"] != "fight1"]
+    events += [(1, "fight0", {"enc": "ENCOUNTER.OTHER"}), (1, "fight1", {})]
+    results = judge(party, events=numbered(events))
+    for name in FIGHT_RULES[:3 if party == 1 else 4]:
+        assert results[name] == (0, [], ["the row's fight cannot be found in the log"]), name
+
+
+@pytest.mark.parametrize("party", [1, 2])
+def test_each_figure_is_compared_with_the_copy_of_the_log_the_page_was_read_from(party):
+    shorter = MADE[party][0]()
+    extra = [(e["f"], e["k"], e["a"]) for e in shorter]
+    extra.insert(-1, ("fight0", "draw1", {"card": STRIKE, "hand": True, "targetSlot": 0}))
+    longer = numbered([(0, k, a) for _, k, a in extra])
+    # the kept (longer) log draws one card more than the upload the page was read from
+    results = judge(party, events=longer, other_logs=[(doc(party), shorter)])
+    assert failing(results) == set()
+    assert results["log_plays"][0] and results["log_records"][0]
+
+
+@pytest.mark.parametrize("party", [1, 2])
+def test_a_fight_the_page_lost_to_a_shorter_log_fails(party):
+    shorter = MADE[party][0]()
+    earlier = [("fight0", {"enc": "ENCOUNTER.SLIME"}), ("fight1", {})]
+    longer = numbered([(0, k, a) for k, a in earlier] + [(1, e["k"], e["a"]) for e in shorter])
+    source = doc(party)
+    source["map_point_history"][0].insert(0, {**copy.deepcopy(source["map_point_history"][0][0]),
+                                              "rooms": [{"model_id": "ENCOUNTER.SLIME"}]})
+    page = MADE[party][1]()
+    page["measured"][0]["floor"] = 2
+    bad = judge(party, page, source, events=longer, other_logs=[(source, shorter)])["log_taken"][1]
+    assert ("measured rows (a later, shorter log replaced the fuller one)", 1, 2) in bad
+
+
+def test_a_translated_pet_is_not_taken_for_the_enemy_it_hits():
+    fight = mod_log.Fight(numbered([(0, k, a) for k, a in [
+        ("fight0", {"enc": ENC}),
+        ("snap", {"creatures": [{"c": "Pet", "pow": {"POWER.DIE_FOR_YOU_POWER": 1}}, {"c": "Slime", "pow": {}}]}),
+        ("hit", {"by": "Pet", "t": "Slime", "unb": 5}),
+        ("hit", {"by": "Slime", "t": "Pet", "unb": 1}),
+    ]]), [])
+    pets = mod_log.pets_of(fight)
+    assert "Pet" in pets and "Slime" not in pets
+
+
+@pytest.mark.parametrize("party", [1, 2])
+def test_an_offered_card_the_page_left_off_is_named(party):
+    source = doc(party)
+    source["slay_my_stats_mod"]["help"][0]["options"].append("CARD.SOMEMOD-CARD")
+    bad = judge(party, source=source)["help_taken"][1]
+    assert [field for field, _, _ in bad] == ["help floor 1 card options (cards left off)"]
+
+
+@pytest.mark.parametrize("party", [1, 2])
+def test_records_no_copy_of_the_log_explains_fail(party):
+    page = MADE[party][1]()
+    page["records"]["events"] += 1
+    n, bad, unjudged = judge(party, page)["log_records"]
+    assert (n, [field for field, _, _ in bad], unjudged) == (1, ["records.events"], [])
+
+
+@pytest.mark.parametrize("party", [1, 2])
+def test_a_fight_with_no_hp_events_leaves_hp_lost_unjudged(party):
+    events = [e for e in MADE[party][0]() if e["k"] != "hp"]
+    page = MADE[party][1]()
+    page["records"]["events"] = len(events)
+    n, bad, unjudged = judge(party, page, events=events)["log_taken"]
+    assert not bad and unjudged == ["the fight's log holds no HP events"] * party
+
+
+@pytest.mark.parametrize("logged", [("hit",), ("recv",), ("hit", "recv")])
+def test_a_blow_logged_as_hit_recv_or_both_counts_once(logged):
+    blow = {"t": "P", "by": "Nibbit", "unb": 4, "blk": 3, "damageId": 7}
+    events = numbered([(0, "fight0", {}), *[(0, k, blow) for k in logged], (0, "fight1", {})])
+    run = cp.Run(solo_page(), doc(1), 0, None, None, raw_log=events)
+    s = mod_log.sums(run, mod_log.Fight(events, []))
+    assert (s["taken"], s["blocked"]) == ([4], [3])
+
+
+@pytest.mark.parametrize("party", [1, 2])
+def test_a_log_that_stops_before_the_fight_ended_is_not_judged(party):
+    events = numbered([(e["f"], e["k"], e["a"]) for e in MADE[party][0]() if e["k"] != "fight1"])
+    last = {e["a"].get("targetSlot", 0): e["a"]["hp"] for e in events if e["k"] == "hp" and e["a"]["c"] == "P"}
+    page = MADE[party][1]()
+    page["records"]["events"] = len(events)
+    source = doc(party)
+    stats = source["map_point_history"][0][0]["player_stats"]
+    for seat in range(party):
+        stats[seat]["current_hp"] = last[seat]
+    assert judge(party, page, source, events)["log_taken"][0] > 0
+    stats[0]["current_hp"] = 0  # the run went on to lose HP the log does not hold
+    assert judge(party, page, source, events)["log_taken"] == (0, [], ["the log stops before the fight ended"] * 1)
+
+
+@pytest.mark.parametrize("party", [1, 2])
+def test_hp_lost_on_the_floor_before_the_fight_opens_counts(party):
+    slot = {} if party == 1 else {"targetSlot": 0}
+    events = [(e["f"], e["k"], e["a"]) for e in MADE[party][0]()]
+    events.insert(0, (0, "hp", {"c": "P", "d": -1, "hp": 74, **slot}))
+    events = numbered(events)
+    page = MADE[party][1]()
+    page["records"]["events"] = len(events)
+    source = doc(party)
+    stats = source["map_point_history"][0][0]["player_stats"][0]
+    stats["damage_taken"] += 1
+    assert failing(judge(party, page, source, events)) == {"log_taken"}  # no max HP lost: not this floor's
+    stats["max_hp_lost"] = 1
+    assert not judge(party, page, source, events)["log_taken"][1]
+
+
+# -- known mistakes --------------------------------------------------------------
+
+def labels(name, pub, source, events, other_logs=()):
+    """[(field, published, expected, label)] of one rule's failures, as the check reports them."""
+    run = cp.Run(pub, source, 0, cp.facts_of(events, 0, source, source), None, other_logs=other_logs,
+                 raw_log=events)
+    rule = next(r for r in mod_log.RULES if r.name == name)
+    return run, rule, [(*row, cp._why(rule, run, *row)[1]) for row in rule.fn(run)[1]]
+
+
+def still_new(run, rule, field, published, expected):
+    other = published + 1 if type(published) is int or type(published) is float else ["SOMETHING_ELSE"]
+    assert cp._why(rule, run, field, other, expected) == (None, None)
+
+
+def left_out_case(killing, version="v0.0.19"):
+    """A solo page that counts 4 of the 9 HP two hits took: the second hit has no recv."""
+    blow = {"t": "P", "by": "Nibbit", "unb": 5, "blk": 0}
+    events = [(e["f"], e["k"], e["a"]) for e in solo_events()]
+    first = next(i for i, e in enumerate(events) if e[1] == "hp" and e[2]["c"] == "P")
+    events.insert(first + 1, (0, "recv", {"t": "P", "by": "Nibbit", "unb": 4, "blk": 3}))
+    events[first + 2:first + 2] = [(0, "hp", {"c": "P", "d": -5, "hp": 0 if killing else 65}), (0, "hit", blow)]
+    page = solo_page()
+    page["measured"][0]["incomingBySlot"] = [{"taken": 9, "blocked": 3}]
+    source = doc(1)
+    source["slay_my_stats_mod"]["version"] = version
+    source["map_point_history"][0][0]["player_stats"][0]["damage_taken"] = 9
+    events = numbered(events)
+    page["records"]["events"] = len(events)
+    return page, source, events
+
+
+@pytest.mark.parametrize("killing,label", [(True, "killing blow lost"), (False, "missing recv events")])
+def test_a_hit_the_parser_left_out_is_labelled_and_another_wrong_value_is_not(killing, label):
+    run, rule, rows = labels("log_taken", *left_out_case(killing))
+    assert [field for field, *_ in rows] == ["measured floor 1 taken", "measured floor 1 arrived"]
+    for field, published, expected, known in rows:
+        assert known.startswith(label)
+        still_new(run, rule, field, published, expected)
+
+
+def test_a_missing_recv_in_another_mod_version_is_new():
+    _, _, rows = labels("log_taken", *left_out_case(False, "v0.0.20"))
+    assert rows and {known for *_, known in rows} == {None}
+
+
+def test_rows_a_shorter_log_replaced_are_labelled():
+    shorter = solo_events()
+    longer = numbered([(0, "fight0", {"enc": "ENCOUNTER.SLIME"}), (0, "fight1", {})]
+                      + [(1, e["k"], e["a"]) for e in shorter])
+    source = doc(1)
+    source["map_point_history"][0].insert(0, {**copy.deepcopy(source["map_point_history"][0][0]),
+                                              "rooms": [{"model_id": "ENCOUNTER.SLIME"}]})
+    page = solo_page()
+    page["measured"][0]["floor"] = 2
+    run, rule, rows = labels("log_taken", page, source, longer, [(source, shorter)])
+    (field, published, expected, known), = [r for r in rows if r[0].startswith("measured rows")]
+    assert known.startswith("a later, shorter log")
+    still_new(run, rule, field, published, expected)
+
+
+@pytest.mark.parametrize("kind,shown,happened", [
+    ("rest", "SMITH", {"rest_site_choices": ["HEAL"]}),
+    ("event", "E.pages.A.options.ONE", {"event_choices": [{"title": {"key": "E.pages.A.options.TWO.title"}}]})])
+def test_a_first_click_the_run_file_contradicts_is_labelled(kind, shown, happened):
+    options = ["SMITH", "HEAL"] if kind == "rest" else ["E.pages.A.options.ONE", "E.pages.A.options.TWO"]
+    source = doc(1)
+    source["map_point_history"][0][0]["player_stats"][0].update(happened)
+    source["slay_my_stats_mod"]["help"] = [{"kind": kind, "floor": 1, "options": options, "taken": shown}]
+    pub = {**solo_page(), "help": [{"kind": kind, "floor": 1, "options": options, "taken": shown}]}
+    run, rule, rows = labels("help_taken", pub, source, solo_events())
+    (field, published, expected, known), = rows
+    assert known.startswith("the mod keeps the first option")
+    still_new(run, rule, field, published, expected)
+
+
+def test_a_shop_whose_log_lists_no_buy_is_labelled():
+    source = doc(1)
+    screen = [{"id": BASH, "mark": "green"}]
+    source["slay_my_stats_mod"]["help"] = [{"kind": "shop", "floor": 1, "options": screen, "taken": []}]
+    row = {"kind": "shop", "floor": 1, "options": screen, "taken": [BASH], "takenFrom": "run", "followed": False}
+    run, rule, rows = labels("help_taken", {**solo_page(), "help": [row]}, source, solo_events())
+    (field, published, expected, known), = rows
+    assert known == "the mod's log lists nothing bought"
+    assert cp._why(rule, run, field, True, False) == (None, None)
+
+
+def test_a_hyphen_card_left_off_is_labelled():
+    source = doc(1)
+    source["slay_my_stats_mod"]["help"][0]["options"].append("CARD.SOMEMOD-CARD")
+    run, rule, rows = labels("help_taken", solo_page(), source, solo_events())
+    (field, published, expected, known), = rows
+    assert known.startswith("the site drops card ids with a hyphen")
+    still_new(run, rule, field, published, expected)
+    assert cp._why(rule, run, field, published, expected + [ANGER + " X"]) == (None, None)
+
+
+def test_extra_damage_on_a_body_left_standing_is_not_support():
+    events = [(e["f"], e["k"], e["a"]) for e in two_events()]
+    boosted = next(i for i, e in enumerate(events) if e[1] == "damageCalc" and e[2].get("action") == 9)
+    events.insert(boosted, (0, "hp", {"c": "Nibbit", "targetId": 5, "d": mod_log.SENTINEL,
+                                       "hp": mod_log.SENTINEL}))
+    run = cp.Run(two_page(), doc(2), 0, None, None, raw_log=numbered(events))
+    support = mod_log.support_of(run, mod_log.fights_of(run)[0])
+    assert support.total[0, 1]["damage"] == 0 and support.total[0, 1]["block"] == 6
+
+
+def test_hp_the_terminal_modifier_cut_on_entering_counts():
+    events = [(e["f"], e["k"], e["a"]) for e in solo_events()]
+    events[0] = (0, "fight0", {"enc": ENC, "hp": 74})
+    events = numbered(events)
+    source = doc(1)
+    node = source["map_point_history"][0][0]
+    node["player_stats"][0].update(damage_taken=5, max_hp_lost=1)
+    source["map_point_history"][0].insert(0, {"map_point_type": "rest_site", "rooms": [],
+                                              "player_stats": [{"current_hp": 75}]})
+    page = solo_page()
+    page["measured"][0]["floor"] = 2
+    page["help"] = []
+
+    def bad():
+        run = cp.Run(page, source, 0, cp.facts_of(events, 0, source, source), None, raw_log=events)
+        return [field for field, _, _ in mod_log.rule_taken(run)[1]]
+
+    assert bad() == ["measured floor 2 seat 0 HP lost in log"]  # no modifier: nothing explains the 1
+    source["modifiers"] = [{"id": "MODIFIER.TERMINAL"}]
+    assert bad() == []
+    node["player_stats"][0]["damage_taken"] = 6
+    assert bad() == ["measured floor 2 seat 0 HP lost in log"]
+
+
+def test_a_log_with_no_hp_change_of_the_player_is_judged_by_the_hp_it_opens_and_closes_on():
+    events = [(e["f"], e["k"], e["a"]) for e in solo_events() if not (e["k"] == "hp" and e["a"]["c"] == "P")]
+    events[0] = (0, "fight0", {"enc": ENC, "hp": 66})
+    events[-1] = (0, "fight1", {"hp": 41})
+    events = numbered(events)
+    source = doc(1)
+    for lost, failed in ((25, False), (24, True)):
+        source["map_point_history"][0][0]["player_stats"][0]["damage_taken"] = lost
+        run = cp.Run(solo_page(), source, 0, cp.facts_of(events, 0, source, source), None, raw_log=events)
+        assert any("HP lost" in field for field, _, _ in mod_log.rule_taken(run)[1]) is failed
+
+
+def test_a_power_played_again_without_returning_to_hand_was_taken_back():
+    play = (0, "play1", {"card": "CARD.P", "instance": 3, "auto": False, "playIndex": 0})
+    pile = lambda a, b: (0, "pile", {"card": "CARD.P", "from": a, "to": b})
+    plays = [play, pile("Play", ""), play]
+    for events, taken in ((plays, True), (plays[:2] + [pile("", "Hand")] + plays[2:], False)):
+        fight = mod_log.Fight(numbered([(0, "fight0", {}), *events]), [])
+        assert mod_log.replayed_card(fight) is taken
+
+
+def test_junk_added_before_the_first_turn_is_labelled():
+    events = [(e["f"], e["k"], e["a"]) for e in solo_events()]
+    events.insert(1, (0, "enter", {"card": SLIMED}))
+    events = numbered(events)
+    page = solo_page()
+    page["records"]["events"] = len(events)
+    run, rule, rows = labels("log_plays", page, doc(1), events)
+    (field, published, expected, known), = rows
+    assert (field, published, expected) == ("measured floor 1 junk", 1, 2)
+    assert known.startswith("cards added before the first turn")
+    still_new(run, rule, field, published, expected)

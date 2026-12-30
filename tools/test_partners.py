@@ -19,6 +19,8 @@ const stubs = { charIconHtml: c => `[${c}]`, escapeHtml: s => String(s).replace(
   DREAD_ASC: 11, runAsc: r => r.mode === "dread" ? 11 : r.asc, ascHtml: a => a === 11 ? "<dread/>" : `A${a}`, encLabel: l => `L:${l.enc}`, fmtInt: n => Number(n).toLocaleString("en-US") };
 const box = { ...stubs, DATA: { profile: input.profile || null, runsData: input.runsData || [], cardCoop: input.coop || [] }, document: { getElementById: () => null } };
 vm.createContext(box);
+// The shared shop-row rule (js/data.js), which partners.js reads as a global on the page.
+vm.runInContext(fs.readFileSync(process.argv[1].replace(/partners\.js$/, "data.js"), "utf8").match(/^const isShopRow = .*$/m)[0], box);
 vm.runInContext(src + "\n;globalThis.api = { partnersTeamSlugs, partnersTeamKey, partnersTeamLinks, partnersTeamMatch, partnersExact, partnersSummary, partnersFastest, partnersEnabled, partnersRecords, partnersRolls, partnersRollsRow, partnersLineups, partnersFavoriteCards, partnersFavMinRuns, partnersSynergies, partnersGroupSets, partnersLinked, partnersRateCount, partnersElites, partnersUnmatched, partnersExactLink, partnersPct, partnersRowHtml, partnersRecordCell, partnersCardsHtml, partnersLineupsHtml, partnersShowRow, partnersDisagree, partnersBosses, partnersLethal, partnersAscRange, partnersAscHtml, partnersCombat };", box);
 const a = box.api;
 const slugs = input.slugs;

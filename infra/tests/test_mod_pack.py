@@ -38,6 +38,19 @@ ACTS = {"v": 1, "actPickVersion": 1, "givenVersion": 1, "solo": {"actPicks": {"2
     "asc": {"5": {"FOOL": {"cards": {"CARD.A": [4, 1, 0, 0, 6, 2, 1, 0]}}}}}}}, "multi": {"actPicks": {}}}
 
 
+class ShopSlots(unittest.TestCase):
+    """The shop's share (slots 8 and 9) is for the site alone: the mod pack reads the first slots and is unchanged."""
+
+    def test_the_pack_is_byte_identical_with_longer_slot_lists(self):
+        def longer(doc):
+            if isinstance(doc, dict):
+                return {k: longer(v) for k, v in doc.items()}
+            return doc + [0] * (8 - len(doc)) + [3, 1] if isinstance(doc, list) and len(doc) == 8 else doc
+        pack = lambda stats, acts: mod_pack.encode(mod_pack.build(BENCH, stats, {}, 0, acts)[0])
+        self.assertEqual(longer(STATS["solo"]["picks"]["FOOL"]["cards"]["CARD.A"])[8:], [3, 1])
+        self.assertEqual(pack({**longer(STATS), "shopVersion": 1}, {**longer(ACTS), "shopVersion": 1}), pack(STATS, ACTS))
+
+
 class Granted(unittest.TestCase):
     """Relics obtained without a choice count in neither picks nor wins picked."""
 
