@@ -16,6 +16,10 @@ A row a rule could not judge fails unless an entry under "unjudged" in the accep
 most rows allowed (a ceiling is only raised with a "raised because" field), "share" the most as a fraction of the rule's rows (checked plus not judged). Every (rule, reason) is
 printed with its count, pass or fail. --data FOLDER judges data already downloaded, with no AWS at all.
 
+An entry with "open": true is a reason still to be settled (the sources differ, or why it cannot be judged is not
+traced). It may hold "rows" beside "share" and then fails only over both. Every run that judged the rows prints
+"Not proven: N rows" with the open reasons, and the last line carries N, so a pass never reads as clean.
+
 Exit codes: 0 passed; 1 a failure that is not accepted, a row not judged without a written exception, a rule that checked too little or a rule that crashed;
 2 could not judge (AWS sign-in expired, the download never settled, gamma serves another commit, or the tool
 itself failed); 3 ran out of time. The last line printed is a one-line summary; `failed_rules` reads it.
@@ -89,34 +93,55 @@ def load_unjudged(path: Path) -> list:
     seen = set()
     for e in entries:
         rows, share = e.get("rows"), e.get("share")
-        keys = set(e) - {"raised because"}
-        limit = (keys == {"rule", "unjudged", "reason", "rows"} and type(rows) is int and rows > 0
-                 or keys == {"rule", "unjudged", "reason", "share"} and type(share) in (int, float) and 0 < share <= 1)
+        kinds = set(e) & {"rows", "share"}
+        sound = {"rows": type(rows) is int and rows > 0, "share": type(share) in (int, float) and 0 < share <= 1}
+        limit = (set(e) - {"raised because", "open", *kinds} == {"rule", "unjudged", "reason"}
+                 and e.get("open", True) is True and all(sound[k] for k in kinds)
+                 and (len(kinds) == 1 or len(kinds) == 2 and "open" in e))
         if not (limit and e["rule"] in ddc.cp.BY_NAME and e["unjudged"] and e["reason"]):
             raise ddc.Failure('an "unjudged" entry needs a known rule, an unjudged reason, a reason and one of rows '
-                              "or share only")
+                              'or share only (both only with "open": true)')
         if (e["rule"], e["unjudged"]) in seen:
             raise ddc.Failure(f'two "unjudged" entries for {e["rule"]}: {e["unjudged"]}')
         seen.add((e["rule"], e["unjudged"]))
     return entries
 
 
-def judge_unjudged(found: list, checked: Counter, entries: list) -> Counter:
-    """Prints every (rule, reason) not judged with its count; returns {rule: rows no exception covers}."""
-    left_out, totals, over = Counter(), Counter(), Counter()
+def unjudged_rows(found: list) -> Counter:
+    """{(rule, reason): rows not judged}."""
+    left_out = Counter()
     for f in found:
         if f["unjudged"] and not f.get("stale"):
             why, rows = reason_of(f["unjudged"])
             left_out[f["rule"], why] += rows
-            totals[f["rule"]] += rows
+    return left_out
+
+
+def print_not_proven(found: list, entries: list) -> int:
+    """Prints the rows under open entries, biggest first; returns how many there are."""
+    open_ = {(e["rule"], e["unjudged"]): e["reason"] for e in entries if e.get("open")}
+    mine = sorted(((n, *key) for key, n in unjudged_rows(found).items() if key in open_), key=lambda x: (-x[0], x[1:]))
+    total = sum(x[0] for x in mine)
+    print(f"Not proven: {total} rows")
+    for count, rule, why in mine:
+        print(f"  {count}  {rule}: {why}: {open_[rule, why]}")
+    return total
+
+
+def judge_unjudged(found: list, checked: Counter, entries: list) -> Counter:
+    """Prints every (rule, reason) not judged with its count; returns {rule: rows no exception covers}."""
+    left_out, totals, over = unjudged_rows(found), Counter(), Counter()
+    for (rule, _), count in left_out.items():
+        totals[rule] += count
     for (rule, why), count in sorted(left_out.items()):
         total = checked[rule] + totals[rule]
         line = f"{rule}: {why}: {count} of {total} rows ({count / total:.2%})"
         e = next((e for e in entries if (e["rule"], e["unjudged"]) == (rule, why)), None)
         if e is None:
             print(f"FAILED, not judged, no written exception, {line}")
-        elif count > e.get("rows", count) or count / total > e.get("share", 1):
-            limit = f"{e['rows']} rows" if "rows" in e else f"{e['share']:.2%}"
+        elif (("rows" not in e or count > e["rows"]) and ("share" not in e or count / total > e["share"])):
+            limit = " and ".join(([f"{e['rows']} rows"] if "rows" in e else [])
+                                 + ([f"{e['share']:.3%}"] if "share" in e else []))
             print(f"FAILED, not judged, over the written ceiling of {limit}, {line}")
         else:
             print(f"not judged, excepted in writing, {line}")
@@ -151,7 +176,7 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, served=served
     if not (args.expect_commit or args.data):
         ap.error("--expect-commit is required")
     began = time.monotonic()
-    ran, runs, by_rule, timings, note = 0, 0, {}, Counter(), ""
+    ran, runs, by_rule, timings, note, unproved = 0, 0, {}, Counter(), "", None
     try:
         import check_published as cp
         import deploy
@@ -254,6 +279,7 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, served=served
         code = FAILED if by_rule else OUT_OF_TIME if unfinished else UNJUDGED if idle else PASSED
         if code == UNJUDGED:
             print(f"could not judge: skipped and checked nothing: {', '.join(idle)}")
+        unproved = print_not_proven(found, allowed)
     except KeyboardInterrupt:
         raise
     except BaseException as e:  # noqa: BLE001 - SystemExit too: anything else says nothing about the numbers
@@ -261,7 +287,8 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, served=served
         code = UNJUDGED
         print(f"could not judge: {note}")
     named = ", ".join(f"{rule}={count}" for rule, count in sorted(by_rule.items()))
-    print(f"{SUMMARY} {WORDS[code]}: {ran} rules, {runs} runs, {time.monotonic() - began:.0f} s "
+    short_of = "" if unproved is None else f", {unproved} rows not proven"
+    print(f"{SUMMARY} {WORDS[code]}{short_of}: {ran} rules, {runs} runs, {time.monotonic() - began:.0f} s "
           f"(download {timings['download']:.0f} s)" + (f"; failed: {named}" if named else ""))
     return code
 

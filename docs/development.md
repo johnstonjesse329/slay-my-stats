@@ -733,8 +733,10 @@ A row a rule could not judge fails the check unless an entry in the `unjudged` l
 The check prints every (rule, reason) with its count and share, so the entries can be written from its output.
 `--data <folder>` runs the same judgement on data already downloaded, without AWS.
 
-Only rows with nothing to compare against get an entry. Rows where two sources differ, and rows whose cause the
-code does not settle, get none and fail. `tools/release_check_unjudged.py <full run log>` writes
+Rows where two sources differ, and rows whose cause the code does not settle, have entries marked `"open": true`,
+capped at the measured share plus 1% of itself (under 50 rows also the count plus 2; the entry fails only over
+both). Every run prints `Not proven: N rows` with those reasons, and the last line carries N. A reason with no
+entry fails. `tools/release_check_unjudged.py <full run log>` writes
 [the classed list](release-check-unjudged.md). Lower a ceiling by editing its number. Raising one above the copy on
 `origin/main` (or adding an entry) also needs a `"raised because"` field, which a test checks.
 

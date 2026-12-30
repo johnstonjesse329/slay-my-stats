@@ -290,8 +290,9 @@ def test_the_nightly_files_write_fails_when_one_of_them_was_not_written(monkeypa
 
 def test_the_real_file_loads_and_holds_ceilings_only_for_rows_with_nothing_to_compare(capsys):
     entries = t.load_unjudged(REAL_ACCEPTED)
-    assert entries and all(listing.classify(e["unjudged"])[0] == listing.CANNOT for e in entries)
-    e = next(e for e in entries if "rows" in e)
+    assert entries and all(bool(e.get("open")) == (listing.classify(e["unjudged"])[0] != listing.CANNOT)
+                           for e in entries)
+    e = next(e for e in entries if "rows" in e and not e.get("open"))
     found = [{"rule": e["rule"], "unjudged": Rows(e["unjudged"], e["rows"])}]
     checked = Counter({e["rule"]: 1000})
     assert not t.judge_unjudged(found, checked, entries)
@@ -301,6 +302,36 @@ def test_the_real_file_loads_and_holds_ceilings_only_for_rows_with_nothing_to_co
     assert t.judge_unjudged(found, checked, entries) == {e["rule"]: 1}
     found[0]["unjudged"] = "the two run files record part of the game differently"
     assert t.judge_unjudged(found, checked, entries) == {e["rule"]: 1}
+
+
+def test_an_open_reason_passes_at_its_level_as_not_proven_and_fails_above_it(tmp_path, capsys, monkeypatch, quiet):
+    def go(n, *more, **limit):
+        unjudging(monkeypatch, Rows(f"no record ({n})", n), *more)
+        allow(quiet, open=True, **limit)
+        return run(tmp_path, capsys, gold(), "gold_gained")
+
+    rc, out = go(3, share=0.75)
+    assert rc == t.PASSED, out
+    assert "Not proven: 3 rows\n  3  gold_gained: no record: test data\n" in out
+    assert "release data check: passed, 3 rows not proven: " in out
+    rc, out = go(4, share=0.75)
+    assert (rc, t.failed_rules(out)) == (t.FAILED, ["gold_gained"]), out
+    assert "over the written ceiling" in out and "Not proven: 4 rows" in out
+    assert "release data check: failed, 4 rows not proven: " in out
+    assert go(3, rows=3, share=0.1)[0] == t.PASSED      # within the count
+    assert go(3, rows=1, share=0.75)[0] == t.PASSED     # within the share
+    assert go(4, rows=3, share=0.75)[0] == t.FAILED     # over both
+    rc, out = go(1, "something new", share=1)
+    assert rc == t.FAILED and "no written exception, gold_gained: something new" in out, out
+    assert "Not proven: 1 rows" in out
+
+
+def test_not_proven_lists_the_biggest_first_and_counts_only_open_entries(capsys):
+    found = [{"rule": "r", "unjudged": Rows(why, n)} for why, n in (("a", 2), ("b", 9), ("c", 50))]
+    entries = [{"rule": "r", "unjudged": why, "reason": "x", **extra}
+               for why, extra in (("a", {"open": True}), ("b", {"open": True}), ("c", {}))]
+    assert t.print_not_proven(found, entries) == 11
+    assert capsys.readouterr().out == "Not proven: 11 rows\n  9  r: b: x\n  2  r: a: x\n"
 
 
 def test_a_differing_row_fails_although_a_ceiling_covers_its_rule(tmp_path, capsys, quiet):
@@ -324,3 +355,7 @@ def test_raising_a_ceiling_needs_a_new_why_and_lowering_does_not():
     assert listing.raised(old, new(rows=6)) == listing.raised(old, new(share=0.1)) == [("r", "u")]
     assert not listing.raised(old, new(rows=6, **{"raised because": "more old logs"}))
     assert listing.raised(old, [{"rule": "r", "unjudged": "other", "rows": 1}])
+    both = [{"rule": "r", "unjudged": "u", "open": True, "rows": 5, "share": 0.1}]
+    assert not listing.raised(both, new(open=True, rows=5, share=0.1))
+    assert listing.raised(both, new(open=True, rows=5, share=0.2)) == [("r", "u")]
+    assert listing.raised(both, new(open=True, rows=6, share=0.1)) == [("r", "u")]

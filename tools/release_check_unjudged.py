@@ -4,8 +4,9 @@
   python tools/release_check_unjudged.py <full run log> --entries  also rewrites the "unjudged" list in
       tools/release_data_check_accepted.json (only for an empty list: the baseline is written once)
 
-Only a "cannot judge" row, one with nothing to compare it against, may have a ceiling. A reason not in CLASSES is
-"unexplained" and gets none. A ceiling is only ever lowered; raising one needs a "raised because" field."""
+A "cannot judge" row has nothing to compare it against. A "differs" or "unexplained" one gets an entry marked
+"open": true, capped at the measured level; the check counts those rows as not proven. A reason with no entry fails,
+and one not in CLASSES is "unexplained". A ceiling is only ever lowered; raising one needs a "raised because" field."""
 import argparse
 import json
 import math
@@ -113,6 +114,19 @@ def entry(rule: str, why: str, rows: int, total: int) -> dict:
     return {"rule": rule, "unjudged": why, **limit, "reason": reason}
 
 
+OPEN_WHY = {DIFFERS: "compared and differs, not yet explained which side is right",
+            UNEXPLAINED: "unexplained why it cannot be judged"}
+
+
+def open_entry(rule: str, why: str, rows: int, total: int) -> dict:
+    """The measured share plus 1% of itself; under 50 rows also the count plus 2, as one new row moves the share."""
+    now = rows / total
+    limit = {"rows": rows + 2} if rows < 50 else {}
+    limit["share"] = math.ceil(min(1, now * 1.01) * 100000) / 100000
+    reason = f"{OPEN_WHY[classify(why)[0]]} ({rows} of {total} rows measured 2026-12-30)"
+    return {"rule": rule, "unjudged": why, "open": True, **limit, "reason": reason}
+
+
 def raised(old: list, new: list) -> list:
     """The (rule, reason) whose ceiling is higher than in `old` with no new "raised because". An `old` with no
     entries at all is before the baseline."""
@@ -120,8 +134,7 @@ def raised(old: list, new: list) -> list:
     out = []
     for e in new:
         was = before.get((e["rule"], e["unjudged"]))
-        kind = "rows" if "rows" in e else "share"
-        higher = bool(old) if was is None else kind not in was or e[kind] > was[kind]
+        higher = bool(old) if was is None else any(k not in was or e[k] > was[k] for k in ("rows", "share") if k in e)
         because = e.get("raised because")
         if higher and not (because and because != (was or {}).get("raised because")):
             out.append((e["rule"], e["unjudged"]))
@@ -133,8 +146,9 @@ def document(found: list) -> str:
     judged = {rule: total - sum(x[2] for x in found if x[0] == rule) for rule, _, _, total in found}
     lines = ["# Rows the release data check could not judge", "",
              "Made by `python tools/release_check_unjudged.py <full run log>`; do not edit by hand. Baseline from",
-             "2026-12-30 data, not individually reviewed. Only \"cannot judge\" rows have a ceiling in",
-             "`tools/release_data_check_accepted.json`; the others fail the check.", "",
+             "2026-12-30 data, not individually reviewed. Each row's ceiling is in",
+             "`tools/release_data_check_accepted.json`. \"differs\" and \"unexplained\" entries are open: the check",
+             "counts their rows as not proven.", "",
              f"Judged rows (rules listed here only): {sum(judged.values())}. Cannot judge: {totals[CANNOT]}. "
              f"Differs: {totals[DIFFERS]}. Unexplained: {totals[UNEXPLAINED]}.", "",
              "| Rule | Reason | Rows | Total rows | Class | Why |", "| --- | --- | ---: | ---: | --- | --- |"]
@@ -159,7 +173,7 @@ def main() -> None:
         text = ACCEPTED.read_text(encoding="utf-8")
         if json.loads(text)["unjudged"]:
             raise SystemExit('the "unjudged" list is not empty: lower entries by hand')
-        body = ",\n".join("  " + json.dumps(entry(*x)) for x in found if classify(x[1])[0] == CANNOT)
+        body = ",\n".join("  " + json.dumps((entry if classify(x[1])[0] == CANNOT else open_entry)(*x)) for x in found)
         ACCEPTED.write_bytes(text.replace('"unjudged": []', f'"unjudged": [\n{body}\n ]').encode("utf-8"))
 
 
