@@ -836,7 +836,15 @@ class Suite(World):
 
     def test_an_OSError_copying_game_data_is_recorded_unchecked(self):
         self.add()
-        with mock.patch.object(release_run, "copy_game_data", side_effect=OSError("nope")):
+        real, calls = release_run.copy_game_data, []
+
+        def first_fails(*a):   # only the copy before the suite; later steps copy for themselves
+            calls.append(a)
+            if len(calls) == 1:
+                raise OSError("nope")
+            real(*a)
+
+        with mock.patch.object(release_run, "copy_game_data", first_fails):
             self.assertEqual(self.go("a"), 2, self.out())
         self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "unchecked")
 
