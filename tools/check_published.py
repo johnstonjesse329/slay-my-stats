@@ -2123,6 +2123,49 @@ class _PeakOwners(_Owners):
         self._keep(i, lambda: super(_PeakOwners, self)._loss(i, e, a))
 
 
+def _peak_tick(events, i):
+    """Whether the dealer-less hit at i is a Poison tick by the log alone: Poison -1 next on that creature
+    leaves one less than it dealt, or it killed as the enemies' turn started, before any card, for a Poison
+    amount the log had shown on that creature."""
+    a = events[i]["a"]
+    key, unb, over = _creature(a, a.get("t")), a["unb"], _count(a.get("ovk"))
+    if a.get("blk"):
+        return False
+    for e in events[i + 1:]:
+        b = e.get("a") or {}
+        if e.get("k") in ("hp", "hit") and _creature(b, b.get("c" if e["k"] == "hp" else "t")) == key:
+            break
+        if e.get("k") == "pow" and b.get("p") == POISON and _creature(b, b.get("c")) == key:
+            if b.get("d") == -1 and b.get("sourceSlot") is None and b.get("n") == unb - 1:
+                return True
+            break
+    died, amounts = bool(over), set()
+    for e in reversed(events[:i]):
+        b, kind = e.get("a") or {}, e.get("k")
+        if kind == "play1" or kind == "side0" and b.get("side") != "Enemy":
+            return False
+        if kind == "side0":
+            break
+        if kind == "hp" and _creature(b, b.get("c")) == key:
+            died = died or b.get("hp") == 0
+            break
+    else:
+        return False
+    if not died and not any(e.get("k") == "hp" and (e.get("a") or {}).get("hp") == 0
+                            and _creature(e["a"], e["a"].get("c")) == key for e in events[max(i - 3, 0):i]):
+        return False
+    for e in reversed(events[:i]):
+        b = e.get("a") or {}
+        if e.get("k") == "pow" and b.get("p") == POISON and _creature(b, b.get("c")) == key:
+            amounts.add(b.get("n"))
+        elif e.get("k") == "snap":
+            for c in b.get("creatures") or []:
+                if not c.get("you") and (c.get("c") if c.get("combatId") is None else c["combatId"]) == key:
+                    amounts.add((c.get("pow") or {}).get(POISON))
+            break
+    return unb + over in amounts
+
+
 def _peak_fight(events, seat, party):
     """One fight's ({turn: {part: damage}}, {turn: damage nobody can be named for}, enemy HP removed,
     HP of the counted hits that show no HP loss, {turn: overkill in own and pet hits}, whether a pet hit with
@@ -2197,7 +2240,8 @@ def _peak_fight(events, seat, party):
                 got = (hp if party == 1 or dealer == seat else 0) if dealer is not None or party == 1 \
                     else shares[seat] if shares else 0
                 if got:
-                    turns[turn]["poison" if source == "poison" else "other"] += got
+                    tick = source == "poison" or not by and _peak_tick(events, i)
+                    turns[turn]["poison" if tick else "other"] += got
                 if party > 1 and dealer is None:
                     doubt[turn] += hp - sum(shares or [])
         elif k == "hp" and a.get("c") != "P" and whole(a.get("d")) < 0:

@@ -293,6 +293,70 @@ class PartyDamage(unittest.TestCase):
         self.assertNotIn("damageBySlot", rows[1])
 
 
+def _tick(n, hp):
+    """A Poison tick as the log writes it: the HP, a hit with no dealer, its receipt, then Poison -1."""
+    hit = {"by": "", "t": "toad", "targetId": 4, "enemy": True, "total": n, "unb": n, "blk": 0, "ovk": 0}
+    return [("hp", {"c": "toad", "targetId": 4, "d": -n, "hp": hp}), ("hit", hit), ("recv", hit),
+            ("pow", {"c": "toad", "targetId": 4, "p": "POWER.POISON_POWER", "d": -1, "n": n - 1})]
+
+
+def _gain(power, seat, d, n):
+    return ("pow", {"c": "toad", "targetId": 4, "p": power, "d": d, "n": n, "sourceSlot": seat})
+
+
+class CardsWithOddDamage(unittest.TestCase):
+    @staticmethod
+    def peaks(*items):
+        import records
+        items = [("fight0", {"enc": "ENCOUNTER.TOAD", "damageSlots": 2}),
+                 ("turn0", {"targetSlot": 0, "turn": 1}), ("turn0", {"targetSlot": 1, "turn": 1}),
+                 *items, ("fight1", {})]
+        log = {"v": 3, "log": [{"q": q, "f": 0, "t": 1, "k": k, "a": a} for q, (k, a) in enumerate(items)]}
+        got = [records.records(log, seat)["damageInTurn"] for seat in (0, 1)]
+        return [row and (row["turn"], row["n"], row["parts"]) for row in got]
+
+    def test_accelerant_ticks_each_count_once_split_by_stack_share(self):
+        self.assertEqual(self.peaks(
+            _gain("POWER.POISON_POWER", 0, 4, 4), _gain("POWER.POISON_POWER", 1, 2, 6),
+            ("side1", {"side": "Player"}), ("side0", {"side": "Enemy"}),
+            *_tick(6, 34), *_tick(5, 29), *_tick(4, 25),
+        ), [(1, 10, {"poison": 10}), (1, 5, {"poison": 5})])
+
+    def test_outbreak_triggers_poison_in_the_player_turn_and_the_teammate_keeps_theirs(self):
+        self.assertEqual(self.peaks(
+            _gain("POWER.POISON_POWER", 1, 3, 3),
+            ("play1", {"sourceSlot": 0, "card": "CARD.OUTBREAK", "auto": False, "playIndex": 0}),
+            _gain("POWER.POISON_POWER", 0, 9, 12), *_tick(12, 28), ("side1", {"side": "Player"}),
+        ), [(1, 9, {"poison": 9}), (1, 3, {"poison": 3})])
+
+    def test_times_up_is_the_card_players_own_hit_and_the_doom_stays(self):
+        self.assertEqual(self.peaks(
+            _gain("POWER.DOOM_POWER", 1, 20, 20),
+            ("play1", {"sourceSlot": 0, "card": "CARD.TIMES_UP", "auto": False, "playIndex": 0}),
+            ("hp", {"c": "toad", "targetId": 4, "d": -20, "hp": 30}),
+            ("hit", {"by": "P", "sourceSlot": 0, "t": "toad", "targetId": 4, "enemy": True, "total": 20,
+                     "unb": 20, "ovk": 0, "card": "CARD.TIMES_UP"}),
+            ("snap", {"creatures": [{"c": "toad", "combatId": 4, "you": False, "hp": 30,
+                                     "pow": {"POWER.DOOM_POWER": 20}}]}),
+            ("side1", {"side": "Player"}),
+        ), [(1, 20, {"own": 20}), None])
+
+    def test_a_tick_stays_poison_when_creatures_of_one_name_share_a_stack(self):
+        import records
+
+        def tick(n, ovk, hp, left=None):
+            a = {"by": "", "t": "Toad", "enemy": True, "unb": n, "blk": 0, "ovk": ovk}
+            return [("hp", {"c": "Toad", "d": -n, "hp": hp}), ("hit", a), ("recv", a)] + (
+                [] if left is None else [("pow", {"c": "Toad", "p": "POWER.POISON_POWER", "d": -1, "n": left})])
+
+        toad = {"c": "Toad", "you": False, "pow": {"POWER.POISON_POWER": 7}}
+        items = [("fight0", {"enc": "ENCOUNTER.TOAD"}), ("turn0", {}), ("snap", {"creatures": [toad, toad]}),
+                 ("side1", {"side": "Player"}), ("side0", {"side": "Enemy"}),
+                 *tick(7, 0, 30, 6), *tick(5, 2, 0), ("fight1", {})]
+        log = {"v": 3, "log": [{"q": q, "f": 0, "t": 1, "k": k, "a": a} for q, (k, a) in enumerate(items)]}
+        self.assertEqual(records.records(log, 0)["damageInTurn"]["parts"], {"poison": 12})
+
+
 class OnlyLivingEnemiesCount(unittest.TestCase):
     """Teammate damage, records and turn peaks read the same causes as the floor numbers (fight_hp.py)."""
 
@@ -1199,7 +1263,7 @@ class DerivationVersionGuard(unittest.TestCase):
     # The co-op split of damage with no dealer (fight_hp.owners) moved the hash under 5 too: it must ship with a parser
     # bump that rebuilds everything from raw uploads in the same release.
     # Parser 36 rebuilds records from raw uploads for every upload with a fight log (scope "line_contains telemetry"); only records change, and records need a log.
-    PINNED_AT = (5, "8fe56d657a3d8150eb9ed885a59f31afff1f75408a892e7356a15b8e791a4556")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
+    PINNED_AT = (5, "bf4905a25f49badd48cb290bccbd333d8de8ee272c2deeac238e840793ca98bd")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
 
     def digest(self):
         import hashlib

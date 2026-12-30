@@ -286,6 +286,60 @@ def test_a_wrong_overkill_total_survives_an_undone_peak(tmp_path):
     assert [f["field"] for f in cp.failures(found)] == ["records.overkillTotal"]
 
 
+def tick(n, hp):
+    hit = {"by": "", "t": "E", "targetId": 4, "enemy": True, "total": n, "unb": n, "blk": 0, "ovk": 0}
+    return [("hp", {"c": "E", "targetId": 4, "d": -n, "hp": hp}), ("hit", hit), ("recv", hit),
+            ("pow", {"c": "E", "targetId": 4, "p": "POWER.POISON_POWER", "d": -1, "n": n - 1})]
+
+
+def gained(power, seat, d, n):
+    return "pow", {"c": "E", "targetId": 4, "p": power, "d": d, "n": n, "sourceSlot": seat}
+
+
+def played(card):
+    return "play1", {"sourceSlot": 0, "card": card, "auto": False, "playIndex": 0}
+
+
+TIMES_UP = {"by": "P", "sourceSlot": 0, "t": "E", "targetId": 4, "enemy": True, "total": 20, "unb": 20,
+            "ovk": 0, "card": "CARD.TIMES_UP"}
+CARD_PEAKS = {
+    # three ticks of 6, 5 and 4 Poison, two thirds of it the uploader's
+    "accelerant": ([gained("POWER.POISON_POWER", 0, 4, 4), gained("POWER.POISON_POWER", 1, 2, 6),
+                    ("side1", {"side": "Player"}), ("side0", {"side": "Enemy"}),
+                    *tick(6, 34), *tick(5, 29), *tick(4, 25)], 10, "poison"),
+    "outbreak": ([gained("POWER.POISON_POWER", 1, 3, 3), played("CARD.OUTBREAK"),
+                  gained("POWER.POISON_POWER", 0, 9, 12), *tick(12, 28)], 9, "poison"),
+    "times_up": ([gained("POWER.DOOM_POWER", 1, 20, 20), played("CARD.TIMES_UP"),
+                  ("hp", {"c": "E", "targetId": 4, "d": -20, "hp": 30}), ("hit", TIMES_UP),
+                  ("snap", {"creatures": [{"c": "E", "combatId": 4, "you": False,
+                                           "pow": {"POWER.DOOM_POWER": 20}}]})], 20, "own"),
+}
+
+
+@pytest.mark.parametrize("card", CARD_PEAKS)
+def test_a_planted_wrong_peak_fails_for_cards_with_odd_damage(tmp_path, card):
+    items, n, part = CARD_PEAKS[card]
+    items = [("fight0", {"enc": "ENCOUNTER.MADE_UP_BOSS", "damageSlots": 2}),
+             ("turn0", {"targetSlot": 0, "turn": 1}), ("turn0", {"targetSlot": 1, "turn": 1}),
+             *items, ("fight1", {})]
+    events = [{"q": q, "f": 0, "t": 1, "k": k, "a": a} for q, (k, a) in enumerate(items)]
+    raw = run_file()
+    raw["players"].append({**raw["players"][0], "id": "1002"})
+
+    def judged(folder_name, n_, part_):
+        pub = page()
+        pub["records"]["damageInTurn"] = {"n": n_, "fight": 0, "turn": 1, "parts": {part_: n_}, "dealt": n_,
+                                          "overkill": 0}
+        data = folder(tmp_path / folder_name, pub=pub, events=events, raw=raw)
+        checked, _, found = cp.check(data, GAME, ["peak_damage"])
+        assert checked["peak_damage"] == 1
+        return [f["field"] for f in cp.failures(found)]
+
+    assert judged("right", n, part) == []
+    assert judged("wrong_size", n + 1, part) != []
+    assert judged("wrong_part", n, "other") != []
+
+
 CORRUPTIONS = {
     "identity": corrupt(["seed"], "OTHER"),
     "deck": corrupt(["finalDeck", 0, "upgrade"], 1),
