@@ -966,6 +966,8 @@ def parse_run(path: Path) -> dict:
 # Also v38: an unproven floor sets no logCut (later floors still have rows), and a multiplayer shop purchase a run file
 # books as a pick with gold_lost is bought when the gold covers it (shop_prices_seed.lost_gold_buys).
 # Affects: any multiplayer run with a shop, from any upload type.
+# Also v38: that gold must cover potions taken too, a floor's turns are the file writer's seat's, an open last
+# fight and a recorder error count against a two-fight floor, and run records leave out attempts no floor took.
 PARSER_VERSION = 38
 
 # What the ancient's pick upgrades the starter relic into (Touch of Orobas).

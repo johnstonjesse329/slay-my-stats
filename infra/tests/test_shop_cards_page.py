@@ -164,7 +164,7 @@ class PurchasesBookedAsLostGold(unittest.TestCase):
 
     def test_the_lost_gold_must_also_cover_potions_taken(self):
         potion = [{"choice": "POTION.ATTACK_POTION", "was_picked": True}]
-        self.assertEqual(self.shop(potion_choices=potion)[1], ["CARD.SHRUG_IT_OFF"])    # 80 pays one, not both
+        self.assertEqual(self.shop(potion_choices=potion, gold_lost=60)[1], ["CARD.SHRUG_IT_OFF"])    # one, not both
         self.assertEqual(self.shop(potion_choices=potion, gold_lost=130)[0], ["CARD.SHRUG_IT_OFF"])
         cauldron = [{"choice": "RELIC.CAULDRON", "was_picked": True}]    # its potions are free
         self.assertEqual(self.shop(potion_choices=potion, relic_choices=cauldron, gold_lost=250)[0],

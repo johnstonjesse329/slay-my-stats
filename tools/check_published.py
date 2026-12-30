@@ -3241,6 +3241,11 @@ def _dolly_copy(stats):
     return cards.pop() if len(cards) == 1 else None
 
 
+@functools.lru_cache(maxsize=None)
+def _potion_rarities():
+    return json.loads((ROOT / "card_shop.json").read_text(encoding="utf-8"))["potions"]
+
+
 def _lost_buys(run, visit):
     """The picked rows of a shop that the raw record proves were bought (a run file written on another
     player's PC books a purchase as a pick, its gold in gold_lost), else []. Worked out here, not by the
@@ -3281,6 +3286,12 @@ def _lost_buys(run, visit):
         if price is None:
             return []
         least += price
+    if "RELIC.CAULDRON" not in got:    # its potions are free; any other potion taken was paid for too
+        for potion in _picked(s, "potion_choices"):
+            rarity = _potion_rarities().get(potion.get("choice"))
+            if not rarity:
+                return []
+            least += int(round({"Uncommon": 75, "Rare": 100}.get(rarity, 50) * 0.95) * discount)
     return picked if lost >= least - saving else []
 
 

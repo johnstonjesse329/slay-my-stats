@@ -18,7 +18,7 @@ import run  # noqa: E402
 import shop_prices_seed as sps  # noqa: E402
 
 # Parser version -> digest of the card table it shipped with. Stored runs are only re-read on a parser bump.
-TABLE_DIGESTS = {35: "c0e5ef907bd5926e"}
+TABLE_DIGESTS = {35: "c0e5ef907bd5926e", 38: "eedeeb8cf28e2ff2"}
 
 
 class Table(unittest.TestCase):

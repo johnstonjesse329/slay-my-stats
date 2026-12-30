@@ -3006,3 +3006,10 @@ def test_a_row_from_a_won_fight_that_was_replayed_to_death_fails():
     run.raw_log = events
     from number_checks import mod_log
     assert mod_log.rule_fight_turns(run)[1]
+
+
+def test_lost_gold_must_also_cover_a_potion_taken():
+    floors = booked_as_lost()
+    floors[-1]["player_stats"][0]["potion_choices"] = [{"choice": "POTION.ATTACK_POTION", "was_picked": True}]
+    run_ = card_run(floors, {})
+    assert [cp._lost_buys(run_, v) for v, _ in cp._card_shops(run_)] == [[]]
