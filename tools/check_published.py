@@ -3856,10 +3856,17 @@ def rule_shop_afford(run):
 def rule_shop_bought(run):
     """Solo runs: every potion and relic published as bought at a shop (timeline potionsBought and relicsBought, and
     relicsOffered rows picked and not granted) is one the run file's node lists in bought_potions or bought_relics,
-    no more often than listed. Multiplayer runs are not judged: their saves lack the lists after purchases."""
+    no more often than listed. A multiplayer save lacks those lists after purchases, so only the visits the mod's
+    shop log covers are judged there, against the log's purchases."""
     shops = [(n, s) for n, (node, s) in enumerate(zip(run.nodes, run.stats))
              if node.get("map_point_type") == "shop" or _is_room(node, "shop")]
-    if not shops or len(run.doc.get("players") or []) > 1:
+    logged = None
+    if len(run.doc.get("players") or []) > 1:
+        logged = run.logged_buys()
+        shops = [(n, {key: [x for x in logged[n].elements() if x.startswith(kind)]
+                      for key, kind in (("bought_potions", "POTION."), ("bought_relics", "RELIC."))})
+                 for n, _ in shops if n in logged]
+    if not shops:
         return 0, []
     if type(run.parser) is not int or run.parser < SHOP_BOUGHT_PARSER:
         raise NotJudged(f"parsed before v{SHOP_BOUGHT_PARSER}: given items are published as bought")

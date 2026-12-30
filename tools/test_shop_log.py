@@ -346,3 +346,42 @@ def test_a_record_parsed_before_the_log_is_not_judged_on_it():
     data = priced()
     pub = parse(made())
     assert judged(data, pub, parser=36)[2] == []
+
+
+# The checker's own reading of one entry.
+def one_slot(buys, shelf, gold=100, moves=()):
+    return cp._log_visit({"gold": gold, "shelf": shelf, "buys": buys, "moves": list(moves)})
+
+
+def bought_from(slot, item, price, gold, **more):
+    return {"slot": slot, "id": item, "price": price, "gold": gold, "after": gold - price, "set": [], "gone": [],
+            **more}
+
+
+@pytest.mark.parametrize("item, affordable", [("CARD.B", 0), ("CARD.A", 1)])
+def test_the_check_keeps_affordability_per_shelf_place(item, affordable):
+    """What is restocked into a place starts over; a new price on the same unsold item keeps it."""
+    buy = bought_from(1, "CARD.X", 60, 100, set=[[0, item, 90]], gone=[1])
+    visit_ = one_slot([buy], [[0, "CARD.A", 80], [1, "CARD.X", 60]])
+    assert visit_["affordable"][item] == affordable
+
+
+def test_the_check_counts_gold_held_during_a_purchase():
+    buy = {**bought_from(1, "CARD.X", 60, 100), "during": [115], "after": 55}
+    assert one_slot([buy], [[0, "CARD.A", 110], [1, "CARD.X", 60]])["affordable"]["CARD.A"] == 1
+
+
+def test_the_check_refuses_gold_that_rises_more_than_the_run_file_gained():
+    data = priced()
+    data["slay_my_stats_mod"]["shops"][0]["moves"] = [[0, 2500], [0, 2000], [1, data["slay_my_stats_mod"]
+                                                       ["shops"][0]["moves"][0][1]]]
+    tally, _, _ = judged(data)
+    assert tally[cp.SHOPLOG, "refused", "the gold rises by more than the run file says was gained"] == 1
+
+
+@pytest.mark.parametrize("field", ["potionsBought", "relicsBought"])
+def test_the_check_compares_the_potions_and_relics_bought(field):
+    data = priced()
+    pub = parse(data)
+    pub["timeline"][1][field] = [*(pub["timeline"][1].get(field) or []), "POTION.PLANTED"]
+    assert any(field in at for at, _, _ in judged(data, pub)[2])

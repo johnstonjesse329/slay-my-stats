@@ -12,6 +12,7 @@ from concurrent.futures.process import BrokenProcessPool
 import pytest
 
 import check_published as cp
+from number_checks import run_file as number_run_file
 from number_checks.registry import all_rules
 
 ACCOUNT, SLUG, TS = "1001", "made-up-player", 1790000000
@@ -2919,3 +2920,69 @@ def test_shop_afford_one_gold_short_of_the_replayed_price_is_no_skip():
     floors = visit(bought=(), gold=prices()[0] - 1, spent=0)
     bad = cp.rule_shop_afford(card_run(floors, record(floors, bought=())))[1]
     assert any("CARD.A1" in at for at, _, _ in bad)
+
+
+# The page's shop rewards: what was picked up there and not bought (Cauldron's potions, a relic's gift).
+def cauldron_items(row, players=1):
+    got = {"potion_choices": [{"choice": f"POTION.T{i}", "was_picked": True} for i in range(3)],
+           "relic_choices": [{"choice": "RELIC.U", "was_picked": True}, {"choice": "RELIC.C", "was_picked": True}],
+           "bought_potions": ["POTION.T0"], "bought_relics": ["RELIC.U"]}
+    doc = {"players": [{}] * players, "map_point_history": [[node("shop", 50, **got)]]}
+    run = cp.Run({"timeline": [row]}, doc, 0, None, RELIC_GAME, parser=37)
+    return [field for field, _, _ in number_run_file.rule_floor_items(run)[1]]
+
+
+def test_cauldron_potions_and_given_relics_are_rewards_not_purchases():
+    right = {"potionsBought": ["POTION.T0"], "potionsRewarded": ["POTION.T1", "POTION.T2"],
+             "relicsBought": ["RELIC.U"], "relicsRewarded": ["RELIC.C"]}
+    for kind in ("potions", "relics"):
+        assert not [f for f in cauldron_items(right) if f.endswith(f"{kind}Rewarded")]
+        planted = {**right, f"{kind}Rewarded": []}
+        assert [f for f in cauldron_items(planted) if f.endswith(f"{kind}Rewarded")]
+
+
+@pytest.mark.parametrize("kind", ["potion", "relic"])
+@pytest.mark.parametrize("parser, excused", [(36, True), (37, False)])
+def test_given_items_shown_as_bought_are_excused_only_on_old_records(kind, parser, excused):
+    got = {f"{kind}_choices": [{"choice": "X", "was_picked": True}]}
+    run = cp.Run({}, {"players": [{}], "map_point_history": [[node("shop", 50, **got)]]}, 0, None, RELIC_GAME,
+                 parser=parser)
+    proven = number_run_file.unpaid_shown_bought(kind)
+    assert proven(run, f"timeline[0].{kind}sBought", ["X"], []) is excused
+
+
+def test_shop_bought_judges_a_logged_multiplayer_visit(monkeypatch):
+    monkeypatch.setattr(cp.Run, "logged_buys", lambda self, seat=None: {0: Counter({"POTION.X": 1})})
+    assert bought_run({"potionsBought": ["POTION.X"]}, players=2) == (1, [])
+    assert bought_run({"potionsBought": ["POTION.X", "POTION.X"]}, players=2)[1]
+    assert bought_run({"relicsBought": ["RELIC.U"]}, players=2)[1]
+
+
+def test_too_many_refused_log_entries_fail_with_the_reasons():
+    tally = Counter({(cp.SHOPLOG, "used"): 10, (cp.SHOPLOG, "not used"): 5,
+                     (cp.SHOPLOG, "refused", "the gold does not add up"): 5})
+    assert "the gold does not add up: 5" in cp.shop_log_findings(tally)[0]["published"]
+    assert not cp.shop_log_findings(Counter({(cp.SHOPLOG, "used"): 200, (cp.SHOPLOG, "not used"): 3}))
+    assert cp.shop_log_findings(Counter({(cp.SHOPLOG, "not used"): 1}))
+
+
+def test_too_many_unproved_shop_rows_fail_with_the_reasons():
+    tally = Counter({(cp.AFFORD, "proved"): 80, (cp.AFFORD, "unproved"): 20, (cp.AFFORD, "why", "a reason"): 20})
+    assert "a reason: 20" in cp.shop_afford_findings(tally)[0]["published"]
+    assert not cp.shop_afford_findings(Counter({(cp.AFFORD, "proved"): 95, (cp.AFFORD, "unproved"): 5}))
+
+
+def test_shop_afford_walks_the_orders_of_a_courier_visit(monkeypatch):
+    """The gold bounds cannot tell a restock from the first shelf; walking the purchase can."""
+    relics = ("RELIC.R", "RELIC.R2", "RELIC.S")
+    monkeypatch.setitem(globals(), "CARD_GAME", cp.Game(
+        {**CARD_GAME.card_types, "CARD.P2": "Power"}, CARD_GAME.known | {"CARD.P2"},
+        card_info={**CARD_GAME.card_info, "CARD.P2": ("Common", "TESTER")},
+        relic_rarity=dict(zip(relics, ("Rare", "Rare", "Shop")))))
+    paid = prices(discount=0.8)[4]  # all the gold held, spent on the one Power
+    floors = visit(shelf=[*SHELF[:4], "CARD.P2", *SHELF[5:]], held=("RELIC.THE_COURIER",), gold=paid, spent=paid,
+                   relic_choices=[{"choice": r, "was_picked": False} for r in relics])
+    right = cp.rule_shop_afford(card_run(floors, record(floors, void=["CARD.P2", "CARD.CU", "CARD.CR"])))
+    assert right[1:] == ([], [])
+    bad = cp.rule_shop_afford(card_run(floors, record(floors, void=["CARD.CU", "CARD.CR"])))[1]
+    assert [why for at, _, why in bad if "CARD.P2" in at] == ["an order of the replayed prices says otherwise"]
