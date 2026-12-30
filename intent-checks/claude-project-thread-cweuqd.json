@@ -1,5 +1,5 @@
 {
-  "branch": "portrait-shift",
+  "branch": "claude/project-thread-cweuqd",
   "summary": "On a phone, a character's portrait stays in place when its row on the Overview opens and closes",
   "acceptance": [
     "Opening a character's row leaves its portrait where it was",
