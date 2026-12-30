@@ -2,8 +2,8 @@
 
 Each `.html` file here is a page on the site, at the address of its file name: `about.html` is
 `slay-my-stats.com/about`. Write plain HTML: `<h1>` for the title (it also becomes the browser tab's title),
-`<h2>` for sections, `<p>` for paragraphs, `<a href="...">` for links. Add `target="_blank"` to a link to open
-it in a new tab.
+`<h2>` for sections, `<p>` for paragraphs, `<a href="...">` for links. Add `target="_blank"` only to a link to another
+site; links within this one open in the same tab.
 
 To list a page in the site bar, make its first line `<!-- nav: Label -->`. Pages without it are still there,
 just not linked from the bar.

@@ -479,8 +479,7 @@
         ]);
         return cell;
       });
-      // Card links open in a new tab, so the roster (search, sort, scroll) stays where it was.
-      const op = el("a", { className: "rs-tile rs-op", href: `/op-runs?player=${encodeURIComponent(e.slug)}`, target: "_blank", rel: "noopener" });
+      const op = el("a", { className: "rs-tile rs-op", href: `/op-runs?player=${encodeURIComponent(e.slug)}` });
       op.innerHTML = `<span class="rs-big">${opBars()}<b>${e.op === null ? "–" : e.op}</b></span><span class="rs-label">OP runs</span>`;
       const wins = el("div", { className: "rs-tile" });
       wins.innerHTML = `<span class="rs-big"><b>${fmtInt(e.wins)}</b></span><span class="rs-label">All wins</span>`;
@@ -489,7 +488,7 @@
       const dw = el("div", { className: "rs-tile" });
       dw.innerHTML = `<span class="rs-big"><b>${e.dreadWins}</b></span><span class="rs-label">Dread <img class="rs-label-gem detail-run-dread" src="/ui_icons/dread.png" width="64" height="64" alt=""> wins</span>`;
       return el("div", { className: "roster-card" }, [
-        el("div", { className: "rs-name" }, [el("a", { className: "rs-cardlink", href: `/u/${e.slug}`, target: "_blank", rel: "noopener", textContent: e.name })]),
+        el("div", { className: "rs-name" }, [el("a", { className: "rs-cardlink", href: `/u/${e.slug}`, textContent: e.name })]),
         el("div", { className: "rs-strip" }, cells),
         el("div", { className: "rs-tiles" }, [wins, a10, dw, op]),
       ]);
@@ -626,18 +625,42 @@
     return opBoardRuns;
   }
 
-  // A tile in box opens its run on the player's profile in a new tab (click, Enter or Space), so
-  // the page keeps its filters and place; the player's name is its own link (also a new tab).
-  function openOpTilesInNewTab(box) {
-    const open = tile => { window.open(`/u/${encodeURIComponent(tile.dataset.slug)}#detail/${tile.dataset.ts}`, "_blank", "noopener"); };
-    box.addEventListener("click", e => {
-      const tile = e.target.closest(".opb-tile");
-      if (tile && !e.target.closest("a")) open(tile);
-    });
+  // A tile in box acts as a link to its run on the player's profile: click, Enter or Space open it
+  // here; with Ctrl, Cmd or Shift, or the middle button, it opens aside. The player's name is its own link.
+  function openOpTiles(box) {
+    const open = (tile, e) => {
+      const href = tile => `/u/${encodeURIComponent(tile.dataset.slug)}#detail/${tile.dataset.ts}`;
+      if (e.ctrlKey || e.metaKey || e.shiftKey || e.button === 1) window.open(href(tile), "_blank", "noopener");
+      else location.assign(href(tile));
+    };
+    const tileOf = e => (e.target.closest("a") ? null : e.target.closest(".opb-tile"));
+    box.addEventListener("click", e => { const tile = tileOf(e); if (tile) open(tile, e); });
+    box.addEventListener("auxclick", e => { const tile = e.button === 1 && tileOf(e); if (tile) open(tile, e); });
+    // Stops the middle button from starting autoscroll on a tile.
+    box.addEventListener("mousedown", e => { if (e.button === 1 && tileOf(e)) e.preventDefault(); });
     box.addEventListener("keydown", e => {
       const tile = e.target.closest?.(".opb-tile");
-      if (tile && e.target === tile && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); open(tile); }
+      if (tile && e.target === tile && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); open(tile, e); }
     });
+  }
+
+  // ---- The scroll spot on Back -----------------------------------------------
+
+  // The players and runs a page lists, in order.
+  const listShown = () => [...document.querySelectorAll('#main-content a[href^="/u/"], #main-content .opb-tile')]
+    .map(n => n.getAttribute("href") || `${n.dataset.slug}/${n.dataset.ts}`).join(" ");
+
+  // Back to a page whose lists are drawn late: once they are in (drawn), return to the spot the
+  // visitor left, only if the same list is shown (a search or switch starts over, so then: the top).
+  // The spot lives in this history entry, so a link or bar click, a new entry, starts at the top.
+  function keepScrollSpot(drawn) {
+    const spot = history.state?.spot;
+    const back = performance.getEntriesByType("navigation")[0]?.type === "back_forward";
+    history.scrollRestoration = "manual";  // the browser's own would ignore which list is shown
+    addEventListener("pagehide", () => history.replaceState({ spot: { y: scrollY, list: listShown() } }, ""));
+    // A page the browser kept whole comes back with its list as it was.
+    addEventListener("pageshow", e => { if (e.persisted && history.state?.spot) scrollTo(0, history.state.spot.y); });
+    drawn.then(() => { if (back && spot && !scrollY && spot.list === listShown()) scrollTo(0, spot.y); });
   }
 
   async function placeOpRuns(host, dashboard) {
@@ -727,7 +750,7 @@
         if (board.getBoundingClientRect().top < 0) board.scrollIntoView({ block: "start" });
       }
     });
-    openOpTilesInNewTab(board);
+    openOpTiles(board);
     // Back to every filter's default; the sort is not a filter and stays.
     const clearChoices = () => {
       char = "any";
@@ -994,13 +1017,15 @@
     if (!main) return;
     // site/home-intro.html is the page's band, a tall hero with the map behind it. If the
     // fetch fails the band stays hidden, which costs nothing.
-    fetchFragment("/home-intro.html").then(html => {
+    const heroDrawn = fetchFragment("/home-intro.html").then(html => {
       if (html === null || window.uploadPanelActive) return;
       const hero = fragment(html, "finder-intro");
       offerOwnPage(hero);
       showBand("hero", [...hero.children]);
     });
     main.textContent = "";
+    let allDrawn;
+    keepScrollSpot(new Promise(resolve => { allDrawn = resolve; }));
     startHomeFetches();
     const players = await loadPlayers();
     // A sign-in that arrived on /#upload has taken #main-content in the meantime.
@@ -1009,8 +1034,9 @@
     if (players && players.length) {
       const charts = await showSiteStats(main, players);
       showRecentUploads(main, players);
-      await showShowcase(main, dashboard);
+      const showcase = await showShowcase(main, dashboard);
       if (charts) main.append(charts);
+      Promise.all([heroDrawn, showcase?.tilesDrawn]).then(allDrawn);
     }
     if (players) window.SmsSpeed?.shown(); else window.SmsSpeed?.failed();
   }
@@ -1178,8 +1204,8 @@
     const newest = el("section", { className: "site-list showcase showcase-newest", hidden: true }, [
       el("h2", { textContent: "Newest OP runs" }), featured,
     ]);
-    openOpTilesInNewTab(featured);
-    fetchOpRuns().then(r => (r.ok ? r.json() : null)).catch(() => null)
+    openOpTiles(featured);
+    const tilesDrawn = fetchOpRuns().then(r => (r.ok ? r.json() : null)).catch(() => null)
       .then(async doc => {
         const rows = (doc && doc.runs) || [];
         if (!rows.length) return;
@@ -1189,7 +1215,7 @@
           .sort((a, b) => b.ts - a.ts).slice(0, SHOWCASE_OP_TILES);
         if (!shown.length) return;
         featured.innerHTML = `<div class="opb-grid">${shown.map(opBoardTileHtml).join("")}</div>`;
-        featured.append(el("a", { className: "showcase-op-all", href: "/op-runs", target: "_blank", rel: "noopener",
+        featured.append(el("a", { className: "showcase-op-all", href: "/op-runs",
                                   textContent: "See all OP runs →" }));
         newest.hidden = false;
       });
@@ -1273,6 +1299,7 @@
     ]));
     // Open on a tab that has Standard rows, the game mode shown first, when any does.
     select((tabs.find(([key]) => (data[key] || []).length) || tabs[0])[0]);
+    return { tilesDrawn };  // wrapped: the caller goes on without waiting for the tiles
   }
 
   // ---- Site-wide stats (the root page, below the finder) --------------------
@@ -1691,9 +1718,17 @@
     // What's new: reactions, requests, and the post a /whats-new/<id> link names (site/whats-new.js).
     if (name === "whats-new" && window.placeWhatsNew) window.placeWhatsNew(section, postId);
     // Players: the roster of every profile (see placeRoster).
-    if (name === "players") whenPlaced(name, placeRoster(section.querySelector("#players-roster")));
+    if (name === "players") {
+      const placed = placeRoster(section.querySelector("#players-roster"));
+      keepScrollSpot(placed);
+      whenPlaced(name, placed);
+    }
     // OP runs: every OP win of every player (see placeOpRuns).
-    else if (name === "op-runs") whenPlaced(name, placeOpRuns(section.querySelector("#op-runs"), dashboard));
+    else if (name === "op-runs") {
+      const placed = placeOpRuns(section.querySelector("#op-runs"), dashboard);
+      keepScrollSpot(placed);
+      whenPlaced(name, placed);
+    }
     // Hall of Fame: the top runs per record (see placeHallOfFame).
     else if (name === "hall-of-fame") whenPlaced(name, placeHallOfFame(section.querySelector("#hall-of-fame")));
     // Tips: curated advice from videos, filtered by character, topic and creator (see placeTips).
