@@ -169,6 +169,31 @@ class SearchLimit(unittest.TestCase):
         self.assertIn("too many", solve(shop(0, 10 ** 12, gained=10 ** 12))[2])
 
 
+def node_relics(ps, gold_before, held=()):
+    return run._node_relics(ps=ps, ntype="shop", rtype="shop", enc="", held=set(held), gold_before=gold_before,
+                            build="v0.115.0", blitz=False, multiplayer=False, chest=False, vote=None, quotes=None,
+                            entry_gold=0, logged=None, hoarder=False)
+
+
+class NoVerdictWithoutAReplay(unittest.TestCase):
+    """What the bounds alone cannot prove is "price_unknown"; a replay of the visit may still settle it."""
+
+    def test_a_price_the_membership_card_may_have_halved(self):
+        ps = {"current_gold": 3, "gold_spent": 175, "relic_choices": [
+            {"choice": sps.MEMBERSHIP, "was_picked": True}, {"choice": "RELIC.NUNCHAKU", "was_picked": False}]}
+        self.assertEqual(node_relics(ps, 178)[-1][1], {"picked": False, "void": "price_unknown"})
+
+    def test_gold_gained_in_the_visit_that_purchases_may_have_needed(self):
+        # 126 on arrival, 136 spent: some purchase needed part of the 30 Lucky Fysh paid
+        ps = {"current_gold": 20, "gold_spent": 136, "gold_gained": 30, "cards_gained": [{}, {}]}
+        held = {sb.LUCKY_FYSH}
+        gold = run._sure_of_end(run._gold_range(ps, 126, 0, held), ps)
+        left = sps.Left("CARD.A1", bounds=(130, 144))
+        self.assertEqual(run._card_void(left, ps, gold, run._gold_reach(ps, 126, 0)), "price_unknown")
+        self.assertEqual(run._card_void(sps.Left("CARD.A1", bounds=(157, 170)), ps, gold,
+                                        run._gold_reach(ps, 126, 0)), "gold")
+
+
 class Wiring(unittest.TestCase):
     def test_settled_rows_stay_as_they_were(self):
         rows = [("RELIC.S", {"picked": True}), ("RELIC.A", {"picked": False, "void": "gold"}),

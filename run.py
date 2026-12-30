@@ -1223,15 +1223,29 @@ def _sure_of_end(gold, ps: dict):
     return max(gold[0], have), max(gold[1], have)
 
 
-def _judged(gold, low, high):
-    """The void flag of a relic or card left on a shelf where it cost between low and high."""
+def _judged(gold, low, high, reach=None):
+    """The void flag of a relic or card left on a shelf where it cost between low and high. reach is
+    _gold_reach's: without a replay of the visit, "gold" also has to hold against it."""
     if gold is not None and gold[0] >= high:
         return None
-    return "gold" if gold is not None and gold[1] < low else "price_unknown"
+    if gold is None or gold[1] >= low or reach and reach[0] >= int(low * reach[1]):
+        return "price_unknown"
+    return "gold"
 
 
-def _card_void(left, ps: dict, gold) -> str | None:
-    """The void flag of a card left on a shelf (shop_prices_seed.Left); gold is _gold_range's."""
+def _gold_reach(ps: dict, gold_before, entry_gold: int):
+    """(most gold, price cut) no order of the visit can exceed: every gain held at once, whatever paid it,
+    and prices halved when the Membership Card was obtained there. None without the gold on record."""
+    gold = _sure_of_end(_gold_range(ps, gold_before, entry_gold), ps)
+    if gold is None:
+        return None
+    got = {r["choice"] for r in shop_prices_seed.relic_rows(ps) if r.get("was_picked")}
+    return gold[1], 0.5 if shop_prices_seed.MEMBERSHIP in got else 1
+
+
+def _card_void(left, ps: dict, gold, reach=None) -> str | None:
+    """The void flag of a card left on a shelf (shop_prices_seed.Left); gold is _gold_range's and reach
+    _gold_reach's."""
     if left.void:
         return left.void
     asked = left.prices or left.bounds
@@ -1239,7 +1253,7 @@ def _card_void(left, ps: dict, gold) -> str | None:
         # It may have arrived after the purchases, so only the gold left shows it could be bought.
         have = ps.get("current_gold")
         gold = (-1 if have is None else have, gold[1])
-    return _judged(gold, min(asked), max(asked))
+    return _judged(gold, min(asked), max(asked), reach)
 
 
 def _balance_voids(data: dict, ps: dict, split: dict, card_voids: list, node_relics: list, *, held, rolls,
@@ -1593,7 +1607,8 @@ def _node_relics(*, ps: dict, ntype: str, rtype: str, enc: str, held: set, gold_
                 passed(rc["choice"], "price_unknown")
                 continue
             prices = (quotes and quotes[i]) or shop_prices_seed.bounds(listed_at, discount)
-            passed(rc["choice"], _judged(gold, min(prices), max(prices)))
+            passed(rc["choice"], _judged(gold, min(prices), max(prices),
+                                         _gold_reach(ps, gold_before, entry_gold)))
         return rows
 
     if enc == "EVENT.FAKE_MERCHANT":
@@ -2932,8 +2947,9 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
                 for cid, picked in split["rewards"]:
                     cards_offered.setdefault(cid, []).append({**loc, "picked": picked, "reward": True})
                 gold = _sure_of_end(_gold_range(ps, gold_before, entry_gold, held_relics, hoarder), ps)
+                reach = _gold_reach(ps, gold_before, entry_gold)
                 voids = ([left.void for left in split["left"]] if floor_idx in logged
-                         else [_card_void(left, ps, gold) for left in split["left"]])
+                         else [_card_void(left, ps, gold, reach) for left in split["left"]])
                 if "price_unknown" in voids or any(f.get("void") == "price_unknown" for _, f in node_relics):
                     voids, node_relics = _balance_voids(
                         data, ps, split, voids, node_relics, held=held_relics, rolls=walk[1].get(floor_idx),
