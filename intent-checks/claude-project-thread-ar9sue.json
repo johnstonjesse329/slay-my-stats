@@ -1,5 +1,5 @@
 {
-  "branch": "claude/cards-relics-match",
+  "branch": "claude/project-thread-ar9sue",
   "summary": "The Cards and Relics tabs use the same switches, shared figure columns and sorting, and Relics gets a Rarity filter",
   "acceptance": [
     "The switches on Cards and Relics are the same segmented control at every width",
