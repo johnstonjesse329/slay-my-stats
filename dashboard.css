@@ -3943,7 +3943,7 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
   /* Cards and Relics share one phone layout: the picture above the name, and four figure columns, each as
      wide as its widest text plus the same gap (pickColgroup names the columns). */
   :is(#cards-table-main, #relics-table) :is(th, td):first-child { padding-inline: 0; }
-  :is(#cards-table-main, #relics-table) :is(th, td).cards-num { padding-inline: 0 0.125rem; }
+  :is(#cards-table-main, #relics-table) :is(th, td).cards-num { padding-inline: 0; }
   :is(#cards-table-main, #relics-table) thead th { font-size: var(--fs-xs); white-space: normal; }
   :is(#cards-table-main, #relics-table) td { padding-block: 0.3rem; font-size: var(--fs-xs); }
   :is(#cards-table-main, #relics-table) td :is(.cards-key, .cards-count, .cards-none),
@@ -3952,19 +3952,17 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
   /* No gap before the sort arrow, so a sorted heading fits its column. */
   :is(#cards-table-main, #relics-table) .sort-arrow { margin-left: 0; }
   :is(#cards-table-main, #relics-table) col { width: auto !important; }
-  /* Each column holds its heading's last word and the sort arrow, so sorting moves nothing. */
-  :is(#cards-table-main, #relics-table) col.col-offered { width: 4.05rem !important; }
-  :is(#cards-table-main, #relics-table) col.col-pickRate { width: 3.25rem !important; }
+  /* Each column holds its heading's widest line, sort arrow included, so sorting moves nothing. */
+  :is(#cards-table-main, #relics-table) col.col-offered { width: 3.95rem !important; }
+  :is(#cards-table-main, #relics-table) col.col-pickRate { width: 3.125rem !important; }
   :is(#cards-table-main, #relics-table) :is(col.col-winPicked, col.col-picked) { width: 3.6rem !important; }
-  :is(#cards-table-main, #relics-table) col.col-winSkipped { width: 4.15rem !important; }
-  #cards-table-main.shops col.col-winPicked { width: 3.85rem !important; }
-  #cards-table-main.shops col.col-winSkipped { width: 4.95rem !important; }
+  :is(#cards-table-main, #relics-table) col.col-winSkipped { width: 3.6rem !important; }
+  #cards-table-main.shops col.col-winSkipped { width: 4.4rem !important; }
   #relics-table :is(col.col-obtained, col.col-winObtained) { width: 4.95rem !important; }
-  /* The relic table scrolls sideways, so its name column is stated: what the four figures leave. */
-  #relics-table col.col-title { width: max(5.75rem, calc(100vw - 18.65rem)) !important; }
+  /* The relic table scrolls sideways, so its name column is stated: what the four figures and the fade leave. */
+  #relics-table col.col-title { width: max(4.75rem, calc(100vw - 19.6rem)) !important; }
   /* Narrower than this the card table scrolls sideways instead of crushing the name. */
-  #cards-table-main { min-width: 20.75rem; }
-  #cards-table-main.shops { min-width: 21.875rem; }
+  #cards-table-main { min-width: 19.5rem; }
   #cards-table-main td.cards-name-cell { white-space: normal; }
   #cards-table-main .cards-title-block { max-width: 100%; }
   #cards-table-main .cards-thumb-wrap { --cards-thumb-w: var(--card-s); margin: 0; }
@@ -4598,8 +4596,10 @@ html:not(:has(body[data-page]:not([data-page="overview"]))) { scroll-padding-top
 
   /* Tables: words stay whole. The name column keeps a width that fits its longest word; a table that is wider than
      the screen scrolls sideways inside its own wrapper (.pivot-wrap), never the page. */
-  #cards-table-main .relics-name { overflow-wrap: normal; word-break: normal; }
-  #relics-table .relics-name { overflow-wrap: break-word; word-break: normal; }
+  /* A name breaks inside a word only when that word is wider than the column, with a hyphen. */
+  :is(#cards-table-main, #relics-table) .relics-name { min-width: 0; max-width: 100%; overflow-wrap: break-word; word-break: normal; -webkit-hyphens: auto; hyphens: auto; }
+  /* A relic's name is bare text, which only "anywhere" lets shrink to the column. */
+  #relics-table .relics-name { overflow-wrap: anywhere; }
   /* Narrow enough that the third figure column (Win % picked, Win % bought) is on screen. */
   #cards-table-main td:first-child, #cards-table-main th:first-child { min-width: 10.25rem; }
   /* The Seeds list flows with the page here, so its column headings stick below the filter bar, not under it. */

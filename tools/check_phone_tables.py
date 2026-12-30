@@ -1,5 +1,5 @@
 """
-Browser check of the tables on a phone, in WebKit (the iPhone's engine) at 375 and 430 px. Local only: it starts
+Browser check of the tables on a phone, in WebKit (the iPhone's engine) at 375, 390 and 430 px. Local only: it starts
 its own preview server (like tools/check_overflow.py) and never touches a live site.
 
     python tools/check_phone_tables.py [--pages cards,relics,...] [--all] [--plant NAME] [-v]
@@ -21,6 +21,7 @@ What fails, one line each ("FAIL <width> <page> <view> <what>: <detail>"):
   figure weight    a pick table's figure columns in different font weights or sizes
   box edge         text in a Cards or Relics panel (.chart-box) closer than INSET px to the panel's side edge
   row version      a row that shows a version range or a run count under its name
+  sideways scroll  the Cards table is wider than its scroller
 
 --plant NAME breaks the page on purpose (PLANTS) to show the matching line appears. Exit 1 on a failure, 2 when it
 cannot run, 0 when clean.
@@ -35,7 +36,7 @@ from preview_server import ROOT, start_server, stop_server, pinned_slug, OVERFLO
 import check_overflow as co                                                                 # noqa: E402
 import check_sibling_pages as sp                                                            # noqa: E402
 
-WIDTHS = ((375, 812), (430, 932))
+WIDTHS = ((375, 812), (390, 844), (430, 932))
 GAP = 5
 INSET = 12
 # name: (path after the server's address, enforced). "{p}" is the profile.
@@ -87,6 +88,8 @@ SCAN_JS = r"""
     const tbox = table.getBoundingClientRect();
     const scroller = table.closest(".pivot-wrap");
     const scrolled = scroller ? scroller.scrollLeft > 1 : false;
+    if (table.id === "cards-table-main" && scroller && scroller.scrollWidth > scroller.clientWidth + 1)
+      add("sideways scroll", `${id}: ${scroller.scrollWidth}px in ${scroller.clientWidth}px`);
     const pics = new Map();
     let withoutPic = [];
     rows.forEach((tr, i) => {

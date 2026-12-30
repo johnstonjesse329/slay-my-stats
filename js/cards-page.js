@@ -43,8 +43,10 @@ const pickPct = (v, none = "—") => v == null ? `<span class="cards-none">${non
 // A pick table heading; the sort arrow (dir 0: not sorted) is kept on the line of the heading's last word.
 function sortHeadHtml(label, dir) {
   if (!dir) return label;
-  const at = label.lastIndexOf(" ") + 1;
-  return `${label.slice(0, at)}<span class="sort-mark">${label.slice(at)}<span class="sort-arrow">${dir < 0 ? "▾" : "▴"}</span></span>`;
+  // On a phone a "Win % …" heading keeps its arrow on the first line, so the column is only as wide as its words.
+  const head = isPhone() && label.startsWith("Win % ");
+  const at = head ? 4 : label.lastIndexOf(" ") + 1, end = head ? 5 : label.length;
+  return `${label.slice(0, at)}<span class="sort-mark">${label.slice(at, end)}<span class="sort-arrow">${dir < 0 ? "▾" : "▴"}</span></span>${label.slice(end)}`;
 }
 // A pick table's columns by key, which dashboard.css sizes on phones; `widths` pins them on wider screens.
 function pickColgroup(table, keys, widths = []) {
