@@ -1252,6 +1252,10 @@ class ProfileRebuildGuard(unittest.TestCase):
             self.assertEqual(deploy.main(), 1)
         stamped.assert_not_called()
 
+    def assertOnlyMarkedUnfinished(self):
+        self.s3.put_object.assert_called_once()
+        self.assertEqual(json.loads(self.s3.put_object.call_args.kwargs["Body"])["reason"], deploy.UNFINISHED)
+
     def main_with_rebuild(self):
         """deploy.main() with everything but the rebuild mocked: (exit code, the Gamma OK stamp)."""
         stamped = mock.Mock()
@@ -1279,14 +1283,14 @@ class ProfileRebuildGuard(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(deploy.run.call_count, 1)  # the log pass never started
         stamped.assert_not_called()
-        self.s3.put_object.assert_not_called()
+        self.assertOnlyMarkedUnfinished()
 
     def test_a_failed_raw_reparse_with_no_log_pass_pending_still_only_warns(self):
         self.marker({**self.inputs, "parser_version": 6})
         deploy.run.side_effect = deploy.DeployError("strict reparse failed")
         code, stamped = self.main_with_rebuild()
         self.assertEqual(code, 0)
-        self.s3.put_object.assert_not_called()
+        self.assertOnlyMarkedUnfinished()
 
     def test_a_backfill_that_was_required_but_could_not_be_worked_out_fails_the_deploy(self):
         # the inputs cannot be read, so whether the log pass is owed is unknown: not certified
@@ -1351,6 +1355,7 @@ class FakeMarkerStore:
             raise ClientError({"Error": {"Code": "PreconditionFailed"}}, "PutObject")
         self.body = Body
         self.writes += 1
+        return {"ETag": str(self.writes)}
 
 
 def fake_build(args):
@@ -1370,7 +1375,7 @@ class PushThenDeploy(unittest.TestCase):
     LINE = f"refs/heads/gamma {SHA} refs/heads/gamma {'0' * 40}\n"
     WRITERS = ("smoke_test_ingest", "upload_changed_dist", "upload_art_object", "invalidate", "smoke_test_site",
                "rebuild_held_runs", "record_gamma_ok", "save_art_manifest",
-               "clear_stage_ok", "record_stage_ok")
+               "clear_stage_ok", "record_stage_ok", "mark_unfinished")
 
     real_record = staticmethod(deploy.record_validated)
     real_is_validated = staticmethod(deploy.is_validated)
@@ -1602,6 +1607,7 @@ class PushThenDeploy(unittest.TestCase):
                         order.append("cdk deploy")
                     return mock.Mock(stdout="[~] changed")
                 with mock.patch.object(deploy, "rebuild_held_runs", self.real_rebuild), \
+                        mock.patch.object(deploy, "mark_unfinished", self.real_unfinished), \
                         mock.patch("boto3.client", return_value=s3):
                     self.assertEqual(self.live(stage, run), 0, self.err.getvalue())
                 self.assertEqual(order, ["build", "clear_stage_ok", "cdk deploy", "smoke_test_ingest",
@@ -1610,6 +1616,7 @@ class PushThenDeploy(unittest.TestCase):
                 s3.get_object.assert_any_call(Bucket=deploy.DATA_BUCKETS[stage], Key=deploy.PROFILE_REBUILD_KEY)
 
     real_mark = staticmethod(deploy.mark_rollback)
+    real_unfinished = staticmethod(deploy.mark_unfinished)
 
     NEW = {"parser_version": 8, "derivation": 4, "stats_layout": "2", "known_ids_sha256": "k"}
     OLD = {"parser_version": 7, "derivation": 3, "stats_layout": "1", "known_ids_sha256": "k"}
@@ -1629,7 +1636,8 @@ class PushThenDeploy(unittest.TestCase):
             return f"{name} = {self.tip[key]}  # why" if isinstance(self.tip, dict) and key in self.tip else ""
         for p in (mock.patch("boto3.client", return_value=self.s3), mock.patch.object(deploy, "git", git),
                   mock.patch.object(deploy, "rebuild_held_runs", self.real_rebuild),
-                  mock.patch.object(deploy, "mark_rollback", self.real_mark)):
+                  mock.patch.object(deploy, "mark_rollback", self.real_mark),
+                  mock.patch.object(deploy, "mark_unfinished", self.real_unfinished)):
             p.start()
             self.addCleanup(p.stop)
 
@@ -1680,9 +1688,10 @@ class PushThenDeploy(unittest.TestCase):
         self.calls.upload_changed_dist.side_effect = deploy.DeployError("upload failed")
         self.assertEqual(self.switch(newer_parser)[0], 1)
         self.calls.upload_changed_dist.side_effect = None
-        self.assertEqual(self.s3.marker, self.OLD)
+        owed = {**newer_parser, "rolled_back": True, "reason": deploy.UNFINISHED}
+        self.assertEqual(self.s3.marker, owed)
         self.assertEqual(self.switch(self.OLD, rollback=True), (0, ["rebuild_stats.py"]))
-        self.assertEqual(self.s3.marker, {**self.OLD, "rolled_back": True})
+        self.assertEqual(self.s3.marker, {**self.OLD, "rolled_back": True, "reason": deploy.UNFINISHED})
         self.assertEqual(self.switch(newer_parser), (0, ["--all", "rebuild_stats.py"]))
 
     def test_an_unreadable_tip_flags(self):
@@ -1739,7 +1748,7 @@ class PushThenDeploy(unittest.TestCase):
         flagged = {**self.NEW, "rolled_back": True}
         self.stage_marker(flagged)
         self.switch(self.NEW, fail="rebuild_profiles.py")
-        self.assertEqual(self.s3.marker, flagged)
+        self.assertEqual(self.s3.marker, {**flagged, "reason": deploy.UNFINISHED})
 
     def test_a_validated_commit_skips_the_browser_checks_in_the_deploy(self):
         with mock.patch.object(deploy, "is_validated", return_value=True):

@@ -411,7 +411,7 @@ def rebuild_preview(stage: str, repo: Path, read_marker=None, scopes=None, rollb
     if not isinstance(marker, dict):
         return "  rebuild: unknown (marker unreadable)"
     if marker.get("rolled_back"):
-        return "  rebuild: all (first deploy after a rollback)"
+        return f"  rebuild: all ({marker.get('reason') or 'first deploy after a rollback'})"
     new_p, old_p = inputs["parser_version"], marker.get("parser_version")
     known_changed = marker.get("known_ids_sha256") != inputs["known_ids_sha256"]
     facts = [f"parser {old_p} -> {new_p}" if old_p != new_p else f"parser {new_p} (unchanged)",

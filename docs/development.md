@@ -944,6 +944,15 @@ python. Use the release's own folder and the current tools. You don't need a wor
 - All the file, art, game-data and build checks run before anything live changes, so such a refusal leaves the
   stage as it was.
 - Browser and intent checks don't run on a rollback.
+- A forward deploy (including one that ships a revert) marks the stage's rebuild marker unfinished before it
+  switches anything, whenever the parser, known IDs, log reading or stats layout differ from the last finished
+  rebuild, and writes the clean marker only after every pass succeeded. If it can't write the mark, it is
+  refused. The next deploy of an unfinished stage (also one declined or failed before the rebuild) rebuilds
+  what was owed: every profile for a parser or known-ID change, every stored log for a log reading change, the
+  stats for a layout change. That deploy fails if it can't finish. The forced re-read can also change runs
+  the failed release never touched (it takes what the current reader says); the log pass saves replaced files
+  in `local_data/rebuild-backups`, the parser rebuild saves none. Numbers stay half new until that deploy
+  finishes. Before rehearsing this on gamma, copy its profiles and marker and write down how to restore them.
 - Stored runs are not put back. A rollback restores code and never rebuilds profiles. Restoring stored runs is a
   separate step, from the backup or with a rebuild.
 - The site-wide stats are recounted only when what the rebuild reads differs from the stage's last rebuild, or the

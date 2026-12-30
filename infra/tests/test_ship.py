@@ -487,6 +487,8 @@ class RebuildPreview(unittest.TestCase):
     def test_the_first_deploy_after_a_rollback_says_all(self):
         d = self.checkout(22)
         self.assertEqual(self.line(d, self.marker(d, rolled_back=True)), "  rebuild: all (first deploy after a rollback)")
+        self.assertEqual(self.line(d, self.marker(d, rolled_back=True, reason="unfinished rebuild")),
+                         "  rebuild: all (unfinished rebuild)")
 
     def test_a_rollback_says_profiles_are_not_rebuilt(self):
         d = self.checkout(22)
