@@ -14,9 +14,10 @@ A run first uploaded after the build cannot be in the file and excuses nothing. 
 listed.
 
 A nightly file built before the data was rebuilt holds the old data's figures: what does not match in it is
-"not judged: built before the data was rebuilt", with a count. With listing.json that is when most profile
-summaries with no upload since the build were rewritten after it; without it, when the newest upload stamp
-or users/_stats.json.gz's own time is later than the build. A current file that does not match fails.
+"not judged: built before the data was rebuilt", with a count. That is when listing.json shows most profile
+summaries with no upload since the build rewritten after it. A current file that does not match fails.
+Without listing.json nothing says whether the data was rebuilt, so nothing is excused that way: the failures
+show, with a note that listing.json is missing.
 
 listing.json sits in the data folder. The daily tool writes it from the store's LastModified of every key
 under users/ and raw/, and it never leaves the machine:
@@ -178,9 +179,7 @@ def built_before_data(data, name):
         return False
     cutoff, modified = at - MARGIN, listing(data)
     if not modified:
-        stats = Path(data) / "users" / "_stats.json.gz"
-        newest = max(map(stamped, (Path(data) / "raw").glob("*/*.gz")), default=0)
-        return max(newest, stats.stat().st_mtime if stats.is_file() else 0) > cutoff
+        return False  # file times of a copy say when it was copied, not when the store changed
     # An upload rewrites its own profile. A rebuild also rewrites the profiles nothing was uploaded to.
     summaries = [t for key, t in modified.items() if re.fullmatch(r"users/[^/_][^/]*\.json\.gz", key)]
     uploaders = len({key.split("/")[1] for key, t in modified.items() if key.startswith("raw/") and t > cutoff})
@@ -188,10 +187,15 @@ def built_before_data(data, name):
     return sum(t > cutoff for t in summaries) - uploaders > quiet / 2
 
 
+NO_LISTING = "listing.json is missing or empty: no mismatch is excused as built before a rebuild"
+
+
 def as_of_build(name, finish):
     """`finish`, where what does not match a file built before a rebuild is counted as not judged."""
     def judged(data, partials):
         n, bad, unjudged = finish(data, partials)
+        if bad and not listing(data):
+            return n, bad, unjudged + [NO_LISTING]
         if bad and built_before_data(data, name):
             return max(n - len(bad), 0), [], unjudged + [f"not judged: built before the data was rebuilt ({len(bad)})"]
         return n, bad, unjudged

@@ -53,6 +53,9 @@ parse against the game's own labels.
 
 ### Running the suite
 
+While building, run only the test files you touched, and run `tools/run_tests.py --changed` once after review fixes
+are in. The full suite runs once, at release.
+
 `infra\.venv\Scripts\python.exe tools/run_tests.py` runs every test file in its own pytest process, several
 at a time, and prints one row per file (collected, passed, failed, skipped, errors, seconds, status) plus totals.
 Counts come from each process's JUnit XML. It covers `infra/tests`, `tools` and `tools/power_curve`.
@@ -211,12 +214,23 @@ daily run, and the daily run pauses for one that starts during it. Logs and `las
   Ctrl-C stops queued files and kills running ones. The child runs drop `PYTEST_ADDOPTS`, `GIT_DIR`,
   `GIT_WORK_TREE` and `GIT_INDEX_FILE`.
 
+### Comparing two copies of the data
+
+`python tools/compare_data.py OLD NEW` lists what differs between two copies of the data store, for a before/after
+check of a change. Each side is a folder with `listing.json` or `manifest.json` in it (with `manifest.json`, the store
+may be in `data/` below it). It compares every field of every JSON file (not `raw/` or the two lists) and prints a
+count and examples per file kind and field path, such as `month:runs[].records.hit.n`. `--expect REGEX` (repeatable,
+matching all of such a name) counts meant differences apart, `--out FILE` writes every row, and `--workers N` sets
+the processes (4). It writes nothing to either side. Exit 0 means no unexpected difference and everything compared,
+1 unexpected differences, 2 something was not compared (listed with the reason).
+
 ### Checking published numbers
 
 `python tools/check_published.py --data DIR` compares what a published copy shows with the game's run files
 and the mod's event logs, one line per rule. Without `--rule` it runs everything; `--rule NAME` (repeatable)
 runs only those rules and the ones they rely on. It also takes `--since YYYY-MM-DD` and `--out FILE`. `DIR` holds
-`raw/<account>/`, `ids/` and `users/`, and is only read. Exit 1 means a failure with no written exception or
+`raw/<account>/`, `ids/` and `users/`, and is only read. With no `listing.json` in it, no mismatch in a nightly file is excused as
+built before a rebuild. Exit 1 means a failure with no written exception or
 known mistake, or a rule that crashed or ran out of time. Every finding is in `local_data/check_published.json`. `--diff OLD NEW` lists each value that differs between
 two published copies. The `answer_key` rule compares 22 runs of one public profile, read by hand
 (`tools/answer_key.json`), with what is published for them. A rule that checked nothing also exits 1. For game data it reads, from the checkout it

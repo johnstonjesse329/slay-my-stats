@@ -31,19 +31,60 @@ def _store(where: str):
     return handler.DirStore(where)
 
 
-def _diff(old, new, path):
-    """(path, old, new) of every difference. Floor rows are matched by floor, not by position."""
-    if old == new:
+def _dotted(path, key):
+    return f"{path}.{key}"
+
+
+def _keyed(path, name, value):
+    return f"{path}[{name}={value}]"
+
+
+def _same(a, b):
+    """Equal as JSON: 1, 1.0 and true are three values."""
+    return (a == b or a != a) and json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+
+
+def _match_key(old, new, keys):
+    """The first of `keys` that names every row of both lists once, or None."""
+    for key in keys:
+        if all(all(isinstance(x, dict) and isinstance(x.get(key), (int, float, str)) for x in v)
+               and len({x[key] for x in v}) == len(v) for v in (old, new)):
+            return key
+    return None
+
+
+def _diff(old, new, path, *, keys=("floor",), strict=False, missing=None, child=_dotted, item=_keyed):
+    """(path, old, new) of every difference. Floor rows are matched by floor, not by position.
+
+    tools/compare_data.py passes the rest: `keys` to match rows by, `child` and `item` to build paths, and
+    `strict`, under which types count, an absent field or row is `missing` (not the same as null), other
+    lists are compared by position and matched rows that changed order are reported."""
+    if strict:
+        if old is not missing and new is not missing and _same(old, new):
+            return
+    elif old == new:
         return
+    how = dict(keys=keys, strict=strict, missing=missing, child=child, item=item)
     if isinstance(old, dict) and isinstance(new, dict):
         for k in sorted(old.keys() | new.keys()):
-            yield from _diff(old.get(k), new.get(k), f"{path}.{k}")
+            yield from _diff(old.get(k, missing), new.get(k, missing), child(path, k), **how)
         return
-    if all(isinstance(v, list) and all(isinstance(x, dict) and "floor" in x for x in v) for v in (old, new)):
-        a, b = ({x["floor"]: x for x in v} for v in (old, new))
-        for floor in sorted(a.keys() | b.keys()):
-            yield from _diff(a.get(floor), b.get(floor), f"{path}[floor={floor}]")
-        return
+    if isinstance(old, list) and isinstance(new, list):
+        key = _match_key(old, new, keys)
+        if key is not None:
+            a, b = ({x[key]: x for x in v} for v in (old, new))
+            if strict:
+                order = [x for x in a if x in b], [x for x in b if x in a]
+                if order[0] != order[1]:
+                    yield child(path, "(order)"), *order
+            for value in sorted(a.keys() | b.keys()):
+                yield from _diff(a.get(value, missing), b.get(value, missing), item(path, key, value), **how)
+            return
+        if strict:
+            for i in range(max(len(old), len(new))):
+                yield from _diff(old[i] if i < len(old) else missing, new[i] if i < len(new) else missing,
+                                 item(path, None, i), **how)
+            return
     yield path, old, new
 
 
