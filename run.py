@@ -660,15 +660,7 @@ def extract_timeline(data: dict, local_idx: int = 0, *, strict_seat: bool = Fals
             if split is not None:
                 cards_bought = list(split["bought"])
                 cards_rewarded = [c for c, p in split["rewards"] if p] + split["granted"]
-                sold = Counter(split.get("listed") or ())    # a proven purchase's shelf copy was not skipped
-                cards_skipped = []
-                for cid, p in entries:
-                    if p:
-                        continue
-                    if sold[cid]:
-                        sold[cid] -= 1
-                    else:
-                        cards_skipped.append(cid)
+                cards_skipped = [cid for cid, p in entries if not p]
             else:
                 claimed = [False] * len(entries)
                 for k, e in enumerate(entries):         # flagged picks claim first
@@ -960,15 +952,7 @@ def parse_run(path: Path) -> dict:
 # v37: in multiplayer the Poison that Concoct adds is credited to who played Concoct, not to the attacking ally,
 # where the log proves it was Concoct's (tools/power_curve/fight_hp.py owners()).
 # v37 affects: a multiplayer run whose mod log holds Concoct's power.
-# v38: a floor the log holds more finished fights for than the run file does is read from the fight
-# whose turn count is the file's turns_taken; where that cannot decide, the floor gets no row.
-# v38 affects: a run whose mod log holds two finished fights of one encounter for one floor.
-# Also v38: an unproven floor sets no logCut (later floors still have rows), and a multiplayer shop purchase a run file
-# books as a pick with gold_lost is bought when the gold covers it (shop_prices_seed.lost_gold_buys).
-# Affects: any multiplayer run with a shop, from any upload type.
-# Also v38: that gold must cover potions taken too, a floor's turns are the file writer's seat's, an open last
-# fight and a recorder error count against a two-fight floor, and run records leave out attempts no floor took.
-PARSER_VERSION = 38
+PARSER_VERSION = 37
 
 # What the ancient's pick upgrades the starter relic into (Touch of Orobas).
 TOUCH_UPGRADES = {
@@ -1064,9 +1048,6 @@ def _walk_shops(data: dict, local_idx: int) -> tuple:
     return shop_prices_seed.walk_shops(data, local_idx, lambda rid: relic_shop_rarity(rid, build))
 
 
-_MOD_ID = re.compile(r'"(?:CARD|RELIC|POTION)\.[A-Z0-9_]+-')
-
-
 def _shop_splits(data: dict, local_idx: int, walk: tuple | None = None) -> dict:
     """{node index: shop_prices_seed.card_shelf} for the player's shop visits, {} for a Blitz run (its shop
     sells no card shelf). walk is _walk_shops' result when the caller has it. A seat with no stats at a node
@@ -1079,12 +1060,6 @@ def _shop_splits(data: dict, local_idx: int, walk: tuple | None = None) -> dict:
     info = _card_info(build)
     hoarder = "MODIFIER.HOARDER" in _run_modifiers(data)
     nodes = [n for act in data.get("map_point_history", []) if isinstance(act, list) for n in act]
-    # a modded run can hand out cards in ways nothing here knows, so none of its purchases is proven
-    # (a mod names its content "CARD.MODNAME-THING"; a .run file from another player's PC lists no mods)
-    modded = bool(_run_modifiers(data)) or shop_prices_seed._gameplay_mod(data) or bool(_MOD_ID.search(
-        json.dumps([data.get("players"), data.get("map_point_history")]))) or any(
-        isinstance(c, dict) and info(c.get("id")) is None
-        for p in data.get("players") or [] if isinstance(p, dict) for c in p.get("deck") or [])
     out, held = {}, set()
     for index, node in enumerate(nodes):
         stats = node.get("player_stats")
@@ -1095,14 +1070,10 @@ def _shop_splits(data: dict, local_idx: int, walk: tuple | None = None) -> dict:
         if _node_type(node, "") == "shop":
             dolly = next((quotes[index][i] for i, r in enumerate(relics)
                           if index in quotes and r["choice"] == shop_prices_seed.DOLLY and r.get("was_picked")), None)
-            screen = screen_picks(node, ps, hoarder=hoarder)
-            buys = [] if modded else shop_prices_seed.lost_gold_buys(
-                ps, held, got, version, info, lambda rid: relic_shop_rarity(rid, build),
-                _card_shop()["potions"].get, screen)
             out[index] = shop_prices_seed.card_shelf(
                 ps, held, got, hoarder, version, info, rolls=rolls.get(index),
                 relic_paid=next(iter(dolly)) if dolly and len(dolly) == 1 else None,
-                screen=screen, buys=buys)
+                screen=screen_picks(node, ps, hoarder=hoarder))
         held = held | got
         held.difference_update(r for r in ps.get("relics_removed", []) if r)
     return out
@@ -2770,8 +2741,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
                 relics_offered.setdefault(rid, []).append({**loc, **flags})
             held_relics.update(rc["choice"] for rc in shop_prices_seed.relic_rows(ps) if rc.get("was_picked"))
             held_relics.difference_update(r for r in ps.get("relics_removed", []) if r)
-            if "RELIC.MAW_BANK" in held_relics and (
-                    _plain_number(ps.get("gold_spent")) > 0 or (split or {}).get("buys")) and (
+            if "RELIC.MAW_BANK" in held_relics and _plain_number(ps.get("gold_spent")) > 0 and (
                     "shop" in (ntype, rtype) or enc == "EVENT.FAKE_MERCHANT"):
                 maw_spent = True
             gold_before = ps.get("current_gold")

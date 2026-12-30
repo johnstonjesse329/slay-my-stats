@@ -350,9 +350,7 @@ def shop_cards(run, seat, index, c, at, row, s):
         if splits is None:
             c.cannot(UNPARSED)
             return
-        # a proven purchase's shelf copy is still listed in the file, and was not skipped
-        sold = run.shelf_sold(seat).get(index, Counter())
-        c.bag(at + "cardsSkipped", row.get("cardsSkipped"), (Counter(skipped) - sold).elements())
+        c.bag(at + "cardsSkipped", row.get("cardsSkipped"), skipped)
         visit = splits.get(index)
         if visit is None:
             c.cannot(SPLIT_UNTOLD)

@@ -583,7 +583,7 @@ def _final_log(cleaned: dict, parsed: dict):
     """One run's final log (measured.read_final), shared by its rows and records; none when it can't be
     read, and each of those then reads it and handles the failure itself."""
     try:
-        return measured.read_final(cleaned, parsed.get("timeline"), parsed.get("logHealth"), parsed.get("partySlot"))
+        return measured.read_final(cleaned, parsed.get("timeline"), parsed.get("logHealth"))
     except Exception:  # noqa: BLE001 -- derived from game-process input
         return None
 

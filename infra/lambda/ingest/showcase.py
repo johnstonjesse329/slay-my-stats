@@ -128,18 +128,14 @@ def turn_peaks(log, slot=None, timeline=None, log_health=None, build=None) -> di
     from the same final log as records() (measured.read_final), but summed here by the log's `t`,
     so it can differ from the run's records. With a fight that can't be settled, "blocked" is left
     out when records() leaves that record out,
-    and "held" when a snapshot of such a fight is higher than the best settled one. An attempt no floor
-    took counts for nothing, and one that cannot be placed is as unsettled as an unsettled fight."""
+    and "held" when a snapshot of such a fight is higher than the best settled one."""
     block, held, unsure_held = {}, 0, 0
     build = build or (log or {}).get("build")
-    final = read_final(log or {}, timeline, log_health, slot)
+    final = read_final(log or {}, timeline, log_health)
     events = final.projected.get("log") or []  # not the attempts the player quit
     solved, unsure = set(), set()
     if slot is None:
         events, solved, unsure = final.events, final.solved, final.unsure
-    if final.discarded:
-        events = [e for e in events if e.get("q") not in final.discarded]
-    unsure = unsure | final.doubtful
     # records() below needs the fuller reading of the same events: read them once.
     has_hit = any(e.get("k") == "hit" and "ovk" in (e.get("a") or {}) for e in events)
     reading = (events, read_damage(events, build)) if has_hit or unsure else None

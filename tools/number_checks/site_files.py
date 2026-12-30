@@ -1473,9 +1473,6 @@ def log_peaks(run, mp):
         return 0, 0
     if run.log["unjudged"] or run.log["undone"]:
         return None, None
-    from number_checks.mod_log import crowded
-    if crowded(run):  # the site drops the attempts no floor took, which this walk does not tell apart
-        return None, None
     held = 0
     for e in run.events or []:
         a = e.get("a") or {}

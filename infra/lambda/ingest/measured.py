@@ -184,7 +184,7 @@ def final_log(events, timeline, incomplete=frozenset()):
     `incomplete` holds the fight0 `q` of fights the mod's logHealth lists (incomplete_fights)."""
     before, fights = _segments(events)
     pseudo = [{"enc": (f[0].get("a") or {}).get("enc"), "closed": any(e.get("k") == "fight1" for e in f),
-               "turns": True, "rounds": dt.turns_of(f)} for f in fights]
+               "turns": True} for f in fights]
     turns = {id(fight): node.get("turns") for fight, node in align(pseudo, timeline or [])}
     out, whys, changed = list(before), {}, False
     for i, (fight, stand_in) in enumerate(zip(fights, pseudo)):
@@ -209,47 +209,19 @@ def incomplete_fights(raw_events, log_health):
 # One run's log read once for everything that adds it up: `projected` is dt.public_log's result,
 # `events` the final version of its events, `whys` final_log's, and `solved` and `unsure` the fight
 # numbers (`f`) with an undo left out and of unsettled fights.
-Final = namedtuple("Final", "projected events whys solved unsure discarded doubtful")
+Final = namedtuple("Final", "projected events whys solved unsure")
 
 
-def other_attempts(public, timeline, seat=None, incomplete=frozenset()):
-    """(q of the events of attempts no floor took, numbers `f` of fights that cannot be placed), for the
-    encounters the log holds more fights of than the run file has floors (dt.unproven_fights). `incomplete` is
-    incomplete_fights': such a fight's turn count is as unreliable as one with a recorder error."""
-    attempts = list(party_fights(public))
-    stands = [{"enc": (a[0].get("a") or {}).get("enc"), "closed": a[-1].get("k") == "fight1", "turns": True,
-               "rounds": dt.turns_of(a, seat),
-               "recorderError": a[0].get("q") in incomplete or any(e.get("k") == "err" for e in a)}
-              for a in attempts]
-    pairs = align(stands, timeline or [])
-    unproven = dt.unproven_fights(stands, pairs, timeline or [])
-    floors = Counter(node.get("fight") or node.get("enc") for node in timeline or []
-                     if node.get("turns") or str(node.get("enc") or "").startswith("ENCOUNTER."))
-    held = Counter(s["enc"] for i, s in enumerate(stands) if s["closed"] or i == len(stands) - 1)
-    crowded = {enc for enc, n in held.items() if enc and floors[enc] and n > floors[enc]}
-    doubted = {s["enc"] for s in stands if id(s) in unproven}
-    placed = {id(s) for s, _ in pairs}
-    discarded, doubtful = set(), set()
-    for attempt, s in zip(attempts, stands):
-        if s["enc"] in doubted:
-            doubtful.add(attempt[0].get("f"))
-        elif s["enc"] in crowded and id(s) not in placed:
-            discarded.update(e.get("q") for e in attempt)
-    return discarded, doubtful
-
-
-def read_final(log, timeline, log_health=None, seat=None):
+def read_final(log, timeline, log_health=None):
     """The Final of a log, to be passed to measured() and records() so the search runs once a run."""
     projected = dt.public_log(log)
     public = projected.get("log") or []
-    incomplete = incomplete_fights(log.get("log") or [], log_health)
-    events, whys = final_log(public, timeline, incomplete)
+    events, whys = final_log(public, timeline, incomplete_fights(log.get("log") or [], log_health))
     solved = set()
     if events is not public:
         solved = set(Counter(e.get("f") for e in public) - Counter(e.get("f") for e in events))
     numbers = [f[0].get("f") for f in _segments(public)[1]] if whys else []
-    return Final(projected, events, whys, solved, {numbers[i] for i in whys},
-                 *other_attempts(public, timeline, seat, incomplete))
+    return Final(projected, events, whys, solved, {numbers[i] for i in whys})
 
 
 def party_fights(events):
@@ -652,8 +624,7 @@ def measured(log, timeline, *, run=None, build=None, log_health=None, cut=None, 
     Empty for a log in an older shape, or one nothing could be read from. Card costs and junk come from the
     run's own game build (`build`, else the run's, else the log's); for a build with no game data the rows
     leave out what needs them (listPrice, junk, ...) and carry "unknownBuild": true.
-    A fight whose log was cut off gets no row (withheld_fights), and neither does one whose floor cannot be
-    told from another attempt's (dt.unproven_fights). `log_health` is the mod's logHealth for the run
+    A fight whose log was cut off gets no row (withheld_fights). `log_health` is the mod's logHealth for the run
     (default: the run's own); when `cut` is a dict and a fight was withheld it gets {"floor", "reason"} of the
     first (lowest-floor) one. `final` is read_final's result for this log, when the caller has it."""
     if not isinstance(log, dict) or log.get("v") != 3 or not log.get("log"):
@@ -679,8 +650,7 @@ def measured(log, timeline, *, run=None, build=None, log_health=None, cut=None, 
         projected = {**final.projected, "log": events}
     # `{}` on purpose: published numbers never read the move table (it feeds `intent`, what an enemy was about to do).
     # A Waterfall Giant's explosion turn still gets intent, from the log itself; intent is never published either way.
-    derived = dt.derive(projected, {}, build=build, junk=junk,
-                        seat=(run or {}).get("partySlot"))  # the file writer's turns
+    derived = dt.derive(projected, {}, build=build, junk=junk)
     support_recorded = any(e.get("k") == "fight0" and (e.get("a") or {}).get("support") == 1 for e in public)
     if support_recorded or run is not None:
         # `action0` and `energy+` shipped together. It also distinguishes a
@@ -708,18 +678,12 @@ def measured(log, timeline, *, run=None, build=None, log_health=None, cut=None, 
     unsure = {id(derived["fights"][i]) for i in unsettled if i < len(derived["fights"])}
     # An attempt the player quit and replayed is never public, and goes before alignment so
     # it cannot take the floor the finished attempt belongs to.
-    # Two finished fights for one floor that the turn count cannot tell apart: no row for either.
-    incomplete = incomplete_fights(log["log"], log_health)
-    for f, fe in zip(derived["fights"], public_fights):
-        f["recorderError"] = fe[0].get("q") in incomplete or any(e.get("k") == "err" for e in fe)
-    unproven = dt.unproven_fights(dt.eligible_fights(derived["fights"]), aligned, timeline or [])
     for fight, node in aligned:
         if not fight["turns"]:
             continue
-        why = by_fight.get(id(fight)) or ("unproven" if id(fight) in unproven else None)
+        why = by_fight.get(id(fight))
         if why:
-            # "unproven" is one floor without a row: later floors have theirs, so the run is not cut there
-            if cut is not None and "floor" not in cut and why != "unproven":
+            if cut is not None and "floor" not in cut:
                 cut.update(floor=node["floor"] + 1, reason=why)
             continue
         row = {"floor": node["floor"] + 1}

@@ -18,7 +18,7 @@ import run  # noqa: E402
 import shop_prices_seed as sps  # noqa: E402
 
 # Parser version -> digest of the card table it shipped with. Stored runs are only re-read on a parser bump.
-TABLE_DIGESTS = {35: "c0e5ef907bd5926e", 38: "eedeeb8cf28e2ff2"}
+TABLE_DIGESTS = {35: "c0e5ef907bd5926e"}
 
 
 class Table(unittest.TestCase):
@@ -26,7 +26,7 @@ class Table(unittest.TestCase):
         card_data = cards.snapshot_cards()
         if not card_data:
             self.skipTest("no game_builds snapshots")
-        want = cards.table_from_sources(card_data, cards.read(cards.SHOP_PRICES), cards.read(cards.RETIRED_IDS), cards.snapshot_potions())
+        want = cards.table_from_sources(card_data, cards.read(cards.SHOP_PRICES), cards.read(cards.RETIRED_IDS))
         self.assertEqual(cards.read(cards.OUT), want,
                          "card_shop.json is stale: python tools/derive_card_shop.py --write")
 

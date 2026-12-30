@@ -24,7 +24,6 @@ sys.path[:0] = [str(REPO / "infra" / "tests"), str(REPO), str(REPO / "infra" / "
 import handler  # noqa: E402
 import log_health_report as report  # noqa: E402
 import measured  # noqa: E402
-import records  # noqa: E402
 import run  # noqa: E402
 import test_derive_telemetry as t  # noqa: E402
 from test_ingest import STEAM_ID, minimal_run  # noqa: E402
@@ -310,58 +309,6 @@ class Report(unittest.TestCase):
         with patch.object(report, "collect", side_effect=OSError("denied")), patch("boto3.client"), \
                 redirect_stdout(io.StringIO()), patch("sys.stderr", io.StringIO()):
             self.assertEqual(report.main(["--site", "gamma", "--days", "7"], cache_root=tempfile.gettempdir()), 1)
-
-
-
-class UnprovenFloor(unittest.TestCase):
-    def test_a_floor_without_a_row_because_it_is_unproven_does_not_say_the_log_was_cut(self):
-        real = measured.dt.unproven_fights
-        measured.dt.unproven_fights = lambda fights, pairs, timeline: {id(fights[1])}
-        try:
-            self.assertEqual(read(three_fights(), TL3), ([1, 3], {}))
-            # a real cut later in the same run is still noted
-            floors, cut = read(three_fights(finish_last=False), TL3 + [{"floor": 3, "turns": 1, "enc": "ENCOUNTER.W"}])
-            self.assertEqual((floors, cut.get("floor")), ([1], 3))
-        finally:
-            measured.dt.unproven_fights = real
-
-
-class OtherAttempts(unittest.TestCase):
-    """Two finished fights for one floor: run records and rows read only the one the run file's turns name."""
-
-    def two(self, turns, error=False):
-        first, second = t.attempt(0, 0, hp1=71), t.attempt(100, 1)
-        next(e for e in first if e["k"] == "hit")["a"].update(total=50, unb=50, card="A")   # the bigger hit is the first's
-        next(e for e in second if e["k"] == "hit")["a"]["card"] = "A"
-        second.insert(-1, {**next(e for e in second if e["k"] == "turn0"), "q": 125.5,
-                           "a": {"turn": 2, "energy": 3}})
-        if error:
-            second.insert(-1, {"q": 125.7, "f": 1, "t": 2, "k": "err", "a": {}})
-        tl = [{"floor": 0, "turns": turns, "enc": "ENCOUNTER.X"}]
-        log = log_of(first, second)
-        return records.records(log, 0, tl), read(log, tl)[0]
-
-    def test_the_discarded_attempt_counts_toward_no_record(self):
-        found, floors = self.two(2)
-        self.assertEqual((found["largestHit"]["n"], floors), (9, [1]))
-
-    def test_an_unplaced_attempt_leaves_the_records_it_could_beat_unknown(self):
-        found, floors = self.two(7)
-        self.assertEqual((found["largestHit"], floors), (None, []))
-
-    def test_a_recorder_error_leaves_the_floor_unproven(self):
-        found, floors = self.two(1, error=True)
-        self.assertEqual(floors, [])
-
-    def test_a_fight_the_mod_lists_as_incomplete_leaves_the_floor_unproven(self):
-        first, second = t.attempt(0, 0), t.attempt(100, 1)
-        second.insert(-1, {**next(e for e in second if e["k"] == "turn0"), "q": 125.5,
-                           "a": {"turn": 2, "energy": 3}})
-        tl = [{"floor": 0, "turns": 1, "enc": "ENCOUNTER.X"}]
-        log, health = log_of(first, second), {"v": 1, "incompleteFights": [1]}
-        self.assertEqual(read(log, tl)[0], [1])
-        self.assertEqual(read(log, tl, health)[0], [])
-        self.assertTrue(measured.read_final(log, tl, health).doubtful)
 
 
 if __name__ == "__main__":
