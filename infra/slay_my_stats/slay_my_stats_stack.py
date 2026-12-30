@@ -425,7 +425,9 @@ DATA_BUCKET_ALARM_BYTES = 3 * 2**30
 PROCESS_CONCURRENCY = 10  # processing uploads: 1 GB, up to 5 minutes each, the costly one
 MOD_CONCURRENCY = 20  # the game mod's uploads
 INGEST_CONCURRENCY = 20  # the website's uploads
-REBUILD_WORKERS = 60  # profile rebuild workers in flight at once (tools/rebuild.py)
+REBUILD_WORKERS = 60  # the rebuild worker's cap (tools/rebuild.py)
+REBUILD_HEADROOM = 5  # the coordinator stays this far under it: calls right at the limit get throttled
+assert 0 < REBUILD_HEADROOM < REBUILD_WORKERS
 KILL_SWITCH_SERVICES = ["AWS Lambda", "AmazonCloudWatch", "Amazon Simple Storage Service"]
 
 KILL_SWITCH_CODE = """
@@ -981,9 +983,9 @@ class SlayMyStatsStack(Stack):
             environment={
                 "DATA_BUCKET": data_bucket.bucket_name,
                 "REBUILD_WORKER_FUNCTION": rebuild_worker_fn.function_name,
-                # Workers in flight at once: as many as the worker function's own reserved
+                # Workers in flight at once: a few under the worker function's own reserved
                 # concurrency, which is the hard ceiling and leaves uploads' caps untouched.
-                "REBUILD_PARALLEL": str(REBUILD_WORKERS),
+                "REBUILD_PARALLEL": str(REBUILD_WORKERS - REBUILD_HEADROOM),
             },
         )
         data_bucket.grant_read_write(rebuild_fn)

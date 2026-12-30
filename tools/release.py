@@ -138,6 +138,7 @@ import argparse
 import contextlib
 import copy
 import datetime
+import functools
 import difflib
 import json
 import os
@@ -198,6 +199,22 @@ def glines(repo, *args) -> list[str]:
 
 def rev(repo, ref) -> str:
     return gout(repo, "rev-parse", "--verify", f"{ref}^{{commit}}")
+
+
+FULL_SHA = re.compile(r"[0-9a-f]{40}")
+
+
+@functools.lru_cache(maxsize=512)
+def _diff_names(repo: str, a: str, b: str) -> tuple:
+    return tuple(glines(repo, "diff", "--name-only", "--no-renames", a, b))
+
+
+def changed_files(repo, a: str, b: str) -> list[str]:
+    """The files that differ between commits `a` and `b`. Two full shas always give the same answer, so that one is
+    kept; anything else (a ref name, a short sha) can move and is asked for every time. A failure is never kept."""
+    if FULL_SHA.fullmatch(a) and FULL_SHA.fullmatch(b):
+        return list(_diff_names(str(repo), a, b))
+    return list(_diff_names.__wrapped__(str(repo), a, b))
 
 
 def is_ancestor(repo, a, b) -> bool:
@@ -1974,7 +1991,13 @@ def main(argv=None) -> int:
         if a.cmd == "status":
             return cmd_status(repo)
         if a.cmd == "run":
-            return _run().cmd_run(repo, a.branches, a.also, a.confirm, a.dry_run)
+            runner = _run()   # first: detach imports this module by name too
+            import detach
+            if not a.dry_run and not detach.inside():   # the whole run outlives the command that asked for it
+                args = list(sys.argv[1:] if argv is None else argv)
+                return detach.run(repo, "release-run", [sys.executable, str(Path(__file__).resolve()), *args], args,
+                                  bare=args == ["run"])
+            return runner.cmd_run(repo, a.branches, a.also, a.confirm, a.dry_run)
         if a.cmd == "waive":
             return _run().cmd_waive(repo, a.check, a.reason)
         if a.cmd == "merge":

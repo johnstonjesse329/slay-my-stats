@@ -41,12 +41,19 @@ Steps:
      fight_demand.json (the build's fallback copy). A failed refresh warns if that file is under 3 days old,
      else stops the deploy; build_site.py itself refuses a file older than 3 days.
   2. After `cdk deploy`: upload only changed site files and art. Site files are compared
-     with top-level S3 objects. Art is compared with the stage's content manifest.
+     with top-level S3 objects. Art is compared with the stage's content manifest. Art goes first, then
+     the site files that pages point to, then HTML and asset-manifest.json (index.html after the
+     other pages), then build.json, so a page is
+     never live before its files and build.json never names a commit whose pages aren't up.
   3. Prod only: CloudFront invalidation of the uploaded paths that keep their
      name (index.html, the manifest, art; /* past ten of them). Content-hashed
      files are new names, never cached, so they're left out. Gamma's CloudFront
      caches nothing, so it never invalidates. The first 1,000 paths a month are
-     free, across both stages.
+     free, across both stages. Before prod uploads a site file under a kept name, its path is written to
+     `slay-my-stats-prod-pending-invalidation` in the git directory, removed only once the invalidation
+     succeeds. A deploy that died in between leaves it, and the next one invalidates those paths too
+     (its retry sees identical files and would otherwise skip them). An unreadable record means /*.
+     Art needs no record: its manifest is saved only after the invalidation, so a retry sends it again.
   2b. Before the upload, `build.json` is written into dist/: `{"commit", "deployed", "stage", "dirty"}`, the
      commit the site was built from (HEAD when the working tree is deployed; dirty is true only if tracked
      files there have uncommitted changes, false for an exported commit). It is the only record on the served site of which commit it is, and tools/whats_at.py live reads it.
@@ -1578,13 +1585,50 @@ def write_build_stamp(dist: Path, stage: str, commit: str | None) -> dict:
     return stamp
 
 
-def upload_changed_dist() -> list[str]:
+def _pending_invalidation_file(stage: str) -> Path:
+    return _git_common() / f"slay-my-stats-{stage}-pending-invalidation"
+
+
+def read_pending_invalidation(f: Path) -> list[str]:
+    """The keys uploaded (or about to be) that no invalidation has covered yet. A record that can't be
+    understood means everything ("*")."""
+    try:
+        keys = json.loads(f.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except ValueError:
+        return ["*"]
+    return keys if isinstance(keys, list) and all(isinstance(k, str) for k in keys) else ["*"]
+
+
+def note_pending_invalidation(f: Path, keys: list[str]) -> None:
+    """Add `keys` to the record, replacing the file whole so a crash can't leave half of one."""
+    merged = list(dict.fromkeys([*read_pending_invalidation(f), *keys]))
+    tmp = f.with_name(f.name + ".new")
+    with tmp.open("w", encoding="utf-8") as out:
+        json.dump(merged, out)
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(tmp, f)
+
+
+def upload_order(key: str) -> tuple[int, str]:
+    """Files pages point to, then the other pages and the manifest, then index.html, then build.json."""
+    if key == BUILD_STAMP_NAME:
+        return 3, key
+    if key == "index.html":
+        return 2, key
+    return (1 if key.endswith(".html") or key == "asset-manifest.json" else 0), key
+
+
+def upload_changed_dist(pending: Path | None = None) -> list[str]:
     """
     Upload only the dist/ files whose content differs from S3. `aws s3 sync`
     can't tell: build_site.py rewrites every file, so all of them always look
     newer. Compares MD5 against the S3 ETag, which is the MD5 for any object
     uploaded in one part (dist files are far below the CLI's 8 MB multipart
-    threshold). Returns the uploaded keys.
+    threshold). Uploads in upload_order. With `pending` (prod), the keys that keep their name are recorded
+    there before anything is sent. Returns the uploaded keys.
     """
     listing = run([
         "aws", "s3api", "list-objects-v2", "--bucket", SITE_BUCKET, "--delimiter", "/", "--output", "json",
@@ -1593,16 +1637,16 @@ def upload_changed_dist() -> list[str]:
     remote = {key: etag.strip('"') for key, etag in (json.loads(listing) or [])}
 
     dist = SRC / "dist"
-    uploaded = []
-    for f in sorted(p for p in dist.rglob("*") if p.is_file()):
-        key = f.relative_to(dist).as_posix()
-        if remote.get(key) == hashlib.md5(f.read_bytes()).hexdigest():
-            continue
-        run(["aws", "s3", "cp", str(f), f"s3://{SITE_BUCKET}/{key}", "--no-progress",
-             "--content-type", CONTENT_TYPES[f.suffix],
+    files = {f.relative_to(dist).as_posix(): f for f in dist.rglob("*") if f.is_file()}
+    changed = [key for key in sorted(files, key=upload_order)
+               if remote.get(key) != hashlib.md5(files[key].read_bytes()).hexdigest()]
+    if pending:
+        note_pending_invalidation(pending, [key for key in changed if not _HASHED_KEY.search(key)])
+    for key in changed:
+        run(["aws", "s3", "cp", str(files[key]), f"s3://{SITE_BUCKET}/{key}", "--no-progress",
+             "--content-type", CONTENT_TYPES[files[key].suffix],
              "--cache-control", dist_cache_control(key)])
-        uploaded.append(key)
-    return uploaded
+    return changed
 
 
 def check_top_level() -> None:
@@ -2718,11 +2762,14 @@ def deploy_site(stage: str, commit: str | None = None) -> None:
     write_build_stamp(SRC / "dist", stage, commit)
     print("Site: uploading changed dist/ files...", flush=True)
     with TIMINGS.step("dist upload") as st:
-        uploaded = upload_changed_dist()
+        pending = _pending_invalidation_file(stage) if stage == "prod" else None
+        uploaded = upload_changed_dist(pending)
         st.note(f"{len(uploaded)} changed file(s)")
     changed = [*changed_art, *uploaded]
     # A content-hashed name was never requested before this upload, so no edge holds it.
-    stale = [key for key in changed if not _HASHED_KEY.search(key)]
+    # Plus what an earlier deploy uploaded and never invalidated: its files now look unchanged.
+    stale = list(dict.fromkeys([*(key for key in changed if not _HASHED_KEY.search(key)),
+                                *(read_pending_invalidation(pending) if pending else [])]))
     if not stale:
         print("Site: nothing cached changed, skipping CloudFront invalidation.")
         TIMINGS.skipped("invalidation", "nothing cached changed")
@@ -2735,7 +2782,8 @@ def deploy_site(stage: str, commit: str | None = None) -> None:
         # /index.html (the viewer-request rewrite runs before the cache lookup),
         # so invalidating /index.html covers them.
         with TIMINGS.step("invalidation"):
-            invalidate(["/*"] if len(stale) > 10 else ["/" + key for key in stale])
+            invalidate(["/*"] if len(stale) > 10 or "*" in stale else ["/" + key for key in stale])
+            pending.unlink(missing_ok=True)
     if changed_art:
         save_art_manifest(s3, bucket, {**deployed_art, **changed_art}, art_etag)
 
