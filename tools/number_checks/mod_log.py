@@ -1112,6 +1112,12 @@ def rule_records(run):
         raise NotJudged(run.log["unjudged"])
     if records.get("events") != len(run.events):
         return 1, differs("records.events", records.get("events"), len(run.events))
+    floors = Counter(floor_encounter(run, n) for n in range(1, len(run.nodes) + 1))
+    fights = fights_of(run)
+    held = Counter(f.enc for f in fights if f.closed or f is fights[-1])
+    if any(enc and floors[enc] and held[enc] > floors[enc] for enc in held):
+        # the records leave out the attempts no floor took, which this walk of the log does not tell apart
+        raise NotJudged("the log holds more fights of an encounter than the run file has floors")
     solo = party_of(run) < 2
     readings = {f: fight_hp.read(events) for f, _, events, *_ in run.peaks()}
     causes = {ref: why for reading in readings.values() for ref, why in reading.causes.items()}

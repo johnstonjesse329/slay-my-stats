@@ -3015,3 +3015,16 @@ def test_lost_gold_must_also_cover_a_potion_taken():
     floors[-1]["player_stats"][0]["potion_choices"] = [{"choice": "POTION.ATTACK_POTION", "was_picked": True}]
     run_ = card_run(floors, {})
     assert [cp._lost_buys(run_, v) for v, _ in cp._card_shops(run_)] == [[]]
+
+
+def test_records_of_a_floor_with_two_fights_are_not_judged():
+    items = [(0, "fight1", {}), (1, "fight0", {"enc": "ENCOUNTER.TWICE"}), (1, "fight1", {})]
+    events = seat_log(*items)
+    events[0]["a"]["enc"] = "ENCOUNTER.TWICE"
+    pub = {"records": {"events": len(events)}, "timeline": []}
+    doc = {"players": [{}], "map_point_history": [[{"rooms": [{"model_id": "ENCOUNTER.TWICE", "turns_taken": 1}]}]]}
+    run = cp.Run(pub, doc, 0, cp.log_facts(events, 0, solo=True), GAME)
+    run.raw_log = events
+    from number_checks import mod_log
+    with pytest.raises(mod_log.NotJudged, match="more fights"):
+        mod_log.rule_records(run)
