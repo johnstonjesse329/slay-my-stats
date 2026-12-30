@@ -509,6 +509,11 @@ with `--bucket slay-my-stats-data` (needs AWS credentials). Each has `--dry-run`
   `--scoped` is what the deploy runs: it rebuilds only the profiles the change can affect (a profile's build stamp,
   `PARSER_SCOPES` and the known-ID diff in `tools/rebuild_scope.py`), advances the rest without re-parsing, and rebuilds
   whatever it cannot vouch for. Declare a scope there whenever you bump `PARSER_VERSION`; no entry rebuilds everyone.
+- `records.damageInTurn` counts everything the player caused in one turn: own and pet hits (HP + Block + overkill) and
+  the HP removed by damage no dealer is named for (Poison, Doom, Demise and the like; in multiplayer, this player's share
+  by `fight_hp.owners()`, rounded once per turn). `parts` (`own`, `pet`, `doom`, `poison`, `other`, nonzero only) adds up
+  to `n`. Damage in the enemies' turn end belongs to the turn that just ended. If damage nobody can be named for could
+  change the best turn or its size, there is no record.
 - Damage in `measured` and `records` is only what the players dealt to living enemies. `tools/power_curve/fight_hp.py` gives
   every enemy HP loss and hit a cause and every reader uses it: allies, hits on a dead body whose HP the game set to a
   billion, minions leaving with their leader, a bomb blowing itself up and Fur Coat setting HP to 1 are left out. A loss

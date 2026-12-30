@@ -293,6 +293,54 @@ class PartyDamage(unittest.TestCase):
         self.assertNotIn("damageBySlot", rows[1])
 
 
+def _tick(n, hp):
+    """A Poison tick as the log writes it: the HP, a hit with no dealer, its receipt, then Poison -1."""
+    hit = {"by": "", "t": "toad", "targetId": 4, "enemy": True, "total": n, "unb": n, "blk": 0, "ovk": 0}
+    return [("hp", {"c": "toad", "targetId": 4, "d": -n, "hp": hp}), ("hit", hit), ("recv", hit),
+            ("pow", {"c": "toad", "targetId": 4, "p": "POWER.POISON_POWER", "d": -1, "n": n - 1})]
+
+
+def _gain(power, seat, d, n):
+    return ("pow", {"c": "toad", "targetId": 4, "p": power, "d": d, "n": n, "sourceSlot": seat})
+
+
+class CardsWithOddDamage(unittest.TestCase):
+    @staticmethod
+    def peaks(*items):
+        import records
+        items = [("fight0", {"enc": "ENCOUNTER.TOAD", "damageSlots": 2}),
+                 ("turn0", {"targetSlot": 0, "turn": 1}), ("turn0", {"targetSlot": 1, "turn": 1}),
+                 *items, ("fight1", {})]
+        log = {"v": 3, "log": [{"q": q, "f": 0, "t": 1, "k": k, "a": a} for q, (k, a) in enumerate(items)]}
+        got = [records.records(log, seat)["damageInTurn"] for seat in (0, 1)]
+        return [row and (row["turn"], row["n"], row["parts"]) for row in got]
+
+    def test_accelerant_ticks_each_count_once_split_by_stack_share(self):
+        self.assertEqual(self.peaks(
+            _gain("POWER.POISON_POWER", 0, 4, 4), _gain("POWER.POISON_POWER", 1, 2, 6),
+            ("side1", {"side": "Player"}), ("side0", {"side": "Enemy"}),
+            *_tick(6, 34), *_tick(5, 29), *_tick(4, 25),
+        ), [(1, 10, {"poison": 10}), (1, 5, {"poison": 5})])
+
+    def test_outbreak_triggers_poison_in_the_player_turn_and_the_teammate_keeps_theirs(self):
+        self.assertEqual(self.peaks(
+            _gain("POWER.POISON_POWER", 1, 3, 3),
+            ("play1", {"sourceSlot": 0, "card": "CARD.OUTBREAK", "auto": False, "playIndex": 0}),
+            _gain("POWER.POISON_POWER", 0, 9, 12), *_tick(12, 28), ("side1", {"side": "Player"}),
+        ), [(1, 9, {"poison": 9}), (1, 3, {"poison": 3})])
+
+    def test_times_up_is_the_card_players_own_hit_and_the_doom_stays(self):
+        self.assertEqual(self.peaks(
+            _gain("POWER.DOOM_POWER", 1, 20, 20),
+            ("play1", {"sourceSlot": 0, "card": "CARD.TIMES_UP", "auto": False, "playIndex": 0}),
+            ("hp", {"c": "toad", "targetId": 4, "d": -20, "hp": 30}),
+            ("hit", {"by": "P", "sourceSlot": 0, "t": "toad", "targetId": 4, "enemy": True, "total": 20,
+                     "unb": 20, "ovk": 0, "card": "CARD.TIMES_UP"}),
+            ("snap", {"creatures": [{"c": "toad", "combatId": 4, "you": False, "hp": 30,
+                                     "pow": {"POWER.DOOM_POWER": 20}}]}),
+            ("side1", {"side": "Player"}),
+        ), [(1, 20, {"own": 20}), None])
+
 class OnlyLivingEnemiesCount(unittest.TestCase):
     """Teammate damage, records and turn peaks read the same causes as the floor numbers (fight_hp.py)."""
 
@@ -555,6 +603,109 @@ class TurnRecordsNameTheSeatsOwnTurn(unittest.TestCase):
         got = self.records_of(*self.start(), *self.opening(0, 1), pay(1), play(1), pay(2), pay(2),
                               pay(3), play(3, auto=True))
         self.assertPeak(got["cardsInTurn"], 3, 0, 1)
+
+
+class PeakDamageCountsEverything(unittest.TestCase):
+    """records.damageInTurn: own and pet hits, and the losses no dealer is named for."""
+
+    @staticmethod
+    def records_of(*items, seat=0, slots=None):
+        """items: (logged t, kind, a), all in one fight."""
+        import records
+        head = {"enc": "ENCOUNTER.TOAD", **({"damageSlots": slots} if slots else {})}
+        items = [(0, "fight0", head), *items, (items[-1][0], "fight1", {})]
+        return records.records({"v": 3, "log": [{"q": q, "f": 0, "t": t, "k": k, "a": a}
+                                                for q, (t, k, a) in enumerate(items)]}, seat)
+
+    @staticmethod
+    def loss(t, n, left=50):
+        return (t, "hp", {"c": "toad", "targetId": 4, "d": -n, "hp": left})
+
+    @classmethod
+    def blow(cls, t, n, left=50, **extra):
+        return [cls.loss(t, n, left),
+                (t, "hit", {"by": "P", "t": "toad", "targetId": 4, "enemy": True, "total": n, "unb": n,
+                            "card": "CARD.BASH", **extra})]
+
+    @classmethod
+    def doomed(cls, t, n):
+        return [cls.loss(t, n, 0), (t, "doom", {"c": ["toad"]})]
+
+    @staticmethod
+    def stack(t, power, d, n, seat):
+        return (t, "pow", {"c": "toad", "targetId": 4, "p": f"POWER.{power}_POWER", "d": d, "n": n,
+                           "sourceSlot": seat})
+
+    @classmethod
+    def tick(cls, t, left, stack):
+        return [cls.loss(t, 1, left), (t, "hit", {"t": "toad", "targetId": 4, "enemy": True, "total": 1, "unb": 1}),
+                (t, "pow", {"c": "toad", "targetId": 4, "p": "POWER.POISON_POWER", "d": -1, "n": stack})]
+
+    @staticmethod
+    def seats(t, *slots):
+        return [(t, "turn0", {"targetSlot": s, "turn": t, "energy": 3}) for s in slots]
+
+    def peak(self, got):
+        row = got["damageInTurn"]
+        return row and (row["n"], row["turn"], row["parts"])
+
+    def test_a_solo_log_with_no_seats_counts_doom(self):
+        got = self.records_of((1, "turn0", {}), *self.blow(1, 5), *self.doomed(1, 20))
+        self.assertEqual(self.peak(got), (25, 1, {"own": 5, "doom": 20}))
+
+    def test_a_doom_kill_of_428(self):
+        got = self.records_of((1, "turn0", {}), *self.doomed(1, 428))
+        self.assertEqual(self.peak(got), (428, 1, {"doom": 428}))
+
+    def test_own_hits_only_is_unchanged(self):
+        got = self.records_of((1, "turn0", {}), *self.blow(1, 5, ovk=3))
+        self.assertEqual(self.peak(got), (8, 1, {"own": 8}))
+        self.assertEqual((got["damageInTurn"]["dealt"], got["damageInTurn"]["overkill"]), (5, 3))
+
+    def test_a_pet_hit_goes_to_the_seat_that_owns_the_pet(self):
+        hit = (1, "hit", {"by": "Osty", "petOwnerSlot": 2, "t": "toad", "targetId": 4, "enemy": True,
+                          "total": 9, "unb": 9})
+        items = [*self.seats(1, 0, 1, 2), self.loss(1, 9), hit]
+        self.assertEqual(self.peak(self.records_of(*items, seat=2, slots=3)), (9, 1, {"pet": 9}))
+        for other in (0, 1):
+            self.assertIsNone(self.peak(self.records_of(*items, seat=other, slots=3)))
+
+    def test_demise_after_the_enemys_turn_end_lands_in_the_turn_that_ended(self):
+        got = self.records_of(
+            (1, "turn0", {"turn": 1}), *self.blow(1, 5), self.stack(1, "DEMISE", 10, 10, 0),
+            (1, "side1", {"side": "Player"}), (1, "side0", {"side": "Enemy"}), (1, "side1", {"side": "Enemy"}),
+            self.loss(2, 10), (2, "hit", {"t": "toad", "targetId": 4, "enemy": True, "total": 10, "unb": 10}),
+            (2, "turn0", {"turn": 2}), *self.blow(2, 7))
+        self.assertEqual(self.peak(got), (15, 1, {"own": 5, "other": 10}))
+
+    def test_a_poison_tick_is_counted_once(self):
+        got = self.records_of((1, "turn0", {}), self.stack(1, "POISON", 5, 5, 0), *self.tick(1, 49, 4))
+        self.assertEqual(self.peak(got), (1, 1, {"poison": 1}))
+
+    def test_shared_ticks_round_once_per_turn(self):
+        stacks = [self.stack(1, "POISON", 2, 2 * (seat + 1), seat) for seat in range(3)]
+        ticks = [e for n in range(4) for e in self.tick(1, 49 - n, 5 - n)]
+        for seat in range(3):  # four thirds each: rounded per tick this would be 0
+            got = self.records_of(*self.seats(1, 0, 1, 2), *stacks, *ticks, seat=seat, slots=3)
+            self.assertEqual(self.peak(got), (1, 1, {"poison": 1}))
+
+    def test_an_undone_doom_turn_is_no_record(self):
+        toad = ("snap", {"creatures": [{"c": "toad", "combatId": 4, "you": False, "hp": 30, "max": 30,
+                                        "move": "BITE_MOVE"}]})
+        got = self.records_of((1, *toad), (1, "turn0", {"energy": 3}), *self.doomed(1, 30), (1, *toad))
+        self.assertIsNone(got["damageInTurn"])
+
+    def ambiguous(self, first):
+        """A lethal hit that either of two seats' stacks could have dealt, after a turn of `first` own damage."""
+        return self.records_of(
+            *self.seats(1, 0, 1), *self.blow(1, first, sourceSlot=0),
+            self.stack(1, "POISON", 30, 30, 0), self.stack(1, "DEMISE", 30, 30, 1),
+            *self.seats(2, 0, 1), self.loss(2, 20, 0),
+            (2, "hit", {"t": "toad", "targetId": 4, "enemy": True, "total": 20, "unb": 20}), slots=2)
+
+    def test_ambiguous_lethal_poison_leaves_the_peak_unknown_when_it_could_change_it(self):
+        self.assertIsNone(self.ambiguous(5)["damageInTurn"])
+        self.assertEqual(self.peak(self.ambiguous(100)), (100, 1, {"own": 100}))
 
 
 class Overkill(unittest.TestCase):
@@ -1095,7 +1246,8 @@ class DerivationVersionGuard(unittest.TestCase):
     # so the version stays 5 (moving it would re-read every stored log).
     # The co-op split of damage with no dealer (fight_hp.owners) moved the hash under 5 too: it must ship with a parser
     # bump that rebuilds everything from raw uploads in the same release.
-    PINNED_AT = (5, "c9cd3c706ebf93029d3ec33b70fca2cdbd2d98e8b52efaa68b139652d4dc6079")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
+    # Parser 36 rebuilds records from raw uploads for every upload with a fight log (scope "line_contains telemetry"); only records change, and records need a log.
+    PINNED_AT = (5, "8fe56d657a3d8150eb9ed885a59f31afff1f75408a892e7356a15b8e791a4556")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
 
     def digest(self):
         import hashlib

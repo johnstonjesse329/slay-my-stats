@@ -7,7 +7,7 @@ set to a billion HP and still be hit, and the game can remove HP on its own.
 
     causes(events) -> {q: cause}     one fight's events, in order
     read(events)   -> Reading(causes, is_ally(key, name), undone, touched)
-    owners(events, reading, slots) -> (HP per seat, [(ref, HP, reason)])
+    owners(events, reading, slots, by_event=None) -> (HP per seat, [(ref, HP, reason)])
 
 Every HP loss of a creature that isn't the player and every hit on one gets a cause.
 Those in COUNTED are damage the players dealt:
@@ -258,8 +258,9 @@ def _unexplained(seq, i, name, size, hp, minion, is_ally_name):
     return "bomb" if str(name).startswith("bomb") else "unknown"
 
 
-def read(events):
-    """The Reading of one fight's events in order, up to its `fight1`."""
+def read(events, receipts=None):
+    """The Reading of one fight's events in order, up to its `fight1`. `receipts`, when given, also gets
+    ref(event) of every loss counted as a hit that only a receipt shows: the log has no `hit` for it."""
     seq = []       # the events a cause is read from: "right after" counts positions here
     work = []      # (position, kind, event, args) of what bears on a creature other than the player
     friends, foes, moves, placeholder = set(), set(), {}, set()
@@ -437,6 +438,8 @@ def read(events):
         if not cause:
             minion = key in minions or name in minions or str(name).startswith("bot")
             cause = _unexplained(seq, i, name, size, hp, minion, is_ally_name)
+            if receipts is not None and cause == "hit":
+                receipts.add(ref(e))
         out[ref(e)] = cause
     return Reading(out, is_ally, undone, touched)
 
@@ -608,9 +611,11 @@ def _copied(source, d, applier):
     return out
 
 
-def owners(events, reading, slots):
+def owners(events, reading, slots, by_event=None):
     """(whole HP per seat to add to damageBySlot, [(ref, HP, reason) credited to nobody]) for one
-    fight's events in order, up to its `fight1`: the counted HP losses no seat is named for."""
+    fight's events in order, up to its `fight1`: the counted HP losses no seat is named for.
+    `by_event`, when given, also gets each such loss's exact split, unrounded:
+    by_event[ref] = ({seat: Fraction}, Fraction nobody gets, whether a poison stack dealt it)."""
     seq = []
     for e in events:
         seq.append(e)
@@ -626,10 +631,15 @@ def owners(events, reading, slots):
     side, play = None, -1  # the last side event (index, kind, side) and card event
     total = [Fraction(0)] * slots
     nobody = []
+    poisoned = None  # the poison stack of the creature the hit being read is on
 
     def credit(e, hp, shares, reason):
         """Split `hp` by `shares` ({seat: weight}); with none, or the seat None, it is nobody's."""
         whole = sum(shares.values()) if shares else 0
+        if by_event is not None:
+            exact = {seat: Fraction(hp) * share / whole
+                     for seat, share in shares.items() if seat is not None and share} if whole > 0 else {}
+            by_event[ref(e)] = exact, Fraction(hp) - sum(exact.values()), bool(poisoned) and shares is poisoned
         if whole <= 0:
             nobody.append((ref(e), hp, reason))
             return
@@ -663,12 +673,15 @@ def owners(events, reading, slots):
         amounts.append(n)
 
     def hit(i, e, a):
+        nonlocal poisoned
         key = _creature(a, "t")
         took = _amount(a.get("unb"))
         size = took + max(0, _amount(a.get("ovk")))
+        poisoned = None
         if a.get("by"):
             return credit(e, took, None, "dealer without a seat")
         poison, demise = stacks.get((key, "poison")), stacks.get((key, "demise"))
+        poisoned = poison
         in_poison = sum(poison.values()) if poison else 0
         tick = _after(ahead.ticks.get(key, []), i)
         if tick is not None:
@@ -799,6 +812,7 @@ def owners(events, reading, slots):
                     and reading.causes.get(ref(e)) in COUNTED):
                 hit(i, e, a)
         elif kind == "hp" and a.get("c") != PLAYER:
+            poisoned = None
             key = _creature(a, "c")
             hp_left[key] = a.get("hp")
             cause = reading.causes.get(ref(e))

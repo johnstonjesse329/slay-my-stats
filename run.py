@@ -946,7 +946,10 @@ def parse_run(path: Path) -> dict:
 # a reward screen's row there is "reward" (offered, never bought), and a copy or a card handed over for nothing is
 # in eventCardsGained, not cardsOffered or the timeline's cardsBought. See shop_prices_seed.card_shelf.
 # v35 affects: any run with a shop, from any upload type.
-PARSER_VERSION = 35
+# v36: records.damageInTurn counts pet hits and damage with no dealer (Poison, Doom, Demise, Haunt, Strangle,
+# Judgement) and carries "parts", and records.overkillTotal counts pet overkill (infra/lambda/ingest/records.py).
+# v36 affects: a run with a mod log.
+PARSER_VERSION = 36
 
 # What the ancient's pick upgrades the starter relic into (Touch of Orobas).
 TOUCH_UPGRADES = {
