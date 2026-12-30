@@ -122,6 +122,7 @@ slay-my-stats/
 │   ├── data_only_snapshot.py  writes one data-only snapshot through game_builds.snapshot_data_only (the step `auto_snapshot.py` runs)
 │   ├── build_watch.py       hourly: spots a new game build, archives its files, compiles the mod, takes the data-only snapshot itself via `auto_snapshot.py` and queues the card_versions data branch via `auto_queue.py`, local only (`--prod` is a manual scan of held BUILD.* runs on prod) (see docs/game-patch-update.md); install_build_watch.ps1 registers the task
 │   ├── daily_tests.py       every test on the latest origin/main once a day, silent unless it fails; install_daily_tests.ps1 registers the task
+│   ├── release_data_check.py the published-number rules on gamma's data during a release; release_data_check_accepted.json beside it
 │   ├── daily_data_check.py  the live data against the raw uploads once a day; answer_key.json and daily_data_check_accepted.json beside it, install_daily_data_check.ps1 registers the task
 │   ├── extract_power_data.py  power_data.json, from the game DLL
 │   ├── derive_encounter_slots.py  encounter_slots.json: which monster stands in each encounter slot, from the game code

@@ -1775,7 +1775,7 @@ class CycleCheck(unittest.TestCase):
         self.assertIn("did not run", tail)
 
 def spec_json(branch, **over):
-    o = {"branch": branch, "summary": "s", "acceptance": ["the new thing shows"],
+    o = {"branch": branch, "summary": "s", "acceptance": ["the new thing shows"], "numbers": "none",
          "checks": [{"name": "c1", "path": "/u/{player}", "ready_when": "#ready",
                      "expect": [{"selector": ".new", "min": 1, "new": True}]}]}
     o.update(over)
@@ -1831,6 +1831,28 @@ class Intent(Env):
         self.assertIn('"new": true', str(cm.exception))
         self.assertEqual(self.state()["entries"], {})
         self.assertIn("UI change", self.out())
+
+    def test_ready_refuses_a_ui_change_whose_numbers_are_missing_unknown_or_unchecked(self):
+        figures = [{"page": "Run page", "figure": "Gold", "rules": ["gold_gained"]},
+                   {"page": "Run page", "figure": "Luck", "open": "no rule yet"}]
+        registry = {release.NUMBER_REGISTRY: json.dumps({"figures": figures})}
+        for i, (numbers, said) in enumerate([(None, "does not say which numbers"),
+                                             (["Run page | Gould"], "is not a figure (closest: Run page | Gold"),
+                                             (["Run page | Luck"], "has no rule that checks it")]):
+            name = f"feat/n{i}"
+            spec = json.loads(spec_json(name))
+            spec.pop("numbers")
+            if numbers:
+                spec["numbers"] = numbers
+            self.branch(name, {"js/new.js": "x", self.ic.spec_path(name): json.dumps(spec), **registry})
+            with self.assertRaises(release.Refused) as cm:
+                self.ready(name)
+            self.assertIn(said, str(cm.exception))
+        self.assertEqual((self.state()["entries"], self.calls), ({}, []))   # refused before any build
+        self.branch("feat/ok", {"js/new.js": "x", **registry,
+                                self.ic.spec_path("feat/ok"): spec_json("feat/ok", numbers=["Run page | Gold"])})
+        self.ready("feat/ok")
+        self.assertIn("feat/ok", self.state()["entries"])
 
     def test_ui_branch_with_a_valid_spec_runs_branch_then_baseline_and_records_it(self):
         sha = self.ui_branch()

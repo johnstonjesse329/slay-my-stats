@@ -106,7 +106,7 @@ def spec_path(branch: str) -> str:
     return f"intent-checks/{branch_slug(branch)}.json"
 
 
-TOP_KEYS = {"branch", "summary", "acceptance", "player", "rederive", "reparse", "checks"}
+TOP_KEYS = {"branch", "summary", "acceptance", "player", "rederive", "reparse", "checks", "numbers"}
 CHECK_KEYS = {"name", "path", "viewport", "ready_when", "steps", "expect", "upload_stub", "patch_runs", "hall_stub", "touch", "hold_months"}
 UPLOAD_STAMP_RX = re.compile(r"\d{8}T\d{6}Z")  # never the whole name: its random suffix is a lookup token
 STEP_KEYS = {"click", "tap", "select", "fill", "wait_for", "pick_files", "scroll", "swipe"}
@@ -286,6 +286,10 @@ def validate_spec(obj, branch: str) -> list[str]:
         out.append("spec: rederive must be true or false")
     if "reparse" in obj:
         out += _validate_reparse(obj)
+    if "numbers" in obj:   # not required here: queued and released specs without it are read again at every stage
+        numbers = obj["numbers"]
+        if numbers != "none" and not (isinstance(numbers, list) and numbers and all(_is_str(n) for n in numbers)):
+            out.append('spec: numbers must be "none" or a non-empty list of "<page> | <figure>" strings')
     checks = obj.get("checks")
     if not (isinstance(checks, list) and checks):
         return out + ["spec: checks must be a non-empty list"]

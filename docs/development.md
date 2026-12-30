@@ -545,7 +545,8 @@ subset is a new release. The queue lives in the git common dir (`release-queue.j
 
 `python tools/release.py run <branch>...` does a whole release with one stop: merge, intent check locally, ship
 gamma with the full test suite running alongside it,
-upload check (only when the upload path changed; a change to `infra/tests/` alone does not count), then it writes
+upload check (only when the upload path changed; a change to `infra/tests/` alone does not count), the published
+numbers check (below), then it writes
 `output/releases/<release id>.md` (members,
 checks, the full diff, and the resource lines of `cdk diff` when the stack, a Lambda input or the set of site pages
 changed) and stops. Under the suite's line the file names the test files the suite left out, and without a `cdk diff` it says none was needed. That `cdk diff` (ended after 10 minutes, unchecked) runs in a clean export of the tip under `local_data/deploy-build-approval/`,
@@ -579,7 +580,7 @@ While a release waits for the go-ahead, `python tools/release.py waiting "<what>
 
 `ship.py prod` is refused without the approval file, a passing full suite and,
 when the upload path changed, a passing upload check for
-that tip. `release.py waive <upload|aws|prod> --reason "..."` accepts a check that could not run. The one failure it
+that tip, and the published numbers check where it applies. `release.py waive <upload|published|aws|prod> --reason "..."` accepts a check that could not run. The one failure it
 accepts is a prod comparison whose new problems are all one-off events with every check read. It is for a person, not an agent. Nothing rolls prod back by itself: a new prod problem prints the two ways back.
 
 #### Reporting progress
@@ -685,6 +686,29 @@ included) count by each file's path, size and modified time; one that can't be l
 symlink, means everything runs. Anything else runs it, and the output says what was reused and why the rest was not. Failed and
 could-not-run jobs are never recorded, nor is any run with a `DEPLOY_SKIP_*` check switch set. So a merge of branches
 that only changed files a job does not depend on reuses that job's pass.
+
+#### Published numbers check
+
+`tools/release_data_check.py` runs the published-number rules on gamma's data, which the release's own code built,
+beside the test suite. It reads AWS only and writes nothing under `local_data/`.
+
+| The release | Rules | Workers, time limit |
+|---|---|---|
+| Rebuilds gamma's runs (its rebuild inputs differ from prod's marker, or prod was rolled back) | all | 5, 600 s |
+| No rebuild, but changes a file a page rule lists | those page rules | 5, 180 s |
+| Anything else | none | |
+
+The answer is saved for the release tip, and `ship.py prod` is refused while it is missing or not passed. A failure
+cannot be waived. When the check could not judge (sign-in expired, data never settled, a rebuild marker unreadable,
+gamma not rebuilt), `release.py waive published --reason "..."` accepts it. A run out of time is tried once more
+after the suite. After a release that rebuilt runs is live, the daily data check is started once.
+
+Gamma's own test data is listed in `tools/release_data_check_accepted.json` (same format as the daily list). Rules
+that cannot work on gamma are in `NOT_ON_GAMMA` with the reason. With all rules, each rule's `least` is scaled to
+the runs gamma holds. All rules took 279 s on 23,066 gamma runs (50 s of it download).
+
+A branch that changes the site also names the figures it adds or changes, under `numbers` in its intent file; see
+`intent-checks/README.md`.
 
 #### Intent checks
 

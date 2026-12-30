@@ -227,7 +227,7 @@ class Fake:
         check = {"n": 1, "name": "site", "status": "FAIL" if self.problems else "PASS", "evidence": "e",
                  "kind": "state", "items": list(self.problems), "crashed": False}
         report = {"since": "2026-01-01T00:00:00Z", "now": "2026-01-01T00:00:00Z", "dropped": False,
-                  "checks": [check]}
+                  "checks": [check], "numbers": "none"}
         if label == "compare":
             before = json.loads(Path(args[args.index("--against") + 1]).read_text(encoding="utf-8"))
             report["comparison"] = prod_check.compare(before, report)
