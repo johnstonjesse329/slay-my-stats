@@ -2981,7 +2981,9 @@ def test_maw_bank_stops_on_a_proven_purchase_only(lost, paying):
 
 
 def test_a_proven_purchases_shelf_copy_is_not_counted_as_skipped():
-    assert card_run(booked_as_lost(), {}).shelf_sold(0) == {1: Counter({"CARD.P": 1})}
+    run_ = card_run(booked_as_lost(), {})
+    assert run_.shelf_sold(0) == {1: Counter({"CARD.P": 1})}
+    assert run_.shelf_sold(0) is run_.shelf_sold(0)    # cached per seat
     assert card_run(booked_as_lost(lost=1), {}).shelf_sold(0) == {1: Counter()}
 
 

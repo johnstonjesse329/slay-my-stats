@@ -1222,9 +1222,12 @@ class Run:
 
     def shelf_sold(self, seat):
         """{floor: the shelf copies of one seat's proven purchases (_lost_buys), still listed unpicked}."""
+        cache = self.__dict__.setdefault("_sold", {})    # asked once a shop: worked out once a seat
+        if seat in cache:
+            return cache[seat]
         run = self if seat == self.seat else Run(self.pub, self.doc, seat, None, self.game,
                                                  name=self.name, parser=self.parser)
-        out = {}
+        out = cache[seat] = {}
         for visit in _card_nodes(run):
             if not visit["courier"]:
                 listed = Counter((c.get("card") or {}).get("id") for c in visit["s"].get("card_choices") or []
