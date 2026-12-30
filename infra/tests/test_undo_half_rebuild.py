@@ -78,7 +78,7 @@ class Deploys(unittest.TestCase):
 
     def switch(self, inputs, stage="gamma", rollback=False, fail=None, tip=None):
         """One live deploy of a commit with `inputs`. fail: "reparse" or "measured" stops that pass after one
-        run. Returns (exit code, the passes run)."""
+        run; "stats" fails the recount. Returns (exit code, the passes run)."""
         self.tip = tip or inputs
         self.calls.reset_mock()
         self.calls.profile_rebuild_inputs.return_value = inputs
@@ -91,6 +91,8 @@ class Deploys(unittest.TestCase):
             script = Path(str(args[1])).name if len(args) > 2 else ""
             if script == "rebuild_stats.py":
                 ran.append("stats")
+                if fail == "stats":
+                    raise deploy.DeployError(script + " failed")
             elif script == "rebuild_profiles.py":
                 measured = args[2] == "--measured"
                 ran.append(args[2])
@@ -252,6 +254,56 @@ class Deploys(unittest.TestCase):
         self.assertEqual(self.switch(PARSER)[0], 0)   # first time: a warning
         self.assertEqual(self.marker()["reason"], deploy.UNFINISHED)
         self.assertEqual(self.switch(PARSER)[0], 1)
+
+    def other_writer(self, value):
+        """Another writer puts `value` just before the first clean marker write."""
+        store = self.s3.buckets[deploy.DATA_BUCKETS["gamma"]]
+        real, done = store.put_object, []
+
+        def put(**kw):
+            if b"reason" not in kw["Body"] and not done:
+                done.append(True)
+                real(**{**kw, "Body": json.dumps(value).encode()})
+            return real(**kw)
+        store.put_object = put
+        return store
+
+    def test_another_writers_mark_survives_a_final_write_conflict(self):
+        theirs = {**OLD, "parser_version": 39, "rolled_back": True, "reason": deploy.UNFINISHED}
+        self.other_writer(theirs)
+        self.assertEqual(self.switch(PARSER)[0], 1)
+        self.assertEqual(self.marker(), theirs)
+        self.assertIn("changed by another writer", self.err.getvalue())
+        self.calls.record_gamma_ok.assert_not_called()
+
+    def test_a_final_write_conflict_with_the_same_clean_marker_is_success(self):
+        store = self.other_writer(PARSER)
+        self.assertEqual(self.switch(PARSER)[0], 0)
+        self.assertEqual((self.marker(), store.writes), (PARSER, 3))   # mark, narrowed mark, theirs
+
+    def test_finished_then_rollback_then_revert_re_reads_the_logs(self):
+        self.assertEqual(self.switch(DERIVATION)[0], 0)
+        self.switch(OLD, rollback=True, tip=DERIVATION)
+        self.assertEqual(self.marker()["derivation"], 0)
+        code, ran = self.switch(OLD)
+        self.assertEqual((code, ran), (0, ["--all", "--measured", "stats"]))
+        self.assertEqual(self.left("derivation", 5), [])
+
+    def test_a_failed_recount_does_not_cost_another_rebuild(self):
+        for inputs, passes in ((PARSER, ["--scoped"]), (DERIVATION, ["--measured"])):
+            with self.subTest(inputs=inputs):
+                self.s3 = Markers(OLD)
+                with mock.patch("boto3.client", return_value=self.s3):
+                    self.assertEqual(self.switch(inputs, fail="stats")[1][:-1], passes)
+                    self.assertEqual(self.marker(), {**inputs, "stats_layout": "unfinished",
+                                                     "reason": deploy.UNFINISHED})
+                    self.assertEqual(self.switch(inputs), (0, ["stats"]))
+                    self.assertEqual(self.marker(), inputs)
+
+    def test_a_layout_change_alone_only_recounts(self):
+        layout = {**OLD, "stats_layout": "2"}
+        self.assertEqual(self.switch(layout), (0, ["stats"]))
+        self.assertEqual(self.marker(), layout)
 
 
 class TheFakeMarkerStore(unittest.TestCase):

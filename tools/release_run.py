@@ -993,7 +993,7 @@ class Run:
                 return False
             self.job.step("published")
             wt = self.game_data(c)
-            # the deploy only writes the marker after a rebuild, and a failed one is just a warning there
+            # the marker matches only after a finished rebuild; a first failed one is just a warning in the deploy
             if need["gate"] == "all" and ship.read_rebuild_marker("gamma") != rebuild_inputs(wt):
                 raise Stop(UNCHECKED, "gamma's runs were not rebuilt by this release (its rebuild marker cannot be read "
                                       "or does not match). Deploy gamma again from the release worktree: python "
