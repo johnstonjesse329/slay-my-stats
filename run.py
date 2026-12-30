@@ -1133,11 +1133,11 @@ def _shop_splits(data: dict, local_idx: int, walk: tuple | None = None, logged: 
     return out
 
 
-def _gold_range(ps: dict, gold_before, entry_gold: int, held=()):
+def _gold_range(ps: dict, gold_before, entry_gold: int, held=(), hoarder: bool = False):
     """(least, most) gold the player could have had for a shelf; None when the save lacks it. Gold gained in the
     room may have come before or after the choice: only what a relic pays on walking in is certainly first.
     What a purchase pays out (Lucky Fysh, held on entering) is only there to buy with once the price is taken,
-    so it does not raise the most."""
+    so each purchase raises the most only by what its payout exceeds the cheapest price."""
     start = gold_before
     if start is None:
         if ps.get("current_gold") is None:
@@ -1148,11 +1148,17 @@ def _gold_range(ps: dict, gold_before, entry_gold: int, held=()):
     entry = min(entry_gold, gain)
     later = 0
     if "RELIC.LUCKY_FYSH" in held:
-        relics = set(held) | {r["choice"] for r in shop_prices_seed.relic_rows(ps) if r.get("was_picked")}
+        got = {r["choice"] for r in shop_prices_seed.relic_rows(ps) if r.get("was_picked")}
+        relics = set(held) | got
         discount = ((0.5 if "RELIC.MEMBERSHIP_CARD" in relics else 1)
                     * (0.8 if "RELIC.THE_COURIER" in relics else 1))
-        # 23 is the cheapest card a shop sells, a Common on sale: past that a price may not cancel the 15
-        later = min(15, int(23 * discount)) * len(ps.get("cards_gained") or [])
+        # How many copies one card purchase added. A relic obtained here that adds or copies cards leaves that
+        # untold, and then nothing is cancelled.
+        copies = 1 + (shop_prices_seed.BING_BONG in held) + (2 if hoarder else 0)
+        added = len(shop_prices_seed._card_ids(ps.get("cards_gained")))
+        if not got & {shop_prices_seed.BING_BONG, shop_prices_seed.DOLLY, shop_balance.ORRERY} and not added % copies:
+            # 23 is the cheapest card a shop sells, a Common on sale
+            later = added // copies * min(shop_balance._gain(15, held) * copies, int(23 * discount))
     return start + entry, start + gain - min(later, gain - entry)
 
 
@@ -1509,7 +1515,7 @@ def _node_relics(*, ps: dict, ntype: str, rtype: str, enc: str, held: set, gold_
                 can[rid] -= 1
             return rows
         courier = "RELIC.THE_COURIER" in held
-        gold = _sure_of_end(_gold_range(ps, gold_before, entry_gold, held), ps)
+        gold = _sure_of_end(_gold_range(ps, gold_before, entry_gold, held, hoarder), ps)
         # The Courier restocks a bought relic, so what is left may have arrived after the purchases: only the
         # gold left shows it could be bought.
         if courier and obtained:
@@ -2848,7 +2854,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
                 # The shelf, the purchases, the reward screens and the free cards (card_shelf).
                 for cid, picked in split["rewards"]:
                     cards_offered.setdefault(cid, []).append({**loc, "picked": picked, "reward": True})
-                gold = _sure_of_end(_gold_range(ps, gold_before, entry_gold, held_relics), ps)
+                gold = _sure_of_end(_gold_range(ps, gold_before, entry_gold, held_relics, hoarder), ps)
                 voids = ([left.void for left in split["left"]] if floor_idx in logged
                          else [_card_void(left, ps, gold) for left in split["left"]])
                 if "price_unknown" in voids or any(f.get("void") == "price_unknown" for _, f in node_relics):

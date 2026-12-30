@@ -234,20 +234,39 @@ def nonoffer_run(start_time):
 
 
 class ShopPriceBound(unittest.TestCase):
-    def test_gold_a_purchase_paid_out_is_never_ruled_out(self):
-        # Lucky Fysh: 140 on arrival, 37 paid and 15 gained, so up to 155 was held for a relic asking 149 to 201
+    def test_gold_held_only_during_a_purchase_buys_nothing(self):
+        # Lucky Fysh: 37 paid and 15 gained on one card, so the gain is never held on top of the arrival gold.
         fysh = {"map_point_type": "elite", "rooms": [{"room_type": "elite"}],
                 "player_stats": [{"current_gold": 140, "relic_choices": [{"choice": "RELIC.LUCKY_FYSH",
                                                                           "was_picked": True}]}]}
-        shop = {"map_point_type": "shop", "rooms": [{"room_type": "shop"}],
-                "player_stats": [{"current_gold": 118, "gold_spent": 37, "gold_gained": 15,
-                                  "cards_gained": [{"id": "CARD.ANGER"}],
-                                  "relic_choices": [{"choice": "RELIC.ANCHOR", "was_picked": False}]}]}
-        parsed = run.parse_run_data({"start_time": 1, "build_id": "v0.116.0", "ascension": 0,
-                                     "players": [{"character": "CHARACTER.IRONCLAD"}],
-                                     "map_point_history": [[fysh, shop]]})
-        [row] = parsed["relicsOffered"]["RELIC.ANCHOR"]
-        self.assertEqual(row.get("void"), "price_unknown")
+        # The relic asks 149 to 201; arrival gold is the gold left plus 22.
+        for left, want in ((118, "gold"), (165, "price_unknown"), (202, None)):
+            first = {**fysh, "player_stats": [{**fysh["player_stats"][0], "current_gold": left + 22}]}
+            shop = {"map_point_type": "shop", "rooms": [{"room_type": "shop"}],
+                    "player_stats": [{"current_gold": left, "gold_spent": 37, "gold_gained": 15,
+                                      "cards_gained": [{"id": "CARD.ANGER"}],
+                                      "relic_choices": [{"choice": "RELIC.ANCHOR", "was_picked": False}]}]}
+            parsed = run.parse_run_data({"start_time": 1, "build_id": "v0.116.0", "ascension": 0,
+                                         "players": [{"character": "CHARACTER.IRONCLAD"}],
+                                         "map_point_history": [[first, shop]]})
+            [row] = parsed["relicsOffered"]["RELIC.ANCHOR"]
+            with self.subTest(left=left):
+                self.assertEqual(row.get("void"), want)
+
+    def test_lucky_fysh_gold_is_cancelled_once_per_purchase_not_per_copy(self):
+        # One 23 card giving several copies pays 15 each, and all but 23 of it stays.
+        for held, hoarder, start, copies, most in ((["RELIC.BING_BONG"], False, 145, 2, 152), ([], True, 135, 3, 157)):
+            ps = {"current_gold": start + 15 * copies - 23, "gold_spent": 23, "gold_gained": 15 * copies,
+                  "cards_gained": [{"id": "CARD.ANGER"}] * copies}
+            with self.subTest(copies=copies):
+                got = run._gold_range(ps, start, 0, {"RELIC.LUCKY_FYSH", *held}, hoarder)
+                self.assertEqual(got, (start, most))
+
+    def test_lucky_fysh_gold_is_kept_when_the_copies_cannot_be_told(self):
+        ps = {"current_gold": 100, "gold_spent": 200, "gold_gained": 45,
+              "cards_gained": [{"id": "CARD.ANGER"}] * 3,
+              "relic_choices": [{"choice": "RELIC.ORRERY", "was_picked": True}]}
+        self.assertEqual(run._gold_range(ps, 255, 0, {"RELIC.LUCKY_FYSH"}), (255, 300))
 
 
 class VerifyOpenIdTests(unittest.TestCase):
