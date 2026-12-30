@@ -2,6 +2,7 @@
 import copy
 import json
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ import test_check_published as made
 import test_daily_data_check as daily
 import test_number_checks_page as overview
 from number_checks import page
+from number_checks.base import Skipped
 from test_check_published import made_up_key  # noqa: F401  (autouse)
 
 SHA = "a" * 40
@@ -73,6 +75,14 @@ def test_another_commit_on_gamma_and_an_unknown_rule_are_not_judged(tmp_path, ca
 
 def test_a_rule_out_of_time_is_its_own_exit(tmp_path, capsys):
     assert run(tmp_path, capsys, gold(), "gold_gained", budget=0)[0] == t.OUT_OF_TIME
+
+
+def test_a_rule_that_skips_and_checks_nothing_is_not_a_pass(tmp_path, capsys, monkeypatch):
+    rule = replace(cp.BY_NAME["gold_gained"], fn=lambda run: Skipped("no data"))
+    monkeypatch.setattr(cp, "RULES", [rule if r.name == rule.name else r for r in cp.RULES])
+    monkeypatch.setattr(cp, "BY_NAME", {**cp.BY_NAME, rule.name: rule})
+    rc, out = run(tmp_path, capsys, gold(), "gold_gained")
+    assert rc == t.UNJUDGED, out
 
 
 def overview_bucket():

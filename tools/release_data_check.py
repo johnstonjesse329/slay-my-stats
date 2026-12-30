@@ -141,6 +141,7 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, served=served
                 print(f"known mistake no longer seen: {rule}: {reason}")
         for rule, reasons in skipped.items():
             print(f"skipped: {rule}: {', '.join(reasons)}")
+        idle = sorted(rule for rule in skipped if rule in names and not checked[rule])
         for rule in empty:
             print(f"FAILED, checked too little: {rule}: {checked[rule]}")
         for rule, where in crashed.items():
@@ -152,8 +153,12 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, served=served
                   f"shown {short(f['published'])}, expected {short(f['expected'])}")
         by_rule = Counter(x[0] for x in {ddc.item(f) for f in bad})
         by_rule.update({rule: 1 for rule in (*empty, *crashed) if rule not in by_rule})
-        code = FAILED if by_rule else OUT_OF_TIME if unfinished else PASSED
-    except Exception as e:  # noqa: BLE001 - anything else says nothing about the numbers
+        code = FAILED if by_rule else OUT_OF_TIME if unfinished else UNJUDGED if idle else PASSED
+        if code == UNJUDGED:
+            print(f"could not judge: skipped and checked nothing: {', '.join(idle)}")
+    except KeyboardInterrupt:
+        raise
+    except BaseException as e:  # noqa: BLE001 - SystemExit too: anything else says nothing about the numbers
         note = ddc.describe(e)
         code = UNJUDGED
         print(f"could not judge: {note}")

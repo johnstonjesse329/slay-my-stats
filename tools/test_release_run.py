@@ -166,7 +166,8 @@ class Fake:
                 rc, out = self.published_run(args)
             else:
                 rc = self.published_rcs.pop(0) if self.published_rcs else 0
-                out = f"release data check: x: 1 rules, 1 runs, 1 s{'; failed: gold_gained=1' if rc == 1 else ''}"
+                out = (f"release data check: {'failed' if rc == 1 else 'x'}: 1 rules, 1 runs, 1 s"
+                       f"{'; failed: gold_gained=1' if rc == 1 else ''}")
             self.point("published")
             return rc, out
         if name == "release.py":
@@ -264,6 +265,7 @@ class World(Env):
         # prod's and gamma's rebuild markers, and what the release would rebuild with: all the same, so no rebuild
         self.inputs, self.markers = {"parser_version": 1}, {"prod": {"parser_version": 1}, "gamma": {"parser_version": 1}}
         for owner, target, new in ((release_run, "rebuild_inputs", lambda wt: dict(self.inputs)),
+                                   (release_run, "page_rules_of", lambda wt, files: release_run.page_rules(files)),
                                    (release_run.ship, "read_rebuild_marker", lambda stage, env=None: self.markers[stage])):
             p = mock.patch.object(owner, target, new)
             p.start()
@@ -1340,6 +1342,20 @@ class Beside(World):
         self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "passed")
 
 
+class WorktreeAnswers(unittest.TestCase):
+    def test_rebuild_inputs_and_page_rules_come_from_the_release_worktrees_own_tools(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tools = Path(tmp) / "tools"
+            tools.mkdir()
+            (tools / "deploy.py").write_text("def profile_rebuild_inputs(): return {'new_layout': 2}\n")
+            (tools / "release_run.py").write_text("def page_rules(files): return ['page_new'] + files\n")
+            self.assertEqual(release_run.rebuild_inputs(Path(tmp)), {"new_layout": 2})
+            self.assertEqual(release_run.page_rules_of(Path(tmp), ["a.js"]), ["page_new", "a.js"])
+
+    def test_tests_and_docs_need_no_page_rule(self):
+        self.assertEqual(release_run.page_rules(["tools/test_release.py", "tools/number_checks/notes.md"]), [])
+
+
 class Published(World):
     """The published-number rules on gamma (release_data_check.py): when they run and what their result does."""
 
@@ -1433,6 +1449,12 @@ class Published(World):
         ok, why = self.ship_prod()
         self.assertFalse(ok)
         self.assertIn("no answer yet", why)
+
+    def test_a_crashed_tool_is_unchecked_not_failed(self):
+        self.page()
+        self.fake.published_run = lambda args: (1, "Traceback: boom")
+        self.assertEqual(self.go("a"), 2, self.out())
+        self.assertEqual(self.checks()["published"]["verdict"], "unchecked")
 
     def test_could_not_judge_can_be_waived_and_leaves_the_suite_running(self):
         self.page()

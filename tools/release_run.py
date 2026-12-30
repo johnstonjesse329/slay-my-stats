@@ -336,15 +336,26 @@ def upload_needed(repo, c: dict) -> bool:
     return any(n in UPLOAD_FILES or infra_change(n) for n in names)
 
 
+def ask_worktree(wt: Path, expression: str, arg=None):
+    """`expression` (which may use `arg`) worked out by the release worktree's own tools/, so it is the code the
+    release ships and not the checkout running it: a release may change what counts as a rebuild or a page rule."""
+    code = ("import json, sys; sys.path.insert(0, 'tools'); arg = json.load(sys.stdin); "
+            f"print(json.dumps({expression}))")
+    r = subprocess.run([sys.executable, "-c", code], cwd=wt, input=json.dumps(arg), capture_output=True, text=True,
+                       timeout=120)
+    if r.returncode:
+        raise RuntimeError((r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[-1])
+    return json.loads(r.stdout.splitlines()[-1])
+
+
 def rebuild_inputs(wt: Path) -> dict:
     """deploy.profile_rebuild_inputs() of the release worktree: what its deploy compares a rebuild marker with."""
-    import deploy
-    old = deploy.SRC
-    deploy.SRC = Path(wt)
-    try:
-        return deploy.profile_rebuild_inputs()
-    finally:
-        deploy.SRC = old
+    return ask_worktree(wt, "__import__('deploy').profile_rebuild_inputs()")
+
+
+def page_rules_of(wt: Path, files: list) -> list[str]:
+    """page_rules as the release worktree has it."""
+    return ask_worktree(wt, "__import__('release_run').page_rules(arg)", files)
 
 
 def page_rules(files: list) -> list[str]:
@@ -355,6 +366,7 @@ def page_rules(files: list) -> list[str]:
         if str(folder) not in sys.path:
             sys.path.append(str(folder))
     from number_checks import registry
+    files = [f for f in files if not registry.irrelevant(f)]   # docs and tests change no figure
     if any(registry.checks_changed(f) and not f.endswith(".json") for f in files):
         return sorted(registry.BRANCH_CODE)
     return sorted(r.name for r in registry.all_rules() if r.name in registry.BRANCH_CODE
@@ -375,7 +387,11 @@ def published_needed(repo, c: dict, wt: Path) -> tuple | None:
     if prod.get("rolled_back") or prod != inputs:
         return "all", []
     base = release.rev(repo, f"origin/{release.settings(repo)['BASE']}")
-    rules = page_rules(release.glines(repo, "diff", "--name-only", "--no-renames", f"{base}..{c['tip']}"))
+    files = release.glines(repo, "diff", "--name-only", "--no-renames", f"{base}..{c['tip']}")
+    try:
+        rules = page_rules_of(wt, files)
+    except Exception as e:  # noqa: BLE001
+        raise Stop(UNCHECKED, f"which page rules this release needs is unknown ({e}).")
     return ("some", rules) if rules else None
 
 
@@ -976,7 +992,8 @@ class Run:
         if rc == PUBLISHED_OUT_OF_TIME and not again:
             self.say("run: the published numbers check ran out of time: it runs once more after the test suite.")
             return True
-        verdict = {0: "passed", 1: "failed"}.get(rc, "unchecked")
+        judged = any(x.startswith("release data check: failed") for x in out.splitlines())
+        verdict = "passed" if rc == 0 else "failed" if rc == 1 and judged else "unchecked"   # a crash judged nothing
         record(self.repo, c, "published", verdict, f"release_data_check.py exit {rc}", rules=rules)
         if verdict == "failed":
             last = next((x for x in reversed(out.splitlines()) if x.startswith("release data check:")), "")
@@ -991,8 +1008,10 @@ class Run:
         for."""
         c = self.rel()
         need = c.get("published") or {}
-        if (need.get("tip") != c["tip"] or need.get("gate") != "all" or c.get("nightly_started") == c["tip"]
-                or not settled(c, "prod")):
+        # waived before the gate could be worked out: assume a rebuild, an extra nightly run costs nothing
+        unknown = need.get("tip") != c["tip"] and settled(c, "published")
+        if (not (unknown or need.get("tip") == c["tip"] and need.get("gate") == "all")
+                or c.get("nightly_started") == c["tip"] or not settled(c, "prod")):
             return
         rc, _ = self.runner.run(NIGHTLY, self.repo, _env(), True, timeout=60)
         if rc:

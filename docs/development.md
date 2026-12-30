@@ -700,7 +700,8 @@ beside the test suite. It reads AWS only and writes nothing under `local_data/`.
 
 The answer is saved for the release tip, and `ship.py prod` is refused while it is missing or not passed. A failure
 cannot be waived. When the check could not judge (sign-in expired, data never settled, a rebuild marker unreadable,
-gamma not rebuilt), `release.py waive published --reason "..."` accepts it. A run out of time is tried once more
+gamma not rebuilt, a rule skipped without
+checking anything, the tool crashed), `release.py waive published --reason "..."` accepts it. A run out of time is tried once more
 after the suite. After a release that rebuilt runs is live, the daily data check is started once.
 
 Gamma's own test data is listed in `tools/release_data_check_accepted.json` (same format as the daily list). Rules
