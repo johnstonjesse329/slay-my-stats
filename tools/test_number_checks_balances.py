@@ -25,16 +25,17 @@ def steady():
             record(90, 45, 85)]
 
 
-def run_of(*seats, mine=0):
-    history = [{"map_point_type": "monster", "rooms": [], "player_stats": list(row)} for row in zip(*seats)]
-    doc = {"players": [{"id": i + 1} for i in range(len(seats))], "seed": "SEED", "start_time": 1000,
-           "map_point_history": [history]}
+def run_of(*seats, mine=0, rooms=(), won=False, deck=()):
+    """rooms: every floor's rooms; deck: the cards of every seat."""
+    history = [{"map_point_type": "monster", "rooms": list(rooms), "player_stats": list(row)} for row in zip(*seats)]
+    doc = {"players": [{"id": i + 1, "deck": list(deck)} for i in range(len(seats))], "seed": "SEED",
+           "start_time": 1000, "win": won, "map_point_history": [history]}
     return cp.Run({}, copy.deepcopy(doc), mine, None, cp.Game(card_types={}, known=frozenset()))
 
 
-def judge(*seats, mine=0):
+def judge(*seats, **more):
     """{rule: (rows judged, failures, not-judged entries)}"""
-    return {name: RULES[name].fn(run_of(*seats, mine=mine)) for name in NAMES}
+    return {name: RULES[name].fn(run_of(*seats, **more)) for name in NAMES}
 
 
 def failures(*seats, **more):
@@ -91,11 +92,6 @@ def test_killed_only_on_the_last_floor():
     assert two(record(), record(hp=0, damage_taken=3))["hp_balance"] == [("slot 0 floor 1 hp", 0, 47)]
 
 
-def test_healing_stops_at_max_hp():
-    assert two(record(hp=75), record(hp=80, hp_healed=20)) == {}
-    assert two(record(hp=75), record(hp=79, hp_healed=20))["hp_balance"]
-
-
 def test_a_floor_without_a_record_is_skipped():
     assert judge([record(), None, record(5)]) == {"gold_balance": (0, [], []), "hp_balance": (0, [], [])}
 
@@ -113,6 +109,68 @@ def test_a_teammates_mismatch_is_not_judged_by_the_row(mine):
     assert failures(*seats, mine=mine)["gold_balance"][0][0] == f"slot {mine} floor 1 gold"
 
 
+# -- an outright kill and the revive after the fight -----------------------------
+
+FIGHT = {"model_id": "ENCOUNTER.SLUGS", "monster_ids": ["MONSTER.X"]}
+SANDPIT = {"model_id": "ENCOUNTER.THE_INSATIABLE_BOSS", "monster_ids": ["MONSTER.X"]}
+GAMBIT = {"id": "CARD.THE_GAMBIT", "floor_added_to_deck": 1}
+
+
+def revive(cur=1, healed=1, party=2, **more):
+    """HP failures of the uploader, down from 50 to `cur` on floor 1 with `healed` healed there."""
+    mine = [record(), record(hp=cur, hp_healed=healed), record(hp=cur)]
+    more.setdefault("rooms", [SANDPIT])
+    return judge(mine, *[steady()[:1] * 3] * (party - 1), **more)["hp_balance"][1]
+
+
+def test_a_teammate_killed_outright_holds_only_what_was_healed():
+    assert revive() == [] and revive(cur=7, healed=7) == []
+    assert revive(rooms=[FIGHT], deck=[GAMBIT]) == []
+    assert revive(rooms=[FIGHT], deck=[{**GAMBIT, "id": "CARD.NEUROSURGE"}]) == []
+
+
+@pytest.mark.parametrize("planted", [
+    dict(cur=2),  # more than was healed
+    dict(cur=0),
+    dict(party=1),
+    dict(rooms=[FIGHT]),  # nothing there kills outright
+    dict(rooms=[{"model_id": "EVENT.X"}], deck=[GAMBIT]),  # no fight
+    dict(rooms=[FIGHT], deck=[{**GAMBIT, "floor_added_to_deck": 2}]),  # not held yet
+], ids=["more", "zero", "solo", "no-killer", "no-fight", "card-later"])
+def test_the_revive_is_narrow(planted):
+    assert revive(**planted)[0][0] == "slot 0 floor 1 hp"
+
+
+def test_no_revive_on_the_last_floor():
+    mine = [record(), record(hp=1, hp_healed=1)]
+    assert judge(mine, steady()[:1] * 2, rooms=[SANDPIT])["hp_balance"][1] == [("slot 0 floor 1 hp", 1, 51)]
+
+
+def test_full_hp_does_not_excuse_a_sum_above_it():
+    assert two(record(hp=75), record(hp=80, hp_healed=20))["hp_balance"] == [("slot 0 floor 1 hp", 80, 95)]
+
+
+def test_a_won_run_has_no_killing_floor():
+    died = [record(), record(), record(hp=0, damage_taken=3)]
+    assert judge(died)["hp_balance"][1] == []
+    assert judge(died, won=True)["hp_balance"][1] == [("slot 0 floor 2 hp", 0, 47)]
+
+
+def test_the_gold_clamp_needs_a_loss_on_the_floor():
+    assert two(record(-5), record(0))["gold_balance"] == [("slot 0 floor 1 gold", 0, -5)]
+    for loss in ("gold_lost", "gold_spent", "gold_stolen"):
+        assert two(record(10), record(0, **{loss: 30})) == {}
+
+
+@pytest.mark.parametrize("key, name, rows", [("current_gold", "gold_balance", 1), ("current_hp", "hp_balance", 1),
+                                             ("max_hp", "hp_balance", 1)])
+def test_a_missing_figure_is_not_judged_and_never_zero(key, name, rows):
+    bare = {k: v for k, v in record().items() if k != key}
+    n, bad, unjudged = judge([record(), bare])[name]
+    assert (bad, unjudged) == ([], [b.unrecorded(key)] * rows)
+    assert n == (0 if name == "gold_balance" else 1)  # the other health figure is still judged
+
+
 def reasons(entries, figures, planted):
     """The reason each gold failure of a planted run is excused by, or None."""
     rule = replace(RULES["gold_balance"], exceptions=b.exceptions_of(entries, figures))
@@ -122,22 +180,22 @@ def reasons(entries, figures, planted):
 
 def test_an_entry_excuses_only_its_exact_row():
     planted = with_floor(3, current_gold=93)
-    good = {"key": b.run_key({"seed": "SEED", "start_time": 1000}), "floor": 3, "field": "gold", "diff": 3,
+    good = {"key": b.run_key({"seed": "SEED", "start_time": 1000}), "seat": 0, "floor": 3, "field": "gold", "diff": 3,
             "reason": "r"}
     found, tally = reasons([good], b.GOLD, planted)
     assert found == ["r"] and tally[(b.USED, *b.entry_id(good))] == 1
-    for other in ({"diff": 2}, {"floor": 2}, {"field": "hp"}, {"key": "0" * 16}):
+    for other in ({"diff": 2}, {"seat": 1}, {"floor": 2}, {"field": "hp"}, {"key": "0" * 16}):
         assert reasons([{**good, **other}], b.GOLD, planted)[0] == [None], other
 
 
 def test_stale_entries_are_reported_on_full_data_only(monkeypatch):
-    used = {"key": "a" * 16, "floor": 1, "field": "gold", "diff": -2, "reason": "r"}
+    used = {"key": "a" * 16, "seat": 0, "floor": 1, "field": "gold", "diff": -2, "reason": "r"}
     unused = {**used, "floor": 2, "diff": 4}
     monkeypatch.setattr(b, "load", lambda: [used, unused])
     checked = Counter({(b.USED, *b.entry_id(used)): 1, (b.ROWS, "gold_balance"): 7})
     assert b.report_lines({"gold_balance"}, checked, False) == ["rows judged, gold_balance: 7"]
     stale = [line for line in b.report_lines({"gold_balance"}, checked, True) if line.startswith("stale")]
-    assert stale == [f"stale entry in balance_exceptions.json, matches no row: {'a' * 16} floor 2 gold +4"]
+    assert stale == [f"stale entry in balance_exceptions.json, matches no row: {'a' * 16} slot 0 floor 2 gold +4"]
     assert stale[0] in cp.report({"gold_balance"}, checked, Counter(), [], check_least=True)[0]
 
 
@@ -145,12 +203,13 @@ def test_the_list_holds_rows_and_nothing_about_players():
     entries = b.load()
     assert len({b.entry_id(e) for e in entries}) == len(entries)
     for e in entries:
-        assert set(e) == {"key", "floor", "field", "diff", "reason"}
+        assert set(e) == {"key", "seat", "floor", "field", "diff", "reason"}
         assert re.fullmatch("[0-9a-f]{16}", e["key"])
+        assert type(e["seat"]) is int and 0 <= e["seat"] < 16
         assert type(e["floor"]) is int and e["floor"] > 0
         assert e["field"] in ("gold", "hp", "max_hp")
         assert type(e["diff"]) is int and e["diff"]
-        assert e["reason"].startswith("not traced yet: ") and not re.search(r"\d{6}", e["reason"])
+        assert e["reason"].startswith(("not traced yet: ", "traced: ")) and not re.search(r"\d{6}", e["reason"])
 
 
 def test_the_rules_are_registered():
