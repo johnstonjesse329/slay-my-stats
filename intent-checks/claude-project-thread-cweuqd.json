@@ -27,10 +27,10 @@
           "visible": true
         },
         {
-          "selector": "#asc-tracker-cards .asc-card.asc-open",
+          "selector": "#asc-tracker-cards .asc-card.asc-open .asc-mode",
           "style": [
-            "row-gap",
-            "8px"
+            "display",
+            "grid"
           ],
           "new": true
         }
