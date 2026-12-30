@@ -59,9 +59,6 @@ class ProdLambdaErrorsAlarm(unittest.TestCase):
         a = alarms[0]
         self.assertEqual((a["Namespace"], a["MetricName"]), ("slay-my-stats", stack.PROD_ERRORS_METRIC))
         self.assertNotIn("Dimensions", a)
-        throttles = [r["Properties"] for k, r in self.of_type("prod", "AWS::CloudWatch::Alarm").items()
-                     if k.startswith("LambdaThrottlesAlarm")][0]
-        self.assertEqual(throttles["Namespace"], "AWS/Lambda")  # unchanged, region-wide
 
     def test_filters_sit_on_every_prod_function_log_group_and_nothing_else(self):
         fns = [r["Properties"] for r in self.of_type("prod", "AWS::Lambda::Function").values()
@@ -94,7 +91,7 @@ class ProdLambdaErrorsAlarm(unittest.TestCase):
         alarm = [r for k, r in alarm.items() if k.startswith("LambdaErrorsAlarm")][0]
         filters = {k for k, r in self.of_type("prod", "AWS::Logs::MetricFilter").items()
                    if r["Properties"]["MetricTransformations"][0]["MetricName"] == stack.PROD_ERRORS_METRIC}
-        self.assertEqual(len(filters), 10)
+        self.assertEqual(len(filters), 11)
         self.assertTrue(filters <= set(alarm.get("DependsOn", [])))
 
     def test_pattern_is_built_from_the_shared_terms(self):

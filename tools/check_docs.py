@@ -56,6 +56,8 @@ DRAWN = {
     "RebuildWorkerFunction": "profile rebuild",
     "RebuildLogGroup": "CloudWatch",
     "RebuildWorkerLogGroup": "CloudWatch",
+    "ThrottleWatchFunction": "throttle watch",
+    "ThrottleWatchLogGroup": "CloudWatch",
     "DigestDomainIdentity": "Amazon SES",
     "Dashboard": "dashboard",
 }
@@ -67,6 +69,8 @@ NOT_DRAWN = {  # plumbing inside a drawn box, or an output
     "DigestSchedule": "the 8 AM schedule is noted inside the Digest box",
     "DigestRecipientIdentity": "the sandbox recipient is part of the SES box",
     "BenchmarkSchedule": "the daily timing is noted in the benchmark box",
+    "ThrottleWatchSchedule": "the 5 minute timing is noted in the throttle watch box",
+    "ProdThrottlesFilter": "an alarm's metric, drawn inside the CloudWatch box (alarms)",
     "BenchmarkSelfInvoke": "a permission on the benchmark box: it invokes itself to finish a long rebuild",
     "SiteUploadRefusalsFilter": "an alarm, drawn inside the CloudWatch box (alarms)",
     "SiteUploadRefusalsAlarm": "an alarm, drawn inside the CloudWatch box (alarms)",

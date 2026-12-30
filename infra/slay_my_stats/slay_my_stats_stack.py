@@ -1,5 +1,6 @@
 from aws_cdk import (
     CfnOutput,
+    CfnResource,
     Fn,
     Duration,
     RemovalPolicy,
@@ -412,6 +413,12 @@ SITE_UPLOAD_REFUSALS_ALARM = (2, Duration.hours(1))
 PROD_LAMBDA_ERROR_TERMS = ("Traceback (most recent call last)", "Status: error", "Status: timeout",
                       "Task timed out", "Runtime.", "Runtime exited")
 PROD_ERRORS_METRIC = "ProdLambdaErrors"
+# Throttled calls to prod functions (ingest/throttle_watch.py): the count it logs, the metric the
+# filter makes of it and where it keeps its watermark.
+PROD_THROTTLES_KEY = "prod_throttles"
+PROD_THROTTLES_METRIC = "ProdThrottles"
+THROTTLE_WATCH_PARAM_NAME = "/slay-my-stats/throttle-watch/watermark"
+GAMMA_FUNCTION_PREFIX = "SlayMyStatsGammaStack-"  # what CloudFormation names gamma's functions
 
 # Monthly runaway guard on Lambda + CloudWatch + S3 spend. S3 request bursts pushed a month near
 # $1 while normal months run well under $1, so the cap is $3 (the live budgets are already $3;
@@ -421,8 +428,8 @@ KILL_SWITCH_BUDGET_USD = 3
 DATA_BUCKET_ALARM_BYTES = 3 * 2**30
 # Standing reserved-concurrency caps: the most copies of each function that run at once, and
 # so what a flood of requests can cost. The account limit is 1,000 (raised from 10); Lambda
-# keeps 100 of it unreserved. One stack reserves 10 + 20 + 20 + 60 + 1 = 111, gamma and prod
-# together 222, so both fit with plenty to spare.
+# keeps 100 of it unreserved. Gamma reserves 10 + 20 + 20 + 60 + 1 = 111 and prod one more (the
+# throttle watch), 223 together, so both fit with plenty to spare.
 PROCESS_CONCURRENCY = 10  # processing uploads: 1 GB, up to 5 minutes each, the costly one
 MOD_CONCURRENCY = 20  # the game mod's uploads
 INGEST_CONCURRENCY = 20  # the website's uploads
@@ -872,10 +879,12 @@ class SlayMyStatsStack(Stack):
             environment={"DATA_BUCKET": data_bucket.bucket_name},
         )
         data_bucket.grant_read_write(failure_fn, "users/_uploads/*")
-        # Emails you about each one. AWS sends a confirmation email first:
-        # nothing arrives until the link in it is clicked.
+        # Prod emails you about each one. AWS sends a confirmation email first:
+        # nothing arrives until the link in it is clicked. Gamma publishes to a
+        # topic nobody subscribes to.
         alert_topic = sns.Topic(self, "AlertTopic")
-        alert_topic.add_subscription(subscriptions.EmailSubscription(alert_email))
+        if not gamma:  # the test site never emails: its topic has no one on it
+            alert_topic.add_subscription(subscriptions.EmailSubscription(alert_email))
         alert_topic.grant_publish(failure_fn)
         failure_fn.add_environment("ALERT_TOPIC_ARN", alert_topic.topic_arn)
         # S3 invokes this directly. No queue in between: Lambda polling one
@@ -1175,6 +1184,8 @@ class SlayMyStatsStack(Stack):
                              # Page views (views.py): the site's access logs, one day's at a time.
                              "ACCESS_LOG_BUCKET": log_bucket.bucket_name,
                              "ACCESS_LOG_PREFIX": f"site/{distribution.distribution_id}.",
+                             # The test site's line in the Health section (health.py).
+                             "HEALTH_GAMMA_PREFIX": GAMMA_FUNCTION_PREFIX,
                              # The Health section (health.py): the burst alarm is the kill-switch budget's spend.
                              "KILL_SWITCH_BUDGET_NAME": budget_name,
                              # The HTML email (digest_html.py); SNS text if SES refuses.
@@ -1194,6 +1205,10 @@ class SlayMyStatsStack(Stack):
                 conditions={"StringEquals": {"cloudwatch:namespace": name_prefix}},
             ))
             feedback_access(self, digest_fn.role, read=("prod", "gamma"))
+            digest_fn.add_to_role_policy(iam.PolicyStatement(
+                actions=["cloudwatch:GetMetricStatistics", "cloudwatch:ListMetrics"],
+                resources=["*"],  # neither takes a resource
+            ))
             data_bucket.grant_read(digest_fn, "users/*")
             data_bucket.grant_read(digest_fn, "analytics/*")
             data_bucket.grant_put(digest_fn, "analytics/views/*")
@@ -1434,19 +1449,56 @@ class SlayMyStatsStack(Stack):
         # owner. Instead a metric filter on each prod function's log group counts the failures
         # the function logged (PROD_LAMBDA_ERROR_TERMS) into one custom metric. That misses a failure
         # that leaves no log (a function that never ran, say), which Errors would have counted.
-        # LambdaThrottles stays region-wide (gamma throttles page too): a throttled call never
-        # runs, so it leaves nothing in a log to count. To go back to Lambda's own Errors metric,
+        # LambdaThrottles can't use Lambda's region-wide metric either, and a throttled call never
+        # runs, so it leaves nothing in a log to count: every 5 minutes ThrottleWatch reads each
+        # prod function's own Throttles and logs the count, 0 included. To go back to Lambda's own Errors metric,
         # git revert the commit that added this and redeploy. The alarm depends on every filter, so
         # CloudFormation creates the filters first; on a rollback the alarm reverts first and the
         # filters are deleted after it.
         if not gamma:
             five = Duration.minutes(5)
-            def lambda_total(name):
-                return cloudwatch.Metric(namespace="AWS/Lambda", metric_name=name,
-                                         statistic="Sum", period=five)
+            watch_log_group = logs.LogGroup(
+                self, "ThrottleWatchLogGroup",
+                retention=logs.RetentionDays.ONE_MONTH,
+                removal_policy=RemovalPolicy.DESTROY,
+            )
+            watch_fn = lambda_.Function(
+                self, "ThrottleWatchFunction",
+                runtime=lambda_.Runtime.PYTHON_3_12,
+                handler="throttle_watch.lambda_handler",
+                code=ingest_code,
+                timeout=Duration.seconds(60),
+                memory_size=128,
+                log_group=watch_log_group,
+                reserved_concurrent_executions=1,  # one watermark, one run at a time
+                # The next run makes up for a missed one.
+                retry_attempts=0,
+                max_event_age=Duration.minutes(5),
+                environment={"WATERMARK_PARAM_NAME": THROTTLE_WATCH_PARAM_NAME},
+            )
+            watch_fn.add_to_role_policy(iam.PolicyStatement(
+                actions=["cloudwatch:GetMetricStatistics"], resources=["*"],  # it takes no resource
+            ))
+            watch_fn.add_to_role_policy(iam.PolicyStatement(
+                actions=["ssm:GetParameter", "ssm:PutParameter"],
+                resources=[self.format_arn(service="ssm", resource="parameter",
+                                           resource_name=THROTTLE_WATCH_PARAM_NAME.lstrip("/"))],
+            ))
+            scheduler.Schedule(
+                self, "ThrottleWatchSchedule",
+                schedule=scheduler.ScheduleExpression.rate(five),
+                target=scheduler_targets.LambdaInvoke(watch_fn, retry_attempts=0),
+                description=f"Look for throttled prod functions on {domain_name}",
+            )
+            throttled = logs.MetricFilter(
+                self, "ProdThrottlesFilter", log_group=watch_log_group,
+                filter_pattern=logs.FilterPattern.number_value(f"$.{PROD_THROTTLES_KEY}", ">=", 0),
+                metric_value=f"$.{PROD_THROTTLES_KEY}",
+                metric_namespace=name_prefix, metric_name=PROD_THROTTLES_METRIC,
+            )
             prod_log_groups = (ingest_log_group, mod_log_group, process_log_group, failure_log_group,
                                rebuild_log_group, rebuild_worker_log_group, kill_switch_log_group,
-                               digest_log_group, pick_log_group, benchmark_fn.log_group)
+                               digest_log_group, pick_log_group, benchmark_fn.log_group, watch_log_group)
             prod_failures = [
                 logs.MetricFilter(
                     self, f"ProdLambdaErrorsFilter{n}", log_group=group,
@@ -1464,8 +1516,9 @@ class SlayMyStatsStack(Stack):
             alarms = (
                 ("LambdaErrors", prod_failures[0].metric(statistic="Sum", period=five), 1,
                  "A prod function is failing (an uncaught error, a timeout or out of memory)"),
-                ("LambdaThrottles", lambda_total("Throttles"), 1,
-                 "Functions are being turned away (kill switch, a function's own cap or the account limit)"),
+                ("LambdaThrottles", throttled.metric(statistic="Sum", period=Duration.minutes(15)), 1,
+                 "A prod function is being turned away (kill switch, a function's own cap or the account "
+                 "limit), or the throttle watch stopped reporting,"),
                 ("FeedbackWriteThrottles", feedback_metric("WriteThrottleEvents"), 1,
                  "Feedback can't be saved (table write capacity)"),
                 ("FeedbackReadThrottles", feedback_metric("ReadThrottleEvents"), 1,
@@ -1479,13 +1532,19 @@ class SlayMyStatsStack(Stack):
                 alarm = cloudwatch.Alarm(
                     self, f"{name}Alarm", metric=metric, threshold=threshold, evaluation_periods=1,
                     comparison_operator=cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
-                    treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
-                    alarm_description=f"{what} on {domain_name}. Dashboard: {name_prefix}.",
+                    # The throttle watch reports every run, so silence there is itself the problem.
+                    treat_missing_data=(cloudwatch.TreatMissingData.BREACHING if name == "LambdaThrottles"
+                                        else cloudwatch.TreatMissingData.NOT_BREACHING),
+                    alarm_description=f"{what} on {domain_name}. Dashboard: {name_prefix}." + (
+                        f" The function is named in log group {watch_log_group.log_group_name}."
+                        if name == "LambdaThrottles" else ""),
                 )
                 alarm.add_alarm_action(cloudwatch_actions.SnsAction(alert_topic))
                 if name == "LambdaErrors":
                     for f in prod_failures:
                         alarm.node.add_dependency(f)
+                if name == "LambdaThrottles":
+                    alarm.node.add_dependency(throttled)
 
             # The dashboard: adoption and page views (from the morning digest), usage, and every alarm.
             day = Duration.days(1)
@@ -1569,6 +1628,14 @@ class SlayMyStatsStack(Stack):
                 ),
             ],
         )
+
+        if not gamma:
+            # Keep this after the last function: the throttle watch is told every Lambda function
+            # of the stack but itself, CDK's own provider functions too.
+            watch_fn.add_environment("FUNCTION_NAMES", Fn.join(",", [
+                r.ref for r in self.node.find_all()
+                if isinstance(r, CfnResource) and r.cfn_resource_type == "AWS::Lambda::Function"
+                and r.node.path != watch_fn.node.default_child.node.path]))
 
         CfnOutput(self, "SiteBucketName", value=site_bucket.bucket_name)
         CfnOutput(self, "DataBucketName", value=data_bucket.bucket_name)
