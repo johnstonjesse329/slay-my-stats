@@ -2,10 +2,15 @@
 // happen. A report is one GET of /perf.txt; CloudFront's access log keeps its query for the morning digest and
 // nothing reads the reply. Only these fields are sent, never a slug, run number, name, message, address or URL:
 //   all    v, b (site code version), p (page), d (phone|desktop), t (view|taps|err)
-//   view   k (load|move), s (shown|left|failed), ms, dl (load of a player page: when the player's data arrived)
+//   view   k (load|move), s (shown|left|failed|hidden), ms, dl (load of a player page: when the player's data arrived)
+//          shown run views also: su (summary painted), qd (last queued section drawn), js (time in the section steps
+//          under the summary), ly (layout forced after each), pw (how long the page waited for the party members'
+//          copies), a (back to a run already drawn). A view whose run was drawn twice sends no qd, js or ly
+//          hidden: the document was hidden when it opened and its load is not timed; pr when it was prerendering
 //   taps   n, ms (slowest), c (its control), ev (slowest Event Timing), m, mm, mx (Modded tag), ox (other
 //          pop-ups that closed by themselves)
 //   err    e (error type), f (our file), l, c (line, column)
+//   all    q (the report's number in this page load, from 1), x (a|b|c, a page load opened with ?test=)
 // Runs before every other script. Nothing here may throw into the page, touch the DOM or be stored.
 (function () {
   if (navigator.webdriver || !/^((gamma\.)?slay-my-stats\.com|localhost|127\.0\.0\.1)$/.test(location.hostname)) return;
@@ -18,7 +23,10 @@
 
   // ---- Sending -----------------------------------------------------------------------------------------
   const queue = [];
-  let sends = 0, code;
+  // A marked test visit (site/boot.js draws its variants): read once, kept for this page load only.
+  const test = new URLSearchParams(location.search).getAll("test");
+  const mark = test.length === 1 && /^[abc]$/.test(test[0]) ? { x: test[0] } : {};
+  let sends = 0, seq = 0, code;
   function post(page, t, fields) {
     // Errors have their own cap of 3. A count (n, m, mx, ox) past 1000 or a time past 120000 ms is sent as that limit;
     // line and column are sent as they are.
@@ -31,7 +39,7 @@
     }
     code ||= document.querySelector('meta[name="site-code"]')?.content;
     const phone = matchMedia("(pointer: coarse)").matches && Math.min(screen.width, screen.height) < 600;
-    const query = new URLSearchParams({ v: 1, b: code, p: page, d: phone ? "phone" : "desktop", t, ...fields });
+    const query = new URLSearchParams({ v: 1, b: code, p: page, d: phone ? "phone" : "desktop", t, ...fields, q: ++seq, ...mark });
     // Default credentials: gamma's gate needs its cookie.
     fetch(`/perf.txt?${query}`, { cache: "no-store", keepalive: true, referrerPolicy: "no-referrer" }).catch(() => {});
   }
@@ -58,22 +66,34 @@
     return [page, page];
   }
   // done: nothing more to time (shown, left, failed, or the document was hidden when it began).
-  const make = (page, key, k, start) => ({ page, key, k, start, done: hidden(), open: 0, taps: {} });
+  // draw: how a run view was drawn (su, qd, js, ly, pw, a).
+  const make = (page, key, k, start) => ({ page, key, k, start, done: hidden(), open: 0, taps: {}, draw: {} });
   let view = make(...here(), "load", 0), previous = null;
+  view.background = hidden();
   // The last tap or click, and the last hashchange or popstate: when it happened (At, the event's own time) and when
   // its listener ran (Seen), which is later when the page was busy.
   let tapAt = -1e9, tapSeen = -1e9, navAt = -1e9, navSeen = -1e9;
 
   function close(v, s) {
     v.done = true;
-    later(v.page, "view", { k: v.k, s, ms: Math.round(now() - v.start), ...(v.dl ? { dl: v.dl } : {}) });
+    const fields = { k: v.k, s, ms: Math.round(now() - v.start), ...(v.dl ? { dl: v.dl } : {}) };
+    if (s === "shown" && v.page === "run") {
+      for (const k of ["su", "qd", "js", "ly", "pw", "a"]) {
+        // A second drawing's section figures would be a mix with the first's.
+        if (v.draw[k] != null && !(v.draw.twice && /^(qd|js|ly)$/.test(k))) fields[k] = Math.round(v.draw[k]);
+      }
+    }
+    later(v.page, "view", fields);
   }
 
   function begin(page, key) {
     if (view.page === page && (key == null || view.key === key)) return;
     if (view.page === page && view.key == null) { view.key = key; return; }
+    // Opened in the background, and no press or navigation since it came to the front: what it goes on to draw
+    // is still that load, never timed.
+    if (view.background && !press) { view.page = page; view.key = key; return; }
     // Not shown yet and the visitor has done nothing since: the same wait, under its right name.
-    if (!view.done && tapAt <= view.start && navAt <= view.start) { view.page = page; view.key = key; view.asked = false; return; }
+    if (!view.done && tapAt <= view.start && navAt <= view.start) { view.page = page; view.key = key; view.asked = false; view.draw = {}; return; }
     const at = now(), nav = navSeen >= tapSeen && at - navSeen < 500, since = (nav ? navSeen : at) - tapSeen;
     const start = since >= 0 && since <= 500 ? tapAt : nav ? navAt : at;
     if (!view.done) close(view, "left");
@@ -90,6 +110,31 @@
     const key = v.key;
     afterPaint(() => { if (v === view && !v.done && v.key === key && !hidden()) close(v, "shown"); });
   }
+  // The run page's drawing (js/run-detail.js): its summary is in the document, a step under it has run
+  // (ran and layout are durations), its last queued section is in. `again`: back to a run still drawn.
+  // `waiting` and `arrived`: the page has nothing left to draw until the party members' copies are in. The first
+  // unanswered `waiting` of a drawing counts.
+  const drawing = () => (view.page === "run" && !view.done ? view.draw : null);
+  function summary() {
+    const v = view, d = drawing();
+    if (!d) return;
+    delete d.a;
+    delete d.from;
+    if (d.asked) { d.twice = true; return; }
+    d.asked = true;
+    afterPaint(() => { if (!hidden()) d.su = now() - v.start; });
+  }
+  function step(ran, layout) {
+    const d = drawing();
+    if (d) { d.js = (d.js || 0) + ran; d.ly = (d.ly || 0) + layout; }
+  }
+  function queued() { const d = drawing(); if (d) d.qd = now() - view.start; }
+  function waiting() { const d = drawing(); if (d) d.from ??= now(); }
+  function arrived() {
+    const d = drawing();
+    if (d && d.from != null) { d.pw = (d.pw || 0) + now() - d.from; delete d.from; }
+  }
+  function again() { const d = drawing(); if (d) d.a = 1; }
   function data() { if (profile && view.k === "load" && !view.done) view.dl = Math.round(now()); }
   function failed() { if (!view.done) close(view, "failed"); }
 
@@ -171,7 +216,11 @@
   });
   on(window, "scroll", disturb);
   on(window, "keydown", () => { press++; disturb(); });
-  const navigated = e => { navAt = e.timeStamp; navSeen = now(); };
+  const navigated = e => {
+    navAt = e.timeStamp;
+    navSeen = now();
+    if (!hidden()) view.background = false;
+  };
   on(window, "hashchange", navigated);
   on(window, "popstate", navigated);
 
@@ -224,6 +273,11 @@
   on(window, "error", e => { if (e instanceof ErrorEvent) error(e.error, e.filename, e.lineno, e.colno); });
   on(window, "unhandledrejection", e => error(e.reason));
 
+  // ---- Opened in the background ------------------------------------------------------------------------
+  safe(() => {
+    if (view.background) later(view.page, "view", { k: "load", s: "hidden", ms: 0, ...(document.prerendering ? { pr: 1 } : {}) });
+  })();
+
   // ---- Leaving -----------------------------------------------------------------------------------------
   function leave() {
     for (const t of open) { t.wait = 0; commit(t); }
@@ -234,5 +288,7 @@
   on(document, "visibilitychange", () => { if (hidden()) leave(); });
   on(window, "pagehide", leave);
 
-  window.SmsSpeed = { begin: safe(begin), shown: safe(shown), data: safe(data), failed: safe(failed), tipShown: safe(tipShown), tipHidden: safe(tipHidden) };
+  window.SmsSpeed = { begin: safe(begin), shown: safe(shown), data: safe(data), failed: safe(failed),
+    summary: safe(summary), step: safe(step), queued: safe(queued), waiting: safe(waiting), arrived: safe(arrived),
+    again: safe(again), tipShown: safe(tipShown), tipHidden: safe(tipHidden) };
 })();

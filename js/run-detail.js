@@ -198,8 +198,10 @@ function syncRunHash() {
 // The header's "Copy link" button: this page's own address with the run in
 // the hash, which openRunLink() turns back into this run for whoever opens it.
 function copyRunLink(ts, btn) {
-  const url = location.href.split("#")[0] + "#" + runDetailHash(ts);
-  navigator.clipboard.writeText(url).then(() => {
+  const url = new URL(location.href);
+  url.searchParams.delete("test");   // the test mark (site/boot.js) is not passed on
+  url.hash = runDetailHash(ts);
+  navigator.clipboard.writeText(url.href).then(() => {
     if (btn.classList.contains("run-copy-link-icon")) {
       btn.classList.add("copied");
       setTimeout(() => btn.classList.remove("copied"), 1200);
@@ -742,9 +744,11 @@ function startRunQueue(steps, done) {
   next();
 }
 
-function drawRunStep(queue) {
+// `more`, when several steps are drawn in one task: whether another follows this one.
+function drawRunStep(queue, more) {
   queue.note.remove();   // taken out and put back, so it is never a box that moved
   let step;
+  const speed = window.SmsSpeed, began = performance.now();   // page speed reports (site/speed.js)
   try {
     // A section the run does not have takes no frame of its own: the next one is drawn with it.
     do { step = queue.steps.shift(); step.draw(); } while (step.absent && queue.steps.length);
@@ -755,9 +759,16 @@ function drawRunStep(queue) {
     queue.done(false);
     throw error;
   }
+  if (speed) {
+    // The layout the task's last step leaves behind is made now, so it is timed apart from the steps' own code.
+    const ran = performance.now();
+    if (!more || !queue.steps.length || !more()) void document.getElementById("detail-content").offsetHeight;
+    speed.step(ran - began, performance.now() - ran);
+  }
   if (queue.steps.length) { document.getElementById("detail-content").append(queue.note); return; }
   runQueue = null;
   document.getElementById("detail-content").style.minHeight = "";
+  speed?.queued();
   queue.done(true);
 }
 
@@ -777,7 +788,8 @@ function hideUndrawn(steps) {
 function drawRunThrough(id) {
   const queue = runQueue;
   if (!queue || queue.token !== detailRenderToken) return;
-  while (runQueue === queue && (!id || queue.steps.some(step => step.ids.includes(id)))) drawRunStep(queue);
+  const more = () => !id || queue.steps.some(step => step.ids.includes(id));
+  while (runQueue === queue && more()) drawRunStep(queue, more);
 }
 window.addEventListener("beforeprint", () => drawRunThrough());
 
@@ -854,11 +866,13 @@ function drawDetailRun(run, token, drawn, fresh) {
     fetched?.catch(() => {});   // handled below, once the run is drawn
     showRunCopy(run, run, "", null, ok => {
       if (!ok || !fetched) { drawn(); return; }
+      window.SmsSpeed?.waiting();
       fetched.then(copies => {
+        if (token === detailRenderToken) window.SmsSpeed?.arrived();
         if (currentPage !== "detail") { if (token === detailRenderToken) pageDirty.detail = true; return; }
         if (token !== detailRenderToken || !copies.some(copy => copy?.measured?.length)) return;
         detailDamageRuns = copies;
-        renderDetailKeepCharts(run);
+        if (!noMapsOrCharts()) renderDetailKeepCharts(run);
         renderPartySupport(run, copies);
       }).finally(drawn);
     });
@@ -868,7 +882,9 @@ function drawDetailRun(run, token, drawn, fresh) {
   document.querySelectorAll("#detail-run-header .party-tab").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.who === who)));
   content.classList.toggle("party-loading", !fresh);   // another run keeps the spinner instead
   const wanted = who === "all" ? partners : partners.filter(p => p.slug === who);
+  if (wanted.length) window.SmsSpeed?.waiting();
   Promise.all(wanted.map(p => loadPartnerCopy(p.slug, p.ts))).then(copies => {
+    if (token === detailRenderToken) window.SmsSpeed?.arrived();
     if (currentPage !== "detail") { if (token === detailRenderToken) pageDirty.detail = true; drawn(); return; }
     if (token !== detailRenderToken) { drawn(); return; }
     content.classList.remove("party-loading");
@@ -999,8 +1015,12 @@ function showRunCopy(run, owner, note = "", players = null, done = () => {}) {
   const content = document.getElementById("detail-content"), height = content.style.minHeight;
   releaseRunArea();
   content.style.minHeight = height;   // the former run's, until the last section is in
+  window.SmsSpeed?.summary();
   startRunQueue(steps, done);
 }
+
+// Test variant c (site/boot.js): the maps and floor charts steps draw nothing.
+const noMapsOrCharts = () => document.documentElement.dataset.test === "c";
 
 // The floor charts section holds charts that answer hover and resize: none of the previous run's stay.
 function destroyFloorCharts() {
@@ -1216,19 +1236,21 @@ function fillRunCopy(run, owner, note, players) {
     step(["deck-relics", "synergies"], () => renderDetailDeckRelics(run)),
     step(["whatif"], () => renderDetailWhatIf(run)),
     step(["timeline"], () => renderDetailTimeline(run)),
-    step(["maps"], () => renderDetailMaps(run)),
+    step(["maps"], () => { if (!noMapsOrCharts()) renderDetailMaps(run); }),
     step(["records"], () => renderRunRecords(run)),
     step(["help"], () => renderRunHelp(run)),
     // One step: party charts, drag to select and the return values expect every chart to be there.
     step(["floor-charts"], () => {
-      chartsBox.removeAttribute("hidden");
-      renderDetailHpChart(run);
-      renderDetailGoldChart(run);
-      renderDetailDeckChart(run);
-      renderDetailRelicChart(run);
-      renderDetailKeepCharts(run, Boolean(players));
-      if (players) renderPartyCharts(players);
-      document.getElementById("detail-keep-heading").hidden = document.getElementById("detail-keep-box").style.display === "none";
+      if (!noMapsOrCharts()) {
+        chartsBox.removeAttribute("hidden");
+        renderDetailHpChart(run);
+        renderDetailGoldChart(run);
+        renderDetailDeckChart(run);
+        renderDetailRelicChart(run);
+        renderDetailKeepCharts(run, Boolean(players));
+        if (players) renderPartyCharts(players);
+        document.getElementById("detail-keep-heading").hidden = document.getElementById("detail-keep-box").style.display === "none";
+      }
       renderPartySupport(owner, players?.map(p => p.run) || [run]);
       renderDeckActCounts(run, players);
       renderRelicActCounts(run, players);
@@ -1237,7 +1259,7 @@ function fillRunCopy(run, owner, note, players) {
         const target = document.getElementById(button.dataset.section);
         const count = button.dataset.section === "detail-synergies"
           ? parseInt(target?.querySelector(".deck-group-count")?.textContent, 10) : NaN;
-        setJumpButton(button, target?.firstElementChild ? (Number.isFinite(count) ? count : true) : false);
+        setJumpButton(button, target?.firstElementChild && !target.hidden ? (Number.isFinite(count) ? count : true) : false);
       }
       markDetailNavEdges();
       detailDrawnTs = owner.ts;
@@ -1248,6 +1270,7 @@ function fillRunCopy(run, owner, note, players) {
     for (const { ids } of steps.slice(0, -1)) ids.forEach(id => { document.getElementById(id).innerHTML = ""; });
     chartsBox.hidden = true;
     const present = runSectionsPresent(run);
+    if (noMapsOrCharts()) present["detail-maps"] = present["detail-floor-charts"] = false;
     for (const each of steps) each.absent = each.ids.every(id => id in present && !present[id]);
     for (const button of detailSectionNav.querySelectorAll("[data-section]")) {
       setJumpButton(button, present[button.dataset.section] ?? true);
