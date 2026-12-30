@@ -88,6 +88,13 @@ class UploadFights(unittest.TestCase):
                 FakeStore({key: gz(*(json.dumps(r).encode() for r in docs))}), key)
         self.assertEqual([("facts" in got[r["start_time"]]) for r in docs], [False, True])
 
+    def test_an_upload_stamp_that_is_no_date_keeps_the_facts(self):
+        raw = {**RUN, "win": True, "players": [{"character": "CHARACTER.SILENT"}]}
+        key = KEY.replace("19700101", "19700100")
+        with mock.patch.object(benchmark, "run_fights", return_value=[[{"each": [1], "build": (0, 106)}]]):
+            got = benchmark.upload_fights(FakeStore({key: gz(json.dumps(raw).encode())}), key)
+        self.assertIn("facts", got[1])
+
     def test_a_win_whose_facts_cannot_be_read_keeps_the_rest_and_is_logged(self):
         raw = {**RUN, "win": True, "players": [{"character": "CHARACTER.SILENT", "deck": ["CARD.A"]}]}
         out = io.StringIO()
