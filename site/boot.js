@@ -817,6 +817,10 @@
     const small = (text, cls) => el("small", { className: (cls ? `${cls} ` : "") + "showcase-run-mode", textContent: text });
     const href = r => `/u/${encodeURIComponent(r.slug)}` + (r.ts ? `#detail/${r.ts}` : "");
     const who = r => el("a", { className: "site-row-name", href: href(r), textContent: r.name });
+    // A record or flawless row's ascension: a Dread run shows the gem, as dreadLabelHtml's compact form
+    // does. The gem sits above the row's link overlay (for its title), so a click on it follows the row's run.
+    const ascCell = r => cell("showcase-asc", [r.mode !== "dread" ? `A${r.asc}` : el("img", { className: "detail-run-dread",
+      src: "/ui_icons/dread.png", width: 64, height: 64, alt: "Dread", title: "Dread", onclick: () => { location.href = href(r); } })]);
     // A character's head and name; nothing for a run whose uploader's seat is unknown.
     const charKids = (r, alt, cls) => !r.char ? [] : [
       ...(icon(r.char) ? [el("img", { className: "showcase-char-icon", src: icon(r.char), alt: alt ? titleCaseId(r.char) : "" })] : []),
@@ -859,7 +863,7 @@
         fill((set?.[key] || []).map(r => el("tr", {}, [
           playerCell(r),
           cell("showcase-char", charKids(r, true, "hof-word")),
-          cell("showcase-asc", [`A${r.asc}`]),
+          ascCell(r),
           cell("showcase-figure", [key === "fastest" ? clock(r.n) : fmtInt(r.n),
             ...(r.card ? [small(catalog.cardData?.[r.card]?.title || fmtCard(r.card))] : [])]),
           cell("recent-meta", [whenLabel(r.ts, true)]),
@@ -898,7 +902,7 @@
       body.replaceChildren(...rows.slice(from, from + HOF_PAGE).map(r => el("tr", {}, [
         cell("showcase-player", [who(r), el("span", { className: "hof-under showcase-char" }, charKids(r))]),
         cell("showcase-char", charKids(r)),
-        cell("showcase-asc", [`A${r.asc}`]),
+        ascCell(r),
         cell("recent-meta", [whenLabel(r.ts, true)]),
       ])));
       pager.hidden = rows.length <= HOF_PAGE;

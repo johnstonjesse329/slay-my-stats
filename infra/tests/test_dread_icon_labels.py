@@ -30,7 +30,7 @@ ALLOWED = [
     ("boot.js", 'label.split("Dread")', "withDreadGem: boot.js\'s gem label, where the bundle\'s helper is not loaded"),
     ("boot.js", "${before}Dread ", "withDreadGem: word then gem"),
     ("boot.js", 'dread: "Dread wins"', "sort option text is an <option>, cannot hold an image"),
-    ("boot.js", 'alt: "Dread", title: "Dread"', "the lit gem on a player card names itself"),
+    ("boot.js", 'alt: "Dread", title: "Dread"', "the gem alone names itself: a player card, a Hall of Fame ascension cell"),
     ("boot.js", "Dread <img", "players page tile label: word then gem"),
     ("boot.js", "with a Dread win", "Players tile caption: a plain sentence, the count and the word read together"),
 ]
