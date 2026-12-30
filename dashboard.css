@@ -561,6 +561,8 @@ html { -webkit-tap-highlight-color: transparent; }
 .cards-coop-tag { display: inline-block; margin-left: 0.4rem; padding: 0 0.35rem; border: 1px solid rgba(157, 184, 240, 0.45); border-radius: 4px; color: #9db8f0; font-size: var(--fs-xs); line-height: 1.4; vertical-align: 1px; }
 /* You / All players: phones only (the desktop table shows both). */
 #cards-who, #relics-table-who { display: none; margin-bottom: 0.6rem; }
+/* Rewards / Shops, above the table's caption. */
+#cards-view { margin-bottom: 0.75rem; }
 /* Seed Data, same idea: a snug list, and the picked seed's deck and relics
    beside it (previewSeed) instead of under its row. */
 .seeds-list { flex: 1 1 auto; min-width: 0; }
@@ -4571,7 +4573,8 @@ html:not(:has(body[data-page]:not([data-page="overview"]))) { scroll-padding-top
      the screen scrolls sideways inside its own wrapper (.pivot-wrap), never the page. */
   #cards-table-main .relics-name { overflow-wrap: normal; word-break: normal; }
   #relics-table .relics-name { overflow-wrap: break-word; word-break: normal; }
-  #cards-table-main td:first-child, #cards-table-main th:first-child { min-width: 11.5rem; }
+  /* Narrow enough that the third figure column (Win % picked, Win % bought) is on screen. */
+  #cards-table-main td:first-child, #cards-table-main th:first-child { min-width: 10.25rem; }
   /* The Seeds list flows with the page here, so its column headings stick below the filter bar, not under it. */
   #seeds-table thead { top: var(--filter-bar-h, 0px); }
 }
@@ -4642,3 +4645,9 @@ html.profile-loading .profile-loading-note { display: flex; margin-top: 48px; }
 .profile-loading-note span::after { content: attr(data-later); height: 0; overflow: hidden; visibility: hidden; }
 @media (max-width: 900px) { html.profile-loading .profile-loading-note { margin-top: 32px; } }
 .help-tip-sub { color: var(--text-faint); }
+
+/* The narrowest phones: the card sits above its name, so the three figure columns still fit. */
+@media (max-width: 360px) {
+  #cards-table-main td:first-child, #cards-table-main th:first-child { min-width: 6.25rem; }
+  #cards-table-main .relics-name { flex-direction: column; align-items: flex-start; gap: 2px; }
+}

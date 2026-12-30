@@ -50,34 +50,35 @@ def relics(total):
 
 
 class TotalsTests(unittest.TestCase):
-    """[obtained, wins, bought, wins bought, offers, wins skipped, granted, wins granted]"""
+    """[obtained, wins, bought, wins bought, offers, wins skipped, granted, wins granted, shop offers,
+    wins of shop offers not bought]"""
 
     def test_granted_void_shop_and_parasol_rows(self):
         got = relics(handler.tally(RUNS, "a"))
-        self.assertEqual(got["RELIC.ELITE"], [2, 1, 0, 0, 0, 0, 2, 1])
-        self.assertEqual(got["RELIC.BOUGHT"], [2, 2, 2, 2, 3, 0, 0, 0])
-        self.assertEqual(got["RELIC.SHELF"], [1, 0, 1, 0, 2, 1, 0, 0])
+        self.assertEqual(got["RELIC.ELITE"], [2, 1, 0, 0, 0, 0, 2, 1, 0, 0])
+        self.assertEqual(got["RELIC.BOUGHT"], [2, 2, 2, 2, 3, 0, 0, 0, 3, 0])
+        self.assertEqual(got["RELIC.SHELF"], [1, 0, 1, 0, 2, 1, 0, 0, 2, 1])
         self.assertNotIn("RELIC.POOR", got)
-        self.assertEqual(got["RELIC.PARASOL"], [1, 1, 0, 0, 1, 1, 1, 1])
-        self.assertEqual(got["RELIC.LOST"], [1, 0, 0, 0, 1, 0, 0, 0])
-        self.assertEqual(got["RELIC.PARTIAL"], [1, 1, 0, 0, 0, 0, 1, 1])
+        self.assertEqual(got["RELIC.PARASOL"], [1, 1, 0, 0, 1, 1, 1, 1, 0, 0])
+        self.assertEqual(got["RELIC.LOST"], [1, 0, 0, 0, 1, 0, 0, 0, 0, 0])
+        self.assertEqual(got["RELIC.PARTIAL"], [1, 1, 0, 0, 0, 0, 1, 1, 0, 0])
 
     def test_published_layout(self):
         stats = handler.empty_stats()
         self.assertEqual((stats["pickSlots"], stats["givenVersion"]), (7, 1))
-        self.assertEqual((handler.PICK_SLOTS, handler.OFFERS_VERSION), (8, 5))
+        self.assertEqual((handler.PICK_SLOTS, handler.OFFERS_VERSION), (10, 6))
 
-    def test_eight_slot_tallies_merge_onto_a_seven_slot_total_which_gains_no_given_version(self):
+    def test_ten_slot_tallies_merge_onto_a_seven_slot_total_which_gains_no_given_version(self):
         old = {"pickSlots": 7, "solo": {"picks": {"IRONCLAD": {"relics": {"RELIC.ELITE": [3, 2, 0, 0, 1, 0, 1]}}}}}
         total = handler.merge_stats(old, handler.tally(RUNS, "a"))
-        self.assertEqual(relics(total)["RELIC.ELITE"], [5, 3, 0, 0, 1, 0, 3, 1])
+        self.assertEqual(relics(total)["RELIC.ELITE"], [5, 3, 0, 0, 1, 0, 3, 1, 0, 0])
         self.assertNotIn("givenVersion", total)
         self.assertEqual(total["pickSlots"], 7)
 
-    def test_a_seven_slot_tally_merges_onto_an_eight_slot_total(self):
+    def test_a_seven_slot_tally_merges_onto_a_ten_slot_total(self):
         total = handler.tally(RUNS, "a")
         handler.merge_stats(total, {"solo": {"picks": {"IRONCLAD": {"relics": {"RELIC.ELITE": [1, 1, 0, 0, 0, 0, 1]}}}}})
-        self.assertEqual(relics(total)["RELIC.ELITE"], [3, 2, 0, 0, 0, 0, 3, 1])
+        self.assertEqual(relics(total)["RELIC.ELITE"], [3, 2, 0, 0, 0, 0, 3, 1, 0, 0])
 
     def test_the_acts_file_carries_given_version_and_never_gains_it(self):
         total = handler.tally(RUNS, "a")

@@ -1,0 +1,62 @@
+{
+  "branch": "claude/project-thread-m1rfu8",
+  "summary": "The Cards page table splits card rewards from shop cards",
+  "acceptance": [
+    "The Cards page table has a Rewards / Shops switch, on Rewards first",
+    "A line under the card count says what the chosen view counts",
+    "Shops reads Buy rate, Win % bought and Win % unbought"
+  ],
+  "player": "splitswigs",
+  "checks": [
+    {
+      "name": "Rewards is shown first",
+      "path": "/u/{player}#cards",
+      "viewport": [1920, 1080],
+      "ready_when": "#cards-tbody tr",
+      "expect": [
+        {"selector": "#cards-view .roster-seg-btn", "count": 2, "new": true},
+        {"selector": "#cards-view-rewards", "text": "Rewards", "new": true},
+        {"selector": "#cards-view-shops", "text": "Shops", "new": true},
+        {"selector": "#cards-view-rewards", "attr": ["aria-pressed", "true"], "new": true},
+        {"selector": "#cards-explainer", "text": "Card rewards from fights, events and Ancients. Shop cards are under Shops.", "new": true},
+        {"selector": "#cards-thead th[data-sort='pickRate']", "text": "Pick rate"}
+      ]
+    },
+    {
+      "name": "Shops shows buy rates",
+      "path": "/u/{player}#cards",
+      "viewport": [1920, 1080],
+      "ready_when": "#cards-tbody tr",
+      "steps": [{"click": "#cards-view-shops, #cards-thead th[data-sort='pickRate']"}],
+      "expect": [
+        {"selector": "#cards-view-shops", "attr": ["aria-pressed", "true"], "new": true},
+        {"selector": "#cards-thead th[data-sort='pickRate']", "text": "Buy rate", "new": true},
+        {"selector": "#cards-thead th[data-sort='winSkipped']", "text": "Win % unbought", "new": true},
+        {"selector": "#cards-explainer", "text": "Shop cards you could afford. Gold also goes to relics, potions and removals, so buy rates run low.", "new": true},
+        {"selector": "#cards-tbody tr", "min": 1}
+      ]
+    },
+    {
+      "name": "Phone has the switch",
+      "path": "/u/{player}#cards",
+      "viewport": [390, 844],
+      "ready_when": "#cards-tbody tr",
+      "expect": [
+        {"selector": "#cards-view", "visible": true, "new": true},
+        {"selector": "#cards-view-rewards", "attr": ["aria-pressed", "true"], "new": true},
+        {"selector": "#cards-explainer", "text": "Card rewards from fights, events and Ancients.", "new": true}
+      ]
+    },
+    {
+      "name": "Phone Shops view",
+      "path": "/u/{player}#cards",
+      "viewport": [390, 844],
+      "ready_when": "#cards-tbody tr",
+      "steps": [{"click": "#cards-view-shops, #cards-thead th[data-sort='pickRate']"}],
+      "expect": [
+        {"selector": "#cards-thead th[data-sort='winPicked']", "text": "Win % bought", "new": true},
+        {"selector": "#cards-explainer", "text": "Shop cards you could afford.", "new": true}
+      ]
+    }
+  ]
+}

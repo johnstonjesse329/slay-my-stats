@@ -12,6 +12,14 @@ let cardsSortKey      = "offered";
 let cardsSortDir      = -1; // -1 = descending
 // The oldest handler.py SINCE_VERSION whose cardsSince tallies count runs the way runCountsSince does.
 const CARDS_SINCE_MIN_VERSION = 2;
+// Which offers the table counts, "rewards" or "shops". A view, not a filter: no pill, and clearing filters keeps it.
+let cardsView = "rewards";
+const CARDS_VIEW_TEXT = {
+  rewards: "Card rewards from fights, events and Ancients. Shop cards are under Shops.",
+  shops: "Shop cards you could afford. Gold also goes to relics, potions and removals, so buy rates run low.",
+};
+const CARDS_THIN_OFFERS = 50; // under this many all-players offers a rate is mostly luck, so it can't top a sort
+const CARDS_RATE_KEYS = new Set(["gPickRate", "gWinPicked", "gWinSkipped"]);
 
 (function initCardsFilters() {
   // A choice the shared bar names on phones (cardsPagePills): redraw the page, then the bar.
@@ -26,7 +34,7 @@ const CARDS_SINCE_MIN_VERSION = 2;
   // Card name filter
   document.getElementById("cards-name-filter").addEventListener("input", (e) => {
     cardsNameFilter = e.target.value.trim().toLowerCase();
-    renderCardsPage();
+    renderCardsTable();
   });
 
   // Only runs since a card's last change (DATA.cardLastChange): older runs played a different card.
@@ -39,6 +47,16 @@ const CARDS_SINCE_MIN_VERSION = 2;
   document.getElementById("cards-include-other-chars").addEventListener("change", (e) => {
     cardsIncludeOtherChars = e.target.checked;
     redrawChoice();
+  });
+
+  // Rewards / Shops.
+  ["rewards","shops"].forEach(v => {
+    document.getElementById(`cards-view-${v}`).addEventListener("click", () => {
+      cardsView = v;
+      ["rewards","shops"].forEach(x =>
+        document.getElementById(`cards-view-${x}`).setAttribute("aria-pressed", String(x === v)));
+      renderCardsTable();
+    });
   });
 
   // You / All players: phones have room for four of the eight figure columns,
@@ -159,8 +177,11 @@ function cardSinceText(b) {
 function aggregateCards() {
   const act = activeAct();
   const byCard = {};
+  const shops = cardsView === "shops";
   filterRuns().forEach(run => {
-    Object.entries(countedCardRows(run.cardsOffered)).forEach(([id, locs]) => {
+    Object.entries(countedCardRows(run.cardsOffered)).forEach(([id, rows]) => {
+      const locs = rows.filter(loc => isShopRow(loc, run) === shops);
+      if (!locs.length) return;
       if (act && !locs.some(loc => offerAct(run, loc.floor) === act)) return;
       // Runs of a build before the card's last change played another card, so they are left out.
       const since = DATA.cardLastChange?.[id];
@@ -190,15 +211,17 @@ function aggregateCards() {
 }
 
 // Everybody's tally of each card under the same filters as the player's own:
-// { id: [picks, wins, buys, buyWins, offers, skipWins] }, or null while the site
-// totals load, when the filters have none (Daily, Blitz, Custom), or when they
-// were counted before offers were kept. With an act picked, the offers made
-// in that act.
+// { id: [offers, picks, pickWins, skipWins] } of the chosen view, or null while the
+// site totals load, when the filters have none (Daily, Blitz, Custom), or when they
+// were counted before offers or the shop split were kept. With an act picked, the
+// offers made in that act.
 function globalCardTallies() {
   if (!siteStatsForFavs || siteStatsForFavs.pickSlots !== 7) return null;
   if (actPending()) return {};   // the columns stay, their cells read "…"
   const all = favTalliesAll(activeAct());
   if (!all) return null;
+  const doc = activeAct() ? actStatsFor(activeAct()) : siteStatsForFavs;
+  if (!(doc && doc.shopVersion >= 1)) return null;   // without it, shop offers can't be told from rewards
   // Since each card's last change: its "cardsSince" tally (handler.py), absent when no run of that range
   // exists; a total counted before those tallies, or by an older rule, hides the columns rather than mislead.
   if (cardsSinceChange && !(siteStatsForFavs.sinceVersion >= CARDS_SINCE_MIN_VERSION)) return null;
@@ -207,8 +230,14 @@ function globalCardTallies() {
   const chars = sharedActiveChar === "ALL" ? Object.keys(all.picks) : [sharedActiveChar];
   chars.forEach(char => {
     const add = (id, q) => {
-      const b = byId[id] || (byId[id] = [0, 0, 0, 0, 0, 0]);
-      q.forEach((n, i) => { b[i] += n; });
+      // The slots are handler.py's: the shop's share is 8 (offers), 2 and 3 (buys and their wins)
+      // and 9 (wins not bought); rewards are what is left of the total, granted ones left out.
+      const [picks = 0, wins = 0, buys = 0, buyWins = 0, offers = 0, skipWins = 0,
+        granted = 0, grantedWins = 0, shopOffers = 0, shopSkipWins = 0] = q;
+      const side = cardsView === "shops" ? [shopOffers, buys, buyWins, shopSkipWins]
+        : [offers - shopOffers, picks - granted - buys, wins - grantedWins - buyWins, skipWins - shopSkipWins];
+      const b = byId[id] || (byId[id] = [0, 0, 0, 0]);
+      side.forEach((n, i) => { b[i] += n; });
     };
     Object.entries(all.picks[char]?.cards || {}).forEach(([id, q]) => { if (!cardsSinceChange || !last[id]) add(id, q); });
     if (cardsSinceChange) Object.entries(all.picks[char]?.cardsSince || {}).forEach(([id, q]) => add(id, q));
@@ -216,8 +245,32 @@ function globalCardTallies() {
   return byId;
 }
 
+// Sorts the table's rows in place by the chosen column.
+function sortCardRows(rows) {
+  const STRING_COLS = new Set(["title", "owner", "type", "rarity"]);
+  const thin = r => CARDS_RATE_KEYS.has(cardsSortKey) && !(r.gOffered >= CARDS_THIN_OFFERS);
+  return rows.sort((a, b) => {
+    if (thin(a) !== thin(b)) return thin(a) ? 1 : -1;   // after all others, whichever the direction
+    const av = a[cardsSortKey], bv = b[cardsSortKey];
+    let cmp;
+    if (STRING_COLS.has(cardsSortKey)) {
+      cmp = String(av ?? "").localeCompare(String(bv ?? ""));
+    } else {
+      cmp = (av ?? -Infinity) - (bv ?? -Infinity);
+    }
+    return cardsSortDir * (cmp || a.title.localeCompare(b.title));
+  });
+}
+
 function renderCardsPage() {
   renderCardFavorites();
+  renderCardsTable();
+}
+
+// The table alone: the view, the sort and the name filter change nothing in the favorites.
+function renderCardsTable() {
+  const explainer = document.getElementById("cards-explainer");   // aria-live: written only on a change
+  if (explainer.textContent !== CARDS_VIEW_TEXT[cardsView]) explainer.textContent = CARDS_VIEW_TEXT[cardsView];
   renderActFilter("cards-act-group", renderCardsPage);
   const raw  = aggregateCards();
   const global = globalCardTallies();
@@ -243,12 +296,12 @@ function renderCardsPage() {
     const meta = cardData[id] || {};
     const pool = cardChar[id] || "other";
     const g = global && global[id];
-    const gSkips = g ? g[4] - g[0] : 0;
+    const [gOffered, gPicked, gPickWins, gSkipWins] = g || [];
     return {
-      gOffered:    g ? g[4] : null,
-      gPickRate:   g ? winPctNum(g[0], g[4]) : null,
-      gWinPicked:  g ? winPctNum(g[1], g[0]) : null,
-      gWinSkipped: g ? winPctNum(g[5], gSkips) : null,
+      gOffered:    g ? gOffered : null,
+      gPickRate:   g ? winPctNum(gPicked, gOffered) : null,
+      gWinPicked:  g ? winPctNum(gPickWins, gPicked) : null,
+      gWinSkipped: g ? winPctNum(gSkipWins, gOffered - gPicked) : null,
       id,
       title:    DATA.cardLabels[id] || id,
       type:     meta.type    || "—",
@@ -280,18 +333,7 @@ function renderCardsPage() {
     return true;
   });
 
-  // Sort
-  const STRING_COLS = new Set(["title", "owner", "type", "rarity"]);
-  rows.sort((a, b) => {
-    const av = a[cardsSortKey], bv = b[cardsSortKey];
-    let cmp;
-    if (STRING_COLS.has(cardsSortKey)) {
-      cmp = String(av ?? "").localeCompare(String(bv ?? ""));
-    } else {
-      cmp = (av ?? -Infinity) - (bv ?? -Infinity);
-    }
-    return cardsSortDir * (cmp || a.title.localeCompare(b.title));
-  });
+  sortCardRows(rows);
 
   // Visible caption rather than a heading tooltip, which phones never show.
   const scopeLabel = sharedActiveChar === "ALL"
@@ -304,22 +346,24 @@ function renderCardsPage() {
 
   // Header
   // Widths are shares of the table; the figure columns are even, the name column leads.
+  const [rateLabel, pickedLabel, skippedLabel] = cardsView === "shops"
+    ? ["Buy rate", "Win % bought", "Win % unbought"] : ["Pick rate", "Win % picked", "Win % skipped"];
   const cols = [
     { key: "title",      label: "Card",            align: "left",  width: "20%" },
     { key: "owner",      label: "Pool",            align: "left",  width: "9%"  },
     { key: "type",       label: "Type",            align: "left",  width: "7%"  },
     { key: "rarity",     label: "Rarity",          align: "left",  width: "8%"  },
     { key: "offered",    label: "Offered",         align: "right", width: "7%"  },
-    { key: "pickRate",   label: "Pick rate",       align: "right", width: "7%"  },
-    { key: "winPicked",  label: "Win % picked",    align: "right", width: "7%"  },
-    { key: "winSkipped", label: "Win % skipped",   align: "right", width: "7%"  },
+    { key: "pickRate",   label: rateLabel,         align: "right", width: "7%"  },
+    { key: "winPicked",  label: pickedLabel,       align: "right", width: "7%"  },
+    { key: "winSkipped", label: skippedLabel,      align: "right", width: "7%"  },
     // Everybody's, when the site totals have them: the same four figures, under
     // their own heading, to compare against.
     ...(global ? [
       { key: "gOffered",    label: "Offered",        align: "right", width: "7%", all: true, groupStart: true },
-      { key: "gPickRate",   label: "Pick rate",      align: "right", width: "7%", all: true },
-      { key: "gWinPicked",  label: "Win % picked",   align: "right", width: "7%", all: true },
-      { key: "gWinSkipped", label: "Win % skipped",  align: "right", width: "7%", all: true },
+      { key: "gPickRate",   label: rateLabel,        align: "right", width: "7%", all: true },
+      { key: "gWinPicked",  label: pickedLabel,      align: "right", width: "7%", all: true },
+      { key: "gWinSkipped", label: skippedLabel,     align: "right", width: "7%", all: true },
     ] : []),
   ];
 
@@ -360,7 +404,7 @@ function renderCardsPage() {
       const k = th.dataset.sort;
       if (cardsSortKey === k) cardsSortDir *= -1;
       else { cardsSortKey = k; cardsSortDir = -1; }
-      renderCardsPage();
+      renderCardsTable();
     });
     bindEnterSpace(th);
   });
@@ -420,7 +464,8 @@ PHONE_MQ.addEventListener("change", () => {
 // =========================================================================
 
 // Site-wide totals (/users/_stats.json.gz, the ingest Lambda's picks[char]
-// [kind][id] = [obtained, wins, buys, wins when bought, offers, skip wins, granted, granted wins]), fetched once. null
+// [kind][id] = [obtained, wins, buys, wins when bought, offers, skip wins, granted, granted wins, shop offers,
+// shop skip wins]), fetched once. null
 // until asked for; false while loading or when there are none (a page built
 // from files has no site).
 let siteStatsForFavs = null;
@@ -485,7 +530,11 @@ function favTalliesYou(act = 0) {
         const q = byKind[kind][id] || (byKind[kind][id] = [0, 0, 0, 0, 0, 0, 0, 0]);
         q[0]++; q[1] += run.won ? 1 : 0;
         if (loc.granted) { q[6]++; q[7] += run.won ? 1 : 0; }
-        else if (loc.type === "shop" && !loc.reward) { q[2]++; q[3] += run.won ? 1 : 0; }
+        else if (isShopRow(loc)) {
+          q[2]++; q[3] += run.won ? 1 : 0;
+          // Of those buys, the Blitz picks [count, wins]: a property, since the site totals use the later slots.
+          if (!isShopRow(loc, run)) { const b = q.blitz || (q.blitz = [0, 0]); b[0]++; b[1] += run.won ? 1 : 0; }
+        }
       }));
     });
   });
@@ -530,7 +579,7 @@ function favTalliesAll(act = 0) {
     Object.entries(m.picks || {}).forEach(([char, kinds]) => {
       const into = picks[char] || (picks[char] = { cards: {}, cardsSince: {}, relics: {}, events: {} });
       ["cards", "cardsSince", "relics"].forEach(kind => Object.entries(kinds[kind] || {}).forEach(([id, q]) => {
-        const have = into[kind][id] || (into[kind][id] = [0, 0, 0, 0, 0, 0, 0, 0]);
+        const have = into[kind][id] || (into[kind][id] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         q.forEach((n, i) => { have[i] += n; });
       }));
       // Event choices are objects, not slot lists (see events-page.js).
@@ -572,18 +621,22 @@ function favPicksFor(tallies, slot, chars) {
     const runs = (tallies.runs[char] || 0) * (((tallies.share || {})[char] || {})[slot.kind] ?? 1);
     Object.entries(((tallies.picks[char] || {})[slot.kind]) || {}).forEach(([id, q]) => {
       if (!slot.test(id)) return;
-      const b = byId[id] || (byId[id] = [0, 0, 0, 0, 0, 0, 0]);
+      const b = byId[id] || (byId[id] = [0, 0, 0, 0, 0, 0, 0, 0, 0]);
       b[0] += q[0]; b[1] += q[1]; b[4] += runs;
       b[5] += q[6] || 0; b[6] += q[7] || 0;
+      // A card's "Most picked" is about rewards: every shop buy is left out, those of another pool too.
+      // A Blitz shop pick is a reward, so it stays in.
+      if (slot.kind === "cards") { b[7] += q[2] - (q.blitz?.[0] || 0); b[8] += q[3] - (q.blitz?.[1] || 0); }
       if (slot.kind === "relics" || favBuyCounts(id, char)) { b[2] += q[2]; b[3] += q[3]; }
     });
   });
   // The site totals also count offers, so an item offered but never taken is
   // in there with no picks: it can't be anyone's favorite.
-  // picks and wins count every time it was obtained; real and realWins only the choices (not granted).
+  // picks and wins count every time it was obtained; real and realWins only the choices (not granted, and for
+  // cards not bought).
   const unknownReal = slot.kind === "relics" && tallies.given === false;
   const items = Object.entries(byId).map(([id, q]) => ({ id, picks: q[0], wins: q[1], buys: q[2], buyWins: q[3], runs: q[4],
-    real: q[0] - q[5], realWins: unknownReal ? null : q[1] - q[6] }))
+    real: q[0] - q[5] - q[7], realWins: unknownReal ? null : q[1] - q[6] - q[8] }))
     .filter(it => it.picks > 0);
   const top = (list, key) => list.reduce((best, it) => !best || it[key] > best[key] ? it : best, null);
   const rated = items.filter(it => it.picks >= Math.max(1, Math.ceil(it.runs * FAV_MIN_SHARE))).map(it => ({ ...it, winPct: it.wins / it.picks * 100 }));

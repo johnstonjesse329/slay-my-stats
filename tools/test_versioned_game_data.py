@@ -241,6 +241,15 @@ ALLOWED = {
     "export_check.py": "copies the ignored data into the worktree of ready's tree tests",
     "extract_card_data.py": "writes the top-level data",
     "extract_power_data.py": "writes the power data from the current data",
+    "number_checks/game_data.py": "checks the data files themselves (top level and newest snapshot) against the game "
+                                  "source of the same version, no run involved",
+    "number_checks/page.py": "the data the aggregate pages draw: the newest stable snapshot, which deploy.py holds "
+                             "equal to the top level; page_run swaps in each run's own version",
+    "number_checks/registry.py": "lists them in the rules' needs; does not read them",
+    "test_number_checks_coverage.py": "test: made-up files under these names in a temp folder",
+    "test_number_checks_game_data.py": "test: made-up tables under these names",
+    "test_number_checks_page_partners.py": "test: picks a current multiplayer card for made-up runs of no version",
+    "test_daily_data_check.py": "test: a made-up input hash under that name",
     "find_unknown_ids.py": "checks ingested ids against the current data (unknown ids), not meanings",
     "game_data_resolver.py": "the resolver: its docs name the files it replaces",
     "game_builds.py": "the snapshot / materialise tool itself",

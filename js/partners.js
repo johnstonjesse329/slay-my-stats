@@ -401,8 +401,8 @@ function partnersLineups(matched) {
 // Multiplayer-only cards by the shared runs whose final deck holds them, most-held first:
 // [{id, n, wins, offered, picked}]. n = shared runs whose final deck has the card, wins = those the
 // team won (the owner's copy decides), offered/picked = how many times the card appeared in this
-// player's own reward screens (copy.cardsOffered[id] = [{floor, picked}], as the Cards page counts
-// them) over all the shared runs. idx = the player's column.
+// player's own reward screens (copy.cardsOffered[id] = [{floor, picked}], as the Cards page's Rewards
+// view counts them, shop rows left out) over all the shared runs. idx = the player's column.
 // Few shared runs rarely repeat a card, so a team with under 10 runs together counts a card held in even one run.
 const partnersFavMinRuns = runs => (runs < 10 ? 1 : 2);
 function partnersFavoriteCards(matched, idx, coopIds, limit = 5, minRuns = 2) {
@@ -420,8 +420,8 @@ function partnersFavoriteCards(matched, idx, coopIds, limit = 5, minRuns = 2) {
   });
   cards.forEach(c => matched.forEach(m => {
     const locs = m.players[idx].run.cardsOffered?.[c.id];
-    // A "void" row (a shop card that was no choice) is neither offered nor picked.
-    if (Array.isArray(locs)) locs.forEach(loc => { if (loc.void) return; c.offered++; if (loc.picked) c.picked++; });
+    // A "void" row (a card that was no choice) is neither offered nor picked; shop rows are not rewards.
+    if (Array.isArray(locs)) locs.forEach(loc => { if (loc.void || isShopRow(loc, m.players[idx].run)) return; c.offered++; if (loc.picked) c.picked++; });
   }));
   // Most runs first, then most won; equal cards keep the order they first appeared in (oldest run first).
   return [...cards.values()].filter(c => c.n >= minRuns).sort((a, b) => b.n - a.n || b.wins - a.wins).slice(0, limit);

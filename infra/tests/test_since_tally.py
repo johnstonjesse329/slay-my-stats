@@ -34,8 +34,8 @@ class SinceTally(unittest.TestCase):
                        run("v0.115.0"), run("UNKNOWN"), run(None))
         p = s["solo"]["picks"]["IRONCLAD"]
         # all history: every run; since: v0.113.0, v0.114.0 and the beta v0.115.0 (it counts like any build)
-        self.assertEqual(p["cards"]["CARD.CHANGED"], [5, 5, 0, 0, 6, 0, 0, 0])
-        self.assertEqual(p["cardsSince"]["CARD.CHANGED"], [2, 2, 0, 0, 3, 0, 0, 0])
+        self.assertEqual(p["cards"]["CARD.CHANGED"], [5, 5, 0, 0, 6, 0, 0, 0, 0, 0])
+        self.assertEqual(p["cardsSince"]["CARD.CHANGED"], [2, 2, 0, 0, 3, 0, 0, 0, 0, 0])
 
     def test_card_without_a_recorded_change_has_no_since_tally(self):
         s = self.tally(run("v0.113.0"))

@@ -3,7 +3,7 @@
   Registers the daily Task Scheduler task "SlayMyStats daily data check" (tools/daily_data_check.py).
 
 .DESCRIPTION
-  Daily at 04:00 local time, hidden (pythonw from the repo folder's venv), script and working directory in the
+  Daily at 05:15 local time, hidden (pythonw from the repo folder's venv), script and working directory in the
   daily tests worktree (latest origin/main, moved there by that task), "run as soon as possible after a scheduled
   start is missed", one instance at a time, 2 hour limit, low priority. Runs as the current user, only while
   logged on and with a network. Creates no worktree. Paths must be absolute. Install only once the check
@@ -31,7 +31,7 @@ if ($Remove) {
 $pythonw = Join-Path $RepoFolder 'infra\.venv\Scripts\pythonw.exe'
 $script = Join-Path $Worktree 'tools\daily_data_check.py'
 $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-$start = (Get-Date).Date.AddHours(4).ToString('yyyy-MM-ddTHH:mm:ss')
+$start = (Get-Date).Date.AddHours(5).AddMinutes(15).ToString('yyyy-MM-ddTHH:mm:ss')
 $esc = { param($s) [System.Security.SecurityElement]::Escape($s) }
 
 $arguments = "`"$script`""
@@ -84,7 +84,7 @@ $doc = [xml]$xml
 $ns = New-Object System.Xml.XmlNamespaceManager($doc.NameTable)
 $ns.AddNamespace('t', 'http://schemas.microsoft.com/windows/2004/02/mit/task')
 $checks = [ordered]@{
-    'daily at 04:00'              = ($doc.SelectSingleNode('//t:DaysInterval', $ns).InnerText -eq '1') -and $start.EndsWith('T04:00:00')
+    'daily at 05:15'              = ($doc.SelectSingleNode('//t:DaysInterval', $ns).InnerText -eq '1') -and $start.EndsWith('T05:15:00')
     'run after a missed start'    = $doc.SelectSingleNode('//t:StartWhenAvailable', $ns).InnerText -eq 'true'
     '2 hour time limit'           = $doc.SelectSingleNode('//t:ExecutionTimeLimit', $ns).InnerText -eq 'PT2H'
     'hidden'                      = $doc.SelectSingleNode('//t:Hidden', $ns).InnerText -eq 'true'
@@ -108,4 +108,4 @@ if ($DryRun) {
 }
 if ($bad.Count) { throw "Not registering: $($bad.Count) check(s) failed." }
 Register-ScheduledTask -TaskName $TaskName -Xml $xml -Force | Out-Null
-Write-Output "Registered '$TaskName': daily at 04:00."
+Write-Output "Registered '$TaskName': daily at 05:15."

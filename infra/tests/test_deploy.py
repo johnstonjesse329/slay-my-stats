@@ -1317,7 +1317,8 @@ class ProfileRebuildGuard(unittest.TestCase):
 
 class RollbackInputs(unittest.TestCase):
     def test_a_missing_layout_constant_is_tolerated_only_on_a_rollback(self):
-        names = ("PICK_SLOTS", "ASC_PICK_VERSION", "ACT_PICK_VERSION", "EVENTS_VERSION", "OFFERS_VERSION")
+        names = ("PICK_SLOTS", "ASC_PICK_VERSION", "ACT_PICK_VERSION", "EVENTS_VERSION", "OFFERS_VERSION",
+                 "SHOP_VERSION")
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(deploy, "SRC", Path(tmp)):
             (Path(tmp) / "run.py").write_text("PARSER_VERSION = 7\n")
             ingest = Path(tmp) / "infra" / "lambda" / "ingest"
@@ -1326,7 +1327,7 @@ class RollbackInputs(unittest.TestCase):
             with self.assertRaisesRegex(deploy.DeployError, "stats layout"):
                 deploy.profile_rebuild_inputs()
             with mock.patch.object(sys, "argv", ["deploy.py", "--rollback"]):
-                self.assertTrue(deploy.profile_rebuild_inputs()["stats_layout"].startswith("1.1.1.1.1.-."))
+                self.assertTrue(deploy.profile_rebuild_inputs()["stats_layout"].startswith("1.1.1.1.1.-.1."))
 
 
 class FakeMarkerStore:

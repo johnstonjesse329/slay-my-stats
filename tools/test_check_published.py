@@ -5,14 +5,20 @@ import json
 import pickle
 import re
 import time
+from collections import Counter
+from concurrent.futures import Future
+from concurrent.futures.process import BrokenProcessPool
 
 import pytest
 
 import check_published as cp
+from number_checks.registry import all_rules
 
 ACCOUNT, SLUG, TS = "1001", "made-up-player", 1790000000
 GAME = cp.Game(card_types={"CARD.ZAP": "Skill", "CARD.BONK": "Attack"},
                known=frozenset({"CARD.ZAP", "CARD.BONK", "RELIC.ROCK", "RELIC.HEFTY_TABLET", "CHARACTER.TESTER"}))
+# check_published.py's own rules: those of tools/number_checks have their own tests, and some start node
+ORIGINAL = frozenset(cp.BY_NAME) - {r.name for r in all_rules()}
 
 
 def node(kind, hp, **stats):
@@ -114,22 +120,38 @@ def folder(tmp_path, pub=None, stats=None, events=None, raw=None):
     write(tmp_path / "ids" / f"{ACCOUNT}.json.gz", {"slug": SLUG})
     write(tmp_path / "users" / SLUG / "2026-09.json.gz", {"runs": [pub]})
     write(tmp_path / "users" / f"{SLUG}.json.gz", {"parser": 34})
-    write(tmp_path / "users" / "_stats.json.gz", stats or totals())
+    write(tmp_path / "users" / "_stats.json.gz", {"shopVersion": 1, "sinceVersion": 2, **(stats or totals())})
+    # the made-up page's offers sit on floors with no act, so no act holds any
+    write(tmp_path / "users" / "_stats_acts.json.gz", {"v": 1, "actPickVersion": 1, "givenVersion": 1,
+                                                      "shopVersion": 1, "solo": {"actPicks": {}}, "multi": {}})
     return tmp_path
 
 
 def failed(data):
-    return {f["rule"] for f in cp.failures(cp.check(data, GAME)[2])}
+    return {f["rule"] for f in cp.failures(cp.check(data, GAME, ORIGINAL)[2])}
 
 
 def test_a_right_page_passes_every_rule(tmp_path):
-    checked, passed, found = cp.check(folder(tmp_path), GAME)
+    checked, passed, found = cp.check(folder(tmp_path), GAME, ORIGINAL)
     assert found == []
-    rules = set(cp.BY_NAME) - {"choice_gain", "relic_rolls", "relics_afford", "relics_vote", "shop_replay", "shop_verdict",
-                               "card_replay", "card_rows", "card_verdict", "card_table"}  # no chest or shop
+    rules = ORIGINAL - {"choice_gain", "relic_rolls", "relics_afford", "relics_vote", "shop_replay", "shop_verdict",
+                        "card_replay", "card_rows", "card_verdict", "card_source", "card_table",
+                        "damage_owner"}  # no chest log on the made-up run
     ledger = {(cp.LEDGER, "turns balanced"), (cp.LEDGER, "spend missing")}
-    rules -= {"damage_owner"}  # a solo run
-    assert set(checked) == rules | ledger and passed == {rule: checked[rule] for rule in rules}
+    counted = {k for k in checked if not (isinstance(k, tuple) and k[0] == cp.SECONDS)}
+    assert counted == rules | ledger and passed == {rule: checked[rule] for rule in rules}
+
+
+def test_released_runs_read_their_logs_again_and_one_at_a_time_keeps_them():
+    """The whole-site rules hold every run of a player, so held runs do not all keep a parsed log."""
+    runs = [cp.Run(page(), run_file(), 0, cp.log_facts(log(), 0, solo=True), GAME, raw_log=log()) for _ in range(2)]
+    events = runs[0].events
+    for run in runs:
+        run.release(cp.PackedLog(log()))
+        assert not {"events", "raw_log"} & set(run.__dict__)
+    assert [run.events for run in runs] == [events, events] and runs[0].raw_log == log()
+    assert ["events" in run.__dict__ for run in runs] == [False, True]
+    assert set(runs[0].log) == {"unjudged", "undone"}
 
 
 LOGGED_CHEST = {"floor": 2, "relics": ["ANCHOR"], "votes": [0, 0], "got": [0],
@@ -1020,16 +1042,16 @@ def test_the_seed_pattern_is_the_upload_checks():
     assert "MAX_DEPTH = 12\n" in handler
 
 
-def test_a_failed_player_check_raises_a_safe_error_that_crosses_processes(monkeypatch):
+def test_a_failed_player_check_names_every_rule_it_lost_and_never_the_message(monkeypatch):
     def boom(*a):
         raise KeyError("private")
 
     monkeypatch.setattr(cp, "check_player", boom)
-    with pytest.raises(cp.PlayerCheckFailed) as err:
-        cp._job(())
-    back = pickle.loads(pickle.dumps(err.value))
-    assert type(back) is cp.PlayerCheckFailed
-    assert re.fullmatch(r"a player's check failed: KeyError at line \d+", str(back))
+    checked, passed, found, totals, partials = cp._job((None, None, None, {"deck", "completeness", "answer_key"}, None))
+    lost = {key[1]: key[2] for key in pickle.loads(pickle.dumps(checked))}
+    assert set(lost) == {"deck", "completeness"}
+    assert all(re.fullmatch(r"KeyError at test_check_published\.py:\d+", where) for where in lost.values())
+    assert not passed and not found and not totals and not partials
 
 
 EVENT_FIGHT = "ENCOUNTER.MADE_UP_EVENT_FIGHT"
@@ -1574,7 +1596,7 @@ def test_a_lone_ancient_relic_counts_as_granted(picked, want):
     total = cp.Counter()
     offered = {"RELIC.C": [{"floor": 0, "type": "ancient", "enc": "EVENT.PAEL", "picked": picked}]}
     cp.add_to_totals(total, {"floor": 9, "won": True, "char": "TESTER", "asc": 0, "relicsOffered": offered})
-    assert [total[f"solo.picks.TESTER.relics.RELIC.C.{slot}"] for slot in cp.SLOTS] == want
+    assert cp.unpack(total["solo.picks", "TESTER", "relics", "RELIC.C"]) == want + [0, 0]
 
 
 def test_a_relic_removed_no_longer_discounts():
@@ -1679,18 +1701,19 @@ def test_an_older_or_unknown_parser_is_not_judged_and_never_passes(tmp_path, rul
     data = folder(tmp_path, raw=raw)
     write(data / "users" / f"{SLUG}.json.gz", summary)
     checked, passed, found = cp.check(data, GAME, {rule})
-    assert not checked and not passed and len(found) == 1 and found[0]["unjudged"]
+    assert not checked[rule] and not passed and len(found) == 1 and found[0]["unjudged"]
 
 
-def test_the_totals_count_all_eight_slots():
+def test_the_totals_count_every_slot():
     total = cp.Counter()
     offered = {"RELIC.C": [{"floor": 1, "type": "shop", "picked": True}],
                "RELIC.U": [{"floor": 2, "type": "shop", "picked": True, "granted": True}],
                "RELIC.R": [{"floor": 3, "type": "shop", "picked": False, "void": "gold"},
                            {"floor": 4, "type": "shop", "picked": False}]}
     cp.add_to_totals(total, {"floor": 9, "won": True, "char": "TESTER", "asc": 0, "relicsOffered": offered})
-    got = {r: [total[f"solo.picks.TESTER.relics.RELIC.{r}.{slot}"] for slot in cp.SLOTS] for r in "CUR"}
-    assert got == {"C": [1, 1, 1, 1, 1, 0, 0, 0], "U": [1, 1, 0, 0, 0, 0, 1, 1], "R": [0, 0, 0, 0, 1, 1, 0, 0]}
+    got = {r: cp.unpack(total["solo.picks", "TESTER", "relics", f"RELIC.{r}"]) for r in "CUR"}
+    assert got == {"C": [1, 1, 1, 1, 1, 0, 0, 0, 1, 0], "U": [1, 1, 0, 0, 0, 0, 1, 1, 0, 0],
+                   "R": [0, 0, 0, 0, 1, 1, 0, 0, 1, 1]}
 
 
 @pytest.mark.parametrize("slot, value", list(enumerate([2, 0, 1, 1, 0, 1, 1, 1])))
@@ -2313,7 +2336,7 @@ def test_a_reward_pick_in_a_shop_is_not_bought():
     total = cp.Counter()
     offered = {"CARD.X": [{"floor": 1, "type": "shop", "picked": True, "reward": True}]}
     cp.add_to_totals(total, {"floor": 9, "won": True, "char": "TESTER", "asc": 0, "cardsOffered": offered})
-    assert [total[f"solo.picks.TESTER.cards.CARD.X.{s}"] for s in ("picked", "offers", "bought")] == [1, 1, 0]
+    assert cp.unpack(total["solo.picks", "TESTER", "cards", "CARD.X"]) == [1, 1, 0, 0, 1, 0, 0, 0, 0, 0]
 
 
 # -- floor_cards --------------------------------------------------------------
@@ -2400,3 +2423,231 @@ def test_floor_cards_swapped_curse_is_one_run_and_floor():
     args = dict(listed={31: gained("CARD.SHAME")}, held=[("CARD.DEBT", 31)], pub={"ts": 1776078145})
     assert floor_cards(**args, name="player-6")[1] != [None]
     assert floor_cards(**args, name="someone-else")[1] == [None]
+
+
+# -- Shop offers, cards since their last change, acts --------------------------
+# Two runs: a won one on a build with ZAP's last change and a lost older one. Act 1 has a shop, then its boss.
+# Slots: picked, pickedWins, bought, boughtWins, offers, skipWins, granted, grantedWins, shopOffers, shopSkipWins.
+
+def shop_run(ts, build, won, offered):
+    return {"ts": ts, "won": won, "asc": 3, "char": "TESTER", "build": build, "floor": 3, "mode": "standard",
+            "timeline": [{"act": 1, "type": "ancient"}, {"act": 1, "type": "shop"}, {"act": 1, "type": "boss"},
+                         {"act": 3, "type": "boss"}],
+            "cardsOffered": offered}
+
+
+def shop_row(floor=1, picked=False, **flags):
+    return {"floor": floor, "type": "shop", "picked": picked, **flags}
+
+
+def shop_pages():
+    won = shop_run(TS, "v0.2.0", True, {
+        "CARD.ZAP": [shop_row(picked=True), shop_row(void="price_unknown")],
+        "CARD.BONK": [shop_row(), {"floor": 2, "type": "boss", "picked": False},
+                      {"floor": 3, "type": "boss", "picked": False}]})
+    lost = shop_run(TS + 1, "v0.1.0", False, {"CARD.ZAP": [shop_row()]})
+    return [won, lost]
+
+
+def shop_stats():
+    zap, bonk = [1, 1, 1, 1, 2, 0, 0, 0, 2, 0], [0, 0, 0, 0, 3, 3, 0, 0, 1, 1]
+    zap_since = [1, 1, 1, 1, 1, 0, 0, 0, 1, 0]
+    picks = {"TESTER": {"cards": {"CARD.ZAP": zap, "CARD.BONK": bonk}, "cardsSince": {"CARD.ZAP": zap_since}}}
+    act1 = {"TESTER": {"cards": {"CARD.ZAP": zap, "CARD.BONK": [0, 0, 0, 0, 1, 1, 0, 0, 1, 1]},
+                       "cardsSince": {"CARD.ZAP": zap_since}}}
+    act2 = {"TESTER": {"cards": {"CARD.BONK": [0, 0, 0, 0, 1, 1, 0, 0, 0, 0]}}}  # act 1's boss reward
+    versions = {"v": 1, "givenVersion": 1, "shopVersion": 1}
+    chars = {"TESTER": [2, 1]}
+    stats = {**versions, "allRuns": 2, "sinceVersion": 2, "multi": {},
+             "solo": {"runs": 2, "wins": 1, "minutes": 0, "chars": chars, "picks": picks,
+                      "ascPicks": {"3": {"chars": chars, "picks": picks}}}}
+    acts = {**versions, "actPickVersion": 1, "multi": {}, "solo": {"actPicks": {
+        act: {"picks": table, "asc": {"3": table}} for act, table in (("1", act1), ("2", act2))}}}
+    return json.loads(json.dumps((stats, acts)))  # each table its own, so a planted mistake stays where put
+
+
+@pytest.fixture
+def shop_game(monkeypatch):
+    monkeypatch.setattr(cp, "card_changes", lambda: {"CARD.ZAP": "v0.2.0"})
+    monkeypatch.setattr(cp, "data_builds", lambda: (frozenset({"v0.1.0", "v0.2.0"}), (0, 1, 0), "v0.2.0"))
+    cp.counts_since_change.cache_clear()  # it remembers what the builds above say
+    yield
+    cp.counts_since_change.cache_clear()
+
+
+def shop_check(tmp_path, stats=None, acts=None, pages=None):
+    right = shop_stats()
+    write(tmp_path / "users" / SLUG / "2026-09.json.gz", {"runs": pages or shop_pages()})
+    write(tmp_path / "users" / "_stats.json.gz", stats or right[0])
+    write(tmp_path / "users" / "_stats_acts.json.gz", acts or right[1])
+    checked, passed, found = cp.check(tmp_path, GAME, {"site_totals"})
+    return {f["field"] for f in cp.failures(found)}, [f for f in found if f["unjudged"]]
+
+
+def test_right_shop_totals_pass(tmp_path, shop_game):
+    assert shop_check(tmp_path) == (set(), [])
+
+
+def test_a_shop_row_relabelled_as_a_monster_reward_fails_the_totals(tmp_path, shop_game):
+    pages = shop_pages()
+    pages[0]["cardsOffered"]["CARD.BONK"][0]["type"] = "monster"
+    bad, _ = shop_check(tmp_path, pages=pages)
+    assert "solo.picks.TESTER.cards.CARD.BONK.shopOffers" in bad
+
+
+def test_a_shop_offer_dropped_from_the_totals_fails(tmp_path, shop_game):
+    stats, _ = shop_stats()
+    stats["solo"]["picks"]["TESTER"]["cards"]["CARD.BONK"][8] -= 1
+    stats["solo"]["picks"]["TESTER"]["cards"]["CARD.BONK"][9] -= 1
+    bad, _ = shop_check(tmp_path, stats=stats)
+    assert bad == {f"solo.picks.TESTER.cards.CARD.BONK.{s}" for s in ("shopOffers", "shopSkipWins")}
+
+
+def test_a_buy_credited_to_another_card_fails(tmp_path, shop_game):
+    stats, _ = shop_stats()
+    cards = stats["solo"]["picks"]["TESTER"]["cards"]
+    for slot in (0, 1, 2, 3):  # the totals across cards still balance
+        cards["CARD.ZAP"][slot] -= 1
+        cards["CARD.BONK"][slot] += 1
+    bad, _ = shop_check(tmp_path, stats=stats)
+    assert {"solo.picks.TESTER.cards.CARD.ZAP.bought", "solo.picks.TESTER.cards.CARD.BONK.bought"} <= bad
+
+
+def test_a_shop_offer_in_the_wrong_act_fails(tmp_path, shop_game):
+    _, acts = shop_stats()
+    by_act = acts["solo"]["actPicks"]
+    by_act["2"]["picks"]["TESTER"]["cards"]["CARD.ZAP"] = by_act["1"]["picks"]["TESTER"]["cards"].pop("CARD.ZAP")
+    bad, _ = shop_check(tmp_path, acts=acts)
+    assert {f"solo.actPicks.{a}.picks.TESTER.cards.CARD.ZAP.shopOffers" for a in (1, 2)} <= bad
+    assert all(".actPicks." in field for field in bad)
+
+
+def test_an_older_build_counted_since_the_change_fails(tmp_path, shop_game):
+    stats, _ = shop_stats()
+    since = stats["solo"]["picks"]["TESTER"]["cardsSince"]["CARD.ZAP"]
+    since[4] += 1
+    since[8] += 1
+    bad, _ = shop_check(tmp_path, stats=stats)
+    assert bad == {f"solo.picks.TESTER.cardsSince.CARD.ZAP.{s}" for s in ("offers", "shopOffers")}
+
+
+def test_a_missing_per_act_file_fails(tmp_path, shop_game):
+    shop_check(tmp_path)
+    (tmp_path / "users" / "_stats_acts.json.gz").unlink()
+    found = cp.check(tmp_path, GAME, {"site_totals"})[2]
+    assert [f["field"] for f in cp.failures(found)] == ["_stats_acts.json.gz"] and len(found) == 1
+
+
+def test_more_shop_offers_than_offers_breaks_an_identity(tmp_path, shop_game):
+    stats, _ = shop_stats()
+    stats["solo"]["picks"]["TESTER"]["cards"]["CARD.ZAP"][8] = 3
+    bad, _ = shop_check(tmp_path, stats=stats)
+    assert "solo.picks.TESTER.cards.CARD.ZAP identities" in bad
+
+
+@pytest.mark.parametrize("lacking", [(0,), (1,), (0, 1)])
+def test_a_file_without_its_shop_version_fails(tmp_path, shop_game, lacking):
+    docs = shop_stats()
+    for i in lacking:
+        del docs[i]["shopVersion"]
+    bad, unjudged = shop_check(tmp_path, *docs)
+    assert bad == {("_stats", "_stats_acts")[i] + ".shopVersion" for i in lacking} and unjudged == []
+
+
+def without_the_newest_build(stats, acts):
+    """The totals of a site that does not have v0.2.0's game data yet: its run counts, but not since a change."""
+    tables = [stats["solo"]["picks"], stats["solo"]["ascPicks"]["3"]["picks"]]
+    for act in acts["solo"]["actPicks"].values():
+        tables += [act["picks"], act["asc"]["3"]]
+    for table in tables:
+        table["TESTER"].pop("cardsSince", None)
+
+
+@pytest.mark.parametrize("days, excused", [(6, True), (8, False)])
+def test_the_newest_build_left_out_since_a_change_is_excused_only_while_new(tmp_path, shop_game, days, excused):
+    stats, acts = shop_stats()
+    without_the_newest_build(stats, acts)
+    pages = shop_pages()
+    pages[1]["ts"] = TS + days * 86400  # the newest published run, this long after the build's first
+    bad, unjudged = shop_check(tmp_path, stats=stats, acts=acts, pages=pages)
+    assert [f["unjudged"] for f in unjudged] == (
+        ["game data for v0.2.0 is not deployed or not recounted yet"] if excused else [])
+    assert ("solo.picks.TESTER.cardsSince.CARD.ZAP.offers" in bad) is not excused
+    assert bad == set() or not excused
+
+
+def test_the_newest_build_left_out_beside_a_wrong_figure_fails(tmp_path, shop_game):
+    stats, acts = shop_stats()
+    without_the_newest_build(stats, acts)
+    stats["solo"]["picks"]["TESTER"]["cardsSince"] = {"CARD.ZAP": [0, 0, 0, 0, 5, 0, 0, 0, 0, 0]}
+    bad, unjudged = shop_check(tmp_path, stats=stats, acts=acts)
+    assert "solo.picks.TESTER.cardsSince.CARD.ZAP.offers" in bad and unjudged == []
+
+
+@pytest.mark.parametrize("kind, row_type, reward, ok", [
+    ("shop", "shop", False, True), ("shop", "shop", True, True), ("monster", "monster", False, True),
+    ("shop", "monster", False, False), ("monster", "shop", False, False), ("monster", "monster", True, False),
+])
+def test_a_card_rows_type_is_the_run_files_room(tmp_path, kind, row_type, reward, ok):
+    raw, pub = run_file(), page()
+    raw["map_point_history"][0][1]["rooms"][0]["room_type"] = kind
+    pub["cardsOffered"] = {"CARD.BONK": [{"floor": 1, "type": row_type, "picked": False, "reward": reward}]}
+    checked, passed, found = cp.check(folder(tmp_path, pub, raw=raw), GAME, {"card_source"})
+    assert (checked["card_source"], not cp.failures(found)) == (1, ok)
+
+
+# -- A card left in a shop -----------------------------------------------------
+
+LEFT_SHELF = {f"CARD.S{i}": (rarity, pool, kind) for i, (rarity, pool, kind) in enumerate(
+    [("Rare", "x", "Attack")] * 2 + [("Rare", "x", "Skill")] * 2 + [("Rare", "x", "Power")]
+    + [("Uncommon", "colorless", "Skill"), ("Rare", "colorless", "Skill")])}
+
+
+@pytest.mark.parametrize("state, ok", [({"void": "gold"}, True), ({}, False)])
+def test_a_card_out_of_reach_published_as_a_skip_fails(tmp_path, state, ok):
+    """No gold on entering the shop: none of the seven cards could be bought, so none counts as skipped."""
+    game = cp.Game(card_types={c: kind for c, (_, _, kind) in LEFT_SHELF.items()}, known=frozenset(LEFT_SHELF),
+                   card_info={c: (rarity, pool) for c, (rarity, pool, _) in LEFT_SHELF.items()})
+    shop = node("shop", 60, current_gold=0, gold_gained=0, card_choices=[
+        {"card": {"id": c}, "was_picked": False} for c in LEFT_SHELF])
+    shop["rooms"][0]["room_type"] = "shop"
+    before = node("monster", 60, current_gold=0)
+    doc = {**run_file(), "map_point_history": [[before, shop]]}
+    rows = {c: [shop_row(1, **state)] for c in LEFT_SHELF}
+    run = cp.Run({"cardsOffered": rows}, doc, 0, None, game, parser=cp.CARD_VOID_PARSER)
+    checked, bad, unjudged = cp.rule_card_verdict(run)
+    assert (checked, unjudged, len(bad)) == (1, [], 0 if ok else len(LEFT_SHELF))
+def test_a_killed_worker_keeps_the_finished_players_and_does_not_pass(monkeypatch):
+    class Pool:
+        def __init__(self, *args, **kwargs):
+            self.futures = []
+
+        def submit(self, fn, job):
+            future = Future()
+            if self.futures:
+                future.set_exception(BrokenProcessPool())
+            else:
+                future.set_result((Counter(deck=1), Counter(deck=1), [], Counter(), {}))
+            self.futures.append(future)
+            return future
+
+        def shutdown(self, **kwargs):
+            pass
+
+    monkeypatch.setattr(cp, "ProcessPoolExecutor", Pool)
+    jobs = [(None, None, slug, {"deck"}, None) for slug in ("a", "b", "c")]
+    results, late = cp._player_results(jobs, GAME, 2, None)
+    checked, passed = sum((r[0] for r in results), Counter()), sum((r[1] for r in results), Counter())
+    assert not late and passed["deck"] == 1
+    assert checked[cp.CRASHED, "deck", "a worker process died"] == 2
+    text, failed = cp.report({"deck"}, checked, passed, [])
+    assert failed and "could not run: deck: a worker process died: 2" in text
+
+
+def test_too_many_unproven_card_verdicts_fail_the_full_check():
+    for unsure, fails in ((170, False), (180, True)):
+        checked = Counter({"card_verdict": max(cp.BY_NAME["card_verdict"].least, 1),
+                           (cp.CARD_VERDICT, "unsure"): unsure, (cp.CARD_VERDICT, "replayed"): 10_000 - unsure})
+        assert cp.unchecked({"card_verdict"}, checked, check_least=True) == (["card_verdict"] if fails else [])
+        text, failed = cp.report({"card_verdict"}, checked, Counter(), [], check_least=True)
+        assert failed == fails and ("too many rows unproven" in text) == fails

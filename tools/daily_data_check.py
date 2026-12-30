@@ -2,17 +2,23 @@
 
     python tools/daily_data_check.py [--no-popup]
 
-Read only on AWS (list and get, profile AWS_PROFILE, default sms-claude). Only what check_published reads
-is fetched (users/<slug>/<month> files, the users/<slug> summaries, users/_stats.json.gz, ids/, raw/), through tools/s3_cache.py under
-the S3 cache root, outside git, so unchanged files are not fetched again. users/ is listed again after the
-download until nothing changed in between. Runs uploaded after the start (and in the 15 minutes before it,
+Read only on AWS (list, get and a DynamoDB scan, profile AWS_PROFILE, default sms-claude). Only what
+check_published reads is fetched (users/<slug>/<month> files, the users/<slug> summaries, the users/_ site
+files (users/_stats_acts.json.gz among them), each player's _seeds and _coop files, the mod pack under mod/v1/, ids/, raw/), through tools/s3_cache.py
+under the S3 cache root, outside git, so unchanged files are not fetched again. users/ and mod/ are listed again
+after the download until nothing changed in between. The data folder also gets listing.json (when each users/,
+raw/ and mod/ key last changed; it names private folders, so it is never logged) and votes.json (the feedback
+table's counters and row counts, with no player, name or text; left out if the table can't be read). Runs uploaded after the start (and in the 15 minutes before it,
 which may still be processing) are set aside. site_totals is always judged, and judged again after a wait
 if it fails while a run was set aside. The check waits for the daily test run and for a deploy to end.
 This is its own result, not part of the test suite.
 
-Results go to the repo folder's local_data/daily_data_check/: a log per day (the last 14) and last.json.
+Results go to the repo folder's local_data/daily_data_check/: a log per day (the last 14), last.json and
+input_hashes.json (the ignored files the rules read, so check_published --changed can tell they changed).
+The rules share a time budget; one that takes long is named as slow without an alert.
 warning_line() reads it for release.py run. An alert is shown when a rule fails for a run that
-tools/daily_data_check_accepted.json does not account for, when a rule checked nothing, or when the check
+is not one of the rule's known mistakes and that tools/daily_data_check_accepted.json does not account for, when a rule checked nothing, was
+skipped, raised or ran out of time, or when the check
 could not finish; the same set of failures is shown once. Only the tool's own messages are logged: any
 other exception may name an account, so its type and place only.
 
@@ -48,7 +54,11 @@ BUCKET, REGION = "slay-my-stats-data", "us-west-2"
 ACCEPTED = ROOT / "tools" / "daily_data_check_accepted.json"
 KEEP_LOGS = 14
 FETCHERS = 8
+FEEDBACK_TABLE = "slay-my-stats-feedback"  # feedback_stack.TABLE_NAME
+FEEDBACK_ENV = "prod"  # the partition of the live site's notes and reactions
 WORKERS = 6
+BUDGET_S = 600  # for all the rules of one check, the retries of site_totals included
+SLOW_S = 30  # a rule over this much wall time (worker seconds / workers) is named as slow
 MARGIN = dt.timedelta(minutes=15)  # an upload this close to the start may not be on the page yet
 STALE_AFTER = dt.timedelta(days=2)
 RUN_LIMIT = dt.timedelta(hours=2)  # the scheduled task's execution limit
@@ -67,7 +77,10 @@ START_DELAY_S = 120  # missed tasks start together: let daily_tests take its loc
 DEPLOY_REFETCHES = 3
 DEPLOY_LOCK = "slay-my-stats-deploy.lock"  # deploy.LOCK_NAME
 MONTH_KEY = re.compile(r"users/[^/]+/\d{4}-\d{2}\.json\.gz")
-SUMMARY_KEY = re.compile(r"users/[^/_][^/]*\.json\.gz")  # says which parser read a profile; not the _ files
+SUMMARY_KEY = re.compile(r"users/[^/_][^/]*\.json\.gz")  # says which parser read a profile
+SITE_KEY = re.compile(r"users/(_[^/]*|[^/]+/_(seeds|coop))\.json\.gz")
+PACK_KEYS = ("mod/v1/pack.json.gz", "mod/v1/pack.meta.json.gz")
+LISTED = ("users/", "raw/", "mod/")  # whose change times go in listing.json
 TITLE = "Slay My Stats data check"
 EXPIRED_TYPES = {"UnauthorizedSSOTokenError", "SSOTokenLoadError", "TokenRetrievalError"}
 EXPIRED_CODES = {"ExpiredToken", "ExpiredTokenException", "RequestExpired"}
@@ -80,7 +93,7 @@ def error_code(e: BaseException) -> str:
 
 def describe(e: BaseException) -> str:
     """What may be said about an exception. Another tool's message can hold an account id."""
-    if isinstance(e, Failure) or (cp is not None and isinstance(e, cp.PlayerCheckFailed)):
+    if isinstance(e, Failure):
         return str(e)
     if type(e).__name__ in EXPIRED_TYPES or error_code(e) in EXPIRED_CODES:
         return "AWS sign-in expired"
@@ -101,14 +114,23 @@ def results_dir(main: Path) -> Path:
 
 
 class Counted:
-    """An S3 client that only lists and gets, counting what it fetched."""
+    """An S3 client that only lists and gets, counting what it fetched and noting when each listed key changed."""
 
     def __init__(self, client):
         self._client, self._lock = client, threading.Lock()
         self.objects, self.bytes = 0, 0
+        self.modified = {}  # {key: epoch seconds}, from the listings
 
     def get_paginator(self, name):
-        return self._client.get_paginator(name)
+        pages, modified = self._client.get_paginator(name), self.modified
+
+        class Noting:
+            def paginate(self, **kw):
+                for page in pages.paginate(**kw):
+                    for o in page.get("Contents", []):
+                        modified[o["Key"]] = o["LastModified"].timestamp()
+                    yield page
+        return Noting()
 
     def get_object(self, **kw):
         data = self._client.get_object(**kw)["Body"].read()
@@ -127,6 +149,58 @@ def connect():
     return boto3.Session().client("s3", region_name=REGION,
                                   config=Config(retries={"mode": "adaptive", "total_max_attempts": 8},
                                                 max_pool_connections=FETCHERS * 2))
+
+
+def connect_votes():
+    """The DynamoDB client; connect() has set the profile."""
+    import boto3
+    import ship
+    ship.default_aws_profile(os.environ)
+    return boto3.Session().client("dynamodb", region_name=REGION)
+
+
+def count_votes(db) -> dict:
+    """votes.json: each feedback note's and each post reaction's stored counter beside the rows stored for it.
+    A sort key can hold a player id, so only note ids, post ids, reaction kinds and counts leave here."""
+    notes, votes, replies = {}, Counter(), Counter()
+    counters, reactions = {}, Counter()
+    request = {"TableName": FEEDBACK_TABLE, "ConsistentRead": True}
+    while True:
+        page = db.scan(**request)
+        for row in page.get("Items", []):
+            if row["env"]["S"] != FEEDBACK_ENV:
+                continue
+            sk = row["sk"]["S"]
+            parts = sk.split("#")
+            if sk.startswith("feedback/"):
+                notes[sk] = tuple(int(row.get(k, {}).get("N", "0")) for k in ("plus_count", "reply_count"))
+            elif parts[0] == "vote":
+                votes[parts[1]] += 1
+            elif parts[0] == "reply":
+                replies[parts[1]] += 1
+            elif parts[0] == "rcount":
+                counters.update({(parts[1], k[2:]): int(v["N"]) for k, v in row.items() if k.startswith("n_")})
+            elif parts[0] == "react":
+                reactions[parts[2], parts[3]] += 1
+        if "LastEvaluatedKey" not in page:
+            break
+        request["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+    return {"feedback": [{"note": n, "plus_count": notes.get(n, (0, 0))[0], "votes": votes[n],
+                          "reply_count": notes.get(n, (0, 0))[1], "replies": replies[n]}
+                         for n in sorted({*notes, *votes, *replies})],
+            "reactions": [{"post": post, "kind": kind, "count": counters.get((post, kind), 0),
+                           "rows": reactions[post, kind]}
+                          for post, kind in sorted({*counters, *reactions})]}
+
+
+def write_votes(db, data: Path, say) -> None:
+    """A table that can't be read leaves no votes.json, which skips that rule only."""
+    try:
+        doc = count_votes(db or connect_votes())
+    except Exception as e:  # noqa: BLE001 - the message can hold an account id
+        say(f"votes not counted: {type(e).__name__}")
+        return
+    (data / "votes.json").write_text(json.dumps(doc), encoding="utf-8")
 
 
 def link(source: Path, target: Path) -> None:
@@ -149,9 +223,12 @@ def late_runs(path: Path) -> set:
     return out
 
 
+TOTALS_KEYS = ("users/_stats.json.gz", "users/_stats_acts.json.gz")
+
+
 def published(key: str) -> bool:
-    """The users/ files check_published reads."""
-    return key == "users/_stats.json.gz" or bool(MONTH_KEY.fullmatch(key) or SUMMARY_KEY.fullmatch(key))
+    """The users/ and mod/ files check_published reads."""
+    return key in PACK_KEYS or any(p.fullmatch(key) for p in (MONTH_KEY, SUMMARY_KEY, SITE_KEY))
 
 
 def etags(s3, prefix: str, want) -> dict:
@@ -185,12 +262,15 @@ def synced(cache, prefix: str) -> dict:
 
 
 def download(s3, cache_root: Path, data: Path, started: dt.datetime) -> set:
-    """users/, ids/ and then raw/ into `data`. Returns {(slug, start_time)} of the runs set aside."""
+    """users/, mod/, ids/ and then raw/ into `data`, with listing.json. Returns {(slug, start_time)} of the
+    runs set aside."""
     import s3_cache
-    cache = s3_cache.ObjectCache(BUCKET, "prod", prefixes=("raw/", "users/", "ids/"), root=cache_root, s3=s3,
-                                 workers=FETCHERS)
-    # users/ before raw/, so the page is never newer than the uploads
-    for key, path in {**settled(s3, cache, "users/", published), **synced(cache, "ids/")}.items():
+    cache = s3_cache.ObjectCache(BUCKET, "prod", prefixes=("raw/", "users/", "mod/", "ids/"), root=cache_root,
+                                 s3=s3, workers=FETCHERS)
+    s3.modified.clear()
+    # users/ and mod/ before raw/, so the page is never newer than the uploads
+    for key, path in {**settled(s3, cache, "users/", published), **settled(s3, cache, "mod/", published),
+                      **synced(cache, "ids/")}.items():
         link(path, data.joinpath(*key.split("/")))
     cutoff = started.astimezone(dt.timezone.utc) - MARGIN
     aside = set()
@@ -203,6 +283,9 @@ def download(s3, cache_root: Path, data: Path, started: dt.datetime) -> set:
             aside |= {(slug or "no-profile", ts) for ts in late_runs(path)}
         else:
             link(path, data / "raw" / account / name)
+    data.mkdir(parents=True, exist_ok=True)
+    (data / "listing.json").write_text(
+        json.dumps({k: at for k, at in s3.modified.items() if k.startswith(LISTED)}), encoding="utf-8")
     return aside
 
 
@@ -219,6 +302,32 @@ def load_accepted(path: Path) -> list:
 
 def accepted(finding: dict, entries: list) -> bool:
     return any(all(e[k] == finding[k] for k in ("rule", "version", "field")) for e in entries)
+
+
+def gone(checked: dict, found: list) -> list:
+    """(rule, reason) of each known mistake no row matched, for the rules that looked at all they should."""
+    seen = cp.known_mistakes(found)
+    partly = {k[1] for k in checked if isinstance(k, tuple) and k[0] in (cp.SKIPPED, cp.CRASHED, cp.UNFINISHED)}
+    return [(rule.name, reason) for rule in cp.RULES
+            if rule.name not in partly and checked[rule.name] >= max(rule.least, 1)
+            for reason, _ in rule.faults if (rule.name, reason) not in seen]
+
+
+def not_run(checked: dict) -> tuple:
+    """({rule: reasons it skipped}, {rule: where it raised}, [rules out of time])."""
+    skipped, crashed = {}, {}
+    for key in sorted(k for k in checked if isinstance(k, tuple)):
+        if key[0] == cp.SKIPPED:
+            skipped.setdefault(key[1], []).append(key[2])
+        elif key[0] == cp.CRASHED:
+            crashed.setdefault(key[1], []).append(key[2])
+    return skipped, crashed, sorted(k[1] for k in checked if isinstance(k, tuple) and k[0] == cp.UNFINISHED)
+
+
+def slow(checked: dict, workers: int) -> dict:
+    """{rule: wall seconds} of the rules over SLOW_S."""
+    wall = {k[1]: v / max(workers, 1) for k, v in checked.items() if isinstance(k, tuple) and k[0] == cp.SECONDS}
+    return {name: round(seconds, 1) for name, seconds in sorted(wall.items()) if seconds > SLOW_S}
 
 
 def item(finding: dict) -> tuple:
@@ -276,7 +385,7 @@ class Watched(Counted):
         return super().get_object(**kw)
 
 
-def check(s3, work: Path, cache_root: Path, started: dt.datetime, say, workers: int, wait, sleep):
+def check(s3, db, work: Path, cache_root: Path, started: dt.datetime, say, workers: int, wait, sleep):
     """(checked, passed, found, rules that checked nothing). `wait` returns once nothing else is in the way."""
     def fetch(name):
         for n in range(DEPLOY_REFETCHES + 1):
@@ -290,13 +399,23 @@ def check(s3, work: Path, cache_root: Path, started: dt.datetime, say, workers: 
                 raise Failure("deploys kept interrupting the download")
             say("a deploy started during the download; fetching again")
             wait()
-        if not (data / "users" / "_stats.json.gz").is_file():
+        if not all((data / key).is_file() for key in TOTALS_KEYS):
             raise Failure("no published data was fetched")
         return data, aside
 
+    left = BUDGET_S
+
+    def judge(data, names):
+        nonlocal left
+        began = time.monotonic()
+        result = cp.check(data, None, names, None, workers, max(left, 0))
+        left -= time.monotonic() - began
+        return result
+
     try:
         data, aside = fetch("first")
-        checked, passed, found = cp.check(data, None, set(cp.BY_NAME), None, workers)
+        write_votes(db, data, say)
+        checked, passed, found = judge(data, set(cp.BY_NAME))
         for n in range(1, TOTALS_RETRIES + 1):
             if not aside or not any(f["rule"] == "site_totals" for f in cp.failures(found)):
                 break
@@ -304,15 +423,17 @@ def check(s3, work: Path, cache_root: Path, started: dt.datetime, say, workers: 
             sleep(TOTALS_WAIT_S)
             data, more = fetch(f"totals-{n}")
             aside |= more
-            again = cp.check(data, None, {"site_totals"}, None, workers)
+            again = judge(data, {"site_totals"})
             checked["site_totals"], passed["site_totals"] = again[0]["site_totals"], again[1]["site_totals"]
+            checked.update({k: v for k, v in again[0].items()
+                            if isinstance(k, tuple) and k[0] in (cp.SKIPPED, cp.CRASHED, cp.UNFINISHED)})
             found = [f for f in found if f["rule"] != "site_totals"] + again[2]
     finally:
         say(f"fetched {s3.objects} objects, {s3.bytes:,} bytes")
     if aside:
         found = [f for f in found if (f["run"], f["ts"]) not in aside]
         say(f"set aside {len(aside)} runs uploaded during the check")
-    return checked, passed, found, cp.unchecked([r.name for r in cp.RULES], checked)
+    return checked, passed, found, cp.unchecked([r.name for r in cp.RULES], checked, check_least=True)
 
 
 def prune(folder: Path) -> None:
@@ -335,7 +456,7 @@ def show_once(folder: Path, key: list, text: str, popup) -> None:
 
 def main(argv: list | None = None, root: Path = ROOT, client=None, popup=default_popup, workers: int = WORKERS,
          home: Path | None = None, cache_root: Path | None = None, sleep=time.sleep, clock=time.monotonic,
-         deploy_lock: Path | None = None) -> int:
+         deploy_lock: Path | None = None, db=None) -> int:
     try:
         ap = argparse.ArgumentParser(description="Check the live published data against the raw uploads")
         ap.add_argument("--no-popup", action="store_true")
@@ -352,7 +473,7 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, popup=default
         try:
             return run(folder, root, client, popup, workers, home,
                        Path(cache_root or os.environ.get("SMST_S3_CACHE") or ROOT.parent / "smst-s3-cache"),
-                       sleep, clock, deploy_lock or run_lock.lock_dir(root).parent / DEPLOY_LOCK)
+                       sleep, clock, deploy_lock or run_lock.lock_dir(root).parent / DEPLOY_LOCK, db)
         finally:
             lock.drop()
     except BaseException as e:  # noqa: BLE001 - anything unseen would be silent under pythonw
@@ -362,7 +483,7 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, popup=default
         return 1
 
 
-def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, deploy_lock) -> int:
+def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, deploy_lock, db) -> int:
     global cp
     started = now()
     log_path = folder / f"{started:%Y-%m-%d}.log"
@@ -378,7 +499,8 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
         popup(TITLE, f"The previous daily data check did not finish.\nLog: {(previous or {}).get('log', 'none')}")
     scratch = cache_root / "data-check"
     failing, empty, problem, by_rule, note = [], [], "", {}, ""
-    exact = False  # the problem's digits tell one failure from another
+    known = {}
+    skipped, crashed, unfinished_rules, slow_rules = {}, {}, [], {}
     write_json(last, result)
     with open(log_path, "a", encoding="utf-8") as log:
         def say(line):
@@ -396,30 +518,55 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
             import check_published
             cp = check_published
             entries = load_accepted(ACCEPTED)
+            from number_checks import registry
+            # read before the rules run, so a file changed while they do still counts as changed
+            hashes = registry.ignored_hashes(root, cp.RULES)
             shutil.rmtree(scratch, ignore_errors=True)  # a run that died left its folder
-            checked, passed, found, empty = check(Watched(client or connect(), deploy_lock),
+            checked, passed, found, empty = check(Watched(client or connect(), deploy_lock), db,
                                                   scratch / f"{started:%Y%m%d-%H%M%S}", cache_root, started, say,
                                                   workers, wait, sleep)
-            say(cp.report(set(cp.BY_NAME), checked, passed, found)[0])
+            say(cp.report(set(cp.BY_NAME), checked, passed, found, check_least=True)[0])
             bad = [f for f in cp.failures(found) if not accepted(f, entries)]
             note = cp.NO_KEY_PROFILE if any(f["field"] == cp.NO_KEY_PROFILE for f in bad) else ""
             failing = sorted({item(f) for f in bad}, key=str)
             by_rule = dict(Counter(x[0] for x in failing))
             say(f"failures: {len(failing)} {by_rule if failing else ''}".rstrip())
+            known = {f"{rule}: {reason}": runs for (rule, reason), runs in cp.known_mistakes(found).items()}
+            say(f"known mistakes on the site, not alerted: {known or 'none'}")
+            for rule, reason in gone(checked, found):
+                say(f"{rule}: known mistake no longer seen: {reason}: remove it from the rule")
+            skipped, crashed, unfinished_rules = not_run(checked)
+            slow_rules = slow(checked, workers)
+            if slow_rules:
+                say(f"slow rules, over {SLOW_S} s: {', '.join(f'{r} {s} s' for r, s in slow_rules.items())}")
+            parts = []
+            if crashed:
+                parts.append("could not run: " + "; ".join(f"{r} ({', '.join(w)})" for r, w in crashed.items()))
+            if unfinished_rules:
+                parts.append(f"ran out of time ({BUDGET_S} s), unfinished: {', '.join(unfinished_rules)}")
             if empty:
-                problem = f"nothing checked: {', '.join(empty)}"
+                parts.append(f"nothing checked: {', '.join(empty)}")
+            if skipped:
+                parts.append("skipped: " + "; ".join(f"{r} ({', '.join(w)})" for r, w in skipped.items()))
+            problem = ". ".join(parts)
+            if problem:
                 say(problem)
+            if not crashed and not unfinished_rules:
+                write_json(folder / Path(registry.HASHES).name, hashes)
         except BaseException as e:  # noqa: BLE001 - SystemExit too: check_published raises it
             problem = f"could not finish: {describe(e)}"
-            exact = cp is not None and isinstance(e, cp.PlayerCheckFailed)
             say(problem)
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
-        verdict = "error" if problem.startswith("could not") else "failed" if failing or empty else "passed"
+        verdict = ("error" if problem.startswith("could not finish")
+                   else "failed" if failing or empty or skipped or unfinished_rules
+                   else "error" if crashed else "passed")
         say(f"--- {verdict}")
     result.pop("previous", None)
     write_json(last, {**result, "status": "finished", "finished": now().isoformat(), "verdict": verdict,
-                      "reason": problem, "failures_by_rule": by_rule})
+                      "reason": problem, "failures_by_rule": by_rule,
+                      "known_mistakes": known, "skipped": skipped, "crashed": crashed,
+                      "unfinished": unfinished_rules, "slow": slow_rules})
     prune(folder)
     if verdict == "passed":
         (folder / "shown.json").unlink(missing_ok=True)
@@ -429,7 +576,7 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
     if by_rule:
         body.append("Failing runs: " + ", ".join(f"{r} {n}" for r, n in by_rule.items()))
     body.append(f"Log: {log_path}")
-    show_once(folder, [verdict, failing, problem if exact else re.sub(r"\d+", "N", problem)], "\n".join(body), popup)
+    show_once(folder, [verdict, failing, re.sub(r"\d+", "N", problem), skipped, crashed], "\n".join(body), popup)
     return 1
 
 

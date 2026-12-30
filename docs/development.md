@@ -214,9 +214,10 @@ daily run, and the daily run pauses for one that starts during it. Logs and `las
 ### Checking published numbers
 
 `python tools/check_published.py --data DIR` compares what a published copy shows with the game's run files
-and the mod's event logs, one line per rule (`--rule NAME`, `--since YYYY-MM-DD`, `--out FILE`). `DIR` holds
-`raw/<account>/`, `ids/` and `users/`, and is only read. Exit 1 means a failure with no written exception;
-every failure is in `local_data/check_published.json`. `--diff OLD NEW` lists each value that differs between
+and the mod's event logs, one line per rule. Without `--rule` it runs everything; `--rule NAME` (repeatable)
+runs only those rules and the ones they rely on. It also takes `--since YYYY-MM-DD` and `--out FILE`. `DIR` holds
+`raw/<account>/`, `ids/` and `users/`, and is only read. Exit 1 means a failure with no written exception or
+known mistake, or a rule that crashed or ran out of time. Every finding is in `local_data/check_published.json`. `--diff OLD NEW` lists each value that differs between
 two published copies. The `answer_key` rule compares 22 runs of one public profile, read by hand
 (`tools/answer_key.json`), with what is published for them. A rule that checked nothing also exits 1. For game data it reads, from the checkout it
 runs in, the game-build snapshots in `game_builds/` (required) with `tools/game_builds_policy.json`,
@@ -228,7 +229,7 @@ damage with no dealer such as Poison and Doom, and fails on a different publishe
 unowned for no known reason. It judges only profiles parsed by version 35 or later (`CHECK_OWNER_PARSER`
 overrides that for a trial on rebuilt local data).
 
-The relic rules judge only profiles parsed by version 31 or later:
+The relic rules judge only profiles parsed by version 34 or later:
 
 - `relics_obtained`: every relic the run file says was obtained on a floor is exactly one picked row.
 - `relics_afford`: a shop relic counted as bought was paid for, and one the player could not pay for is not
@@ -258,11 +259,71 @@ no seat numbers is not judged. One written exception: a single run whose log has
 of some cards is excused in `cards_in_turn` and `energy_balance`. A rise with nothing logged, in a fight with
 no other sign of an undo, is listed after the ledger lines without failing.
 
+**Only what a branch changed.** `python tools/check_published.py --data DIR --changed origin/main` runs the rules
+whose `needs` list a file that differs from the merge base, uncommitted and new files included. Add `--list` to
+print the choice and why without running. A change to the checks, or to a file no rule lists, runs every rule.
+Docs, tests and images run none. It fails after 120 s (`--budget SECONDS`, 0 for no limit).
+
+Git cannot tell when ignored game data changes, so the daily data check stores a hash of each ignored file the
+rules read (`local_data/daily_data_check/input_hashes.json`). A file that differs from its hash, or has none,
+counts as changed. Rules that read stored records prove nothing about the branch unless every profile in `DIR`
+was built by its parser version. Otherwise they are listed as `not exercised: rebuild first` and the exit code is 1.
+
+**Rules in `tools/number_checks/`.** `check_published.py` runs these beside its own:
+
+| Module | Compares |
+| --- | --- |
+| `run_file.py` | each run's figures with the game's run file |
+| `mod_log.py` | each run's figures with the mod's event log |
+| `site_files.py` | the site-wide files, the mod pack, seed and co-op files and feedback counts with a recount |
+| `leftovers.py` | run marks, upload copies and player files with a recount |
+| `page.py`, `page_run.py`, `page_tables.py`, `page_partners.py` | figures the pages work out in the browser (their JavaScript run under node) with a recount |
+| `game_data.py` | the game values the site shows with the game source |
+| `coverage.py` | every published number with `registry.json`, so a new one with no entry fails |
+
+Rules take their expected value from the run file, the log or the game source, not from the code that published it.
+A rule can report these besides pass and fail:
+
+- **Known mistake on the site:** a traced mistake that is still to be fixed (`faults` on the rule). The row is not
+  passed and does not fail. When the mistake is fixed, remove its entry from the rule. The daily check's log says
+  when one is no longer seen.
+- **Exception:** a difference that is not a mistake (`exceptions` on the rule).
+- **Not judged:** the source cannot prove the figure either way. It is listed with the reason.
+- **Skipped:** the rule could not run at all (no node, no `votes.json`). It is listed with the reason.
+
+**Adding a rule for a new number.**
+
+1. Add a `Rule` (see `base.py`) to the `RULES` of the matching module. A new module also goes in `MODULES` in
+   `registry.py`.
+2. Set `needs`: every repo path the number comes from, so `--changed` selects the rule.
+3. Set `least`: the fewest items it must check on full data, about 80% of what full data gives.
+4. Set `relies` if its pass only counts when other rules pass in full.
+5. Add `faults` or `exceptions` only as a reason with a narrow, tested condition that identifies the row.
+6. Add a planted-mistake test for each figure the rule covers, in `tools/test_number_checks_<module>.py`: a
+   made-up case passes, then one published value is changed and the rule must fail.
+7. Name the rule in `registry.json` under `fields` (or give the reason nothing can prove the number). Without an
+   entry for a new published number, the `field_coverage` rule fails.
+
+A figure that exists only on a page (worked out in the browser, in no published file) is invisible to
+`coverage.py`. List it by hand under `figures` in `registry.json`, with its rules or a reason.
+
 **Daily data check.** `tools/daily_data_check.py` runs the check above on the live data once a day: read-only AWS,
-only the files the check reads, through the S3 cache. It waits for the daily test run and for a deploy to end. Its
-log and `last.json` are in the repo folder's `local_data/daily_data_check/`. It shows a popup for a failure that
-`tools/daily_data_check_accepted.json` (rule, version, field, reason) does not cover, for a rule that checked
-nothing, or when it cannot finish. Event counts are compared with the log the site keeps (the publishable copy
+only the files the check reads, through the S3 cache. That covers the runs, profile summaries, site-wide `users/_*`
+files, seed and co-op files and the mod pack. It also writes `listing.json` (when each `users/`, `raw/` and `mod/`
+key last changed; it names private folders and stays in the scratch data folder) and `votes.json` (the live
+feedback table's counters and row counts, with no player, name or text). If the table can't be read, the `votes`
+rule is skipped and the rest runs. It waits for the daily test run and for a deploy to end. All rules
+share a 10 minute limit; a rule over 30 s is named as slow without an alert. The log (`<date>.log`, the last 14)
+and `last.json` are in the repo folder's `local_data/daily_data_check/`. It shows a popup for:
+
+- a new failure: not a known mistake, and not covered by `tools/daily_data_check_accepted.json` (rule, version,
+  field, reason)
+- a skipped or crashed rule
+- a rule that checked nothing, or fewer items than its `least`
+- rules unfinished after 10 minutes
+- a check that cannot finish, or a previous one that did not
+
+Event counts are compared with the log the site keeps (the publishable copy
 with the most events, the later on a tie). A figure that differs is listed as published from a shorter copy, not
 failed, only when one copy with `records.events` public events, fewer than the kept log's, gives both turn records
 and the page's note. `log_coverage` fails when a run with records has a fight its log lacks or cut off (worked out
@@ -270,7 +331,7 @@ from the log, not from `logCut`) and the page does not treat the run as partial,
 runs lacking a fight by mod version. The same set of failures pops up once, and `release.py run` keeps printing a
 warning that never blocks. Install the task only once the check passes. A deliberate change to a published field
 updates `tools/answer_key.json` in the same commit. `tools/install_daily_data_check.ps1` registers the
-04:00 task (`-DryRun`, `-Remove`), which runs from the daily tests worktree.
+05:15 task, after the nightly files are built (`-DryRun`, `-Remove`), which runs from the daily tests worktree.
 
 ### Reading raw uploads and telemetry from S3
 

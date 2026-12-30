@@ -3597,8 +3597,9 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
 
 <div class="chart-box">
   <h2 id="cards-title">Card offer &amp; pick rates</h2>
+  <div class="roster-seg" id="cards-view" role="group" aria-label="Card source"><button type="button" class="roster-seg-btn" id="cards-view-rewards" aria-pressed="true">Rewards</button><button type="button" class="roster-seg-btn" id="cards-view-shops" aria-pressed="false">Shops</button></div>
   <p class="chart-caption" id="cards-caption">Every card offered under the current filters.</p>
-  <p class="chart-caption" id="cards-explainer">Shop cards only count as offered if you could afford them.</p>
+  <p class="chart-caption" id="cards-explainer" aria-live="polite">Card rewards from fights, events and Ancients. Shop cards are under Shops.</p>
   <div class="empty-action" id="cards-empty-action" hidden></div>
   <input type="text" class="seeds-input" id="cards-name-filter" placeholder="Filter by card name…" aria-label="Filter cards by name" style="max-width:260px;margin-bottom:0.75rem">
   <div class="filter-group cards-who" id="cards-who" hidden>
