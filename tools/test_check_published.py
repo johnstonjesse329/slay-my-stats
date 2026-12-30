@@ -2908,7 +2908,19 @@ def test_the_order_walk_buys_nothing_with_gold_held_during_a_purchase(monkeypatc
 def test_the_bound_leaves_out_what_a_card_purchase_paid_back():
     shop = {"s": {"gold_gained": 15, "cards_gained": [{"id": "CARD.P"}], "current_gold": 90}, "gold_before": 100,
             "entering": Counter({"RELIC.LUCKY_FYSH": 1}), "maw": False, "courier": False, "got": []}
-    assert cp._arrival_gold(shop) == (100, 100)
+    assert cp._arrival_gold(shop, (1, 1)) == (100, 100)
+
+
+def test_one_purchase_with_copies_cancels_and_raises_by_its_one_price():
+    """Hoarder: one card bought, three in the deck, 45 gold from Lucky Fysh against one price."""
+    held = Counter({"RELIC.LUCKY_FYSH": 1})
+    shop = {"s": {"gold_gained": 45, "cards_gained": [{"id": "CARD.P"}] * 3, "current_gold": 90, "gold_spent": 55},
+            "gold_before": 100, "entering": held, "got": [], "maw": False, "courier": False, "n": 1}
+    run = cp.Run({}, {"modifiers": HOARDER, "players": [{}], "map_point_history": [[]]}, 0, None, CARD_GAME)
+    assert cp._copies(run, shop) == (3, 3)
+    assert cp._arrival_gold(shop, (3, 3)) == (100, 100 + 45 - cp.CHEAPEST_CARD)
+    gold = cp._visit_gold(run, shop)
+    assert (gold["bump"], gold["most"]) == (45 - cp.CHEAPEST_CARD // 2, 100 + 45 - cp.CHEAPEST_CARD // 2)
 
 
 def test_shop_afford_counts_price_unknown_and_judges_cards():

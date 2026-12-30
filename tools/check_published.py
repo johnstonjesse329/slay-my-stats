@@ -2795,7 +2795,24 @@ def rule_shop_replay(run):
     return int(attempted > 0), []
 
 
-def _arrival_gold(shop, restock=True):
+def _copies(run, visit):
+    """(fewest, most) deck entries one card bought in the visit makes: the Hoarder modifier adds two more copies
+    (Models/Modifiers/Hoarder.cs), Bing Bong one more (Models/Relics/BingBong.cs). Bing Bong obtained in the visit
+    copies only what came after it, so the two differ."""
+    hoarder = any(m.get("id") == "MODIFIER.HOARDER" for m in run.doc.get("modifiers") or [] if isinstance(m, dict))
+    fewest = 1 + 2 * hoarder + (shop_prices_seed.BING_BONG in visit["entering"])
+    return fewest, fewest + (shop_prices_seed.BING_BONG in visit["got"]
+                             and shop_prices_seed.BING_BONG not in visit["entering"])
+
+
+def _fysh(held):
+    """What Lucky Fysh pays per card added to the deck with these relics held."""
+    if held["RELIC.LUCKY_FYSH"] <= 0 or held["RELIC.ECTOPLASM"] > 0:
+        return 0
+    return int(FYSH_GOLD * (1.25 if held["RELIC.BOWLER_HAT"] > 0 else 1))
+
+
+def _arrival_gold(shop, copies, restock=True):
     """(least, most) gold that was certainly, and at most, there to buy with; None without the record. What
     is left was still for sale when the player left, so the gold left counts as held. With restock, a Courier
     visit that obtained a relic is judged on the gold left too, as the restock came later; an item no
@@ -2804,11 +2821,13 @@ def _arrival_gold(shop, restock=True):
     if start is None:
         return None
     gain = number(s.get("gold_gained")) or 0
-    # Lucky Fysh pays for a card only during the purchase that brings it, so net of that price: no more than
-    # the cheapest price is certain to cancel it
+    # Lucky Fysh pays only during the purchase that brings the cards, so net of that price: of one purchase's
+    # payout for all its copies, no more than the cheapest price is certain to cancel. Only the fewest
+    # purchases the cards gained can have been, each with the fewest copies, are counted
     member = 0.5 if shop_prices_seed.MEMBERSHIP in shop["got"] else 1.0
-    each = min(FYSH_GOLD, int(CHEAPEST_CARD * _discount(shop) * member))
-    later = each * len(s.get("cards_gained") or []) if "RELIC.LUCKY_FYSH" in shop["entering"] else 0
+    fewest, most = copies
+    purchases = -(-len(s.get("cards_gained") or []) // most)
+    later = purchases * min(_fysh(shop["entering"]) * fewest, int(CHEAPEST_CARD * _discount(shop) * member))
     entry = min(12, gain) if shop["maw"] else 0  # Models/Relics/MawBank.cs pays on entering the room
     low, high = start + entry, start + gain - min(later, gain - entry)
     left = number(s.get("current_gold"))
@@ -2846,7 +2865,7 @@ def rule_shop_verdict(run):
             continue
         if rows_of is None:
             rows_of = _relic_rows(run)
-        gold = _arrival_gold(shop)
+        gold = _arrival_gold(shop, _copies(run, shop))
         for slot, i in enumerate(left):
             if found is not None:
                 prices = {f[i] for f in found}
@@ -3319,7 +3338,7 @@ def _left_verdicts(run, visit, split):
         paid = number(s.get("gold_spent")) or 0
         found = [a for a in found
                  if sum(_prices_of(run, visit, cards, a[len(shelf):], discount)) == paid] or found
-    gold = _arrival_gold(visit, restock=False)
+    gold = _arrival_gold(visit, _copies(run, visit), restock=False)
     kinds = set()  # what was bought: a Courier restocks a slot of the same type or colourless rarity
     for c in cards:
         facts = card_facts(run.game, c, version)
@@ -3402,7 +3421,7 @@ FOUL = "POTION.FOUL_POTION"
 CHEAPEST_CARD = 23  # a Common on sale at the lowest roll, before discounts
 
 
-def _visit_gold(visit):
+def _visit_gold(run, visit):
     """What the run file proves about one visit's gold, or why it proves nothing. "start" is the gold held
     as the shelf opened, "most" no order can exceed, "left" what was carried out, "free" the gain that is
     neither Maw Bank's nor Lucky Fysh's "movable" whether that gain can have come before or after any
@@ -3420,7 +3439,8 @@ def _visit_gold(visit):
     times = 0 if held["RELIC.ECTOPLASM"] > 0 else 1.25 if held["RELIC.BOWLER_HAT"] > 0 else 1
     maw = int(MAW_GOLD * times) if visit["maw"] else 0
     cards = len(s.get("cards_gained") or []) if held["RELIC.LUCKY_FYSH"] > 0 else 0
-    fysh = int(FYSH_GOLD * times) * cards
+    payout = _fysh(held)
+    fysh = payout * cards
     free = gained - maw - fysh
     if free < 0:
         return "less gold gained than the relics held pay"
@@ -3429,10 +3449,13 @@ def _visit_gold(visit):
     foul = int(FOUL_GOLD * times)
     movable = free == 0 or bool(foul and not free % foul and free // foul <= thrown
                                 and FOUL not in [name(x) for x in s.get("bought_potions") or []])
-    # a card cheaper than what Fysh pays back would raise the gold above the start between purchases
+    # a purchase cheaper than what Fysh pays back for all its copies raises the gold above the start; the fewer
+    # the purchases, the fewer the prices taken off
     cheap = int(CHEAPEST_CARD * _discount(visit) * 0.5)
-    return {"start": before + maw, "most": before + maw + free + (cards * max(0, fysh // cards - cheap) if cards else 0), "left": left, "free": free,
-            "movable": movable, "out": out, "bump": cards * max(0, fysh // cards - cheap) if cards else 0}
+    fewest, most = _copies(run, visit)
+    bump = max(0, fysh - cheap * -(-cards // most))
+    return {"start": before + maw, "most": before + maw + free + bump, "left": left, "free": free,
+            "movable": movable, "out": out, "bump": bump}
 
 
 def _judge_afford(state, gold, price, restock):
@@ -3558,7 +3581,7 @@ def _settle_visit(run, visit, split, replay, removals):
     s, held = visit["s"], visit["entering"]
     if replay is None or not replay["rolls"]:
         raise _Unsettled("the prices cannot be replayed")
-    gold = _visit_gold(visit)
+    gold = _visit_gold(run, visit)
     if isinstance(gold, str):
         raise _Unsettled(gold)
     fits = _visit_purchases(run, visit, split, gold)
@@ -3776,7 +3799,7 @@ def rule_shop_afford(run):
         rows = [(kind, name, row) for kind, name, row in rows if not row.get("picked") and not row.get("granted")]
         if not rows:
             continue
-        gold = _visit_gold(visit)
+        gold = _visit_gold(run, visit)
         offers = {"card": _card_offers(run, visit, split), "relic": _relic_offers(run, visit, replays.get(n))}
         judged = []
         for kind, name, row in rows:
