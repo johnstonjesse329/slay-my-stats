@@ -259,7 +259,7 @@ class BenchmarkFeeds(unittest.TestCase):
     def fights(self, key, *docs):
         store = tb.MemStore({key: tb.upload(*docs)})
         with mock.patch.object(benchmark.fight_demand, "monster_data", return_value={}):
-            return benchmark.upload_fights(store, key, showcase_since=0)
+            return benchmark.upload_fights(store, key)
 
     def test_an_assisted_upload_leaves_an_entry_with_no_fights_tile_facts_or_pick(self):
         key = tb.raw_key(tb.PLAYER_A, 1)

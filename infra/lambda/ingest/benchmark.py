@@ -24,8 +24,8 @@ parsing on every thread only cost memory and time).
 `null` is an upload that can't be read (skipped, as before). An upload's entry holds every run in it
 that passes the shape checks, whoever has published it: which runs count is decided each night from
 the players' profiles, so a run unpublished later drops out and one published later returns without
-a re-read. `facts` (the showcase's) exist only for a winning run inside the showcase window when the
-upload was first read; the window only moves forward, so a run outside it never comes back in.
+a re-read. `facts` (the showcase's) exist for every winning run, whenever its upload was read, so an
+entry does not depend on the day it was made; the showcase's date window is applied when publishing.
 `tile` (the OP runs page's) exists for every won run that is not Dread, whenever it was played:
 what the profile's OP board tile draws (character, ascension, final deck and relics, turn
 records) and the uploader's seat. A run of another mode than standard (daily, custom, Blitz) has
@@ -353,12 +353,11 @@ def _restore_tile(entry, shared):
     return entry
 
 
-def upload_fights(store, key, showcase_since=0, shared=None):
+def upload_fights(store, key, shared=None):
     """The runs of one upload, `{start_time: {"fights": [...], "facts": {...}}}`, or None when the
     upload can't be read (logged, counted by refresh). A run whose fights can't be parsed is
     logged (`benchmark_skipped_run`) and left out; the rest of the upload is kept. Every run that passes the shape checks is
-    here whether or not it is published. `facts` is the run's showcase facts, only for a win
-    since `showcase_since`. `tile` is the OP runs page's facts (tile_facts) for every win that
+    here whether or not it is published. `facts` is the run's showcase facts, for every win. `tile` is the OP runs page's facts (tile_facts) for every win that
     is not Dread, `hall` the Hall of Fame's for every win it counts. `streak` (hall.streak_record)
     is on every run with a start time; a run left out of everything else has no `fights`. The entries are passed through JSON and back, so a first read and a
     later read from the cache give the benchmark identical values. The fetch runs on the caller's
@@ -367,10 +366,10 @@ def upload_fights(store, key, showcase_since=0, shared=None):
     if body is None:
         raise RuntimeError("An upload disappeared during the benchmark refresh")
     with _PARSE_LOCK:
-        return _parse_upload(key, body[0], showcase_since, {} if shared is None else shared)
+        return _parse_upload(key, body[0], {} if shared is None else shared)
 
 
-def _parse_upload(key, body, showcase_since, shared):
+def _parse_upload(key, body, shared):
     """upload_fights' parsing of a fetched body."""
     steam_id = RAW_KEY_RE.fullmatch(key)[1]
     runs = {}
@@ -454,7 +453,8 @@ def _parse_upload(key, body, showcase_since, shared):
                             entry["tile"] = tile_facts(raw, steam_id, slot, player, own[0] if own else None, rated, log)
                         except Exception as e:  # noqa: BLE001 -- extra; never cost the refresh
                             print(json.dumps({"op_runs_tile_failed": f"{type(e).__name__}: {e}"}))
-                if raw.get("win") and raw["start_time"] >= showcase_since:
+                if raw.get("win"):
+                    # for every win, however old: an entry must not depend on the day it was read
                     # `slot`, `player` and `confirmed` are those just read
                     facts = entry["facts"] = {
                         "ts": raw["start_time"], "char": player.get("character"),
@@ -604,6 +604,18 @@ def refresh(event, context):
         if shared.get(_UNPACKED):
             print(json.dumps({"benchmark_fight_unpacked_failed": shared[_UNPACKED]}))
 
+    seconds, mark = {}, time.monotonic()
+
+    def lap(stage):
+        """The time since the last lap, as `stage`'s."""
+        nonlocal mark
+        now = time.monotonic()
+        seconds[stage] = round(seconds.get(stage, 0) + now - mark, 2)
+        mark = now
+
+    def report_seconds():
+        print(json.dumps({"benchmark_seconds": seconds, "resume": resume}))
+
     previous = store.get(BENCHMARK_KEY)
     shared = {}  # _restore_fight's pool: equal tuples, one of each
     cache, cache_etag, cache_usable = load_upload_cache(store, shared)
@@ -612,11 +624,11 @@ def refresh(event, context):
         raise RuntimeError(f"benchmark resume {resume} found {len(cache)} cached uploads, "
                            f"expected {event.get('cached', 0)}")
     _log_memory("cache loaded", context, resume)
+    lap("cache_load")
     keys = sorted(key for key in store.list("raw/") if RAW_KEY_RE.fullmatch(key))
     by_run, facts, tiles, picks, fame, streaks = {}, {}, {}, {}, {}, {}
     assisted_runs = set()  # (steam id, start) of a run any copy of which had an auto-play mod
     skipped = 0
-    showcase_since = time.time() - showcase.WINDOW_DAYS * 86400
 
     # Read the uploads the cache lacks concurrently; they are applied below in key order so
     # newer copies win.
@@ -627,24 +639,30 @@ def refresh(event, context):
         active_keys = [key for key in keys if published[RAW_KEY_RE.fullmatch(key)[1]]]
         missing = [key for key in active_keys if key not in cache]
         listed = set(keys)
-        read = partial(upload_fights, store, showcase_since=showcase_since, shared=shared)
+        lap("player_reads")
+        read = partial(upload_fights, store, shared=shared)
         # a look at the clock before each chunk after the first, and once after the last
         for start in [*range(0, len(missing), READ_CHUNK), len(missing)] if missing else []:
             chunk = missing[start:start + READ_CHUNK]
             if start and short_of_time():
                 report_unpacked()
                 _log_memory("handing off", context, resume)
+                lap("upload_reads")
                 hand_off(store, {key: runs for key, runs in cache.items() if key in listed}, cache_etag,
                          context, resume)
+                lap("cache_save")
+                report_seconds()
                 return
             for key, runs in zip(chunk, pool.map(read, chunk)):
                 cache[key] = runs
     report_unpacked()
     _log_memory("uploads read", context, resume)
+    lap("upload_reads")
     kept = {key: runs for key, runs in cache.items() if key in listed}
     if missing or len(kept) != len(cache) or not cache_usable:
         save_upload_cache(store, kept, cache_etag)
         _log_memory("cache saved", context, resume)
+        lap("cache_save")
     for key in active_keys:
         runs = kept[key]
         if runs is None:
@@ -686,11 +704,18 @@ def refresh(event, context):
     cuts = cuts_of(runs, encounters)
     benchmark = {"encounters": encounters, "cuts": cuts, "ratings": rating_mix(runs, encounters, cuts)}
     store.put(BENCHMARK_KEY, _pack(benchmark), {}, previous[2] if previous else None)
+    lap("recount")
     publish_showcase(store, by_run, facts, benchmark, time.time())
+    lap("publish_showcase")
     publish_op_runs(store, by_run, tiles, benchmark, time.time(), names)
+    lap("publish_op_runs")
     publish_hall(store, fame, streaks, time.time(), names)
+    lap("publish_hall")
     publish_mod_pack(store, benchmark, time.time())
+    lap("publish_mod_pack")
     publish_pick_screens(store, by_run, picks, benchmark, time.time())
+    lap("publish_pick_screens")
+    report_seconds()
     _log_memory("published", context, resume)
     print(json.dumps({"benchmark_runs": len(runs), "encounters": len(encounters),
                       "skipped_uploads": skipped, "uploads_read": len(missing),

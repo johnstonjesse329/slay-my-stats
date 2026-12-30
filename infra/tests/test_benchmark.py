@@ -64,6 +64,16 @@ class UploadFights(unittest.TestCase):
         self.assertEqual(facts["deck"], 2)
         self.assertTrue(facts["boss_no_damage"])
 
+    def test_a_cached_entry_does_not_depend_on_the_day_the_upload_was_read(self):
+        raw = {**RUN, "win": True, "players": [{"character": "CHARACTER.SILENT"}]}
+        got = []
+        for now in (RUN["start_time"] + 1, RUN["start_time"] + 400 * 86400):
+            with mock.patch.object(benchmark, "run_fights", return_value=[[{"each": [1], "build": (0, 106)}]]), \
+                    mock.patch.object(benchmark.time, "time", return_value=now):
+                got.append(benchmark.upload_fights(FakeStore({KEY: gz(json.dumps(raw).encode())}), KEY))
+        self.assertIn("facts", got[0][1])
+        self.assertEqual(got[0], got[1])
+
     def test_showcase_facts_and_file_carry_the_game_mode(self):
         uploader = "76561198000000001"
         raw = {**RUN, "win": True, "players": [{"id": uploader, "character": "CHARACTER.SILENT"}]}
@@ -386,6 +396,22 @@ def profile(player, starts):
     return {benchmark.id_key(player): benchmark._pack({"slug": f"slug{player[-1]}"}),
             benchmark.blob_key(f"slug{player[-1]}"): benchmark._pack({"name": f"Name{player[-1]}",
                                                                       "months": {"2026-11": sorted(starts)}})}
+
+
+class StageSeconds(unittest.TestCase):
+    def test_one_line_times_every_stage_and_is_not_a_failure(self):
+        out = io.StringIO()
+        with mock.patch.object(benchmark, "_get_store", return_value=MemStore({benchmark.STATS_KEY: benchmark._pack({})})), \
+                mock.patch.object(benchmark, "publish_mod_pack"), mock.patch.object(benchmark, "cuts_of", return_value={}), \
+                contextlib.redirect_stdout(out):
+            benchmark.refresh({}, None)
+        lines = [json.loads(line) for line in out.getvalue().splitlines()]
+        timed = [line for line in lines if "benchmark_seconds" in line]
+        self.assertEqual(len(timed), 1)
+        self.assertEqual(set(timed[0]["benchmark_seconds"]), {
+            "cache_load", "player_reads", "upload_reads", "recount", "publish_showcase", "publish_op_runs",
+            "publish_hall", "publish_mod_pack", "publish_pick_screens"})
+        self.assertFalse([key for key in timed[0] if key.endswith("_failed")])
 
 
 class IncrementalRefresh(unittest.TestCase):

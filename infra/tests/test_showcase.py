@@ -137,7 +137,7 @@ class Build(unittest.TestCase):
         key = raw_key(PLAYER_A, 1)
         docs = [{**run_doc(100), "slay_my_stats_mod": {"mods": [{"id": "SpeedX", "version": "1"}]}}, run_doc(200)]
         with mock.patch.object(benchmark.fight_demand, "monster_data", return_value={}):
-            got = benchmark.upload_fights(MemStore({key: upload(*docs)}), key, showcase_since=0)
+            got = benchmark.upload_fights(MemStore({key: upload(*docs)}), key)
         self.assertNotIn("facts", got[100])
         self.assertIn("facts", got[200])
 

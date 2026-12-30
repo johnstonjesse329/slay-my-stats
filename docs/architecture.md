@@ -158,6 +158,11 @@ then waits 2 s, reads the summary again and loads what it now lists, at most twi
 | `limits/` | no | when upload URLs were last handed out, per Steam account and per IP address |
 | `analytics/views/<day>.json.gz` | no | one day's page views and page speed reports (see [Page views](#page-views)): views by page, player-page tab, player and run, visitors, page loads by source, and compact report rows with no address, user agent or time of day. |
 
+The nightly benchmark job (`benchmark.py`) builds `users/_fight-demand.json.gz`, the showcase, OP runs, Hall of Fame,
+mod snapshot and pick screens. It keeps each upload's parsed reading in `cache/benchmark-uploads.json.gz`, so a night
+reads only new uploads. A reading does not depend on the day it was made (the showcase's 30 days are applied when
+publishing). The job logs one `benchmark_seconds` line with the time each stage took.
+
 A profile is split by month so an upload only reads and writes the months it adds to, and costs the same however
 big the profile gets. The page fetches every month and joins them, so it still reads as one history. `noRaw`
 lists runs uploaded before raw uploads were kept; the page sends those again so they get a raw copy.
