@@ -2804,10 +2804,12 @@ def _arrival_gold(shop, restock=True):
     if start is None:
         return None
     gain = number(s.get("gold_gained")) or 0
-    later = 15 * len(s.get("cards_gained") or []) if "RELIC.LUCKY_FYSH" in shop["entering"] else 0
+    # Lucky Fysh pays for a card only during the purchase that brings it, so net of that price: no more than
+    # the cheapest price is certain to cancel it
+    each = min(FYSH_GOLD, int(CHEAPEST_CARD * _discount(shop) * 0.5))
+    later = each * len(s.get("cards_gained") or []) if "RELIC.LUCKY_FYSH" in shop["entering"] else 0
     entry = min(12, gain) if shop["maw"] else 0  # Models/Relics/MawBank.cs pays on entering the room
-    # the first card's Lucky Fysh gold is held before that card is paid for
-    low, high = start + entry, start + gain - min(max(later - 15, 0), gain - entry)
+    low, high = start + entry, start + gain - min(later, gain - entry)
     left = number(s.get("current_gold"))
     if restock and shop["courier"] and shop["got"]:
         if left is None:
@@ -3428,11 +3430,7 @@ def _visit_gold(visit):
                                 and FOUL not in [name(x) for x in s.get("bought_potions") or []])
     # a card cheaper than what Fysh pays back would raise the gold above the start between purchases
     cheap = int(CHEAPEST_CARD * _discount(visit) * 0.5)
-    # with nothing but cards bought, the first card's Lucky Fysh gold is held on top of the start
-    other = s.get("cards_removed") or any(c.get("was_picked") for key in ("relic_choices", "potion_choices")
-                                          for c in s.get(key) or [])
-    first = int(FYSH_GOLD * times) if cards and out and not other else 0
-    return {"first": first, "start": before + maw, "most": before + maw + fysh + free, "left": left, "free": free,
+    return {"start": before + maw, "most": before + maw + free + (cards * max(0, fysh // cards - cheap) if cards else 0), "left": left, "free": free,
             "movable": movable, "out": out, "bump": cards * max(0, fysh // cards - cheap) if cards else 0}
 
 
@@ -3444,17 +3442,17 @@ def _judge_afford(state, gold, price, restock):
     start, left = gold["start"], gold["left"]
     held_at_end = left >= high_end
     if state == "skipped":
-        if held_at_end or not restock and start + gold["first"] >= high:
+        if held_at_end or not restock and start >= high:
             return "proved", None
         if gold["most"] < low_end:
             return "failed", "never affordable"
         # purchases first, gains after: legal when the start covered everything that went
-        if (gold["movable"] and gold["out"] <= start and start + max(gold["bump"], gold["first"]) < low and left < low_end):
+        if (gold["movable"] and gold["out"] <= start and start + gold["bump"] < low and left < low_end):
             return "failed", "an order that balances never affords it"
     elif state == "void gold":
         if gold["most"] < low_end:
             return "proved", None
-        if held_at_end or not restock and start + gold["first"] >= high:
+        if held_at_end or not restock and start >= high:
             return "failed", "affordable"
         # gains first: more gold earlier never blocks a purchase
         if not restock and gold["movable"] and start + gold["free"] >= high:
@@ -3667,15 +3665,14 @@ def _settle_visit(run, visit, split, replay, removals):
 
                 def step(cost, gain=0, slot=None, size=0, cards_=want_cards, relics_=want_relics,
                          potions_=want_potions, removal_=want_removal, member_=m):
-                    held_now = money + gain  # Lucky Fysh pays before the card is paid for
-                    if cost > held_now:
+                    if cost > money:  # what a purchase pays back is not there to buy it with
                         return
-                    shelf, at = seen(slots, held_now, m) if gain else slots, pos
+                    shelf, at = slots, pos
                     if slot is not None:
                         shelf, at = restocked(shelf, slot, pos, size)
                         if shelf is None:
                             return
-                    now = held_now - cost
+                    now = money + gain - cost
                     after.add((cards_, relics_, potions_, removal_, lump, now, member_, at,
                                seen(shelf, now, member_)))
 
@@ -4332,8 +4329,10 @@ def _log_visit(entry):
                 return "a purchase the shelf does not hold at that price"
             if _log_int(buy.get("gold")) != gold:
                 return "the gold does not add up"
+            # gold on the way through a purchase is a gain like any other, but nothing can be bought with it
             for held in [_log_int(x) for x in _log_list(buy.get("during", []))]:
-                move(held)
+                gains += max(held - gold, 0)
+                gold = held
             if _log_int(buy.get("after")) != gold - price:
                 return "the gold does not add up"
             gold = buy["after"]

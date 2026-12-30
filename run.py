@@ -1133,11 +1133,11 @@ def _shop_splits(data: dict, local_idx: int, walk: tuple | None = None, logged: 
     return out
 
 
-def _gold_range(ps: dict, gold_before, entry_gold: int):
+def _gold_range(ps: dict, gold_before, entry_gold: int, held=()):
     """(least, most) gold the player could have had for a shelf; None when the save lacks it. Gold gained in the
-    room may have come before or after the choice: only what a relic pays on walking in is certainly first. A
-    purchase can pay out too (Lucky Fysh pays before the card's price is taken), so every gain counts towards
-    the most."""
+    room may have come before or after the choice: only what a relic pays on walking in is certainly first.
+    What a purchase pays out (Lucky Fysh, held on entering) is only there to buy with once the price is taken,
+    so it does not raise the most."""
     start = gold_before
     if start is None:
         if ps.get("current_gold") is None:
@@ -1146,7 +1146,14 @@ def _gold_range(ps: dict, gold_before, entry_gold: int):
                  - _plain_number(ps.get("gold_gained")))
     gain = _plain_number(ps.get("gold_gained"))
     entry = min(entry_gold, gain)
-    return start + entry, start + gain
+    later = 0
+    if "RELIC.LUCKY_FYSH" in held:
+        relics = set(held) | {r["choice"] for r in shop_prices_seed.relic_rows(ps) if r.get("was_picked")}
+        discount = ((0.5 if "RELIC.MEMBERSHIP_CARD" in relics else 1)
+                    * (0.8 if "RELIC.THE_COURIER" in relics else 1))
+        # 23 is the cheapest card a shop sells, a Common on sale: past that a price may not cancel the 15
+        later = min(15, int(23 * discount)) * len(ps.get("cards_gained") or [])
+    return start + entry, start + gain - min(later, gain - entry)
 
 
 def _sure_of_end(gold, ps: dict):
@@ -1502,7 +1509,7 @@ def _node_relics(*, ps: dict, ntype: str, rtype: str, enc: str, held: set, gold_
                 can[rid] -= 1
             return rows
         courier = "RELIC.THE_COURIER" in held
-        gold = _sure_of_end(_gold_range(ps, gold_before, entry_gold), ps)
+        gold = _sure_of_end(_gold_range(ps, gold_before, entry_gold, held), ps)
         # The Courier restocks a bought relic, so what is left may have arrived after the purchases: only the
         # gold left shows it could be bought.
         if courier and obtained:
@@ -2841,7 +2848,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
                 # The shelf, the purchases, the reward screens and the free cards (card_shelf).
                 for cid, picked in split["rewards"]:
                     cards_offered.setdefault(cid, []).append({**loc, "picked": picked, "reward": True})
-                gold = _sure_of_end(_gold_range(ps, gold_before, entry_gold), ps)
+                gold = _sure_of_end(_gold_range(ps, gold_before, entry_gold, held_relics), ps)
                 voids = ([left.void for left in split["left"]] if floor_idx in logged
                          else [_card_void(left, ps, gold) for left in split["left"]])
                 if "price_unknown" in voids or any(f.get("void") == "price_unknown" for _, f in node_relics):

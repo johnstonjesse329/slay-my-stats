@@ -2863,9 +2863,9 @@ THROWN = {"potion_used": ["POTION.FOUL_POTION"]}
     # Maw Bank pays on entering, so it is there for every order
     ("skipped", dict(gold=250, gained=12, spent=200, before=["RELIC.MAW_BANK"]), "proved"),
     ("gold", dict(gold=250, gained=12, spent=200, before=["RELIC.MAW_BANK"]), "failed"),
-    # Lucky Fysh pays before the card is paid for: that much more is held, and no more
+    # Lucky Fysh pays while the card is being bought: nothing else can be bought with it then
     ("skipped", dict(gold=180, spent=100, gained=15, before=["RELIC.LUCKY_FYSH"],
-                     cards_gained=[{"id": "CARD.P"}]), "unproved"),
+                     cards_gained=[{"id": "CARD.P"}]), "failed"),
     ("skipped", dict(gold=170, spent=100, gained=15, before=["RELIC.LUCKY_FYSH"],
                      cards_gained=[{"id": "CARD.P"}]), "failed"),
     ("gold", dict(gold=80, spent=50, gained=15, before=["RELIC.LUCKY_FYSH"],
@@ -2887,6 +2887,19 @@ THROWN = {"potion_used": ["POTION.FOUL_POTION"]}
 ])
 def test_shop_afford_judges_every_order_that_balances(state, visit_, want):
     assert afford(state, **visit_) == want
+
+
+def test_the_order_walk_buys_nothing_with_gold_held_during_a_purchase(monkeypatch):
+    """Every row is left to the walk. The card asked about is 5 over the gold the shop was entered with."""
+    monkeypatch.setattr(cp, "_judge_afford", lambda *a: ("unproved", "left to the walk"))
+    bought = SHELF[prices().index(min(prices()))]
+    asked = max((c for c in SHELF if c != bought), key=lambda c: prices()[SHELF.index(c)])
+    gold, paid = prices()[SHELF.index(asked)] - 5, min(prices())
+    floors = visit(bought=(bought,), gold=gold, spent=paid, after=gold - paid + 15, held=["RELIC.LUCKY_FYSH"],
+                   gold_gained=15)
+    void = [c for c in SHELF if c != bought and prices()[SHELF.index(c)] > gold]
+    bad = cp.rule_shop_afford(card_run(floors, record(floors, bought=(bought,), void=void)))[1]
+    assert bad == []
 
 
 def test_shop_afford_counts_price_unknown_and_judges_cards():

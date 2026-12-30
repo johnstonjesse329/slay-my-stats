@@ -88,12 +88,12 @@ class Verdicts(unittest.TestCase):
 class CardsAndRemoval(unittest.TestCase):
     LEFT = [c for c in CARDS if c != "CARD.A1"]
 
-    def test_lucky_fysh_pays_before_the_card_is_paid_for(self):
-        # 190 on arrival, 205 once the card is in the deck, 155 left: the 200 relic was within reach
+    def test_gold_held_while_a_card_is_paid_for_does_not_count(self):
+        # 190 on arrival, 205 once the card is in the deck, 155 left: the 200 relic was never within reach
         ps = shop(50, 155, gained=15, cards_gained=[{"id": "CARD.A1"}])
         _, relics, why = solve(ps, held=[sb.LUCKY_FYSH], left=self.LEFT, cards=["CARD.A1"])
         self.assertIsNone(why)
-        self.assertEqual(relics, {0: None, 1: "gold", 2: None})
+        self.assertEqual(relics, {0: None, 1: "gold", 2: "gold"})
 
     def test_lucky_fysh_pays_per_card(self):
         ps = shop(50, 65, gained=15, cards_gained=[{"id": "CARD.A1"}])

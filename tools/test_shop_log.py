@@ -137,12 +137,21 @@ def test_a_card_id_that_is_not_a_string_is_ignored_at_a_shop_without_a_shelf(key
     assert all(isinstance(card, str) for card in parse(data)["cardsOffered"])
 
 
-def test_gold_held_while_a_card_is_paid_for_counts():
+def test_gold_held_while_a_card_is_paid_for_does_not_count():
     shop = logged_shop(moves=[])
     shop["shelf"][1] = [1, MID, 390]
     shop["buys"][0].update(during=[400], after=364)    # 300 held on arrival, 400 before the price is taken
     shop["buys"][1]["gold"], shop["buys"][1]["after"] = 364, 114
-    assert voids(parse(made([shop])), "cardsOffered", MID) == [(False, None)]
+    assert voids(parse(made([shop])), "cardsOffered", MID) == [(False, "gold")]
+
+
+def test_what_a_purchase_paid_back_counts_between_purchases():
+    # 74 held, a 12 card, 15 back: 77 held with a 76 card on the shelf
+    entry_ = {"gold": 74, "shelf": [[0, "CARD.X", 12], [1, "CARD.A", 76], [2, "CARD.B", 78]], "moves": [],
+              "buys": [{"slot": 0, "id": "CARD.X", "price": 12, "gold": 74, "during": [89], "after": 77,
+                        "set": [], "gone": [0]}]}
+    assert sb._follow(entry_)[5] == {"CARD.A": 1}
+    assert cp._log_visit(entry_)["affordable"] == {"CARD.A": 1}
 
 
 def test_gold_gained_after_a_relic_is_paid_for_is_counted_net_of_the_price():
@@ -366,9 +375,9 @@ def test_the_check_keeps_affordability_per_shelf_place(item, affordable):
     assert visit_["affordable"][item] == affordable
 
 
-def test_the_check_counts_gold_held_during_a_purchase():
+def test_the_check_ignores_gold_held_during_a_purchase():
     buy = {**bought_from(1, "CARD.X", 60, 100), "during": [115], "after": 55}
-    assert one_slot([buy], [[0, "CARD.A", 110], [1, "CARD.X", 60]])["affordable"]["CARD.A"] == 1
+    assert one_slot([buy], [[0, "CARD.A", 110], [1, "CARD.X", 60]])["affordable"]["CARD.A"] == 0
 
 
 def test_the_check_refuses_gold_that_rises_more_than_the_run_file_gained():

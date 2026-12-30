@@ -6,7 +6,7 @@ cards, relics, potions and the card removal. The prices follow from the replayed
 The Courier's restocks included, so this tries every order, and every slot a purchase could have come from,
 and keeps the histories in which each purchase was affordable and the gold comes out as recorded
 (Entities/Merchant/MerchantEntry.cs). An item is affordable when the player held its price at some moment
-while it was on the shelf in every such history, not affordable when in none, else undecided. A visit that
+between purchases while it was on the shelf in every such history, not affordable when in none, else undecided. A visit that
 cannot be told gives a reason and no verdicts.
 
 A run from a mod that logged its shops needs none of that: logged_visits reads the shelf, the shown prices and
@@ -272,7 +272,7 @@ class _Visit:
         for _ in range(total):
             after: dict = {}
 
-            def step(ic, ir, ip, rm, g, cards, relics, potions, gold, masks, cleared, during=None):
+            def step(ic, ir, ip, rm, g, cards, relics, potions, gold, masks, cleared):
                 paid = (self.start + self.entry + self.foul * g + self.fysh_card * ic
                         + sum(self.fysh_relic.get(r, 0) for r in self.relics[:ir]) - gold)
                 if paid > self.spent:
@@ -284,8 +284,6 @@ class _Visit:
                 if self.work > MAX_WORK:
                     raise Refused("too many histories to try")
                 for mask in masks:
-                    if during:    # (cards, relics, gold, discount) while the purchase was under way
-                        mask = affordable(*during, mask)
                     found.add(affordable(cards, relics, gold, off, mask & ~cleared))
 
             for (ic, ir, ip, rm, g, cards, relics, potions, gold), masks in level.items():
@@ -308,9 +306,7 @@ class _Visit:
                         if gold >= cost:
                             cleared = 1 << card_item[s][0] if s in card_item else 0
                             step(ic + 1, ir, ip, rm, g, cards[:s] + (content,) + cards[s + 1:], relics, potions,
-                                 gold - cost + self.fysh_card, masks, cleared,
-                                 # the card is in the deck, and Lucky Fysh has paid, before its price is taken
-                                 (cards, relics, gold + self.fysh_card, off) if self.fysh_card else None)
+                                 gold - cost + self.fysh_card, masks, cleared)
                 if ir < len(self.relics):
                     relic = self.relics[ir]
                     for s in range(3) if self.courier else (where[ir],):
@@ -321,9 +317,7 @@ class _Visit:
                             cleared = 1 << relic_item[s][0] if s in relic_item else 0
                             gain = self.fysh_relic.get(relic, 0)
                             step(ic, ir + 1, ip, rm, g, cards, relics[:s] + (content,) + relics[s + 1:], potions,
-                                 gold - cost + gain, masks, cleared,
-                                 # what the relic hands over arrives before its slot restocks
-                                 (cards, relics, gold - cost + gain, off) if gain else None)
+                                 gold - cost + gain, masks, cleared)
                 if ip < self.potions:
                     for s in range(3):
                         if potions[s] == EMPTY:
@@ -422,9 +416,9 @@ def _follow(entry) -> tuple:
     followed purchase by purchase. Refused where the gold or the shelf chain does not add up.
 
     Affordability belongs to what a slot holds: a slot bought from, emptied or given another item starts over,
-    a new price on the same unsold item does not. A card is paid for once it is in the deck
-    (MerchantCardEntry.cs), so gold gained during its purchase was held on top of the price; anything else is
-    paid for first (MerchantRelicEntry.cs, MerchantPotionEntry.cs)."""
+    a new price on the same unsold item does not. A price counts as held only between purchases: no second
+    one can start while one is processing (MerchantInventory.TryBeginPurchase), so gold held part way through
+    one (MerchantCardEntry.cs adds the card before it takes the price) buys nothing."""
     if entry.get("gap"):
         raise Refused("the log has a gap")
     shelf = dict(_offer(row) for row in _rows(entry.get("shelf")))
@@ -439,8 +433,8 @@ def _follow(entry) -> tuple:
     arrival = gold = _amount(entry.get("gold"))
     bought, can, fell = [], set(), 0    # can: the slots whose item the player has held the price of
 
-    def holding(most, but=None):
-        can.update(slot for slot, (_, price) in shelf.items() if most >= price and slot != but)
+    def holding(most):
+        can.update(slot for slot, (_, price) in shelf.items() if most >= price)
 
     for done in range(len(buys) + 1):
         path = [gold] + [held for k, held in moves if k == done]
@@ -460,11 +454,6 @@ def _follow(entry) -> tuple:
         if _amount(buy.get("gold")) != gold or _amount(buy.get("after")) != (during[-1] if during else gold) - price:
             raise Refused("the gold does not add up")
         fell += _drops([gold] + during)
-        if during:
-            if item.startswith("CARD."):
-                holding(max(during))
-            else:
-                holding(max(during) - price, but=slot)
         gold = buy["after"]
         bought.append((item, price))
         can.discard(slot)
