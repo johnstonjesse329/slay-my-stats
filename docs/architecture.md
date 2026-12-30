@@ -483,10 +483,19 @@ and the email then names that day as partial, and why, for as long as it is in a
 would pass the size limit is not fetched, and the listing stops once it is past the file limit.
 
 **Page speed.** The site also asks for `/perf.txt` to report how long a page took to be shown, how slow taps
-were and which errors it hit. `infra/lambda/ingest/speed.py` reads those from the same pass over the same rows. It
+were and which errors it hit. A run page also reports when its summary was painted and when its last section was
+drawn, the time spent in the section code and in layout, how long it waited for the party members' copies of a
+multiplayer run, and whether it was a return to a run already drawn. On the default multiplayer view the summary is
+drawn from those copies, so "Summary shown" includes that wait. A run drawn twice in one view (sorted while it was
+still drawing, say) reports no section figures. A page
+opened in the background or prerendered sends one `hidden` report and its load is not timed. Each report is numbered
+within its page load. A page opened with `?test=a`, `b` or `c` marks its reports for that page load (`b` draws no
+shadows, `c` draws a run without maps and floor charts); the digest tables those apart and leaves them out of its
+other page speed figures. Page views still count them. `infra/lambda/ingest/speed.py` reads those from the same pass over the same rows. It
 takes only the listed fields, each from a fixed list or pattern, so a request with anything else is left out whole
 (the count of those is kept in the day file and written to the digest's log). At most 5,000 reports a day and 500
-from one address are kept; the address is only used for that cap. A report still counts when the visitor
+from one address are kept (marked test reports have that cap to themselves); the address is only used for that cap
+and to count once a report that arrives twice within 10 seconds (background openings and errors excepted). The user agent is not kept, only a short device and browser name read from it (such as iPhone Safari). A report still counts when the visitor
 closed the connection before the reply (status `000` in the log). The **Page speed** section follows Page views,
 never in the subject: the last 7 days beside the 7 before, so it reads 13 earlier day files where Page views
 needs 6. Its percentiles are nearest-rank (a value someone actually reported), and a page with under 20 visits

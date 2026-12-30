@@ -361,7 +361,7 @@
     e.preventDefault();
   });
   function closePanel() { $('panel').hidden = true; syncGrip(); previousFocus?.focus(); }
-  function pageUrl() { const url=new URL(location.href); url.searchParams.delete('feedback'); return url.href; }
+  function pageUrl() { const url=new URL(location.href); url.searchParams.delete('feedback'); url.searchParams.delete('test'); return url.href; }
   function currentPath() { const url=new URL(pageUrl()); return url.pathname+url.search+url.hash; }
   function composer() { say(''); showView('compose'); }
   // Clear shows whenever there is something to take back: a pinned element or region, or text typed.

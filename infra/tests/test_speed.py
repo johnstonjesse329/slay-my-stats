@@ -3,6 +3,7 @@ the read limits they share with the page views.
 
     infra\\.venv\\Scripts\\python.exe -m unittest discover infra/tests
 """
+import collections
 import contextlib
 import gzip
 import io
@@ -42,6 +43,50 @@ def report(base=VIEW, drop=(), extra="", **changes):
 
 def perf(query=None, **kw):
     return line(speed.PING, report() if query is None else query, **kw)
+
+
+_IOS = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+_PAD = "Mozilla/5.0 (iPad; CPU OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+_MAC = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+_DROID = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) "
+_WIN = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+AGENTS = (
+    (_IOS + "Version/18.1 Mobile/15E148 Safari/604.1", "iPhone Safari"),
+    (_IOS + "CriOS/131.0.6778.73 Mobile/15E148 Safari/604.1", "iPhone Chrome"),
+    (_IOS + "FxiOS/133.0 Mobile/15E148 Safari/605.1.15", "iPhone Firefox"),
+    (_IOS + "Version/18.0 EdgiOS/131.2903.68 Mobile/15E148 Safari/604.1", "iPhone Edge"),
+    (_IOS + "Mobile/15E148 Instagram 361.0.0.35.82 (iPhone15,2; iOS 18_1; en_US; en; scale=3.00; 1179x2556; 674117118)",
+     "iPhone in-app"),
+    (_PAD + "Version/18.1 Mobile/15E148 Safari/604.1", "iPad Safari"),
+    (_MAC + "Version/18.1 Safari/605.1.15", "Mac Safari"),  # also what an iPad in desktop mode sends
+    (_DROID + "Chrome/131.0.6778.86 Mobile Safari/537.36", "Android Chrome"),
+    ("Mozilla/5.0 (Linux; Android 13; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/27.0 "
+     "Chrome/125.0.6422.60 Mobile Safari/537.36", "Android Samsung Internet"),
+    ("Mozilla/5.0 (Android 14; Mobile; rv:133.0) Gecko/133.0 Firefox/133.0", "Android Firefox"),
+    ("Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/UD1A.230803.041; wv) AppleWebKit/537.36 (KHTML, like Gecko) "
+     "Version/4.0 Chrome/131.0.6778.81 Mobile Safari/537.36", "Android in-app"),
+    (_WIN + "Chrome/131.0.6778.86 Safari/537.36", "Windows Chrome"),
+    (_WIN + "Chrome/131.0.6778.86 Safari/537.36 Edg/131.0.6778.86", "Windows Edge"),
+    ("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0", "Windows Firefox"),
+    (_WIN + "Valve Steam Client/default/1733265492 Chrome/126.0.6478.183 Safari/537.36", "Windows Steam"),
+    ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.86 Safari/537.36",
+     "Linux Chrome"),
+    (_IOS + "GSA/345.0.694611289 Mobile/15E148 Safari/604.1", "iPhone in-app"),
+    ("Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.86 Safari/537.36",
+     "ChromeOS Chrome"),
+    ("", "Other"),
+    ("qwerty 12345 %$#", "Other"),
+)
+
+
+def encoded(agent):
+    """A user agent as CloudFront logs it ("-" when there is none)."""
+    return urllib.parse.quote(agent, safe="/();:,.") or "-"
+
+
+def device_of(name):
+    """What the site says (d) for one of AGENTS."""
+    return "phone" if name.startswith(("iPhone", "Android")) else "desktop"
 
 
 def rows(lines):
@@ -121,7 +166,7 @@ class Parse(unittest.TestCase):
 
 class Collect(unittest.TestCase):
     def test_limits_per_address_and_per_day_balance(self):
-        lines = [perf(ip="10.0.0.1") for _ in range(7)] + [perf(ip=f"10.0.1.{i}") for i in range(6)]
+        lines = [perf(report(ms=str(i)), ip="10.0.0.1") for i in range(7)] + [perf(ip=f"10.0.1.{i}") for i in range(6)]
         with patch.object(speed, "MAX_PER_ADDRESS", 3), patch.object(speed, "MAX_PER_DAY", 5):
             got = speed.collect(rows(lines), DAY)
         self.assertEqual(len(got["view"]), 5)  # 3 from the first address, 2 others
@@ -132,6 +177,200 @@ class Collect(unittest.TestCase):
     def test_other_days_and_unreadable_reports(self):
         got = speed.collect(rows([perf(day="2026-11-16"), perf(report(ms="x")), perf()]), DAY)
         self.assertEqual((len(got["view"]), got["rejected"]), (1, 1))
+
+
+RUN = dict(su="300", qd="900", js="200", ly="50")
+
+
+class NewFields(unittest.TestCase):
+    def test_accepted(self):
+        got = parse(report(q="1", x="a", **RUN))
+        self.assertEqual((got["su"], got["qd"], got["js"], got["ly"], got["q"], got["x"]), (300, 900, 200, 50, 1, "a"))
+        self.assertEqual(parse(report(k="move", a="1", q="63"))["a"], "1")
+        self.assertEqual(parse(report(s="hidden", ms="0", pr="1"))["pr"], "1")
+        self.assertEqual(parse(report(TAPS, q="2", x="b"))["x"], "b")
+        self.assertEqual(parse(report(ERR, q="3", x="c"))["x"], "c")
+        self.assertNotIn("q", parse())  # a page still open from before
+
+    def test_refused(self):
+        bad = {
+            "hidden on a move": report(s="hidden", k="move"),
+            "drawing figure on another page": report(p="cards", su="10"),
+            "a on another page": report(p="cards", a="1"),
+            "drawing figure on a view that was left": report(s="left", js="10"),
+            "ly on a hidden view": report(s="hidden", ly="1"),
+            "prerendered but shown": report(pr="1"),
+            "summary after the view ended": report(su="1201"),
+            "queue done after the view ended": report(qd="1201"),
+            "q of 0": report(q="0"),
+            "q over 63": report(q="64"),
+            "a of 0": report(a="0"),
+            "bad letter": report(x="d"),
+            "two letters": report(x="ab"),
+            "drawing figure on a tap": report(TAPS, js="1"),
+        }
+        for name, q in bad.items():
+            with self.subTest(name):
+                self.assertIsNone(parse(q))
+
+    def test_row_columns_are_appended(self):
+        self.assertEqual(speed.VIEW_COLS[:7], ("b", "p", "d", "k", "s", "ms", "dl"))
+        self.assertEqual(speed.TAPS_COLS[:11], ("b", "p", "d", "n", "ms", "c", "ev", "m", "mm", "mx", "ox"))
+        self.assertEqual(speed.ERR_COLS[:7], ("b", "p", "d", "e", "f", "l", "c"))
+
+    def test_only_the_client_name_is_kept(self):
+        got = speed.collect(rows([perf(report(d=device_of(name)), ua=encoded(agent), ip=f"9.9.9.{i}")
+                                  for i, (agent, name) in enumerate(AGENTS)]), DAY)
+        self.assertEqual(collections.Counter(r[speed.VIEW_COLS.index("dev")] for r in got["view"]),
+                         collections.Counter(name for _, name in AGENTS))
+        for part in ("Mozilla", "AppleWebKit", "537.36", "SM-S918B"):
+            self.assertNotIn(part, json.dumps(got))
+
+    def test_each_user_agent_gets_its_name(self):
+        self.assertGreaterEqual(len(AGENTS), 14)
+        for agent, name in AGENTS:
+            with self.subTest(name, agent=agent):
+                got = speed.collect(rows([perf(report(d=device_of(name)), ua=encoded(agent))]), DAY)
+                self.assertEqual(got["view"][0][speed.VIEW_COLS.index("dev")], name)
+
+    def test_a_phone_asking_for_the_desktop_site(self):
+        agents = dict((name, agent) for agent, name in AGENTS)
+        for sent, name in (("Mac Safari", "iPhone Safari"), ("Linux Chrome", "Android Chrome")):
+            with self.subTest(name):
+                self.assertEqual(speed.client(agents[sent], "phone"), name)
+                self.assertEqual(speed.client(agents[sent], "desktop"), sent)
+
+    def test_an_old_day_file_still_reads(self):
+        old = {"day": DAY, "speed": {"view": [["0a1b2c3d", "run", "phone", "load", "shown", 1200, None]],
+                                     "taps": [["0a1b2c3d", "cards", "desktop", 4, 300, "filter", None, None,
+                                               None, None, None]],
+                                     "err": [["0a1b2c3d", "run", "phone", "TypeError", "app.js", 1, 2]],
+                                     "dropped": 0, "rejected": 0}}
+        got = speed.summary([old], DAY)
+        self.assertEqual((got["received"], got["twice"], got["run_pages"], got["test_visits"], got["hidden"]),
+                         (3, 0, [], [], []))
+        self.assertEqual((got["main"][0]["page"], got["taps"]["count"]), ("Run from a link", 4))
+
+
+def at(clock, query=None, **kw):
+    return perf(query, **kw).replace("12:00:00", clock)
+
+
+class Twice(unittest.TestCase):
+    def collect(self, *lines):
+        got = speed.collect(rows(lines), DAY)
+        return len(got["view"]), got["twice"]
+
+    def test_within_ten_seconds_from_one_address(self):
+        self.assertEqual(self.collect(at("12:00:00"), at("12:00:10")), (1, 1))
+        self.assertEqual(self.collect(at("12:00:00"), at("12:00:11")), (2, 0))
+        self.assertEqual(self.collect(at("12:00:00"), at("12:00:01", ip="203.0.113.9")), (2, 0))
+        self.assertEqual(self.collect(at("12:00:00"), at("12:00:01", report(q="2"))), (2, 0))
+
+    def test_hidden_openings_are_all_kept(self):
+        hidden = report(s="hidden", ms="0", q="1")
+        self.assertEqual(self.collect(at("12:00:00", hidden), at("12:00:01", hidden)), (2, 0))
+
+    def test_across_two_files_out_of_order(self):
+        collector = speed.Collector(DAY)
+        for name in (["12:00:30", "12:00:05"], ["12:00:00", "12:00:33"]):
+            for row in rows([at(t) for t in name]):
+                collector.add(row)
+        got = collector.result()
+        self.assertEqual((len(got["view"]), got["twice"]), (2, 2))
+        self.assertEqual(speed.summary([{"day": DAY, "speed": got}], DAY)["twice"], 2)
+
+
+class Tables(unittest.TestCase):
+    def test_back_to_a_run_has_its_own_row(self):
+        got = speed.summary([day_doc(DAY, report(k="move", ms="500"), report(k="move", ms="20", a="1"))], DAY)
+        self.assertEqual({r["page"]: r["visits"] for r in got["main"]}, {"Switching runs": 1, "Back to a run": 1})
+
+    def test_run_pages_work_each_view_out_before_the_median(self):
+        views_ = [report(ms="1000", pw="100", **RUN), report(ms="2000", su="100", qd="1900", js="100", ly="10", pw="100"),
+                  report(ms="900", su="500", qd="600", js="200", ly="50", pw="300"),  # parts past qd: other is 0
+                  report(ms="5000"),  # no summary: not in this table
+                  report(k="move", ms="400", su="100", qd="300", js="100", ly="20")]  # waited for nothing
+        got = speed.summary([day_doc(DAY, *views_)], DAY)
+        # su 300 100 500; pw 100 100 300; other 350 1690 0
+        self.assertEqual(got["run_pages"], [("Link", "Windows other", 3, 300, 1000, 200, 50, 100, 350),
+                                            ("Switching", "Windows other", 1, 100, 400, 100, 20, None, 80)])
+        text = speed.format_text(got)
+        self.assertIn("Run pages (typical times)", text)
+        self.assertNotIn("Test visits", text)
+
+    def test_background_openings(self):
+        hidden = dict(s="hidden", ms="0")
+        got = speed.summary([day_doc(DAY, report(**hidden), report(pr="1", **hidden),
+                                     report(p="cards", **hidden))], DAY)
+        self.assertEqual(got["hidden"], [("Run", 2, 1), ("Cards", 1, 0)])
+        self.assertEqual(got["main"], [])
+        self.assertIn("Opened in the background, not timed", digest_html.speed_section(got))
+
+    def test_a_marked_visit_changes_no_other_table(self):
+        plain = [report(**RUN), report(TAPS), report(ERR)]
+        marked = [report(x="a", dl="100", **RUN), report(x="b", ms="9000"), report(x="c", s="left"),
+                  report(x="a", p="cards", s="failed"), report(x="a", s="hidden", ms="0"),
+                  report(TAPS, x="a", ms="9000"), report(ERR, x="b", e="RangeError")]
+        base = speed.summary([day_doc(DAY, *plain)], DAY)
+        got = speed.summary([day_doc(DAY, *plain, *marked)], DAY)
+        for key in base:
+            if key not in ("received", "test_visits"):
+                self.assertEqual(got[key], base[key], key)
+        self.assertEqual(got["received"], base["received"] + len(marked))
+        self.assertEqual(got["test_visits"], [("a", "Run from a link", "Windows other", 1, 300, 1200, 200, 50, 350, 100),
+                                              ("b", "Run from a link", "Windows other", 1, None, 9000, None, None, None, None)])
+        self.assertIn("Test visits", speed.format_text(got))
+
+    def test_the_test_table_reads_in_words_and_seconds_in_test_order(self):
+        # C has the most views and still comes last; B's two pages come in page order.
+        views_ = [report(x="c", ms="100"), report(x="c", ms="100", q="2"), report(x="c", ms="100", q="3"),
+                  report(x="b", ms="3600"), report(x="b", p="cards", ms="240"), report(x="a", ms="3600")]
+        got = speed.summary([day_doc(DAY, *views_)], DAY)
+        _, head, table = next(t for t in speed.tables(got) if t[0] == "Test visits")
+        self.assertEqual(head, ("Test", "Page", "Browser", "Visits", "Summary shown", "Whole run", "Drawing code",
+                                "Layout", "Other time", "Data arrived"))
+        self.assertEqual([(r[0], r[1], r[3], r[5]) for r in table],
+                         [("A: as it is", "Run from a link", "1", "3.60 s"),
+                          ("B: no shadows", "Cards, first load", "1", "0.24 s"),
+                          ("B: no shadows", "Run from a link", "1", "3.60 s"),
+                          ("C: no maps or charts", "Run from a link", "3", "0.10 s")])
+
+
+class PartyWait(unittest.TestCase):
+    def test_only_a_shown_run_view_carries_it(self):
+        self.assertEqual(parse(report(pw="700", **RUN))["pw"], 700)
+        for q in (report(s="left", pw="1"), report(p="cards", pw="1"), report(TAPS, pw="1")):
+            self.assertIsNone(parse(q))
+
+    def test_the_column_is_the_median_of_the_views_that_have_it(self):
+        waits = [{"pw": "100"}, {"pw": "300"}, {"pw": "900"}, {}, {}]
+        got = speed.summary([day_doc(DAY, *(report(ms=str(2000 + i), **RUN, **w) for i, w in enumerate(waits)))], DAY)
+        at = speed.RUN_HEAD.index("Waiting for party")
+        self.assertEqual(speed.tables(got)[1][2][0][at], "0.30 s")
+        solo = speed.summary([day_doc(DAY, report(**RUN))], DAY)
+        self.assertEqual(speed.tables(solo)[1][2][0][at], "-")
+
+    def test_a_view_drawn_twice_shows_no_other_time(self):
+        got = speed.summary([day_doc(DAY, report(su="300"))], DAY)
+        row = dict(zip(speed.RUN_HEAD, speed.tables(got)[1][2][0]))
+        self.assertEqual((row["Summary shown"], row["Drawing code"], row["Layout"], row["Other time"]),
+                         ("0.30 s", "-", "-", "-"))
+
+
+class Repeats(unittest.TestCase):
+    def test_error_reports_are_never_taken_for_repeats(self):
+        got = speed.collect(rows([perf(report(ERR)), perf(report(ERR)), perf(), perf(), perf(report(TAPS)),
+                                  perf(report(TAPS))]), DAY)
+        self.assertEqual((len(got["err"]), len(got["view"]), len(got["taps"]), got["twice"]), (2, 1, 1, 2))
+
+    def test_test_reports_have_their_own_limit_and_are_not_counted(self):
+        marked = [perf(report(ms=str(i), x="a")) for i in range(5)] + [perf(report(ms="0", x="a"))]
+        ordinary = [perf(report(ms=str(i))) for i in range(3)]
+        with patch.object(speed, "MAX_PER_ADDRESS", 3):
+            got = speed.collect(rows(marked + ordinary), DAY)
+        self.assertEqual(len(got["view"]), 6)
+        self.assertEqual((got["dropped"], got["twice"]), (0, 0))
 
 
 class Percentile(unittest.TestCase):
@@ -158,6 +397,77 @@ def day_doc(day, *queries):
                                                      for i, q in enumerate(queries)]), day)}
 
 
+def mixed_doc(day, views_):
+    """A day file of (client name or None for an older row, report) pairs."""
+    doc = day_doc(day, *(q for _, q in views_))
+    names = {}
+    for name, q in views_:
+        got = dict(urllib.parse.parse_qsl(q))
+        names[got["t"], got["ms"], got.get("x")] = name
+    for t, stored in ((t, doc["speed"][t]) for t in ("view", "taps")):
+        at_ = speed.COLS[t].index
+        for row in stored:
+            row[at_("dev")] = names[t, str(row[at_("ms")]), row[at_("x")]]
+    return doc
+
+
+class Clients(unittest.TestCase):
+    # By rising ms within each table, which is the order mixed_doc hands out names in.
+    PHONE = ["iPhone Safari"] * 21 + ["iPhone Chrome"] * 3 + [None] * 2
+    RUNS = dict(su="100", qd="300", js="100", ly="20", dl="50")
+
+    def views_(self, names=None, **extra):
+        return [(name, report(ms=str(1000 + i), **self.RUNS, **extra))
+                for i, name in enumerate(self.PHONE if names is None else names)]
+
+    def test_the_combined_rows_are_the_figures_without_clients(self):
+        def docs(names):
+            return [mixed_doc(DAY, self.views_(names) + self.views_(names, x="a")),
+                    mixed_doc("2026-11-10", self.views_(names))]
+        got = speed.summary(docs(self.PHONE), DAY)
+        plain = speed.summary(docs([None] * len(self.PHONE)), DAY)
+        self.assertEqual(plain["main"][0]["browser"], "phone")
+        self.assertEqual({**got["main"][0], "browser": "phone"}, plain["main"][0])
+        self.assertEqual(got["main"][0]["browser"], "All phones")
+        for key in ("run_pages", "test_visits"):
+            self.assertEqual([r[:-7] for r in plain[key]][0][-1], "phone")
+            browser = 1 if key == "run_pages" else 2
+            combined = list(got[key][0])
+            self.assertEqual(combined[browser], "All phones")
+            combined[browser] = "phone"
+            self.assertEqual([tuple(combined)], plain[key])
+
+    def test_client_rows_add_up_and_have_their_own_figures(self):
+        docs = [mixed_doc(DAY, self.views_()), mixed_doc("2026-11-10", self.views_())]
+        got = speed.summary(docs, DAY)
+        self.assertEqual([(r["browser"], r["visits"]) for r in got["main"]],
+                         [("All phones", 26), ("iPhone Safari", 21), ("iPhone Chrome", 3), ("not recorded", 2)])
+        self.assertEqual(sum(r["visits"] for r in got["main"][1:]), got["main"][0]["visits"])
+        self.assertEqual(sum(r[2] for r in got["run_pages"][1:]), got["run_pages"][0][2])
+        safari, chrome = got["main"][1:3]
+        self.assertEqual((safari["slow"], safari["before"]), ("1.0 s", "1.0 s"))
+        self.assertEqual((chrome["slow"], chrome["before"]), ("max 1.0 s", "too few (3)"))
+
+    def test_one_client_is_one_row_under_its_name(self):
+        got = speed.summary([mixed_doc(DAY, self.views_(["Mac Safari"] * 3))], DAY)
+        self.assertEqual([r["browser"] for r in got["main"]], ["Mac Safari"])
+        self.assertEqual([r[1] for r in got["run_pages"]], ["Mac Safari"])
+
+    def test_one_client_compares_with_the_same_client_the_week_before(self):
+        before = self.views_(["iPhone Safari"] * 5 + ["Android Chrome"] * 20)
+        got = speed.summary([mixed_doc(DAY, self.views_(["iPhone Safari"] * 3)),
+                             mixed_doc("2026-11-10", before)], DAY)
+        self.assertEqual([(r["browser"], r["before"]) for r in got["main"]], [("iPhone Safari", "too few (5)")])
+
+    def test_slowest_controls_split_the_same_way(self):
+        taps = [("iPhone Safari", report(TAPS, ms="300")), ("iPhone Chrome", report(TAPS, ms="900"))]
+        got = speed.summary([mixed_doc(DAY, taps)], DAY)
+        self.assertEqual([(r[2], r[3]) for r in got["taps"]["controls"]],
+                         [("All desktops", "0.9 s"), ("iPhone Chrome", "0.9 s"), ("iPhone Safari", "0.3 s")])
+        _, head, _ = next(t for t in speed.tables(got) if t[0] == "Slowest controls")
+        self.assertEqual(head[2], "Browser")
+
+
 class Summary(unittest.TestCase):
     def setUp(self):
         this_week = [report(ms=str(100 * i), dl=str(10 * i)) for i in range(1, 22)]  # 21 views, 0.1..2.1 s
@@ -174,9 +484,9 @@ class Summary(unittest.TestCase):
 
     def test_the_main_table(self):
         first, second = self.got["main"]
-        self.assertEqual(first, {"page": "Run from a link", "device": "phone", "visits": 21, "typical": "1.1 s",
+        self.assertEqual(first, {"page": "Run from a link", "browser": "Windows other", "visits": 21, "typical": "1.1 s",
                                  "slow": "1.6 s", "before": "3.0 s", "download": "0.1 s"})
-        self.assertEqual(second, {"page": "Switching runs", "device": "phone", "visits": 2, "typical": "0.5 s",
+        self.assertEqual(second, {"page": "Switching runs", "browser": "Windows other", "visits": 2, "typical": "0.5 s",
                                   "slow": "max 0.9 s", "before": "too few (1)", "download": "-"})
 
     def test_the_rest(self):
@@ -187,7 +497,7 @@ class Summary(unittest.TestCase):
                           got["taps"]["modded_slowest"], got["taps"]["modded_closed"],
                           got["taps"]["other_closed"], got["taps"]["ev"]),
                          (8, "0.3 s", 2, "2.5 s", 1, 2, "1.8 s"))
-        self.assertEqual(got["taps"]["controls"][0], ("modded", "Cards", "desktop", "2.5 s"))
+        self.assertEqual(got["taps"]["controls"][0], ("modded", "Cards", "Windows other", "2.5 s"))
         self.assertEqual(got["errors"], [("TypeError", "app.js:1", 2), ("RangeError", "app.js:9", 1)])
         self.assertEqual(got["versions"], [("0a1b2c3d", DAY, 31, "1.1 s", 21)])
         self.assertEqual((got["received"], got["dropped"]), (31, 0))
@@ -195,7 +505,7 @@ class Summary(unittest.TestCase):
     def test_the_text_and_html(self):
         text = speed.format_text(self.got)
         for piece in ("Run from a link", "max 0.9 s", "too few (1)", "Left before it was drawn", "Failed to load",
-                      "app.js:1", "Reports received: 31, dropped by limit: 0. Automated browsers are left out."):
+                      "app.js:1", "Reports received: 31, dropped by limit: 0, sent twice: 0. Automated browsers are left out."):
             self.assertIn(piece, text)
         html = digest_html.speed_section(self.got)
         self.assertIn("Page speed", html)

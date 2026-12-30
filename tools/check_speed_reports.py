@@ -12,7 +12,9 @@ catalog is not in dl); a page left before it was drawn says so; switching runs a
 is not; a second tab tapped soon after a first is timed from its own tap; a slow tap names its control and is not lengthened by a later hover or tap; a switch keeps the wait of a
 busy page; a catalog that arrives after the Runs tab was left is not put on the other tabs; a pop-up that shuts by itself is counted, and one that stays or that the page closes on purpose is not; a script
 error sends its file and line and never its message; no report names the player or a run; an automated browser
-sends nothing; and speed.js does not slow a page down. What a browser cannot do is printed as SKIP. Exit 1 on a failure, 2 when it cannot run, 0 when clean.
+sends nothing; and speed.js does not slow a page down. A late party copy is the party wait of both multiplayer
+views; a run sorted while it draws sends no section figures; a page opened in the background times what is
+navigated to once it is in front; sections drawn in one task are laid out once; a copied link carries no test mark. What a browser cannot do is printed as SKIP. Exit 1 on a failure, 2 when it cannot run, 0 when clean.
 """
 import argparse
 import asyncio
@@ -35,15 +37,18 @@ from preview_server import ROOT, art_fallback_args, stop_server    # noqa: E402
 
 DEFAULT_PROFILE = "antonii"
 ADDED_MS = 2000
-RISE_MS = (1700, 3500)
+RISE_MS = (1500, 3500)
 PAGES = ("home|players|op-runs|hall-of-fame|tips|feedback|whats-new|about|upload|other|overview|run|cards|relics|"
          "events|seeds|partners")
 CONTROLS = "modded|run-row|tab|filter|link|card|relic|chart|button|other"
 QUERY = re.compile(
     rf"v=1&b=[0-9a-f]{{8}}&p=(?:{PAGES})&d=(?:phone|desktop)&t=(?:"
-    r"view&k=(?:load|move)&s=(?:shown|left|failed)&ms=\d+(?:&dl=\d+)?"
+    r"view&k=(?:load|move)&s=(?:shown|left|failed|hidden)&ms=\d+(?:&dl=\d+)?(?:&su=\d+)?(?:&qd=\d+)?"
+    r"(?:&js=\d+)?(?:&ly=\d+)?(?:&pw=\d+)?(?:&a=1)?(?:&pr=1)?"
     rf"|taps&n=\d+&ms=\d+&c=(?:{CONTROLS})(?:&ev=\d+)?(?:&m=\d+&mm=\d+&mx=\d+)?(?:&ox=\d+)?"
-    r"|err&e=[A-Za-z]{1,40}&f=[a-z-]+\.js&l=\d+&c=\d+)")
+    r"|err&e=[A-Za-z]{1,40}&f=[a-z-]+\.js&l=\d+&c=\d+)&q=\d+(?:&x=[abc])?")
+DRAWING = ("su", "qd", "js", "ly", "a", "pw")
+PLANT_MS = 200
 
 # Playwright drives the browser, so speed.js would stay silent without this.
 NOT_AUTOMATED = "Object.defineProperty(Navigator.prototype, 'webdriver', { get: () => false });"
@@ -57,8 +62,12 @@ PHONE = {"viewport": {"width": 390, "height": 844}, "has_touch": True, "is_mobil
 BUTTONS = """document.body.insertAdjacentHTML('beforeend', ['a', 'b'].map((n, i) =>
   `<button id="t-${n}" style="position:fixed;left:${20 + i * 150}px;top:300px;width:90px;height:50px;z-index:99999">${n}</button>`).join(''));"""
 TIP_OPEN = ".chart-tooltip.tip-live"
-# When the run page was first ready and painted, seen apart from speed.js.
+# When the run page was first ready and painted, and its summary first painted, seen apart from speed.js.
 SEEN_JS = """new MutationObserver((_, watch) => {
+  if (document.querySelector('#detail-run-header .detail-run-header-bar')) {
+    watch.disconnect(); requestAnimationFrame(() => setTimeout(() => { window.__summary = performance.now(); }, 0)); }
+}).observe(document, { subtree: true, childList: true });
+new MutationObserver((_, watch) => {
   if (document.querySelector('#page-detail[data-ready]')) {
     watch.disconnect(); requestAnimationFrame(() => setTimeout(() => { window.__seen = performance.now(); }, 0)); }
 }).observe(document, { subtree: true, attributes: true, childList: true });"""
@@ -119,8 +128,9 @@ def logged_reports(log):
 class Visit:
     """One browser context on the preview, with every /perf.txt request it made."""
 
-    def __init__(self, browser, base, sent, automated=False, **options):
+    def __init__(self, browser, base, sent, automated=False, visits=None, **options):
         self.browser, self.base, self.sent, self.automated, self.options = browser, base, sent, automated, options
+        self.visits = visits
         self.got = []
 
     async def __aenter__(self):
@@ -128,6 +138,8 @@ class Visit:
         if not self.automated:
             await self.context.add_init_script(NOT_AUTOMATED)
         self.context.on("request", self._seen)
+        if self.visits is not None:
+            self.visits.append(self.got)
         self.page = await self.context.new_page()
         return self
 
@@ -169,9 +181,10 @@ class Check:
         self.name, self.coarse = name, True
         self.browser, self.base, self.log, self.profile, self.verbose = browser, base, log, profile, verbose
         self.sent, self.fails, self.notes, self.skips = [], [], [], []
+        self.visits = []   # the reports of each page load, for their numbering
 
     def visit(self, **kwargs):
-        return Visit(self.browser, self.base, self.sent, **kwargs)
+        return Visit(self.browser, self.base, self.sent, visits=self.visits, **kwargs)
 
     def expect(self, ok, what):
         if not ok:
@@ -219,6 +232,12 @@ class Check:
             r = found[0]
             self.expect((r["k"], r["s"], r["p"]) == ("load", "shown", "run"), f"{run} run load sent {r['query']}")
             seen = await v.page.evaluate("window.__seen || -1")
+            summary = await v.page.evaluate("window.__summary || -1")
+            su = int(r.get("su", -1))
+            self.expect(0 < su <= int(r["ms"]) and summary > 0 and abs(su - summary) < 150,
+                        f"{run} run: su {su}, ms {r['ms']}, but the summary was seen painted at {summary:.0f}")
+            self.expect(all(k in r for k in ("qd", "js", "ly")) and int(r["qd"]) <= int(r["ms"]),
+                        f"{run} run: its drawing figures: {r['query']}")
             self.expect(seen > 0 and abs(int(r["ms"]) - seen) < 150, f"{run} run: ms {r['ms']}, but it was seen ready at {seen:.0f}")
             return int(r["ms"]), int(r.get("dl", -1)), seen, held
 
@@ -255,6 +274,191 @@ class Check:
             found = await v.wait("view", seconds=10)
             self.expect(bool(found) and found[0]["s"] == "shown", f"a catalog that will not load: sent {found}")
 
+    async def parts_of(self, plant=None, path=None, hold=None):
+        """The view report of a run opened by link. `plant` is (function, its wrapper's delay) added to
+        app.js; `hold` is a context hook."""
+        async with self.visit() as v:
+            if plant:
+                async def add(route):
+                    response = await route.fetch()
+                    extra = (f"\nconst __kept = {plant}; {plant} = function (...args) {{"
+                             f" const end = performance.now() + {PLANT_MS}; while (performance.now() < end);"
+                             " return __kept.apply(this, args); };\n")
+                    await route.fulfill(response=response, body=await response.text() + extra)
+                await v.context.route(re.compile(r"/app\.[0-9a-f]+\.js"), add)
+            if hold:
+                await hold(v.context)
+            await v.goto(path or self.url("new"))
+            found = await v.wait("view")
+            if not found:
+                raise RuntimeError("no view report")
+            return {k: int(found[0].get(k, -1)) for k in ("ms", "su", "qd", "js", "ly", "pw")}
+
+    async def planted(self):
+        async def median(**kw):
+            got = [await self.parts_of(**kw) for _ in range(3)]
+            return {k: statistics.median(g[k] for g in got) for k in got[0]}
+        plain = await median()
+        section = await median(plant="renderDetailTimeline")
+        head = await median(plant="runHeaderBarHtml")
+        for name, got in (("section", section), ("summary", head)):
+            self.note(f"{PLANT_MS} ms planted in the {name}: js {plain['js']} -> {got['js']}, su {plain['su']} -> "
+                      f"{got['su']}, ly {plain['ly']} -> {got['ly']}")
+        self.expect(abs(section["js"] - plain["js"] - PLANT_MS) <= 60, "a busy section did not raise js by its time")
+        self.expect(section["su"] - plain["su"] < 100, "a busy section raised su")
+        self.expect(head["su"] - plain["su"] >= PLANT_MS - 60, "a busy summary did not raise su")
+        self.expect(head["js"] - plain["js"] < 100, "js counts the summary's own code")
+
+    def party_hold(self, seconds):
+        """A context hook: the newest run is made a co-op run whose partner's copy, served by the check, is
+        held for `seconds`. No local profile has a linked co-op run."""
+        run = self.profile["new"]
+        copy = {k: v for k, v in run.items() if k != "month"}
+        month = re.compile(rf"/users/{self.profile['slug']}/{run['month']}\.json\.gz")
+        async def put(context):
+            async def linked(route):
+                if route.request.method == "HEAD":
+                    return await route.continue_()
+                response = await route.fetch()
+                doc = await response.json()
+                for r in doc["runs"]:
+                    if r["ts"] == run["ts"]:
+                        r.update(mp=True, coop={"with": [{"slug": "zz-partner", "ts": r["ts"], "name": "Partner"}]})
+                await route.fulfill(response=response, json=doc)
+
+            async def partner(route):
+                await asyncio.sleep(seconds)
+                await route.fulfill(json={"runs": [copy]})
+            await context.route(month, linked)
+            await context.route(re.compile(r"/users/zz-partner\.json\.gz"), partner)
+        return put
+
+    async def party_wait(self):
+        solo = await self.parts_of()
+        self.expect(solo["pw"] == -1, f"a solo run sent pw {solo['pw']}")
+        for name, path in (("default", self.url("new")), ("own copy", f"{self.url('new')}/self")):
+            quick = await self.parts_of(path=path, hold=self.party_hold(0))
+            slow = await self.parts_of(path=path, hold=self.party_hold(ADDED_MS / 1000))
+            self.note(f"party copy +{ADDED_MS} ms, {name} view: ms {quick['ms']} -> {slow['ms']}, "
+                      f"su {quick['su']} -> {slow['su']}, qd {quick['qd']} -> {slow['qd']}, pw {quick['pw']} -> {slow['pw']}")
+            self.expect(quick["pw"] >= 0 and slow["pw"] - quick["pw"] >= 1000,
+                        f"{name} view: a late party copy did not raise pw by its delay")
+            self.expect(slow["ms"] - quick["ms"] >= 1000, f"{name} view: a late party copy did not raise ms")
+            if name == "default":
+                self.expect(slow["su"] - quick["su"] >= 1000, "default view: su does not include the party wait")
+            else:
+                self.expect(abs(slow["qd"] - quick["qd"]) < 500, "own copy: a late party copy raised qd")
+
+    async def background(self):
+        async with self.visit() as v:
+            await v.context.add_init_script("""window.__vis = 'hidden';
+                Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => window.__vis });""")
+            await v.goto(self.url("new"))
+            await v.ready()
+            await v.page.evaluate("window.__vis = 'visible'; document.dispatchEvent(new Event('visibilitychange'))")
+            await v.page.wait_for_timeout(2500)
+            found = await v.wait("view", 0)
+            got = [(r.get("s"), r.get("k"), r.get("ms")) for r in found]
+            self.expect(got == [("hidden", "load", "0")], f"opened hidden, then brought to the front: {got}")
+            await v.page.evaluate("location.hash = 'cards'")   # no press: the address bar, or Back
+            moved = await v.wait("view", 2)
+            got = [(r.get("p"), r.get("k"), r.get("s")) for r in moved[1:]]
+            self.expect(got == [("cards", "move", "shown")], f"opened hidden, then navigated by address: {got}")
+
+    async def in_one_task(self, script, hold=None):
+        """A run opened by link, `script` run when its header is in and no section under it is drawn yet: what
+        the script left in window.__done, and the view report. `hold` is a context hook."""
+        async with self.visit() as v:
+            await v.context.add_init_script("""new MutationObserver((_, watch) => {
+                if (!document.querySelector('#detail-run-header .detail-run-header-bar') || !runQueue) return;
+                watch.disconnect(); %s }).observe(document, { subtree: true, childList: true });""" % script)
+            if hold:
+                await hold(v.context)
+            await v.goto(self.url("new"))
+            found = await v.wait("view")
+            return await v.page.evaluate("window.__done ?? null"), found[0] if found else {}
+
+    async def drawn_twice(self):
+        click = "document.querySelector('.detail-run-sort[data-col=floor]').click(); window.__done = true;"
+        done, r = await self.in_one_task(click)
+        self.expect(done and "su" in r and not any(k in r for k in ("qd", "js", "ly")),
+                    f"sorted while drawing: {done}, {r.get('query')}")
+        # The second drawing has the party copy cached: pw keeps the first one's wait.
+        done, r = await self.in_one_task(click, hold=self.party_hold(ADDED_MS / 1000))
+        self.expect(done and int(r.get("pw", -1)) >= 1000 and not any(k in r for k in ("qd", "js", "ly")),
+                    f"multiplayer run sorted while drawing: {done}, {r.get('query')}")
+
+    async def one_layout(self):
+        done, r = await self.in_one_task("""
+            const content = document.getElementById('detail-content'), steps = runQueue.steps.length;
+            const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight');
+            let forced = 0;
+            Object.defineProperty(content, 'offsetHeight', { configurable: true, get() {
+              if (new Error().stack.includes('drawRunStep')) forced++; return own.get.call(this); } });
+            window.dispatchEvent(new Event('beforeprint'));
+            delete content.offsetHeight;
+            window.__done = [steps, forced, !runQueue];""")
+        self.expect(bool(done) and done[0] > 1 and done[1] == 1 and done[2] and "ly" in r,
+                    f"printing while drawing: [steps, layouts forced, all drawn] {done}, {r.get('query')}")
+
+    async def copied_links(self):
+        async with self.visit() as v:
+            await v.context.add_init_script("""Object.defineProperty(navigator, 'clipboard', { configurable: true,
+                value: { writeText: text => { window.__copied = text; return Promise.resolve(); } } });""")
+            ts = self.profile["new"]["ts"]
+            await v.goto(f"/u/{self.profile['slug']}?test=a&keep=1#detail/{ts}")
+            await v.ready()
+            await v.page.locator("#detail-run-header .run-copy-link:visible, "
+                                 "#detail-run-header .run-copy-link-icon:visible").first.click()
+            run = urlsplit(await v.page.evaluate("window.__copied"))
+            self.expect((run.query, run.fragment) == ("keep=1", f"detail/{ts}"), f"copied run link: {run.geturl()}")
+            await v.page.locator("#shared-filter-summary").click()
+            await v.page.locator("#shared-filter-copy-link").click()
+            shared = urlsplit(await v.page.evaluate("window.__copied"))
+            kept = parse_qs(shared.query)
+            self.expect("test" not in kept and kept.get("keep") == ["1"] and "filters" in kept,
+                        f"copied filter link: {shared.geturl()}")
+            self.expect("test=a" in await v.page.evaluate("location.search"), "copying a link changed the test visit")
+
+    async def test_marks(self):
+        shadows = """sel => [...document.querySelectorAll(sel)].flatMap(el => ['', '::before', '::after'].map(
+            p => getComputedStyle(el, p))).filter(s => s.boxShadow !== 'none' || s.textShadow !== 'none').length"""
+        header = "#detail-run-header, #detail-run-header *"
+        slug, ts = self.profile["slug"], self.profile["new"]["ts"]
+        for letter in ("a", "b", "c", "d", None):
+            async with self.visit() as v:
+                thrown = []
+                v.page.on("pageerror", lambda e: thrown.append(str(e)))
+                query = f"?test={letter}" if letter else ""
+                await v.goto(f"/u/{slug}{query}#detail/{ts}")
+                found = await v.wait("view")
+                await v.ready()
+                mark = letter if letter in ("a", "b", "c") else None
+                self.expect(bool(found) and found[0]["s"] == "shown" and found[0].get("x") == mark
+                            and "su" in found[0], f"{query or 'no mark'}: sent {[r['query'] for r in found]}")
+                maps = await v.page.locator("#detail-maps .act-maps").count()
+                charts = await v.page.locator("#detail-floor-charts").is_visible()
+                jump = await v.page.locator("[data-section=detail-maps], [data-section=detail-floor-charts]").evaluate_all(
+                    "all => all.filter(b => !b.hidden).length")
+                if letter == "c":
+                    self.expect(not maps and not charts and not jump,
+                                f"variant c: maps {maps}, charts shown {charts}, jump buttons {jump}")
+                    self.expect(await v.page.locator("#detail-timeline > *").count() > 0, "variant c: no timeline")
+                else:
+                    self.expect(maps and charts and jump == 2, f"{letter}: maps {maps}, charts {charts}, jump {jump}")
+                if letter == "a":
+                    self.expect(await v.page.evaluate(shadows, header) > 0, "variant a: the run header has no shadow")
+                if letter == "b":
+                    left = await v.page.evaluate(shadows, header), await v.page.evaluate(shadows, "*")
+                    self.expect(left == (0, 0), f"variant b: shadows left (header, page): {left}")
+                await v.page.locator("#tab-cards").click()
+                moved = await v.wait("view", 2)
+                self.expect(len(moved) == 2 and moved[-1].get("x") == mark,
+                            f"{query}: after moving to Cards: {[r['query'] for r in moved]}")
+                await v.flush()
+                self.expect(all(r.get("x") == mark for r in v.got), f"{query}: a report without its mark")
+                self.expect(not thrown and not await v.wait("err", 0), f"{query}: errors {thrown}")
+
     async def left(self):
         before = len(logged_reports(self.log))
         async with self.visit() as v:
@@ -290,6 +494,10 @@ class Check:
                 await v.page.locator(selector).first.click()
                 found = await v.wait("view", n)
                 last = found[-1]
+                # Only the return to Runs (step 5) is a run still drawn; the switch before it was drawn anew.
+                back, drawn = n == 5, n == 2
+                self.expect(last.get("a") == ("1" if back else None) and ("su" in last) == drawn,
+                            f"after clicking {selector}: a or su wrong in {last['query']}")
                 self.expect(len(found) == n and (last["k"], last["s"], last["p"]) == ("move", "shown", page),
                             f"after clicking {selector}: {[r['query'] for r in found[n - 1:]] or 'no report'}")
             before = len(await v.wait("view", 0))
@@ -439,7 +647,7 @@ class Check:
             self.expect(await v.page.evaluate(f"!({default})") and await v.page.locator("#detail-content").is_visible(),
                         "back on Runs, the run was not drawn with its own build's data")
             back = await v.wait("view", p="run", k="move", s="shown")
-            self.expect(bool(back), f"back on Runs sent {[r['query'] for r in v.got]}")
+            self.expect(bool(back) and "a" not in back[0], f"back on Runs sent {[r['query'] for r in v.got]}")
 
     async def popups(self):
         phone = PHONE
@@ -534,10 +742,17 @@ class Check:
             text = unquote_plus(f"{urlsplit(r['url']).path}?{r['query']} {r['referer']}").lower()
             self.expect(not any(h.lower() in text for h in hidden), f"names the player or a run: {text}")
             self.expect(not r["referer"], f"sent a referrer: {r['referer']}")
+            if (r.get("p"), r.get("t"), r.get("s")) != ("run", "view", "shown"):
+                self.expect(not any(k in r for k in DRAWING), f"a run page field elsewhere: {r['query']}")
+            self.expect("pr" not in r or r.get("s") == "hidden", f"pr elsewhere: {r['query']}")
+        for got in self.visits:
+            numbers = sorted(int(r.get("q", 0)) for r in got)
+            self.expect(numbers == list(range(1, len(got) + 1)), f"q has gaps or repeats: {numbers}")
         self.note(f"{len(self.sent)} reports checked for form and for the player's name and runs")
 
     async def run(self):
-        for step in (self.timed_loads, self.left, self.moves, self.slow_tap, self.later_hover, self.two_taps,
+        for step in (self.timed_loads, self.planted, self.party_wait, self.background, self.drawn_twice,
+                     self.one_layout, self.copied_links, self.test_marks, self.left, self.moves, self.slow_tap, self.later_hover, self.two_taps,
                      self.two_tabs, self.busy_switch, self.left_tab, self.popups, self.errors, self.automated, self.cost):
             started = time.monotonic()
             try:

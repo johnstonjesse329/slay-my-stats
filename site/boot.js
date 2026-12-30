@@ -27,6 +27,10 @@
 // replacing.
 // =========================================================================
 (function () {
+  // A marked test visit (?test=a|b|c, site/speed.js reports it). b: no shadows (dashboard.css). c: the run
+  // page without its maps and floor charts (js/run-detail.js).
+  const test = new URLSearchParams(location.search).getAll("test");
+  if (test.length === 1 && /^[abc]$/.test(test[0])) document.documentElement.dataset.test = test[0];
 
   // ---- Porting run.py's string helpers -----------------------------------
   //
