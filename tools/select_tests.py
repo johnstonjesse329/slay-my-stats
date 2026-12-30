@@ -72,6 +72,9 @@ ALWAYS = (
 # (tools/export_check.py).
 GUARDS = ("tools/test_select_tests.py",)
 WEB = ("js/*.js", "site/*", "dashboard.css")
+# The page number rules run this page code; their tests reach it by glob, several imports deep.
+PAGE_CODE = ("js/*.js", "site/boot.js")
+PAGE_CODE_TESTS = "tools/test_number_checks_page*.py"
 INTENT_CHECKS = "intent-checks/*.json"
 # Each PowerShell script the selector knows -> the tests of what it registers.
 INSTALLERS = {
@@ -452,12 +455,14 @@ def _reach(graph: "Graph", path: str) -> tuple[set, set]:
     return reached, graph.dependents(seeds)      # a conftest still counts however far it is
 
 
-def _naming_helpers(graph: "Graph", name: str) -> list[str]:
-    """The non-test modules with a string naming the file `name`: a test can read it through one. PAGE_SOURCES are
+def _naming_helpers(graph: "Graph", path: str) -> list[str]:
+    """The non-test modules with a string naming the file `path`, or a .js glob that matches it: a test can read it through one. PAGE_SOURCES are
     left to the page rendering rule, and this selector names web files only to classify them."""
+    name = Path(path).name
     return [f for f, strings in graph.strings.items()
             if not Path(f).name.startswith("test_") and f not in (*PAGE_SOURCES, "tools/select_tests.py")
-            and any(s.split("/")[-1] == name for s in strings)]
+            and any(s.split("/")[-1] == name or (s.endswith(".js") and "/" in s and "*" in s.split("/")[-1]
+                                                  and fnmatch.fnmatchcase(path, s)) for s in strings)]
 
 
 def _conftest(files) -> str | None:
@@ -521,7 +526,7 @@ def select(root: Path, changed, tests: list[str], base: str | None = None) -> tu
         folders = {t: {part for s in graph.strings.get(t, ()) for part in s.split("/")} for t in tests}
         helped = {}    # test -> (helper it imports or loads, web file the helper names)
         for path in sorted(by_sight):
-            for helper in _naming_helpers(graph, Path(path).name):
+            for helper in _naming_helpers(graph, path):
                 for t in graph.users.get(Path(helper).stem, ()):
                     helped.setdefault((t, path), helper)
     if edited is not None:
@@ -600,4 +605,8 @@ def select(root: Path, changed, tests: list[str], base: str | None = None) -> tu
                 continue
             if t not in picked or picked[t].startswith("always"):
                 picked[t] = why
+        if _match(path, PAGE_CODE):
+            for t in tests:
+                if _match(t, (PAGE_CODE_TESTS,)) and picked.get(t, "always").startswith("always"):
+                    picked[t] = f"page number rules run {name}"
     return without_tools(picked), ""

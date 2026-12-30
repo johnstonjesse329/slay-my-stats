@@ -52,6 +52,23 @@ def test_every_tree_scanning_test_is_on_the_always_list():
     assert sorted((set(st.ALWAYS) | set(st.NOT_TREE_SCAN)) - set(tests)) == [], "stale entry"
 
 
+def test_page_code_picks_the_page_number_rule_tests():
+    tests = [p.relative_to(ROOT).as_posix() for p in run_tests.discover(ROOT)]
+    want = {"tools/test_number_checks_page%s.py" % n for n in ("", "_partners", "_run", "_tables")}
+    for changed in ("js/render-helpers.js", "site/boot.js"):
+        picked, reason = st.select(ROOT, [changed], tests)
+        assert reason == "" and want <= set(picked), (changed, sorted(want - set(picked)))
+
+
+def test_a_js_glob_in_a_helper_counts(tree):
+    (tree[0] / "tools" / "helper.py").write_text("FILES = 'js/*.js'\n", encoding="utf-8")
+    picked, _ = st.select(tree[0], ["js/a.js"], tree[1])
+    assert "tools/test_imports.py" not in picked
+    (tree[0] / "tools" / "mid.py").write_text("FILES = 'js/*.js'\n", encoding="utf-8")
+    picked, _ = st.select(tree[0], ["js/a.js"], tree[1])
+    assert "tools/test_imports.py" in picked
+
+
 def test_the_detector_sees_a_scan():
     assert scans_the_tree("R = Path(__file__).parent\nfor p in (R / 'js').glob('*.js'):\n    pass\n")
     assert not scans_the_tree("for p in Path(tmp).rglob('*'):\n    pass\n")

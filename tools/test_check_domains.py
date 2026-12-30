@@ -46,7 +46,7 @@ def test_light_only():
 
 
 def scope(files, mapped=True):
-    with mock.patch.object(release, "has_domain_map", lambda *a: mapped):
+    with mock.patch.object(release, "domain_map", lambda *a: cd if mapped else None):
         return release_run.suite_scope(ROOT, "base", "tip", files)
 
 
@@ -58,6 +58,28 @@ def test_what_a_release_runs():
     assert scope(["new_folder/a"], mapped=False) is None
     with pytest.raises(release_run.Stop, match="new_folder/a.*coordinator"):
         scope(["js/a.js", "new_folder/a"])
+
+
+def test_the_upload_path_is_full():
+    assert {p: cd.domain_of(p) for p in release_run.UPLOAD_FILES if cd.domain_of(p) != "full"} == {}
+
+
+def test_the_map_is_read_from_the_commit_being_released(tmp_path):
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=tmp_path, check=True,
+                       capture_output=True, stdin=subprocess.DEVNULL)
+
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "none")
+    assert release.domain_map(tmp_path, "HEAD") is None
+    assert release_run.suite_scope(tmp_path, "HEAD", "HEAD", ["js/a.js"]) is None
+    (tmp_path / "tools").mkdir()
+    own = (ROOT / "tools" / "check_domains.py").read_text(encoding="utf-8").replace('("styling", True, (', '("styling", True, ("new_folder/*", ')
+    (tmp_path / "tools" / "check_domains.py").write_text(own, encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "map")
+    assert cd.domain_of("new_folder/a") is None
+    assert release_run.suite_scope(tmp_path, "HEAD", "HEAD", ["new_folder/a"]) == ["styling"]
 
 
 def test_an_error_deciding_is_the_full_suite():

@@ -109,7 +109,8 @@ selection and the reason for each file without running anything. `tools/select_t
 - A Python module selects the tests that reach it by import or by a path naming it, plus tests whose source names it.
 - A web file (`js/`, `site/`, `dashboard.css`), whatever else changed with it, selects the tests whose source names
   the file or one of its folders, or that use page building (`build_site`, or a name in `run.py`/`build_site.py` that
-  reaches a web file). `site/pages/` is the exception (the CDK stack lists those pages) and is treated like the next
+  reaches a web file). A `js/*.js` or `site/boot.js` change also selects every
+  `tools/test_number_checks_page*.py`. `site/pages/` is the exception (the CDK stack lists those pages) and is treated like the next
   line.
 - Docs, images and `intent-checks/` select the code naming the file or its folder, the tests that import or load that
   code directly, and tests whose source names the file.
@@ -609,7 +610,9 @@ ships to prod. If `main` already has the tip and there is no saved before-report
 
 Tests run once per release, on the final merged commit, after any test run already going. Every file belongs to a
 check domain (`tools/check_domains.py`, by folder): `styling`, `page` and `docs` are light, the rest is `full`, and
-full wins. A release whose changed files are all light, with no game data change, runs `--release --changed` with the
+full wins, and the upload path's site files are `full`. `ready` and `run` read the map of the commit being released.
+A release whose changed files are all light, with no game data change, and whose main checkout's ignored game data
+(run logs included) is what the last full suite passed on, runs `--release --changed` with the
 `origin/main` commit, so only the tests its changes pick run; the selector's own reasons to run everything still
 apply, and so does the full suite when deciding fails. Any other release runs the full suite (`--base` with that
 commit, and `--all` too when game data changed). The approval file says which ran (`scoped: ...` or `full suite`).

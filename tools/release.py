@@ -148,6 +148,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 from pathlib import Path
 
 if os.name == "nt":
@@ -506,19 +507,22 @@ def _ready_checks(repo, cfg, data, branch, sha, summary, with_, requeue):
 DATA_VERSIONS = (("DERIVATION_VERSION", "infra/lambda/ingest/handler.py"), ("PARSER_VERSION", "run.py"))
 
 
-def has_domain_map(repo, ref: str) -> bool:
-    """Whether commit `ref` carries the check domain map (tools/check_domains.py): the site repo does, others do not."""
-    return bool(gout(repo, "ls-tree", "--name-only", ref, "--", "tools/check_domains.py"))
+def domain_map(repo, ref: str):
+    """The check domain map (tools/check_domains.py) as commit `ref` has it, so a release is judged by its own map and
+    not the running checkout's. None when the commit has none: the site repo does, others do not."""
+    if not gout(repo, "ls-tree", "--name-only", ref, "--", "tools/check_domains.py"):
+        return None
+    module = types.ModuleType("check_domains_of_release")
+    exec(compile(git(repo, "show", f"{ref}:tools/check_domains.py").stdout, f"{ref}:tools/check_domains.py", "exec"),
+         module.__dict__)
+    return module
 
 
 def check_mapped(repo, base: str, branch: str, sha: str) -> None:
     """Refuse a sha that changes a file no check domain owns."""
-    if not has_domain_map(repo, sha):
+    check_domains = domain_map(repo, sha)
+    if not check_domains:
         return
-    here = str(Path(__file__).resolve().parent)
-    if here not in sys.path:
-        sys.path.insert(0, here)
-    import check_domains
     bad = check_domains.unmapped(glines(repo, "diff", "--name-only", "--no-renames", f"origin/{base}...{sha}"))
     if bad:
         raise Refused(f"{branch}: {check_domains.unmapped_message(bad)}.")

@@ -17,7 +17,9 @@ DOMAINS = (
     ("docs", True, ("docs/*", "*.md", "images/*", "intent-checks/*")),
     ("full", False, ("infra/*", "tools/*", "*.py", "*.json",
                      ".gitattributes", ".gitignore", "LICENSE", "githooks/*", ".claude/*",
-                     "encounter_art/*", "vendor/*", "output/*")),
+                     "encounter_art/*", "vendor/*", "output/*",
+                     # the signed-in upload path (release_run.UPLOAD_FILES)
+                     "site/upload.js", "site/pages/upload.html", "site/boot.js")),
 )
 # Patterns of "full" that do not reach into this folder: an intent check is JSON, and stays light.
 FULL_EXCEPT = ("intent-checks/*",)

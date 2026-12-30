@@ -24,6 +24,7 @@ and gives the next command. This module never rolls prod back by itself.
 """
 import contextlib
 import filecmp
+import hashlib
 import importlib
 import json
 import os
@@ -36,7 +37,6 @@ import threading
 import time
 from pathlib import Path
 
-import check_domains
 import export_check
 import local_game_data
 import progress
@@ -427,10 +427,29 @@ def game_data_changed(files: list) -> bool:
     return any(n == "tools/game_builds_policy.json" or ("/" not in n and n.endswith(".json")) for n in files)
 
 
+def game_data_files(src: Path) -> list[Path]:
+    files = [src / n for n in (*worktree_setup.REQUIRED, *worktree_setup.COPY_ONLY)]
+    return files + (sorted(src.glob(local_game_data.SNAPSHOTS)) or [src / local_game_data.SNAPSHOTS])
+
+
+def data_fingerprint(src: Path) -> str:
+    """A hash of everything copy_game_data copies from `src`, run logs included."""
+    logs = (f for d in local_game_data.RUN_LOG_DIRS for f in (src / d).rglob("*") if f.is_file())
+    total = hashlib.sha256()
+    for f in sorted([*game_data_files(src), *logs]):
+        got = hashlib.sha256(f.read_bytes()).hexdigest() if f.is_file() else "missing"
+        total.update(f"{f.relative_to(src).as_posix()} {got}\n".encode())
+    return total.hexdigest()
+
+
+def full_data_file(main_dir: Path) -> Path:
+    """Holds the data_fingerprint of the last full suite that passed."""
+    return main_dir / "output" / "releases" / "full-pass-data.txt"
+
+
 def copy_game_data(src: Path, wt: Path) -> None:
     """The ignored inputs the tests read, as plain copies; a release worktree has none of its own."""
-    files = [src / n for n in (*worktree_setup.REQUIRED, *worktree_setup.COPY_ONLY)]
-    files += sorted(src.glob(local_game_data.SNAPSHOTS)) or [src / local_game_data.SNAPSHOTS]
+    files = game_data_files(src)
     missing = [f.relative_to(src).as_posix() for f in files if not f.is_file()]
     if missing:
         raise Stop(UNCHECKED, f"the full test suite needs files the main checkout {src} does not have: "
@@ -483,7 +502,8 @@ def suite_scope(repo, base: str, tip: str, files: list) -> list[str] | None:
     """The domains of a release whose tests can be picked from its changes, or None for the full suite. Stops on a
     file no domain owns; anything that goes wrong deciding is the full suite."""
     try:
-        if not release.has_domain_map(repo, tip):
+        check_domains = release.domain_map(repo, tip)
+        if not check_domains:
             return None
         bad = check_domains.unmapped(files)
         if not bad:
@@ -514,7 +534,16 @@ def prod_refusal(repo, c: dict) -> str:
     """check_ship's prod gate: why this release may not go to prod, or ""."""
     fix = f"Run: {CMD}"
     if not settled(c, "tests", release.rev(repo, f"origin/{release.settings(repo)['BASE']}")):
-        return f"release {c['id']} has no passing full test suite run for tip {c['tip'][:7]}. {fix}"
+        r = (c.get("checks") or {}).get("tests")
+        if not r:   # nothing ran yet: name what this release's files would run
+            base = release.settings(repo)["BASE"]
+            try:
+                r = {"scope": suite_scope(repo, f"origin/{base}", c["tip"],
+                                          release.changed_files(repo, f"origin/{base}", c["tip"]))}
+            except Stop:
+                r = {}
+        missing = suite_said(r)
+        return f"release {c['id']} has no passing {missing} run for tip {c['tip'][:7]}. {fix}"
     if upload_needed(repo, c) and not settled(c, "upload"):
         return f"release {c['id']} touches the upload path and has no passing upload check for tip {c['tip'][:7]}. {fix}"
     if not settled(c, "published"):
@@ -759,6 +788,7 @@ class Run:
                     self.say(f"run: the {suite_said(r)} from an earlier run {'is still going' if running else 'has finished'} "
                              f"(output in {r['log']}).")
                     self.watching, self.suite_base, self.scope = True, r["base"], r.get("scope")
+                    self.data = r.get("data")
                     return Adopted(r, self.sleep), Path(r["log"])
         wt = self.worktree(c)
         dirty = self.dirty(wt)
@@ -769,21 +799,26 @@ class Run:
         log.parent.mkdir(parents=True, exist_ok=True)
         files = release.changed_files(self.repo, self.origin("BASE"), c["tip"])
         scope = suite_scope(self.repo, self.origin("BASE"), c["tip"], files)
-        self.scope = scope
         # --base: prod's commit before this release, so the tool tests its changes need are picked. --changed: only
         # what the changes since it need (--release: --base gives a release its place in the queue, --changed does not)
-        args = ["--workers", "6", "--deadline", "1500",
-                *(["--release", "--changed", base] if scope else ["--base", base]),
-                *(["--all"] if game_data_changed(files) else [])]
         try:
             log.unlink(missing_ok=True)   # an earlier run's summary must never be read as this one's
             copy_game_data(self.main_dir, wt)
+            self.data = data_fingerprint(self.main_dir)
+            last = full_data_file(self.main_dir)
+            if scope and (not last.is_file() or last.read_text(encoding="utf-8") != self.data):
+                self.say("run: the ignored game data is not what the last full suite passed on, so the full suite runs.")
+                scope = None
+            self.scope = scope
+            args = ["--workers", "6", "--deadline", "1500",
+                    *(["--release", "--changed", base] if scope else ["--base", base]),
+                    *(["--all"] if game_data_changed(files) else [])]
             self.say(f"run: tools/run_tests.py {' '.join(args)} (in the background, "
                      f"it may wait its turn behind other test runs; output in {log})")
             handle = self.runner.start([self.py, str(wt / "tools" / "run_tests.py"), *args], wt,
                                        {**_env(), progress.PARENT_VAR: c["id"]}, log)
             record(self.repo, c, "tests", "running", f"run_tests.py running, log {log}", pid=handle.pid,
-                   started=proc_start(handle.pid), log=str(log), base=base, scope=scope)
+                   started=proc_start(handle.pid), log=str(log), base=base, scope=scope, data=self.data)
             self.watching, self.suite_base = True, base
         except OSError as e:
             self.say(f"run: the full test suite could not start: {e}")
@@ -815,13 +850,16 @@ class Run:
             verdict, detail = "unchecked", f"the release worktree was changed ({'; '.join(dirty[:10])}), log {log}"
             self.say(f"run: {detail}")
         # the selector can still choose everything (its own reasons), and then this was the full suite
-        partial = re.search(r"^PARTIAL RUN: .*\((\d+ of \d+) test files\)", text, re.MULTILINE)
+        partial = re.search(r"^PARTIAL RUN: .*\((\d+ of \d+)\), not the full suite", text, re.MULTILINE)
         if "(full suite: " in text:
             self.scope = None
         said = suite_said({"scope": self.scope})
         record(self.repo, c, "tests", verdict, detail, base=self.suite_base, log=str(log),
                left_out=left_out_of(text), scope=self.scope, ran=partial[1] if partial and self.scope else None)
         if verdict == "passed":
+            if not self.scope and self.data:
+                full_data_file(self.main_dir).parent.mkdir(parents=True, exist_ok=True)
+                full_data_file(self.main_dir).write_text(self.data, encoding="utf-8")
             self.say(f"run: {said}: passed.")
             return
         for line in [x for x in text.splitlines()
