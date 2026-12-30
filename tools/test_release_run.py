@@ -1756,21 +1756,32 @@ class Resume(World):
     def test_after_compare(self):
         self.crash_then_finish("compare")
 
-    def test_gamma_parts(self):
-        for part in ("push", "deploy", "record", "intent"):
-            with self.subTest(part):
-                self.crash_then_finish(f"gamma:{part}")
-            self.doCleanups()
-            self.setUp()
+    def test_gamma_parts_push(self):
+        self.crash_then_finish("gamma:push")
 
-    def test_prod_parts(self):
-        for part in ("push", "deploy", "record", "intent"):
-            with self.subTest(part):
-                self.crash_then_finish(f"prod:{part}")
-                if part != "push":
-                    self.assertEqual(self.fake.calls.count("before"), 1)
-            self.doCleanups()
-            self.setUp()
+    def test_gamma_parts_deploy(self):
+        self.crash_then_finish("gamma:deploy")
+
+    def test_gamma_parts_record(self):
+        self.crash_then_finish("gamma:record")
+
+    def test_gamma_parts_intent(self):
+        self.crash_then_finish("gamma:intent")
+
+    def test_prod_parts_push(self):
+        self.crash_then_finish("prod:push")
+
+    def test_prod_parts_deploy(self):
+        self.crash_then_finish("prod:deploy")
+        self.assertEqual(self.fake.calls.count("before"), 1)
+
+    def test_prod_parts_record(self):
+        self.crash_then_finish("prod:record")
+        self.assertEqual(self.fake.calls.count("before"), 1)
+
+    def test_prod_parts_intent(self):
+        self.crash_then_finish("prod:intent")
+        self.assertEqual(self.fake.calls.count("before"), 1)
 
 
 class Timeout(unittest.TestCase):

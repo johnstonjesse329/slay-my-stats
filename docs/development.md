@@ -438,7 +438,7 @@ flowchart TB
     ask -- y --> deploy["cdk deploy"] --> smoke
     diff -- "no differences" --> smoke
     smoke{"ingest function answers an<br/>empty POST below 500?"} -- no --> abort3["push aborted"]
-    smoke -- yes --> upload["Write build.json (commit, time, stage, dirty),<br/>then upload changed site files and art<br/>using top-level S3 ETags<br/>and the stage's art manifest"]
+    smoke -- yes --> upload["Write build.json (commit, time, stage, dirty),<br/>then upload changed art and site files<br/>using the stage's art manifest<br/>and top-level S3 ETags<br/>(HTML and manifest after the rest, build.json last)"]
     upload --> inval["prod: CloudFront invalidation of the changed<br/>files that keep their name (/* past 10)"]
     inval --> visit{"tools/smoke_site.py: the site loads<br/>for a visitor, fast, with other hosts hanging?"}
     visit -- no --> abort4["deploy fails"]
@@ -449,6 +449,12 @@ The validation keeps its `cdk diff` result and the synthesized assembly. The dep
 (no second diff, no second synth) only if it is the same stage and commit, under 30 minutes old, with no deploy of
 any stack since; otherwise it diffs afresh. Prod's validation diff always runs. Gamma deploys with
 `--method=direct`.
+
+The upload sends changed art, then the changed site files that pages point to, then HTML and
+`asset-manifest.json`, then `build.json`, so a page is never live before its files. Before prod uploads a site
+file that keeps its name, its path is written to `slay-my-stats-prod-pending-invalidation` in the git directory,
+and the file is removed only once the invalidation succeeds. If a deploy dies in between, run it again: the next
+prod deploy invalidates those paths too, although it uploads nothing for them. Gamma keeps no record.
 
 Any change to `run.py` or the handler shows up in `cdk diff` as new code for the Lambdas, since they bundle
 both, along with `measured.py`, `tools/power_curve/derive_telemetry.py` and `fight_hp.py`, a card-cost table cut from your local
@@ -581,6 +587,14 @@ The `cdk diff` for that file starts after gamma and the upload check, beside wha
 `run --continue <sha7>` is the approval: it runs the prod check, ships prod, and compares the prod check with the one
 from before. After an interruption, plain `run` carries on from what is already done (an `undo` release too), and
 `run --dry-run` lists the steps. Exit codes: 0 done, 1 failed, 2 could not check, 3 waiting for approval.
+A `run` (and a `ship.py` that deploys, called directly) is started apart from the shell that asked for it
+(`tools/detach.py`), so a tool timeout or a closed shell does not stop it. The calling command only prints the run's
+log and returns its exit code. The same command again (or plain `run`) follows a run that is still going, or gives
+the result of one that finished after its caller was gone; a different command is refused while one goes. Ctrl+C is
+passed on to the run. State and logs are in the main checkout's `local_data/detached/`. A WARNING that the shell's
+job object refused breakaway (Claude Code's Bash tool does) means the run survives a killed command, but not the
+whole app being ended.
+
 When the upload check could not run, the stop leaves the test suite running and the next `run` uses its result; a
 missing test player is not retried, and the stop names the `--seed` command.
 

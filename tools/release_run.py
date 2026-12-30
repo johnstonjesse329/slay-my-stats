@@ -14,6 +14,9 @@ per release tip, alongside the gamma deploy, and prod needs it passed (it cannot
 approval file starts after gamma and the upload check, beside what is left of the suite. A failed gamma intent check
 stops the release only after the suite has finished and its verdict is recorded.
 
+`release.py` starts a run apart from the calling shell (tools/detach.py): killing that shell does not stop it, and
+`run` again follows it and returns its exit code.
+
 Each run records its progress (tools/progress.py): the step, what it waits for and how it ended.
 
 Exit codes: 0 done, 1 a step failed, 2 a step could not be checked, 3 waiting for approval. The last line says which
@@ -334,7 +337,7 @@ def _env() -> dict:
 
 def upload_needed(repo, c: dict) -> bool:
     main = release.rev(repo, f"origin/{release.settings(repo)['BASE']}")
-    names = release.glines(repo, "diff", "--name-only", "--no-renames", f"{main}..{c['tip']}")
+    names = release.changed_files(repo, main, c["tip"])
     return any(n in UPLOAD_FILES or infra_change(n) for n in names)
 
 
@@ -389,7 +392,7 @@ def published_needed(repo, c: dict, wt: Path) -> tuple | None:
     if prod.get("rolled_back") or prod != inputs:
         return "all", []
     base = release.rev(repo, f"origin/{release.settings(repo)['BASE']}")
-    files = release.glines(repo, "diff", "--name-only", "--no-renames", f"{base}..{c['tip']}")
+    files = release.changed_files(repo, base, c["tip"])
     try:
         rules = page_rules_of(wt, files)
     except Exception as e:  # noqa: BLE001
@@ -737,7 +740,7 @@ class Run:
                                f"release: {'; '.join(dirty[:10])}.")
         log = self.main_dir / "output" / "releases" / f"{c['id']}.tests-{os.getpid()}.log"
         log.parent.mkdir(parents=True, exist_ok=True)
-        files = release.glines(self.repo, "diff", "--name-only", "--no-renames", f"{self.origin('BASE')}..{c['tip']}")
+        files = release.changed_files(self.repo, self.origin("BASE"), c["tip"])
         # --base: prod's commit before this release, so the tool tests its changes need are picked
         args = ["--workers", "6", "--deadline", "1500", "--base", base,
                 *(["--all"] if game_data_changed(files) else [])]
@@ -1054,7 +1057,7 @@ class Run:
         return bool(pages) or any(n in LAMBDA_INPUTS or infra_change(n) for n in files)
 
     def release_files(self, c: dict) -> list[str]:
-        return release.glines(self.repo, "diff", "--name-only", "--no-renames", f"{self.origin('BASE')}..{c['tip']}")
+        return release.changed_files(self.repo, self.origin("BASE"), c["tip"])
 
     def aws_waived(self, c: dict) -> dict | None:
         """The waiver that stands in for the diff, or None."""
