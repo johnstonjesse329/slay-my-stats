@@ -221,6 +221,11 @@ runs in, the game-build snapshots in `game_builds/` (required) with `tools/game_
 `tools/retired_ids.json` and `event_catalog.json`. It reads relic rarities for shop prices from
 `relic_data.json`; without that file shop prices are not judged.
 
+The `damage_owner` rule works out from the log which player dealt each multiplayer fight's HP, including
+damage with no dealer such as Poison and Doom, and fails on a different published figure or on HP left
+unowned for no known reason. It judges only profiles parsed by version 35 or later (`CHECK_OWNER_PARSER`
+overrides that for a trial on rebuilt local data).
+
 The relic rules judge only profiles parsed by version 31 or later:
 
 - `relics_obtained`: every relic the run file says was obtained on a floor is exactly one picked row.

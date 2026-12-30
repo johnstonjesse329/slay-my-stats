@@ -233,5 +233,179 @@ class Robust(unittest.TestCase):
         self.assertEqual(read(log)[0], ["undone", "unknown"])
 
 
+def power(name, i, p, d, n, slot=None, **more):
+    a = {"c": name, "targetId": i, "p": f"POWER.{p}_POWER", "d": d, "n": n, **more}
+    return ("pow", a if slot is None else {**a, "sourceSlot": slot})
+
+
+def blow(i, unb, ovk=0, **more):
+    """A hit with no dealer: its hp event and the hit."""
+    return [lose("A", i, unb, 0 if ovk else None), ("hit", {"by": "", "t": "A", "targetId": i, "enemy": True,
+                                                          "unb": unb, "ovk": ovk, **more})]
+
+
+def play(action, card, slot, i=1, *inside):
+    """A card: action0, its effects carrying the action, then play1."""
+    a = {"sourceSlot": slot, "targetId": i}
+    return [("action0", {"id": action, **a}), *[(k, {**x, "action": action}) for k, x in inside],
+            ("play1", {"card": card, "action": action, **a})]
+
+
+def side(kind, who):
+    return (kind, {"side": who})
+
+
+def haunt(slot, n):
+    return ("pow", {"c": "P", "targetSlot": slot, "p": "POWER.HAUNT_POWER", "d": n, "n": n})
+
+
+def owned(*items, slots=2):
+    """(HP per seat, [(HP, reason) nobody's])."""
+    log = log_of(*items)
+    left = {}
+    for e in log:  # a loss given no HP left follows on from the creature's last one
+        a = e["a"]
+        if e["k"] == "hp" and a and a.get("hp", 0) is None:
+            a["hp"] = left[a["targetId"]] = left.get(a["targetId"], 1000) + a["d"]
+    got, nobody = fight_hp.owners(log, fight_hp.read(log), slots)
+    return got, [(hp, why) for _, hp, why in nobody]
+
+
+def poison(amount, slot, held, i=1):
+    return power("A", i, "POISON", amount, held, slot)
+
+
+TICK = power("A", 1, "POISON", -1, 9)
+
+
+class Owners(unittest.TestCase):
+    def test_shared_poison_splits_the_tick_by_share(self):
+        self.assertEqual(owned(poison(6, 0, 6), poison(4, 1, 10), side("side0", "Enemy"), *blow(1, 10), TICK),
+                         ([6, 4], []))
+
+    def test_the_decrement_can_come_long_after_the_hit_and_the_hit_can_be_capped(self):
+        noise = [("damageCalc", {})] * 15
+        self.assertEqual(owned(poison(10, 1, 10), side("side0", "Enemy"), *blow(1, 10), *noise, TICK), ([0, 10], []))
+        self.assertEqual(owned(poison(10, 1, 10), *blow(1, 1), *noise, TICK), ([0, 1], []))
+
+    def test_demise_equal_to_poison_after_a_tick_with_the_side_end_logged_late(self):
+        got = owned(poison(6, 0, 6), power("A", 1, "DEMISE", 5, 5, 1), side("side0", "Enemy"),
+                    *blow(1, 6), power("A", 1, "POISON", -1, 5), *blow(1, 5), ("damageCalc", {}),
+                    side("side1", "Enemy"))
+        self.assertEqual(got, ([6, 5], []))
+
+    def test_poison_equal_to_demise_the_other_way_round(self):
+        got = owned(poison(5, 0, 5), power("A", 1, "DEMISE", 5, 5, 1), side("side0", "Enemy"), *blow(1, 5),
+                    power("A", 1, "POISON", -1, 4), *blow(1, 5), side("side1", "Enemy"), side("side0", "Player"))
+        self.assertEqual(got, ([5, 5], []))
+
+    def test_haunt_equal_to_a_demise_stack_in_the_players_turn(self):
+        got = owned(power("A", 1, "DEMISE", 7, 7, 0), haunt(1, 7), side("side0", "Player"),
+                    *play(3, "CARD.SOUL", 1, 1, *blow(1, 7)))
+        self.assertEqual(got, ([0, 7], []))
+
+    def test_a_lethal_outbreak_is_poison_though_another_players_demise_is_equal(self):
+        got = owned(power("A", 1, "DEMISE", 9, 9, 0), side("side0", "Player"),
+                    *play(3, "CARD.OUTBREAK", 1, 1, poison(9, 1, 9), *blow(1, 9, ovk=0)), ("win", {}))
+        self.assertEqual(got, ([0, 9], []))
+
+    def test_strangle_is_the_amount_from_before_the_card(self):
+        strangle = lambda n: power("A", 1, "STRANGLE", 2, n, 1)
+        got = owned(strangle(2), *play(3, "CARD.STRANGLE", 1, 1, strangle(4), *blow(1, 2)))
+        self.assertEqual(got, ([0, 2], []))
+
+    def test_a_repeated_strangle_hits_for_the_stack_the_first_play_left(self):
+        def strangle(n):
+            return ("pow", {**power("A", 1, "STRANGLE", 2, n, 1)[1], "action": 3})
+        a = {"sourceSlot": 1, "targetId": 1}
+        again = ("play1", {"card": "CARD.STRANGLE", "action": 3, **a})
+        hits = [(k, {**x, "action": 3}) for k, x in blow(1, 2)]
+        for name, between, after in (("play1 logged between", [again, strangle(4)], [again]),
+                                     ("both gains first", [strangle(4)], [again, again])):
+            with self.subTest(name):
+                got = owned(("action0", {"id": 3, **a}), strangle(2), *between, *hits, *after)
+                self.assertEqual(got, ([0, 2], []))
+
+    def test_shares_stay_exact_through_the_rounding(self):
+        ticks = [x for n in (7, 6, 5, 4) for x in (*blow(1, n), power("A", 1, "POISON", -1, n - 1))]
+        got = owned(power("A", 1, "STRANGLE", 2, 2, 0), *play(3, "CARD.STRIKE", 0, 1, *blow(1, 2)),
+                    poison(5, 0, 5), poison(2, 1, 7), *ticks)
+        self.assertEqual(got, ([18, 6], []))
+
+    def test_poison_that_logged_no_loss_on_a_survivor_does_not_block_demise(self):
+        got = owned(poison(1, 0, 1), power("A", 1, "DEMISE", 9, 9, 1), side("side0", "Enemy"), *blow(1, 1),
+                    side("side0", "Player"))
+        self.assertEqual(got, ([0, 1], []))
+
+    def test_misery_copies_the_shares_from_before_its_attack(self):
+        copy = lambda p, d: power("B", 2, p, d, d, 1, card="CARD.MISERY")
+        attack = power("A", 1, "DOOM", 5, 9, 1, card="CARD.MISERY")  # added on the attack: not copied
+        got = owned(power("A", 1, "DOOM", 4, 4, 0),
+                    *play(3, "CARD.MISERY", 1, 1, attack, copy("DOOM", 4)),
+                    ("hp", {"c": "B", "targetId": 2, "d": -20, "hp": 0}), ("doom", {"c": ["B"]}))
+        self.assertEqual(got, ([20, 0], []))
+
+    def test_a_raised_misery_copy_gives_the_rise_to_who_the_event_names(self):
+        got = owned(poison(6, 0, 6),
+                    *play(3, "CARD.MISERY", 1, 1, power("B", 2, "POISON", 8, 8, 1, card="CARD.MISERY")),
+                    lose("B", 2, 8, 22), ("hit", {"by": "", "t": "B", "targetId": 2, "unb": 8}),
+                    power("B", 2, "POISON", -1, 7))
+        self.assertEqual(got, ([6, 2], []))
+
+    def test_misery_takes_its_own_target_not_another_stack_of_the_same_size(self):
+        copy = power("C", 3, "POISON", 4, 4, 0, card="CARD.MISERY")
+        got = owned(poison(4, 0, 4), power("B", 2, "POISON", 4, 4, 1), *play(3, "CARD.MISERY", 0, 2, copy),
+                    lose("C", 3, 4, 26), ("hit", {"by": "", "t": "C", "targetId": 3, "unb": 4}),
+                    power("C", 3, "POISON", -1, 3))
+        self.assertEqual(got, ([0, 4], []))
+
+    def test_a_loss_that_does_not_add_up_leaves_the_stack_unknown(self):
+        got = owned(poison(10, 1, 10), power("A", 1, "POISON", -1, 7), *blow(1, 7),
+                    power("A", 1, "POISON", -1, 6))
+        self.assertEqual(got, ([0, 0], [(7, "unknown applier")]))
+
+    def test_a_doom_kill_is_shared(self):
+        got = owned(power("A", 1, "DOOM", 10, 10, 0), power("A", 1, "DOOM", 30, 40, 1),
+                    lose("A", 1, 30, 0), ("doom", {"c": ["A"]}))
+        self.assertEqual(got, ([8, 22], []))
+
+    def test_a_stack_that_vanished_with_no_event_starts_over(self):
+        for gone in ([], [snapshot(creature("A", 1))]):
+            with self.subTest(gone):
+                got = owned(poison(6, 0, 6), *gone, poison(4, 1, 4), *blow(1, 4), TICK)
+                self.assertEqual(got, ([0, 4], []))
+
+    def test_two_sources_that_fit_leave_it_to_nobody(self):
+        got = owned(haunt(0, 3), power("A", 1, "STRANGLE", 3, 3, 0), haunt(1, 3),
+                    *play(3, "CARD.SOUL", 1, 1, *blow(1, 3)))
+        self.assertEqual(got, ([0, 3], []), "another seat's stacks are no candidates")
+        got = owned(poison(3, 1, 3), haunt(0, 3), *play(3, "CARD.SOUL", 0, 1, *blow(1, 2, ovk=1)), slots=2)
+        self.assertEqual(got, ([0, 0], [(2, "more than one source fits")]))
+
+    def test_the_whole_fight_is_rounded_once(self):
+        # Four 1 HP ticks, each a third per seat: 4/3 each, so one HP is left over for the lowest seat.
+        ticks = [x for n in (8, 7, 6, 5) for x in (*blow(1, 1), power("A", 1, "POISON", -1, n))]
+        got = owned(poison(3, 0, 3), poison(3, 1, 6), poison(3, 2, 9), *ticks, slots=3)
+        self.assertEqual(got, ([2, 1, 1], []))
+
+    def test_an_unknown_applier_is_credited_to_nobody(self):
+        got = owned(poison(5, None, 5), poison(5, 0, 10), *blow(1, 10), TICK)
+        self.assertEqual(got, ([5, 0], [(5, "unknown applier")]))
+
+    def test_missing_and_wrong_typed_fields_are_tolerated(self):
+        odd = [("pow", {}), ("pow", {"c": ["A"], "p": 3, "d": "4", "n": None, "sourceSlot": "0"}),
+               ("pow", {"c": "A", "targetId": [1], "p": "POWER.POISON_POWER", "d": 4, "n": 4, "sourceSlot": True}),
+               ("action0", {"id": {}}), ("play1", {"card": 5, "action": [], "sourceSlot": {}}),
+               ("side1", {}), ("snap", {"creatures": [None, {"c": 1, "pow": []}]}),
+               ("damageResolved", {"damageId": [], "hpLost": "x"}), ("hit", {"by": None, "t": "A", "unb": "3"}),
+               ("hit", {}), ("hp", {"c": "A", "d": "x"}), ("hp", None)]
+        self.assertEqual(owned(*odd)[0], [0, 0])
+
+    def test_a_solo_log_publishes_what_it_did(self):
+        log = log_of(snapshot(creature("A", 1)), poison(6, 0, 6), *blow(1, 6), TICK)
+        _, f = read(log)
+        self.assertEqual((f["damageBySlot"], f["enemy_lost"]), (None, 6))
+
+
 if __name__ == "__main__":
     unittest.main()

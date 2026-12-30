@@ -231,6 +231,22 @@ class PartyDamage(unittest.TestCase):
         self.assertEqual([r.get("damageBySlot") for r in rows], [[11, 7, 0], None, None])
 
 
+    def test_damage_with_no_dealer_reaches_the_seat_whose_stack_dealt_it(self):
+        def pow_(slot, d, n):
+            return ("pow", {"c": "enemy", "targetId": 1, "p": "POWER.POISON_POWER", "d": d, "n": n,
+                            **({} if slot is None else {"sourceSlot": slot})})
+
+        events = [("fight0", {"enc": "ENCOUNTER.TOAD", "damageSlots": 2}), ("turn0", {}),
+                  ("hp", {"c": "enemy", "targetId": 1, "d": -5, "hp": 40}),
+                  ("hit", {"by": "P", "t": "enemy", "targetId": 1, "sourceSlot": 0, "enemy": True, "unb": 5}),
+                  pow_(0, 6, 6), pow_(1, 4, 10), ("side0", {"side": "Enemy"}),
+                  ("hp", {"c": "enemy", "targetId": 1, "d": -10, "hp": 30}),
+                  ("hit", {"by": "", "t": "enemy", "targetId": 1, "enemy": True, "unb": 10}),
+                  pow_(None, -1, 9), ("fight1", {})]
+        log = handler.clean_event_log({"v": 3, "log": [{"k": k, "a": a, "t": 1, "f": 0} for k, a in events]})
+        rows = measured.measured(log, [{"floor": 3, "turns": 1, "enc": "ENCOUNTER.TOAD"}])
+        self.assertEqual((rows[0]["damageBySlot"], rows[0]["removed"]), ([11, 4], 15))
+
     def _last_fight(self, tail):
         """A closed first fight, then a second whose log ends with `tail`."""
         enc = "ENCOUNTER.TEST_SUBJECT"
@@ -1077,7 +1093,9 @@ class DerivationVersionGuard(unittest.TestCase):
              "infra/lambda/ingest/records.py")
     # A run.PARSER_VERSION bump also rebuilds records and measured rows, from the raw uploads; 33 does that here,
     # so the version stays 5 (moving it would re-read every stored log).
-    PINNED_AT = (5, "44d4188371ec3132efa41bf653cdc5bdd58c02303a2cb6b7613e9ebc9117c8df")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
+    # The co-op split of damage with no dealer (fight_hp.owners) moved the hash under 5 too: it must ship with a parser
+    # bump that rebuilds everything from raw uploads in the same release.
+    PINNED_AT = (5, "c9cd3c706ebf93029d3ec33b70fca2cdbd2d98e8b52efaa68b139652d4dc6079")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
 
     def digest(self):
         import hashlib
