@@ -32,6 +32,8 @@ PATTERNS = [
                r"""prefers?|decided|wanted|reacted|rulings?|complaints?|complain\w*|angr\w+|annoy\w*)\b""", re.I),
     re.compile(r"\bhe (?:said|added|asked|wants)\b", re.I),
 ]
+# A code object key, not a remark: it opens the line or follows { or , and its quoted value has no space.
+_CODE_KEY = re.compile(r"""(^\s*|[{,]\s*)owner\s*:\s*(["'])[^"'\s]*\2(?=\s*[,}])""")
 SKIP_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".zip", ".gz", ".woff", ".woff2", ".ttf", ".bin")
 
 
@@ -51,6 +53,7 @@ def local_only_paths(staged: bool) -> list[str]:
 
 
 def is_hit(line: str) -> bool:
+    line = _CODE_KEY.sub(r"\1", line)
     return any(p.search(line) for p in PATTERNS)
 
 

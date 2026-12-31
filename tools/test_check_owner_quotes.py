@@ -32,6 +32,18 @@ class Lines(unittest.TestCase):
             self.assertFalse(c.is_hit(line), line)
 
 
+class CodeKey(unittest.TestCase):
+    def test_an_object_key_passes(self):
+        for line in (f'const W = {{ title: "32.4%", {WORD}: "12.2%", type: "7.4%" }};', f'    {WORD}: "partners",',
+                     f"{{{WORD}: 'x'}}"):
+            self.assertFalse(c.is_hit(line), line)
+
+    def test_a_quote_is_still_caught(self):
+        for line in (f'{WORD}: "No bars",', f'// {WORD}: "Never"', f'{{ {WORD}: "12%" }}  // the {WORD} said so',
+                     f'x, {WORD}: "Show all fights" }}'):
+            self.assertTrue(c.is_hit(line), line)
+
+
 class LocalOnly(unittest.TestCase):
     def test_steering_paths(self):
         for p in ("CLAUDE.md", "AGENTS.md", ".claude/agents/slay-feedback.md", "sub/CLAUDE.md",
