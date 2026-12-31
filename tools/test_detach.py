@@ -180,6 +180,17 @@ class Detach(unittest.TestCase):
         self.assertIn("COULD NOT BE SENT", (self.d / "log").read_text())
         self.assertIsNone(progress.proc_start(grandchild))
 
+    def test_two_runs_in_the_same_second_do_not_share_files(self):
+        """A shared name hands the second run the first one's result, which then comes back after a later ship."""
+        real, logs = time.strftime, []
+        (self.d / "go").write_text("1")
+        with mock.patch.object(detach.time, "strftime",
+                               lambda f, *a: "20260101-000000" if f == "%Y%m%d-%H%M%S" else real(f, *a)):
+            for _ in range(2):
+                self.again()
+                logs.append(json.loads((self.repo / "local_data" / "detached" / "k.json").read_text())["log"])
+        self.assertNotEqual(logs[0], logs[1])
+
     def test_a_result_is_not_replayed_after_a_later_ship_or_release_change(self):
         ok = self.repo / ".git" / "slay-my-stats-prod-ok"
         queue = self.repo / ".git" / release.QUEUE_FILE
