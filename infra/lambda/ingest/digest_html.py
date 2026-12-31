@@ -42,12 +42,12 @@ def _badge(label: str) -> str:
             f'font-size:10px;white-space:nowrap">{escape(SHORT.get(label, label))}</span>')
 
 
-def _table(head, rows, right=(), size=13) -> str:
+def _table(head, rows, right=(), size=13, side=6) -> str:
     """A ruled table. `head` names the columns, `rows` are lists of cell HTML (already
-    escaped), `right` the column numbers to right-align (numbers)."""
+    escaped), `right` the column numbers to right-align (numbers), `side` each cell's side padding."""
     def cell(tag, i, body, rule, extra=""):
         align = "right" if i in right else "left"
-        return (f'<{tag} style="padding:5px 6px;border-bottom:1px solid {rule};text-align:{align};'
+        return (f'<{tag} style="padding:5px {side}px;border-bottom:1px solid {rule};text-align:{align};'
                 f'vertical-align:top{extra}">{body}</{tag}>')
     th = "".join(cell("th", i, escape(h), RULE, f";color:{MUTED};font-size:11px;font-weight:600")
                  for i, h in enumerate(head))
@@ -68,15 +68,21 @@ def _block(html: str, bottom: int = 0) -> str:
 
 
 def _tiles(tiles) -> str:
-    cells = []
-    for label, value, note, color in tiles:
-        note = f' <span style="font-size:12px;font-weight:400;color:{MUTED}">{escape(note)}</span>' if note else ""
-        cells.append(f'<td width="{100 // len(tiles)}%" style="padding:8px 10px;background:#f7f5f0;'
-                     f'border-radius:6px;vertical-align:top"><div style="font-size:11px;color:{MUTED}">'
-                     f'{escape(label)}</div><div style="font-size:20px;font-weight:600;color:{color}">'
-                     f'{escape(value)}{note}</div></td>')
-    return ('<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>'
-            + '<td width="8"></td>'.join(cells) + "</tr></table>")
+    """The headline numbers, three to a row and the rest on a second: five across don't fit a
+    phone, and mail clients can't be told to rearrange them there."""
+    out = []
+    for row in (tiles[:3], tiles[3:]):
+        cells = []
+        for label, value, note, color in row:
+            note = f'<div style="font-size:12px;color:{MUTED}">{escape(note)}</div>' if note else ""
+            cells.append(f'<td width="{100 // len(row)}%" style="padding:8px 10px;background:#f7f5f0;'
+                         f'border-radius:6px;vertical-align:top"><div style="font-size:11px;color:{MUTED}">'
+                         f'{escape(label)}</div><div style="font-size:20px;font-weight:600;color:{color}">'
+                         f'{escape(value)}</div>{note}</td>')
+        if cells:
+            out.append('<table role="presentation" data-tiles width="100%" cellpadding="0" cellspacing="0"><tr>'
+                       + '<td width="8"><div style="width:8px"></div></td>'.join(cells) + "</tr></table>")
+    return '<div style="height:8px;line-height:8px">&nbsp;</div>'.join(out)
 
 
 def held_groups(ids: list[str]) -> list[tuple[str, str]]:
@@ -256,7 +262,8 @@ def _snapshots(data: dict, domain: str) -> str:
     rows = [[escape(v)] + [count(v, k, c.get(k)) for k in snapshots.CLASSES]
             for v, c in snapshots.ordered_versions(data)]
     out = _section("Mod snapshot check", "Runs the mod rated, by the stats snapshot it used.") + _block(
-        _table(["Mod"] + list(snapshots.CLASSES), rows, right=tuple(range(1, len(snapshots.CLASSES) + 1)), size=12))
+        _table(["Mod"] + list(snapshots.CLASSES), rows, right=tuple(range(1, len(snapshots.CLASSES) + 1)), size=12,
+               side=3))  # seven columns: wider padding overflows a phone
     if data["cases"]:
         lines = []
         for c in data["cases"]:

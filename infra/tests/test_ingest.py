@@ -33,6 +33,7 @@ import handler  # noqa: E402
 import run  # noqa: E402
 import validate_parser  # noqa: E402
 import digest_html  # noqa: E402
+import snapshots  # noqa: E402
 import health  # noqa: E402
 import feedback  # noqa: E402
 
@@ -6221,6 +6222,44 @@ class WarningColourTests(unittest.TestCase):
         for text in ("Upload stalls", "none", "Uploads"):
             self.assertNotEqual(colour_of(html, text), digest_html.WARN)
         self.assertNotIn("#a12a2a", html)
+
+
+class DigestPhoneWidthTests(unittest.TestCase):
+    """The email on a 390px phone, where mail apps give no media queries to lean on."""
+
+    def render(self):
+        up = {"day": "2026-12-30", "added": 900, "total_runs": 24457, "total_players": 85, "held_unnamed": 0,
+              "rejected_unnamed": 3, "rejected_why": [], "failed": [], "held_ids": [], "players": []}
+        snap = {"versions": {"v0.0.22": dict.fromkeys(snapshots.CLASSES, 17)}, "cases": [], "casesTotal": 0,
+                "trouble": dict.fromkeys(snapshots.TROUBLE, 17)}
+        views_ = {"day": "2026-12-30", "views": 94, "visitors": 12, "loads": 404, "pages": {"/u/<player>": 38}}
+        return digest_html.render(up, [], (views_, []), "slay.test", snap)
+
+    def test_the_tiles_are_in_two_rows_with_the_note_on_its_own_line(self):
+        html = self.render()
+        rows = [re.findall(r'<td width="(\d+)%"', row) for row in
+                re.findall(r'<table role="presentation" data-tiles[^>]*><tr>(.*?)</tr></table>', html)]
+        self.assertEqual(rows, [["33", "33", "33"], ["50", "50"]])
+        for note in ("runs · 85 players", "12 visitors"):
+            self.assertIn(f">{note}</div>", html)
+
+    def test_nothing_is_wider_than_the_phone(self):
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest("no playwright")
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            try:
+                page = browser.new_page(viewport={"width": 390, "height": 844})
+                page.set_content(self.render())
+                self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), 390)
+                gaps = page.evaluate("""[...document.querySelectorAll('[data-tiles] tr')].flatMap(row => {
+                    const boxes = [...row.children].filter((_, i) => i % 2 == 0).map(td => td.getBoundingClientRect());
+                    return boxes.slice(1).map((box, i) => Math.round(box.left - boxes[i].right)); })""")
+                self.assertEqual(gaps, [8, 8, 8])
+            finally:
+                browser.close()
 
 
 if __name__ == "__main__":
