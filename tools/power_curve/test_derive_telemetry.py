@@ -1096,6 +1096,126 @@ class Joining(unittest.TestCase):
                          ["ENCOUNTER.A", "ENCOUNTER.C"])
 
 
+class TurnsPickTheFight(unittest.TestCase):
+    """Two finished fights for one floor: the run file's turns_taken says which one the floor is."""
+    NODE = {"enc": "ENCOUNTER.A", "turns": 6}
+
+    def fights(self, *rounds):
+        return [{"enc": "ENCOUNTER.A", "closed": True, "turns": [0] * n, "rounds": n} for n in rounds]
+
+    def pick(self, *rounds):
+        fights = self.fights(*rounds)
+        pairs = dt.align_fights(fights, [self.NODE])
+        return pairs[0][0]["rounds"], bool(dt.unproven_fights(fights, pairs, [self.NODE]))
+
+    def test_the_fight_with_the_files_turns_is_taken_in_either_order(self):
+        self.assertEqual(self.pick(4, 6), (6, False))
+        self.assertEqual(self.pick(6, 4), (6, False))
+
+    def test_two_that_fit_or_none_is_unproven_but_still_paired(self):
+        self.assertEqual(self.pick(6, 6), (6, True))
+        self.assertEqual(self.pick(4, 5), (4, True))
+
+    def test_a_single_fight_is_never_doubted_and_two_floors_take_one_each(self):
+        self.assertEqual(self.pick(4), (4, False))
+        fights, nodes = self.fights(6, 6), [self.NODE, self.NODE]
+        self.assertEqual(dt.unproven_fights(fights, dt.align_fights(fights, nodes), nodes), set())
+
+
+    def test_an_open_last_fight_counts_when_deciding_doubt(self):
+        fights = self.fights(5, 3)
+        fights[1]["closed"] = False
+        node = {"enc": "ENCOUNTER.A", "turns": 3}   # a won fight, then a replay that ended in death
+        pairs = dt.align_fights(fights, [node])
+        self.assertEqual(dt.unproven_fights(fights, pairs, [node]), {id(pairs[0][0])})
+
+    def test_only_the_writers_seat_counts_turns(self):
+        events = [{"k": "turn0", "a": {"turn": n, "targetSlot": seat}} for seat, n in [(0, 1), (1, 1), (1, 2)]]
+        self.assertEqual([dt.turns_of(events, seat) for seat in (0, 1, None)], [1, 2, 2])
+
+    def test_a_recorder_error_on_any_attempt_leaves_the_floor_unproven(self):
+        fights = self.fights(4, 6)
+        fights[0]["recorderError"] = True
+        pairs = dt.align_fights(fights, [self.NODE])
+        self.assertEqual(len(dt.unproven_fights(fights, pairs, [self.NODE])), 1)
+
+
+class EntryHpPicksTheFight(unittest.TestCase):
+    """Two finished fights with the file's turns_taken: the one that started at the file's HP is the floor's."""
+    NODE = {"enc": "ENCOUNTER.A", "turns": 6, "hpBefore": 60}
+
+    def pick(self, *hps, node=None):
+        node = node or self.NODE
+        fights = [{"enc": "ENCOUNTER.A", "closed": True, "turns": [0], "rounds": 6, "hp_start": hp} for hp in hps]
+        pairs = dt.align_fights(fights, [node])
+        return pairs[0][0]["hp_start"], bool(dt.unproven_fights(fights, pairs, [node]))
+
+    def test_the_fight_that_started_at_the_files_hp_is_taken_in_either_order(self):
+        self.assertEqual(self.pick(52, 60), (60, False))
+        self.assertEqual(self.pick(60, 52), (60, False))
+
+    def test_hp_that_fits_both_neither_or_is_missing_proves_nothing(self):
+        self.assertEqual(self.pick(60, 60), (60, True))
+        self.assertEqual(self.pick(50, 52), (50, True))
+        self.assertEqual(self.pick(None, 60), (60, True))
+        self.assertTrue(self.pick(52, 60, node={"enc": "ENCOUNTER.A", "turns": 6})[1])
+
+    def test_two_tellings_of_one_fight_are_not_doubted_but_any_other_difference_is(self):
+        node = {"enc": "ENCOUNTER.X", "turns": 1, "hpBefore": 80}
+
+        def doubted(second):
+            fights = dt.derive({"v": 3, "log": attempt(0, 0) + second}, {})["fights"]
+            return bool(dt.unproven_fights(fights, dt.align_fights(fights, [node]), [node]))
+        self.assertFalse(doubted(attempt(100, 1)))
+        other = attempt(100, 1)
+        next(e for e in other if e["k"] == "hit")["a"]["total"] = 8
+        self.assertTrue(doubted(other))
+
+    def test_which_events_name_the_same_card_tells_two_fights_apart(self):
+        def told(discounted, played, shift=0):
+            return dt.alike([{"k": "eps", "a": {"instance": discounted + shift}},
+                             {"k": "play1", "a": {"instance": played + shift}}, {"k": "fight1", "a": {}}])
+        self.assertEqual(told(7, 7), told(7, 7, shift=40))
+        self.assertNotEqual(told(7, 7), told(7, 8))
+
+    def test_an_actions_id_action_and_parent_are_one_count(self):
+        def told(hit, parent, shift=0):
+            return dt.alike([{"k": "action0", "a": {"id": 1 + shift}},
+                             {"k": "action0", "a": {"id": 2 + shift, "parent": parent + shift}},
+                             {"k": "hit", "a": {"action": hit + shift}}])
+        self.assertEqual(told(1, 1), told(1, 1, shift=40))
+        self.assertNotEqual(told(1, 1), told(2, 1))
+
+    def test_events_after_the_fight_ends_are_no_difference(self):
+        over = attempt(0, 0)
+        self.assertEqual(dt.alike(over + [ev(90, "hp", c="P", d=6, hp=77)]), dt.alike(over))
+
+    def test_a_fight_without_the_writers_seat_is_ruled_out(self):
+        events = [{"k": "snap", "a": {"creatures": [{"you": True, "hp": 40}, {"you": True, "hp": 50}]}}]
+        self.assertEqual(dt.entry_hp(events, 3), -1)
+
+    def test_the_writers_hp_is_read_by_slot_else_by_player_order(self):
+        def snap(*players):
+            return [{"k": "snap", "a": {"creatures": [{"you": True, "hp": hp, **({} if slot is None else {"slot": slot})}
+                                                      for hp, slot in players] + [{"c": "E0", "hp": 9}]}}]
+        self.assertEqual(dt.entry_hp(snap((40, None)), 0), 40)
+        self.assertEqual(dt.entry_hp(snap((40, None), (50, None)), 1), 50)
+        self.assertEqual(dt.entry_hp(snap((40, 1), (50, 0)), 1), 40)
+        self.assertIsNone(dt.entry_hp(snap((40, None), (50, None)), None))
+
+    def test_a_hit_on_a_teammate_does_not_change_whose_turns_are_counted(self):
+        first = attempt(0, 0)
+        first.insert(-1, {"q": 26.5, "f": 0, "t": 1, "k": "hit", "a": {"by": "E0", "t": "P", "targetSlot": 1,
+                                                                   "total": 1, "blk": 0, "unb": 1, "ovk": 0}})
+        second = attempt(100, 1)
+        turn = next(e for e in second if e["k"] == "turn0")
+        turn["a"]["targetSlot"] = 0
+        second.insert(-1, {**turn, "q": 125.5, "a": {"turn": 2, "energy": 3, "targetSlot": 0}})
+        second.insert(-1, {**turn, "q": 125.6, "a": {"turn": 3, "energy": 3, "targetSlot": 1}})
+        fights = dt.derive({"v": 3, "log": first + second}, {}, seat=0)["fights"]
+        self.assertEqual(fights[1]["rounds"], 2)
+
+
 def attempt(q0, f, enc="ENCOUNTER.X", number=1, finish=True, hp1=71):
     """One attempt of a fight, as the mod logs it: `fight` renumbered to start at q0, on fight
     index f. An unfinished one stops mid player-turn (what a quit leaves)."""

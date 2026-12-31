@@ -62,6 +62,37 @@ class TurnPeaks(unittest.TestCase):
         self.assertEqual(showcase.turn_peaks(log, slot=1), {"blocked": 9, "held": 12, "hit": 23})
 
 
+class OtherAttempts(unittest.TestCase):
+    """Two finished fights for one floor: only the one the run file's turns name counts."""
+
+    def peaks(self, file_turns, slot):
+        events = []
+
+        def add(f, kind, **args):
+            events.append({"q": len(events), "k": kind, "f": f, "t": 1, "a": args})
+
+        for f, turns, blk, hit in ((1, 2, 90, 80), (2, 1, 12, 7)):
+            add(f, "fight0", enc="ENCOUNTER.A")
+            for turn in range(1, turns + 1):
+                add(f, "turn0", turn=turn, targetSlot=slot or 0, energy=3)
+            add(f, "snap", why="side1", creatures=[{"c": "P", "slot": slot or 0, "blk": blk}])
+            add(f, "hit", by="P", t="Louse", enemy=True, sourceSlot=slot or 0, unb=hit, total=hit, ovk=0)
+            add(f, "fight1")
+        timeline = [{"floor": 1, "enc": "ENCOUNTER.A", "turns": file_turns}]
+        return showcase.turn_peaks({"v": 3, "log": events}, slot, timeline)
+
+    def test_a_discarded_attempt_gives_no_held_or_hit(self):
+        for slot in (None, 1):
+            got = self.peaks(1, slot)
+            self.assertEqual((got["held"], got["hit"]), (12, 7), slot)
+
+    def test_an_attempt_that_cannot_be_placed_leaves_what_it_could_beat_out(self):
+        for slot in (None, 1):
+            got = self.peaks(5, slot)
+            self.assertNotIn("held", got, slot)
+            self.assertNotIn("hit", got, slot)
+
+
 class FinalBossNoDamage(unittest.TestCase):
     def test_only_the_second_a10_boss_counts(self):
         first_boss = {"map_point_type": "boss", "player_stats": [{"damage_taken": 0}],

@@ -606,6 +606,158 @@ def log_replaced(run, field, published, expected):
         and published == shown and expected == shown + len(lost)
 
 
+# -- log_fight_turns ------------------------------------------------------------
+
+def _turns_of_floor(run, floor):
+    """turns_taken of the one fight the run file holds on this floor, else None."""
+    node = run.nodes[floor - 1] if type(floor) is int and 0 < floor <= len(run.nodes) else {}
+    found = [r["turns_taken"] for r in node.get("rooms") or [] if type(r.get("turns_taken")) is int
+             and r["turns_taken"] > 0]
+    return found[0] if len(found) == 1 else None
+
+
+def _file_hp_entering(run, floor):
+    """The HP the file gives the uploader on entering the floor: the previous floor's, else (the first floor, or
+    none recorded there) this floor's current_hp + damage_taken - hp_healed. None where it has no such floor."""
+    if type(floor) is not int or not 0 < floor <= len(run.nodes):
+        return None
+
+    def stats(n):
+        held = run.nodes[n - 1].get("player_stats") or [] if n else []
+        return held[run.seat] if run.seat < len(held) else {}
+    before = stats(floor - 1)
+    if before.get("max_hp") and "current_hp" in before:
+        return before["current_hp"]
+    s = stats(floor)
+    return s.get("current_hp", 0) + s.get("damage_taken", 0) - s.get("hp_healed", 0) if s else None
+
+
+def _fight_hp_entering(fight, seat):
+    """The HP of the player at `seat` in the fight's first snapshot; None where the log does not say,
+    False where the snapshot has no such player."""
+    for e in fight.events:
+        if e.get("k") == "snap":
+            players = [c for c in (e.get("a") or {}).get("creatures") or [] if c.get("you")]
+            if len(players) == 1:
+                return players[0].get("hp")
+            if any(c.get("slot") is not None for c in players):
+                return next((c.get("hp") for c in players if c.get("slot") == seat), None)
+            if not players:
+                return None
+            return players[seat].get("hp") if seat < len(players) else False
+    return None
+
+
+def _told_apart(events):
+    """A fight's events with the numbers that only tell one object or action from another renumbered in
+    order of appearance."""
+    ranks = defaultdict(dict)
+
+    def plain(v, key=None):
+        if isinstance(v, dict):
+            return {k: plain(x, k) for k, x in v.items()}
+        if isinstance(v, list):
+            return [plain(x) for x in v]
+        if key in ("instance", "damageId", "action", "id", "parent") and type(v) is int:
+            seen = ranks["action" if key in ("id", "parent") else key]  # three names of one action count
+            return seen.setdefault(v, len(seen))
+        return v
+    return [(e.get("k"), plain(e.get("a"))) for e in events]
+
+
+def _turns_in(fight, seat):
+    """The turns the player at `seat` (None in a solo run) had in the fight."""
+    return len({(e.get("a") or {}).get("turn") for e in fight.events if e.get("k") == "turn0"
+                and (seat is None or (e.get("a") or {}).get("targetSlot", seat) == seat)})
+
+
+def _same_telling(fights):
+    return all(_told_apart(f.events) == _told_apart(fights[0].events) for f in fights)
+
+
+def fights_the_file_lacks(run):
+    """The `f` of the log's fights that no floor of the run file took (a reload replays them), for the
+    encounters the log holds more of than the run has floors; None where the file cannot say which."""
+    fights, seat = fights_of(run), run.seat if party_of(run) > 1 else None
+    floors = defaultdict(list)
+    for n in range(1, len(run.nodes) + 1):
+        floors[floor_encounter(run, n)].append(n)
+    lacks = set()
+    for enc, numbers in floors.items():
+        held = [f for f in fights if f.enc == enc and (f.closed or f is fights[-1])]
+        if enc is None or len(held) <= len(numbers):
+            continue
+        if any(why_not(run, f) for f in held):
+            return None  # a turn taken back or a recorder error leaves the turn counts unreliable
+        left = list(held)
+        for n in numbers:
+            found = [f for f in left if _turns_in(f, seat) == _turns_of_floor(run, n)]
+            if len(found) > 1:
+                if any(_fight_hp_entering(f, run.seat) is None for f in found):
+                    return None
+                found = [f for f in found if _fight_hp_entering(f, run.seat) == _file_hp_entering(run, n)] or found
+            if len(found) > 1 and _same_telling(found):
+                found = found[:1]
+            if len(found) != 1:
+                return None
+            left.remove(found[0])
+        lacks |= {f.f for f in left}
+    return lacks
+
+
+def rule_fight_turns(run):
+    """A floor the log holds more finished fights for than the run file: a row there must come from the one
+    fight with the file's turns_taken, or of those from the one that started at the file's HP, unless they
+    are the same event for event."""
+    if run.log is None:
+        return 0, [], ["the run has no log"]
+    run = page_run(run)
+    encs = Counter(floor_encounter(run, n) for n in range(1, len(run.nodes) + 1))
+    fights, seat = fights_of(run), run.seat if party_of(run) > 1 else None
+    bad, unjudged, checked = [], [], 0
+    for row in run.pub.get("measured") or []:
+        floor = row.get("floor")
+        enc = floor_encounter(run, floor)
+        finished = [f for f in fights if f.enc == enc and (f.closed or f is fights[-1])]
+        if enc is None or len(finished) <= encs[enc]:
+            checked += 1  # one finished fight a floor at most: nothing to mix up
+            continue
+        turns = _turns_of_floor(run, floor)
+        if turns is None or any(why_not(run, f) for f in finished):
+            unjudged.append("the floor's fights cannot be compared by turns")
+            continue
+        matching = [f for f in finished if _turns_in(f, seat) == turns]
+        same = sum(floor_encounter(run, n) == enc and _turns_of_floor(run, n) == turns
+                   for n in range(1, len(run.nodes) + 1))
+        twins = [n for n in range(1, len(run.nodes) + 1)
+                 if floor_encounter(run, n) == enc and _turns_of_floor(run, n) == turns]
+        hp = _file_hp_entering(run, floor)
+        if len(matching) > same and hp:
+            held = [(f, _fight_hp_entering(f, run.seat)) for f in matching]
+            if all(h is not None for _, h in held) and any(h == hp for _, h in held):
+                matching = [f for f, h in held if h == hp]
+                same = sum(_file_hp_entering(run, n) == hp for n in twins)
+        if len(matching) > same and _same_telling(matching):
+            same = len(matching)
+        checked += 1
+        if not 0 < len(matching) <= same:
+            bad.append((f"measured floor {floor} fight", "a row",
+                        "no row: neither the turns nor the HP single out a fight"))
+        elif not any(_row_reads_as(run, row, f) for f in matching):
+            bad.append((f"measured floor {floor} fight", "another attempt's figures",
+                        f"the fight of {turns} turns"))
+    return checked, bad, unjudged
+
+
+def _row_reads_as(run, row, fight):
+    """Whether a row's enemy turns and removed HP are this fight's."""
+    s = sums(run, fight)
+    low, high = sorted((s["hit_damage"], s["hp_damage"]))
+    sides = sum(e.get("k") == "side0" and (e.get("a") or {}).get("side") == "Enemy" for e in fight.events)
+    return (row.get("enemyTurns") == sides
+            and (type(row.get("removed")) is not int or low <= row["removed"] <= high))
+
+
 TAKEN_FAULTS = (
     ("killing blow lost: the parser holds one unanswered hit for all seats", killing_blow_lost),
     ("missing recv events (mod v0.0.19): the parser counts nothing for a hit with none", recv_missing),
@@ -1047,6 +1199,15 @@ def record_table(run, causes):
     return start, gains, own, pet_over, hits, block_total, encs
 
 
+def crowded(run):
+    """Whether the log holds more fights of an encounter (finished, or open and last) than the run file has
+    floors of it: the site then leaves attempts out, which these walks of the log do not tell apart."""
+    floors = Counter(floor_encounter(run, n) for n in range(1, len(run.nodes) + 1))
+    fights = fights_of(run)
+    held = Counter(f.enc for f in fights if f.closed or f is fights[-1])
+    return any(enc and floors[enc] and held[enc] > floors[enc] for enc in held)
+
+
 def rule_records(run):
     """The run's records against the log. Own hits in damageInTurn and overkillTotal are also counted here
     (record_table) without fight_hp.read's causes, so a wrong cause that drops one is found. Pet hits and
@@ -1060,6 +1221,9 @@ def rule_records(run):
         raise NotJudged(run.log["unjudged"])
     if records.get("events") != len(run.events):
         return 1, differs("records.events", records.get("events"), len(run.events))
+    if crowded(run):
+        # the records leave out the attempts no floor took, which this walk of the log does not tell apart
+        raise NotJudged("the log holds more fights of an encounter than the run file has floors")
     solo = party_of(run) < 2
     readings = {f: fight_hp.read(events) for f, _, events, *_ in run.peaks()}
     causes = {ref: why for reading in readings.values() for ref, why in reading.causes.items()}
@@ -1548,6 +1712,9 @@ RULES = [
     Rule("log_taken", "measured[].taken, arrived, enemyTurns, incomingBySlot",
          "log hit and hp events; the run file's damage_taken", rule_taken, log=True, least=1600, needs=_NEEDS + _MEASURED,
          faults=TAKEN_FAULTS),
+    Rule("log_fight_turns", "measured[].floor (which fight the row is read from)",
+         "the run file's turns_taken and the log's turn0 events", rule_fight_turns, log=True,
+         needs=_NEEDS + _MEASURED),
     Rule("log_damage", "measured[].removed, overkillDealt, overkillBest", "log hit and hp events", rule_damage,
          log=True, least=1060, needs=_NEEDS + _MEASURED),
     Rule("log_plays", "measured[].draw, played, spent, listPrice, junk, stars, playBySlot, resourceTurns",

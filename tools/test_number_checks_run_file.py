@@ -578,7 +578,8 @@ def test_a_mirror_copy_of_a_card_in_the_deck_was_not_bought():
     pub, doc = with_copies("RELIC.DOLLYS_MIRROR", 3, [BASH])
     for gain in stat(doc, 2)["cards_gained"]:  # a clone keeps its original's floor, older than a purchase
         gain["floor_added_to_deck"] = 1 if gain["id"] == BASH else 3
-    pub["timeline"][2].update(cardsRewarded=[BASH], cardPicked=BASH)
+    pub["timeline"][2].update(cardsRewarded=[BASH], cardPicked=BASH,  # the mirror itself was not paid for
+                              relicsRewarded=["RELIC.DOLLYS_MIRROR"], relicPicked="RELIC.DOLLYS_MIRROR")
     assert judge("floor_items", pub, doc) == ([], [])
     bought_list(pub).append(BASH)
     assert [row for row in judge("floor_items", pub, doc)[0] if row[0].endswith(".cardsBought")]
@@ -693,7 +694,8 @@ def test_an_unsold_copy_left_off_the_skipped_cards_fails():
     ("relic_choices", "relicsBought", (), rf.UNPAID_RELIC), ("relic_choices", "relicsBought", ("RELIC.X",), None)])
 def test_known_unpaid_item_shown_as_bought(key, name, more, reason):
     pub, doc = bought(key, "RELIC.FREE", choice("RELIC.FREE", True), name, more)
-    assert known("floor_items", pub, doc) == [reason]
+    given = rf.UNPAID_POTION if key == "potion_choices" else rf.UNPAID_RELIC
+    assert known("floor_items", pub, doc) == [reason, given]  # the bought list, then the rewarded one
 
 
 @pytest.mark.parametrize("more, reason", [((), rf.UNPAID_RELIC), (("RELIC.X",), None)])
@@ -701,7 +703,7 @@ def test_known_unpaid_relic_of_a_teammate(more, reason):
     pub, doc = party_published(), game(2)
     stat(doc, 2, 1)["relic_choices"].append(choice("RELIC.FREE", True))
     pub["partySeats"][1]["timeline"][2]["relicsBought"] += ["RELIC.FREE", *more]
-    assert known("party_seats", pub, doc) == [reason]
+    assert known("party_seats", pub, doc) == [reason, rf.UNPAID_RELIC]
 
 
 def swapped_map(path, compass=True):

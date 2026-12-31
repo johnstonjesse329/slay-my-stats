@@ -1449,8 +1449,14 @@ def log_peak_damage(run):
         return 0
     if run.peak_unjudged():
         return None
+    from number_checks import mod_log
+    lacks = mod_log.fights_the_file_lacks(run)  # a replayed fight is in the log and in no published number
+    if lacks is None:
+        return None
     best, unowned, undone_top = 0, 0, 0
-    for _, _, _, undone, turns, doubt, *_ in run.peaks():
+    for f, _, _, undone, turns, doubt, *_ in run.peaks():
+        if f in lacks:
+            continue
         for turn in set(turns) | set(doubt):
             parts = turns.get(turn) or {}
             could = run.peak_value({"other": sum(parts.values()) + max(doubt.get(turn, 0), 0)})[0]
@@ -1472,6 +1478,9 @@ def log_peaks(run, mp):
     if run is None or run.log is None:
         return 0, 0
     if run.log["unjudged"] or run.log["undone"]:
+        return None, None
+    from number_checks.mod_log import crowded
+    if crowded(run):  # the site drops the attempts no floor took, which this walk does not tell apart
         return None, None
     held = 0
     for e in run.events or []:
