@@ -122,10 +122,16 @@ def shown_rows(health: dict) -> list[dict]:
     return [r for r in health["rows"] if r["flag"] or r.get("warn")]
 
 
+def heading_line(health: dict) -> str:
+    """"All clear" only when the section has no rows to show."""
+    if health["flagged"]:
+        return f"{health['flagged']} to check"
+    return "Nothing urgent" if shown_rows(health) else "All clear"
+
+
 def text_section(health: dict) -> tuple[str, str]:
     """(heading, body) of the plain-text part."""
-    flagged = health["flagged"]
-    lines = ["All clear." if not flagged else f"{flagged} to check."]
+    lines = [heading_line(health) + "."]
     lines += [f"- {_line(r)}" + (f"  <- {CHECK}" if r["flag"] and CHECK not in r["text"] else "") for r in shown_rows(health)]
     return "Health", "\n".join(lines)
 
@@ -485,6 +491,7 @@ def rebuild_rows(record: dict | None) -> list[dict]:
 # 5. The test site's Lambda metrics
 # ---------------------------------------------------------------------------
 
+GAMMA_THROTTLES_WARN = 10   # a few throttled calls on the test site are routine
 METRICS_BUDGET_S = 25  # the gamma reads stop here
 
 
@@ -527,7 +534,7 @@ def gamma_rows(client, prefix: str, now: float, budget_s: float = METRICS_BUDGET
                 raise TimeoutError("gamma metrics took too long")
             totals[metric] += _day_sum(client, metric, name, now)
     return [row("Test site (gamma)", f"{_n(totals['Throttles'])} throttled calls, "
-                                     f"{_n(totals['Errors'])} function errors in the last 24 hours", warn=bool(totals["Errors"]))]
+                                     f"{_n(totals['Errors'])} function errors in the last 24 hours", warn=totals["Errors"] > 0 or totals["Throttles"] >= GAMMA_THROTTLES_WARN)]
 
 
 # ---------------------------------------------------------------------------

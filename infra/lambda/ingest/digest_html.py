@@ -250,7 +250,8 @@ def _health(health: dict) -> str:
     """The Health section (health.py): "All clear" or how many rows to check, then a row
     for each check, the ones needing attention in the warning colour."""
     flagged = health["flagged"]
-    sub = f'<span style="color:#2a7a2a">All clear</span>' if not flagged else _warn(f"{flagged} to check")
+    line = health_checks.heading_line(health)
+    sub = f'<span style="color:#2a7a2a">{line}</span>' if line == "All clear" else _warn(line) if flagged else line
     rows = []
     for r in health_checks.shown_rows(health):
         paint = _warn if r.get("warn") else str

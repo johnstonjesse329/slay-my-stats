@@ -6200,6 +6200,16 @@ def colour_of(html: str, text: str):
     return next(colour for chunk, colour in parser.found if chunk == text)
 
 
+class HealthHeadingTests(unittest.TestCase):
+    def test_all_clear_only_with_no_rows_to_show(self):
+        quiet = health.summary([health.row("A", "fine")])
+        warned = health.summary([health.row("Upload stalls", "2", warn=True)])
+        self.assertEqual(health.text_section(quiet)[1], "All clear.")
+        self.assertEqual(health.text_section(warned)[1].split("\n"), ["Nothing urgent.", "- Upload stalls: 2"])
+        self.assertNotIn("All clear", digest_html._health(warned))
+        self.assertIn("All clear", digest_html._health(quiet))
+
+
 class WarningColourTests(unittest.TestCase):
     def test_every_line_needing_attention_has_the_one_colour(self):
         up = {"day": "2026-12-30", "added": 1, "total_runs": 1, "total_players": 1, "held_unnamed": 1,

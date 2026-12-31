@@ -4204,7 +4204,8 @@ def views_section(store, day: str, logs=None, log_prefix: str | None = None,
             speed_ok = False  # only page speed reads this far back
             speed_failed(type(e).__name__)
     headline, _ = views.format_views(today, earlier, SITE_DOMAIN)
-    text = "\n".join(views.partial_notes([today] + earlier))  # per-page counts stay in the day files
+    text = "\n".join([f"Visitors: {today['visitors']:,}. Page loads: {today['loads']:,}."]
+                     + views.partial_notes([today] + earlier))  # per-page counts stay in the day files
     figures = None
     if speed_ok:
         try:

@@ -801,6 +801,7 @@ class ShortLines(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             _, text = handler.views_section(store, DAY, logs, "site/EDIST.")
         section = text.split("Page speed\n----------\n")[1]
+        self.assertRegex(text, r"^Visitors: \d+\. Page loads: \d+\.")
         self.assertIn("search page_speed_full.", section)
         self.assertNotIn("Reports received", section)
         event = next(line for line in out.getvalue().split("\n") if line.startswith("page_speed_full\r"))
