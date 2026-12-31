@@ -278,7 +278,7 @@ def facts(player):
         unseated = None
         if doc is not None and (seat is None or seat >= len(doc.get("players") or [])):
             unseated, doc = doc, None  # a multiplayer run that does not name the uploader
-        assisted = pub.get("assisted") is True or bool(pub.get("offgame")) or assisted_mods(pub.get("mods")) or any(
+        assisted = pub.get("assisted") is True or assisted_mods(pub.get("mods")) or any(
             assisted_mods((c.get("slay_my_stats_mod") or {}).get("mods")) for c in player.copies.get(ts) or [])
         # the fight averages read run files only: a later copy matters only where its fights differ (_rewritten)
         left = {name for name, at in ats.items() if at is not None and (

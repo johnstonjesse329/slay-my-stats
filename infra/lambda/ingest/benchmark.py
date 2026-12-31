@@ -65,11 +65,10 @@ import handler as handler_module
 import run as run_module
 from run import local_player_index
 from handler import (ACTS_KEY, RAW_KEY_RE, STATS_KEY, IngestError, StoreConflict, _get_store, _norm_steam_id,
-                     _final_log, _measured_rows, _pack, _run_records, _unpack, blob_key, clean_telemetry, id_key, iter_upload_lines, month_key,
+                     _final_log, _measured_rows, _pack, _run_records, _unpack, blob_key, clean_telemetry, id_key, iter_upload_lines,
                      telemetry_key)
 import measured
 import mod_pack
-import modded
 import pick_screens
 import records as run_records
 import showcase
@@ -115,7 +114,7 @@ def _code_version():
     h = hashlib.sha256(b"upload-cache-1")
     for path in (__file__, fight_demand.__file__, showcase.__file__, run_module.__file__, showcase._SYNERGY_FILE,
                  pick_screens.__file__, PICK_CARDS_FILE, measured.dt.__file__, measured.dt.fight_hp.__file__, measured.dt.fight_hp.CHECKED_FILE, measured.kept_log.__file__, measured.__file__, run_records.__file__,
-                 hall.__file__, modded.__file__):
+                 hall.__file__):
         try:
             h.update(Path(path).read_bytes())
         except Exception:  # noqa: BLE001 -- a missing file must never stop the job
@@ -125,8 +124,6 @@ def _code_version():
             h.update(inspect.getsource(getattr(handler_module, name)).encode())
         except Exception:  # noqa: BLE001 -- as above
             h.update(b"?")
-    # the two content tables that decide which runs are off-game (modded.py)
-    h.update(repr((sorted(handler_module.known_ids() or ()), sorted(modded.run_ids() or ()))).encode())
     # the limits the cleaning reads, which are not part of any function's source
     h.update(repr(sorted((k, v) for k, v in vars(handler_module).items()
                          if k.startswith("TELEMETRY_MAX_") or k == "MAX_SAFE_INT")).encode())
@@ -162,9 +159,8 @@ def pick_cards(build=None):
 
 
 def published_starts(store, steam_id, names=None):
-    """The start times of a player's published runs that count (run.run_excluded on the published
-    record leaves the others out, whatever their raw copies say). `names`, when given, gets the
-    player's (slug, display name), which the same two objects hold (see profile_name)."""
+    """The start times of a player's published runs. `names`, when given, gets the player's
+    (slug, display name), which the same two objects hold (see profile_name)."""
     player = store.get(id_key(steam_id))
     if player is None:
         return set()
@@ -174,17 +170,9 @@ def published_starts(store, steam_id, names=None):
     doc = _unpack(profile[0])
     if names is not None:
         names[steam_id] = (_unpack(player[0])["slug"], doc.get("name") or "")
-    if "months" not in doc:
-        return {r["ts"] for r in doc.get("runs", []) if not run_module.run_excluded(r)}
-    slug, out = _unpack(player[0])["slug"], set()
-    for month, stamps in doc["months"].items():
-        out.update(stamps)
-        # a month's tally counts only the runs that count, so only a short one is read
-        if doc.get("tally", {}).get(month, {}).get("n") != len(stamps):
-            stored = store.get(month_key(slug, month))
-            if stored is not None:
-                out.difference_update(r["ts"] for r in _unpack(stored[0])["runs"] if run_module.run_excluded(r))
-    return out
+    if "months" in doc:
+        return {ts for month in doc["months"].values() for ts in month}
+    return {run["ts"] for run in doc.get("runs", [])}
 
 
 def profile_name(store, steam_id):
@@ -409,18 +397,12 @@ def _parse_upload(key, body, showcase_since, shared):
                     entry["streak"] = streak
                 if run_module.is_assisted_upload(raw):
                     entry["assisted"] = True
-                elif modded.offgame_ids(raw):
-                    entry.update(fights=[], streak=None)
             else:
                 # A game with an auto-play mod loaded feeds no benchmark, showcase, OP page or pick data.
                 # The entry stays, with no fights, so a newer assisted copy replaces an older clean one,
                 # and the mark stays whichever copy of the run comes later (refresh drops it everywhere).
                 if run_module.is_assisted_upload(raw) or runs.get(raw["start_time"], {}).get("assisted"):
                     runs[raw["start_time"]] = {"fights": [], "assisted": True}
-                    continue
-                # Off-game content leaves the run out the same way, but not for good: the latest copy decides.
-                if modded.offgame_ids(raw):
-                    runs[raw["start_time"]] = {"fights": [], "streak": None}
                     continue
                 entry = runs.setdefault(raw["start_time"], {})
                 if not refused:

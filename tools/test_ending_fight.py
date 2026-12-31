@@ -19,19 +19,6 @@ sys.path.insert(0, str(ROOT / "tools" / "power_curve"))
 import check_ending_fight as check  # noqa: E402
 import fight_demand as fd  # noqa: E402
 from number_checks import page_tables, site_files  # noqa: E402
-sys.path.append(str(ROOT / "infra" / "tests"))
-import fixture_ids  # noqa: E402
-
-_IDS = fixture_ids.table("CHARACTER.X", "ENCOUNTER.A", "MONSTER.A")  # made-up IDs of these fixtures
-
-
-def setUpModule():
-    _IDS.start()
-
-
-def tearDownModule():
-    _IDS.stop()
-
 
 CUTS = {"guard": [0.8, 1.3], "pace": [0.9, 1.1]}
 ENCOUNTERS = {"ENCOUNTER.A": {"pool": [50, 55], "count": 1, "tiers": [{"turns": 4, "taken": 10}] * 2}}

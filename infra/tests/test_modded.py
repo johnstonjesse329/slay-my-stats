@@ -1,10 +1,9 @@
 """Runs naming content the game does not have (infra/lambda/ingest/modded.py): planted made-up IDs of
-every kind, wherever a run file names one, through both upload paths, under both MODDED_POLICY values,
+every kind, wherever a run file names one, held on both upload paths, released when its ID is added,
 and through the daily data check's rule. The tables are made up, so no game data is needed.
 
     infra\\.venv\\Scripts\\python.exe -m unittest infra/tests/test_modded.py
 """
-import ast
 import contextlib
 import copy
 import io
@@ -19,15 +18,13 @@ from unittest import mock
 REPO = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(REPO), str(REPO / "infra" / "lambda" / "ingest"), str(REPO / "tools"), str(REPO / "tools" / "power_curve")]
 
-import benchmark  # noqa: E402
 import deploy  # noqa: E402
 import handler  # noqa: E402
 import health  # noqa: E402
 import modded  # noqa: E402
 import rebuild_profiles  # noqa: E402
-import run  # noqa: E402
 from number_checks import base, site_files  # noqa: E402
-from test_ingest import NOW, PAL_ID, STEAM_ID, MemStore, Uploads, body_of, minimal_run, named  # noqa: E402
+from test_ingest import NOW, PAL_ID, STEAM_ID, Uploads, body_of, minimal_run, named  # noqa: E402
 
 RUN_IDS = modded.run_ids  # the real loader, before Tables replaces it
 T = 1700000001
@@ -211,178 +208,92 @@ class Upload(Tables, Uploads, unittest.TestCase):
     def stored(self):
         return self.store.runs() if handler.id_key(STEAM_ID) in self.store.objects else []
 
+    def times(self):
+        return sorted(r["ts"] for r in self.stored())
+
     def counted(self):
         return self.stats()["allRuns"] if handler.STATS_KEY in self.store.objects else 0
-
-    def test_every_planted_id_on_both_paths_under_both_settings(self):
-        for policy in ("accept", "hold"):
-            for mod in (False, True):
-                for name in PLANTS:
-                    with self.subTest(policy=policy, mod=mod, place=name), \
-                            mock.patch.object(handler, "MODDED_POLICY", policy):
-                        Uploads.setUp(self)
-                        self.check_planted(policy, mod, name)
-
-    def check_planted(self, policy, mod, name):
-        bad, made, old = planted(name, T + 1)
-        result = self.send(clean_run(T), bad, mod=mod)
-        stored = {r["ts"]: r for r in self.stored()}
-        if old or policy == "hold":
-            self.assertEqual((sorted(stored), result.get("held")), ([T], 1))
-            self.assertIn(made, result["heldIds"])
-        else:
-            self.assertEqual(sorted(stored), [T, T + 1])
-            self.assertEqual(stored[T + 1]["offgame"], [made])
-            self.assertNotIn("offgame", stored[T])
-            self.assertNotIn("held", result)
-        self.assertEqual(self.counted(), 1)
-        self.assertEqual(self.store.index()[0]["runs"], 1)
-        self.assertEqual([s["t"] for s in self.store.json(handler.seeds_key("mrbean"))["runs"]], [T])
-
-    def test_the_flag_is_recomputed_at_every_replay(self):
-        bad, made, _ = planted("potion")
-        self.send(bad)
-        self.assertEqual(self.stored()[0]["offgame"], [made])
-        with mock.patch.object(modded, "run_ids", return_value=EXTRA | {made}):  # the game data caught up
-            handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 900)
-            self.assertNotIn("offgame", self.stored()[0])
-        handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 1800)
-        self.assertEqual(self.stored()[0]["offgame"], [made])
-        self.assertEqual(handler.recount_stats(self.store, 1)["allRuns"], 0)
-
-    def totals(self):
-        """The public totals and per-act picks, rows left empty aside, and records: a record can't be
-        subtracted, so it stays empty until a recount (checked on its own)."""
-        def bare(v):
-            if isinstance(v, dict):
-                return {k: b for k, x in v.items() if k != "records" and (b := bare(x)) not in ({}, [])}
-            return v
-        return [bare(self.store.json(k)) for k in (handler.STATS_KEY, handler.ACTS_KEY)
-                if k in self.store.objects]
-
-    def seeded(self):
-        return sorted(s["t"] for s in self.store.json(handler.seeds_key("mrbean"))["runs"])
-
-    def assert_totals_and_seeds_match_a_recount(self, runs):
-        self.assertEqual(self.counted(), runs)
-        had, seeds = self.totals(), self.seeded()
-        best = self.store.json(handler.STATS_KEY)["multi"]["records"].get("fastestWin")
-        self.assertIn(best and best["ts"], [None, *seeds])  # never a run that stopped counting
-        handler.recount_stats(self.store, 1)
-        self.assertEqual((had, seeds), (self.totals(), self.seeded()))
-
-    def test_a_flag_set_or_cleared_by_a_reupload_or_replay_moves_the_totals(self):
-        bad, made, _ = planted("potion")
-        allowed = mock.patch.object(modded, "run_ids", return_value=EXTRA | {made})
-        with allowed:
-            self.send(bad, clean_run(T + 1))
-        handler.recount_stats(self.store, 1)  # gives the per-act file
-        self.send(bad, now=NOW + 600)  # sent again: now flagged
-        self.assertEqual(self.seeded(), [T + 1])
-        self.assert_totals_and_seeds_match_a_recount(1)
-        with allowed:
-            self.send(bad, now=NOW + 1200)  # and cleared
-            self.assertEqual(self.seeded(), [T, T + 1])
-            self.assert_totals_and_seeds_match_a_recount(2)
-        handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 1800)  # a replay flags it
-        self.assert_totals_and_seeds_match_a_recount(1)
-        with allowed:
-            handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 2400)
-            self.assert_totals_and_seeds_match_a_recount(2)
 
     def plan(self, extra):
         with mock.patch.object(modded, "run_ids", return_value=extra):
             return rebuild_profiles.plan_scoped(self.store, {STEAM_ID: "mrbean"}, [STEAM_ID], 1, True, False)
 
-    def test_a_scoped_rebuild_takes_the_profiles_whose_flagged_id_became_real(self):
-        bad, made, _ = planted("potion")
-        self.send(clean_run(T + 1))
-        handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 60)
-        self.assertEqual(self.plan(EXTRA), [])
-        self.send(bad, now=NOW + 600)
-        self.assertEqual(self.store.profile()["built"]["offgame"], [made])  # by the upload
-        self.assertEqual((self.plan(EXTRA), self.plan(EXTRA | {made})), ([], [STEAM_ID]))
-        handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 900)
-        self.assertEqual(self.store.profile()["built"]["offgame"], [made])  # by the rebuild
-        with mock.patch.object(modded, "run_ids", return_value=EXTRA | {made}):
-            handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 1200)
-        self.assertNotIn("offgame", self.store.profile()["built"])
-        self.assertEqual(self.plan(EXTRA | {made}), [])
+    def release(self, made, now):
+        with mock.patch.object(modded, "run_ids", return_value=EXTRA | {made}), \
+                mock.patch.object(handler, "known_ids", return_value=KNOWN | {made}):
+            handler.rebuild_profile(self.store, STEAM_ID, now=now)
 
-    def test_a_never_published_held_run_is_released_when_only_the_run_ids_gain_its_id(self):
-        bad, made, _ = planted("potion", T + 2)
-        # held by the known-ID check although the run-ID table has it: rebuilding would not release it
-        listed = "CARD.ONLY_IN_RUN_IDS"
-        stuck = clean_run(T + 3)
-        stuck["players"][0]["deck"].append({"id": listed})
-        with mock.patch.object(handler, "MODDED_POLICY", "hold"), \
-                mock.patch.object(modded, "run_ids", return_value=EXTRA | {listed}):
-            self.send(clean_run(T))
-            handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 60)
-            self.send(clean_run(T + 1), bad, stuck, now=NOW + 600)
-            for path in ("upload", "rebuild"):
-                with self.subTest(path=path):
+    def test_every_planted_id_is_held_on_both_paths_and_released_when_added(self):
+        for mod in (False, True):
+            for name in PLANTS:
+                with self.subTest(mod=mod, place=name):
+                    Uploads.setUp(self)
+                    bad, made, old = planted(name, T + 1)
+                    result = self.send(clean_run(T), bad, mod=mod)
+                    self.assertEqual((self.times(), result.get("held"), self.counted()), ([T], 1, 1))
+                    self.assertIn(made, result["heldIds"])
+                    self.assertEqual(self.store.index()[0]["runs"], 1)
+                    self.assertEqual([s["t"] for s in self.store.json(handler.seeds_key("mrbean"))["runs"]], [T])
+                    handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 60)
+                    self.assertEqual(self.times(), [T])
                     built = self.store.profile()["built"]
-                    self.assertEqual((sorted(built["held"]), built["offgame"]), (sorted([listed, made]), [made]))
-                    self.assertEqual(self.plan(EXTRA | {listed}), [])
-                    self.assertEqual(self.plan(EXTRA | {listed, made}), [STEAM_ID])
-                handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 900)
-        with mock.patch.object(handler, "MODDED_POLICY", "hold"), \
-                mock.patch.object(modded, "run_ids", return_value=EXTRA | {listed, made}):
-            handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 1200)
-            self.assertIn(T + 2, [r["ts"] for r in self.stored()])
-            self.assertEqual(self.plan(EXTRA | {listed, made}), [])
+                    self.assertEqual(built.get("offgame"), None if old else [made])
+                    self.release(made, NOW + 900)
+                    self.assertEqual(self.times(), [T, T + 1])
+                    self.assertNotIn("offgame", self.store.profile()["built"])
 
-    def publish_then(self, policy):
-        """A run published while the tables allowed it, its ID no longer allowed."""
+    def test_an_upload_that_adds_nothing_still_records_what_it_held(self):
+        for name in ("potion", "deck"):  # held by the wider check, and by the known-ID one
+            for sent in ("alone", "with a duplicate"):
+                with self.subTest(place=name, sent=sent):
+                    Uploads.setUp(self)
+                    bad, made, old = planted(name, T + 1)
+                    self.send(clean_run(T))
+                    handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 60)  # gives the stamp
+                    result = self.send(*([bad] if sent == "alone" else [clean_run(T), bad]), now=NOW + 600)
+                    self.assertEqual((result["added"], result["held"]), (0, 1))
+                    built = self.store.profile()["built"]
+                    self.assertEqual((built["held"], built.get("offgame")), ([made], None if old else [made]))
+                    if not old:  # the known-ID check's release by a changed catalog is rebuild_scope's own test
+                        self.assertEqual((self.plan(EXTRA), self.plan(EXTRA | {made})), ([], [STEAM_ID]))
+
+    def test_a_player_whose_runs_were_all_held_gets_a_profile_once_the_id_is_added(self):
+        bad, made, _ = planted("potion")
+        self.send(bad)
+        self.assertEqual(self.stored(), [])
+        self.release(made, NOW + 900)
+        self.assertEqual(self.times(), [T])
+
+    def test_a_published_run_is_kept_until_removed_then_stays_held(self):
         bad, made, _ = planted("potion")
         with mock.patch.object(modded, "run_ids", return_value=EXTRA | {made}):
             self.send(bad, clean_run(T + 1))
-        self.assertEqual((self.counted(), self.store.index()[0]["runs"]), (2, 2))
-        return bad, made
-
-    def test_hold_flags_an_already_published_run_sent_again(self):
-        bad, made = self.publish_then("hold")
-        handler.recount_stats(self.store, 1)  # gives the per-act file
-        with mock.patch.object(handler, "MODDED_POLICY", "hold"):
-            result = self.send(bad, now=NOW + 600)
-        self.assertEqual(result["held"], 1)
-        stored = {r["ts"]: r for r in self.stored()}
-        self.assertEqual((stored[T]["offgame"], "offgame" in stored[T + 1]), ([made], False))
-        self.assertEqual(self.store.index()[0]["runs"], 1)
-        self.assertEqual(self.store.profile()["tally"]["2023-11"]["n"], 1)
-        self.assert_totals_and_seeds_match_a_recount(1)
-
-    def test_a_hold_rebuild_keeps_and_flags_a_published_run(self):
-        _, made = self.publish_then("hold")
-        with mock.patch.object(handler, "MODDED_POLICY", "hold"):
-            summary = handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 900)
+        self.assertEqual(self.send(bad, now=NOW + 600)["held"], 1)
+        summary = handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 900)
         self.assertEqual((summary["held"], summary["heldKept"], summary["dropped"]), (1, 1, 0))
-        stored = {r["ts"]: r for r in self.stored()}
-        self.assertEqual((sorted(stored), stored[T]["offgame"]), ([T, T + 1], [made]))
-        self.assertEqual(self.store.index()[0]["runs"], 1)
+        self.assertEqual((self.times(), self.counted()), ([T, T + 1], 2))
+        # what the one-time patch removes: the month entry and summary, never the raw upload
+        doc = self.store.profile()
+        month = next(iter(doc["months"]))
+        left = [r for r in self.stored() if r["ts"] != T]
+        self.store.put(handler.month_key("mrbean", month), handler._pack({"v": 2, "runs": left}), {},
+                       self.store.etag(handler.month_key("mrbean", month)))
+        self.store.put(handler.blob_key("mrbean"), handler._pack({**doc, "months": {month: [T + 1]},
+                       "tally": {month: handler.month_tally(left)}}), {}, self.store.etag(handler.blob_key("mrbean")))
+        handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 1200)
+        self.send(bad, now=NOW + 1500)
+        self.assertEqual(self.times(), [T + 1])
+        self.assertEqual(self.store.profile()["built"]["offgame"], [made])
+        self.assertEqual(handler.recount_stats(self.store, 1)["allRuns"], 1)
 
-
-class NightlyFiles(Tables, unittest.TestCase):
-    def parse(self, *runs):
-        with mock.patch.object(benchmark, "pick_cards", return_value=None):
-            return benchmark._parse_upload(f"raw/{STEAM_ID}/20231101T000000Z-xxxxxxxxxxxxxxxx.ndjson.gz", body_of(*runs), 0, {})
-
-    def test_an_offgame_run_has_no_fights_facts_or_streak(self):
-        bad, _, _ = planted("potion", T + 1, players=[clean_run()["players"][0]])
-        got = self.parse(bad)
-        self.assertEqual(got[T + 1], {"fights": [], "streak": None})
-
-
-    def test_a_published_record_that_is_excluded_stays_out_of_the_nightly_files(self):
-        store = MemStore()
-        runs = [{"ts": T}, {"ts": T + 1, "offgame": ["CARD.X"]}]
-        for key, doc in ((handler.id_key(STEAM_ID), {"slug": "ann"}),
-                         (handler.blob_key("ann"), {"v": 2, "name": "Ann", "months": {"2023-11": [T, T + 1]},
-                                                    "tally": {"2023-11": handler.month_tally(runs)}}),
-                         (handler.month_key("ann", "2023-11"), {"v": 2, "runs": runs})):
-            store.put(key, handler._pack(doc), {}, None)
-        self.assertEqual(benchmark.published_starts(store, STEAM_ID), {T})
+    def test_a_partners_copy_of_the_same_game_is_held_too_and_nothing_links_them(self):
+        bad, _, _ = planted("offered only")  # offered to one seat, named in every copy of the game
+        self.assertEqual(self.send(bad)["held"], 1)
+        key = handler.raw_key(PAL_ID, "p" * 16, NOW)
+        self.store.put(key, body_of(bad), {}, None)
+        self.assertEqual(handler.process_upload(key, self.store, now=NOW, lookup_name=named("Pal"))["held"], 1)
+        self.assertEqual([k for k in self.store.objects if k.startswith(("coop/", "users/")) and
+                          ("coop" in k or "2023-11" in k)], [])
 
 
 class Deploy(unittest.TestCase):
@@ -461,36 +372,10 @@ class DailyCheck(Tables, unittest.TestCase):
 
     def test_excluded_runs_pass_and_no_coverage_is_counted_apart(self):
         bad, made, _ = planted("potion")
-        self.assertEqual(self.judge({"ts": T, "floor": 9, "build": SHOP_BUILD, "offgame": [made]}, [bad]),
+        self.assertEqual(self.judge({"ts": T, "floor": 9, "build": SHOP_BUILD, "assisted": True}, [bad]),
                          (0, [], []))
         n, found, unjudged = self.judge({"ts": T, "floor": 9, "build": "v9.9.9"}, [{**bad, "build_id": "v9.9.9"}])
         self.assertEqual((n, found, [u.rows for u in unjudged]), (0, [], [1]))
-
-
-def calls(name):
-    """{(file, function)} of every call of `name` in the code that ships or checks figures."""
-    out = set()
-    for path in (REPO / "run.py", *(REPO / "infra" / "lambda").rglob("*.py"), *(REPO / "tools").rglob("*.py")):
-        if path.name.startswith("test_") or name.encode() not in path.read_bytes():
-            continue
-        tree = ast.parse(path.read_text(encoding="utf-8-sig"))
-        for fn in [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]:
-            for n in ast.walk(fn):
-                if isinstance(n, ast.Call) and getattr(n.func, "attr", getattr(n.func, "id", None)) == name:
-                    out.add((path.relative_to(REPO).as_posix(), fn.name))
-    return out
-
-
-class OneReader(unittest.TestCase):
-    """A site figure reads run.run_excluded (a stored run) or checks both reasons (an upload)."""
-
-    def test_only_the_merge_reads_the_assisted_flag_alone(self):
-        self.assertEqual(calls("run_is_assisted"), {("run.py", "run_excluded"),
-                                                    ("infra/lambda/ingest/handler.py", "merge_runs")})
-
-    def test_every_upload_reader_checks_offgame_content_too(self):
-        offgame = {f for f, _ in calls("offgame_ids")}
-        self.assertEqual({f for f, _ in calls("is_assisted_upload")} - offgame, set())
 
 
 if __name__ == "__main__":

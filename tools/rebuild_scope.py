@@ -21,7 +21,7 @@ Rebuild a profile when:
     this run knows the contents of                           -> "catalog"
   * the change was additive and the profile's held IDs meet the added ones (or its held list
     hit its cap)                                              -> "ids"
-  * an ID its runs are flagged off-game for (built["offgame"]) is now in the known-ID or the
+  * an ID runs are held off-game for (built["offgame"]) is now in the known-ID or the
     run-ID table                                              -> "ids"
 Every other profile is skipped: its stamp is moved to the target (parser, table digest) with
 the same conditional write an upload's summary write races with, so a profile that changed

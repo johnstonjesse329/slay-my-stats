@@ -6,18 +6,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lambda" / "inge
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 import showcase
-import fixture_ids
-
-_IDS = fixture_ids.table("CARD.A", "ENCOUNTER.A", "MONSTER.X")  # made-up IDs of these fixtures
-
-
-def setUpModule():
-    _IDS.start()
-
-
-def tearDownModule():
-    _IDS.stop()
-
 
 NOW = 100 * 86400
 

@@ -1,10 +1,10 @@
 """
-tools/modded_ids_dry_run.py — What the off-game content check would catch among stored runs. Offline, read-only.
+tools/modded_ids_dry_run.py — What the off-game content check holds among published runs. Offline, read-only.
 
 Reads a copy of the site's data folder (users/, raw/, ids/): the players in users/_index.json.gz and
 the months their summaries list. Each stored run is judged by its latest raw copy, as a rebuild
-would. Writes report.txt and report.json into --out (players' data: keep it out of the repo), and
-prints totals only.
+would. Writes report.txt, report.json and patch-list.json (the published runs to take down, with who
+else has the same game) into --out (players' data: keep it out of the repo), and prints totals only.
 
     python tools/modded_ids_dry_run.py <site folder> --out <folder>
 """
@@ -56,6 +56,8 @@ def raw_runs(folder: Path, stored: set, known: frozenset, extra: frozenset) -> d
             d.pop("telemetry", None)
             got["outcome"], got["ids"] = modded.classify(d, known, extra)
             got["old"] = handler.unknown_ids(d, known)
+            if got["outcome"] != modded.UNKNOWN and not got["old"]:
+                got["clean"] = True  # this copy would publish it again at a rebuild
     return out
 
 
@@ -96,6 +98,8 @@ def main(argv: list | None = None) -> int:
         accounts[load(path)["slug"]].append(path.name.split(".")[0])
 
     before, after, changes = {}, {}, []
+    games = collections.defaultdict(set)  # (seed, party, ascension, result, floor) -> slugs with a copy
+    patch = []
     by_id = collections.defaultdict(list)   # id -> [(slug, ts, build, raw facts)]
     seen = collections.Counter()
     for slug in listed:
@@ -106,10 +110,14 @@ def main(argv: list | None = None) -> int:
         raw = {}
         for account in accounts.get(slug, ()):
             raw.update(raw_runs(args.site / "raw" / account, stamps, known, extra))
-        marked = []
+        marked = []  # the runs left once the caught ones are taken down
         for r in runs:
             seen["stored"] += 1
             got = raw.get(r["ts"])
+            game = None
+            if r.get("mp") and r.get("seed"):
+                game = (r["seed"], tuple(r.get("party") or ()), r.get("asc"), bool(r.get("won")), r.get("floor"))
+                games[game].add(slug)
             if got is None:
                 seen["no raw copy"] += 1
                 marked.append(r)
@@ -121,15 +129,20 @@ def main(argv: list | None = None) -> int:
             if got["outcome"] != modded.UNKNOWN:
                 marked.append(r)
                 continue
-            counted = not run.run_excluded(r) and r.get("floor") not in (0, 1, 2)
+            counted = not run.run_is_assisted(r) and r.get("floor") not in (0, 1, 2)
             seen["caught"] += 1
             seen["caught and counted"] += counted
             seen["caught, existing check also names it"] += bool(got["old"])
             changes.append({"player": slug, "ts": r["ts"], "counted": counted, "ids": sorted(got["ids"])})
             for i in got["ids"]:
                 by_id[i].append((slug, r["ts"], str(r.get("build")), got))
-            marked.append({**r, "offgame": sorted(got["ids"])})
+            patch.append(({"player": slug, "ts": r["ts"], "ids": sorted(got["ids"]), "is_multiplayer": bool(r.get("mp")),
+                           "rebuild_would_republish": bool(got.get("clean"))}, game))
+            seen["caught with a copy that passes"] += bool(got.get("clean"))
         before[slug], after[slug] = runs, marked
+
+    for row, game in patch:
+        row["partners"] = sorted(games.get(game, set()) - {row["player"]})
 
     rows = []
     for i, found in sorted(by_id.items(), key=lambda kv: (-len(kv[1]), kv[0])):
@@ -150,6 +163,7 @@ def main(argv: list | None = None) -> int:
               "figuresChanged": sum(fa.get(k, 0) != fb.get(k, 0) for k in set(fa) | set(fb)),
               "noEvidence": [r["id"] for r in rows if not r["evidence"]]}
     args.out.mkdir(parents=True, exist_ok=True)
+    (args.out / "patch-list.json").write_text(json.dumps([row for row, _ in patch], indent=1), encoding="utf-8")
     (args.out / "report.json").write_text(json.dumps({**report, "idRows": rows, "changes": changes}, indent=1),
                                           encoding="utf-8")
     lines = [f"{k}: {v}" for k, v in report.items()] + ["", "id | runs | players | builds | with mod list | evidence"]

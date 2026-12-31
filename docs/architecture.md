@@ -371,8 +371,7 @@ player with none is not listed, though their profile still loads by link), the f
 and the mod pack, and the co-op links of that player's own copy (a partner's own copy of the same game is
 unaffected). The mods are one list, `run.ASSISTED_MOD_IDS`, matched by id without regard to case; add only verified
 ones. Only the mod's own upload carries a mod list, so a later hand-uploaded copy of the same run keeps the
-flag (`merge_runs` writes `assisted`; `run.run_is_assisted` reads it, and site figures read it through
-`run.run_excluded`). It applies to past runs through
+flag (`merge_runs` writes `assisted`; `run.run_is_assisted` is the one reader). It applies to past runs through
 a recount (`OFFERS_VERSION` makes the deploy run one; no parser bump), and `tools/run_db.py` marks them with
 `runs.assisted` and leaves them out of `solo_standard`.
 
@@ -391,19 +390,15 @@ modifier options, Orobas's locked option) are not read as relic offers.
 Known gap: a card named only in the mod's combat event log (`telemetry.log[].a.card`) is not caught, because catching
 it would take a new read of the log (the nightly benchmark does not read a lost run's log).
 
-A summary's `built.offgame` lists the IDs its runs are flagged or held off-game for. A deploy that changes either table rebuilds only
-the profiles where one of those IDs is now known, then recounts the stats.
+A run only this check catches is held, like the runs below: not on the profile, in no figure or link, kept in `raw/`.
+The IDs go in the summary's `built.offgame` (and `built.held`), written by every upload that holds something, also one
+that adds no run. A deploy that changes either table rebuilds the profiles where one of those IDs is now known, which
+publishes the run. A record already published stays published, as with any held run. `check_published.py`'s
+`modded_content` rule, in the daily data check, fails on a counted run with an ID in neither table. `python
+tools/modded_ids_dry_run.py <site copy> --out <folder>` lists those runs (`patch-list.json`).
 
-What happens to a run only this check catches is `handler.MODDED_POLICY`. With `accept` (the setting in use) the run is
-stored with `offgame: [ids]`, worked out again from the raw copy at every replay, and left out of the same figures as
-an auto-play run (`run.run_excluded`, which every site figure reads). With `hold` it is held like the runs below, and
-a record already published keeps its place, marked `offgame`. A flag set or cleared on a counted run moves the site
-totals and seed file at once (a fastest-win record it held is removed; the next uploaded win takes it until a recount). `check_published.py`'s `modded_content` rule, in the daily data check, fails on a counted run
-with an ID in neither table. `python tools/modded_ids_dry_run.py <site copy> --out <folder>` lists what the check
-would change.
-
-Release step, once: after the first ship, patch the already published caught runs with the separate patch tool (it also
-has to set their month tallies and `built.offgame`). The daily data check stays red until then.
+Release step, once: after the first ship, take the published runs on that list down with the separate patch tool. A
+rebuild then keeps them held. The daily data check stays red until then.
 
 ### Held runs
 
