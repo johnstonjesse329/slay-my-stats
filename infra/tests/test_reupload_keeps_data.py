@@ -141,6 +141,21 @@ class Reupload(Uploads, unittest.TestCase):
                 handler.rebuild_profile(self.store, STEAM_ID)
                 self.assertNotIn("measured", self.stored())
 
+    def test_a_further_shorter_log_neither_repeats_nor_restores_the_last_floor(self):
+        """Fights on floors 1 to 3, then a further copy of the run with a shorter log of them."""
+        cases = {"has a row": ({}, [1, 2, 3], None),
+                 "withheld": ({"logHealth": {"v": 1, "incompleteFights": [2]}}, [1, 2], 3)}
+        for name, (mod, floors, cut) in cases.items():
+            with self.subTest(name):
+                self.store = MemStore()
+                self.send(copy(MORE * 3, mod=mod, floors=(80, 70, 60)))
+                self.assertEqual([r["floor"] for r in self.stored()["measured"]], floors)
+                self.send(copy(FIGHT * 3, mod={}, floors=(80, 70, 60, 50)))
+                got = self.stored()
+                self.assertEqual(got["floor"], 4)
+                self.assertEqual([r["floor"] for r in got["measured"]], floors)
+                self.assertEqual(got.get("logCut", {}).get("floor"), cut)
+
     def test_the_same_copy_twice_leaves_the_month_file_unwritten(self):
         self.send(full())
         key = handler.month_key(self.store.slug(), handler.month_of(TS))
@@ -222,7 +237,7 @@ class Combine(unittest.TestCase):
 
     def record(self, floors=1, **fields):
         return {"timeline": [{"floor": n, "type": "monster", "enc": ENC, "hpBefore": 80, "hpAfter": 70}
-                             for n in range(1, floors + 1)], **fields}
+                             for n in range(floors)], **fields}
 
     def test_a_further_copy_with_a_shorter_log_adds_only_what_is_missing(self):
         prev = self.record(1, measured=[{"floor": 1, "v": "old"}], records={"a": 1, "b": None},

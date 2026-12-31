@@ -2379,7 +2379,7 @@ def _add_floors(prev: dict, new: dict, out: dict) -> None:
     """`out` gets prev's log block, plus what `new`, whose history goes further, has and prev lacks. Rows are
     added only past prev's last floor: a floor prev reached with no row was withheld by its fuller log."""
     rows = prev.get("measured") or []
-    last = max((n.get("floor") or 0 for n in prev.get("timeline") or []), default=0)
+    last = max((n["floor"] + 1 for n in prev.get("timeline") or []), default=0)  # node floors are 0-based, rows' 1-based
     rows = sorted(rows + [row for row in new.get("measured") or [] if row.get("floor") > last],
                   key=lambda row: row.get("floor"))
     found = dict(prev.get("records") or {})
