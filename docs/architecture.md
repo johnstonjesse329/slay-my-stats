@@ -384,17 +384,24 @@ afflictions. The mod's own `slay_my_stats_*` report is not read, and `NONE` and 
 is real when it is in the known list below or in `run_ids.json`, a second table bundled with the Lambda
 (`tools/build_run_ids.py`: the game source's IDs in `game_ids.json`, from `tools/extract_game_ids.py`, the game data files,
 every build snapshot, `tools/retired_ids.json` and `tools/unsettled_ids.json`, IDs not shown to be a mod's). The
-bundle build fails when a kind is missing or the extraction is older than the newest snapshot. That table is not in
-the deploy's rebuild inputs, so changing it rebuilds no profile. As with held runs, a build with no game data and no
-gameplay mod holds nothing ("no coverage").
+bundle build fails when a kind is missing or the extraction is older than the newest snapshot. If the table is missing
+or unreadable while running, nothing is flagged and a `run_ids_failed` line is logged. As with held runs, a build with
+no game data and no gameplay mod holds nothing ("no coverage"). Ancient options that are not relics (Blitz, Neow's
+modifier options, Orobas's locked option) are not read as relic offers.
+
+A summary's `built.offgame` lists the IDs its runs are flagged for. A deploy that changes either table rebuilds only
+the profiles where one of those IDs is now known, then recounts the stats.
 
 What happens to a run only this check catches is `handler.MODDED_POLICY`. With `accept` (the setting in use) the run is
 stored with `offgame: [ids]`, worked out again from the raw copy at every replay, and left out of the same figures as
 an auto-play run (`run.run_excluded`, which every site figure reads). With `hold` it is held like the runs below, and
-a record already published keeps its place, marked `offgame`. A flag changed on a stored run reaches the site totals
-at their next recount. `check_published.py`'s `modded_content` rule, in the daily data check, fails on a counted run
+a record already published keeps its place, marked `offgame`. A flag set or cleared on a counted run moves the site
+totals and seed file at once (a fastest-win record it held stays empty until a recount). `check_published.py`'s `modded_content` rule, in the daily data check, fails on a counted run
 with an ID in neither table. `python tools/modded_ids_dry_run.py <site copy> --out <folder>` lists what the check
 would change.
+
+Release step, once: after the first ship, patch the already published caught runs with the separate patch tool (it also
+has to set their month tallies and `built.offgame`). The daily data check stays red until then.
 
 ### Held runs
 
