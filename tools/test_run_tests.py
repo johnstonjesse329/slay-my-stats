@@ -914,6 +914,20 @@ def test_a_partial_run_says_so_again_in_the_summary(tree):
     assert rc == 0 and "PARTIAL RUN" in out.split("TOTAL ")[1], out
 
 
+def test_a_big_selection_prints_why_and_starts_nothing(tree):
+    """Planted mistake: every test file changed, with no reason given."""
+    add(tree, "test_0.py", PASS)
+    git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=tree,  # noqa: E731
+                                    check=True, capture_output=True)
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    for i in range(1, 31):
+        add(tree, f"test_{i}.py", PASS)
+    rc, out = run(tree, "--changed", "HEAD")
+    assert rc == 2 and "needs a stated reason" in out and "31 file(s)" not in out and "TOTAL collected" not in out, out
+
+
 def test_base_and_changed_cannot_be_combined(tree):
     with pytest.raises(SystemExit):
         rt.main(["--root", str(tree), "--base", "before", "--changed"])

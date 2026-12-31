@@ -239,7 +239,20 @@ def base_warning(root: Path, base: str) -> str:
     return ""
 
 
-def changed_files(discovered: list[Path], root: Path, base: str, listing: bool) -> list[Path] | None:
+BIG_PICK_MIN = 30   # below this many test files a third is a handful
+
+
+def too_many(picked: dict, total: int) -> str:
+    """Why a selection this big must not start without a reason, or "" when it may."""
+    if total < BIG_PICK_MIN or len(picked) * 3 <= total:
+        return ""
+    reasons = Counter(picked.values()).most_common()
+    return (f"{len(picked)} of {total} test files is more than a third of the suite, so it needs a stated reason:\n  "
+            + "\n  ".join(f"{n} file(s): {why}" for why, n in reasons)
+            + "\nRun it again with --reason \"<why this change needs them>\", or set SMST_TESTS_REASON (release.py).")
+
+
+def changed_files(discovered: list[Path], root: Path, base: str, listing: bool, reason: str = "") -> list[Path] | None:
     """The discovered files the changes since `base` need (tools/areas.py); prints what was picked. None, with the
     reason printed, when the change cannot be tested by areas: the full suite is never a fallback."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -264,6 +277,11 @@ def changed_files(discovered: list[Path], root: Path, base: str, listing: bool) 
             print(f"  changed: {name}")
         for name in sorted(picked):
             print(f"  {name}: {picked[name]}")
+    if not listing and (why := too_many(picked, len(rel))):
+        if not reason:
+            print(f"ERROR: {why}", file=sys.stderr)
+            return None
+        print(f"BIG SELECTION requested: {reason}")
     return [rel[n] for n in sorted(picked)]
 
 
@@ -1453,7 +1471,8 @@ def _main(argv: list[str] | None, held: list, on_turn, jobs: list) -> int:
         warning = base_warning(root, a.changed)
         if warning:
             print(warning)
-        files = changed_files(discovered, root, a.changed, a.list)
+        files = changed_files(discovered, root, a.changed, a.list,
+                              (a.reason or os.environ.get("SMST_TESTS_REASON") or "").strip())
         if files is None:
             return 2
         if a.list:
