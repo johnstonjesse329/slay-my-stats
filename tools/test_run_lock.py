@@ -479,3 +479,36 @@ def test_the_look_for_a_release_marks_a_leftover_as_a_probe(rig):
     r.release.queue.drop()
     assert r.go() and r.release.queue.holder().get("probe") is True and "release" not in str(
         r.release.queue.holder().get("folder"))
+
+
+def test_a_job_beside_a_release_gets_one_worker_and_a_dead_release_leaves_no_mark(tmp_path, monkeypatch):
+    monkeypatch.delenv(run_lock.RELEASE_VAR, raising=False)
+    (tmp_path / ".git").mkdir()
+    ask = lambda: run_lock.workers_beside_release(tmp_path, 6, say=lambda text: None)  # noqa: E731
+    assert ask() == 6
+    with run_lock.releasing(tmp_path):
+        assert ask() == 6, "the release's own children keep their workers"
+        monkeypatch.delenv(run_lock.RELEASE_VAR)
+        assert ask() == 1
+        monkeypatch.setenv(run_lock.RELEASE_VAR, "1")
+    monkeypatch.delenv(run_lock.RELEASE_VAR, raising=False)
+    assert ask() == 6
+    with run_lock.releasing(tmp_path):
+        with run_lock.releasing(tmp_path):
+            pass
+        monkeypatch.delenv(run_lock.RELEASE_VAR)
+        assert ask() == 1, "a nested mark must not end the outer one"
+        monkeypatch.setenv(run_lock.RELEASE_VAR, "1")
+    holder = subprocess.Popen([sys.executable, "-c", "import sys, time; sys.path.insert(0, sys.argv[1]); import run_lock\n"
+                               "with run_lock.releasing(sys.argv[2]):\n    print('held', flush=True); time.sleep(60)",
+                               str(TOOLS), str(tmp_path)], stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "held" and ask() == 1
+    finally:
+        holder.kill()
+        holder.wait()
+    for _ in range(100):  # Windows frees a killed process's lock a moment later
+        if ask() == 6:
+            break
+        time.sleep(0.05)
+    assert ask() == 6

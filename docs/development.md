@@ -53,6 +53,10 @@ parse against the game's own labels.
 
 ### Running the suite
 
+`release.py run` does its own checks (rebuild inputs, spend, test selection, number check, upload and page
+checks), so none of them is run by hand before a release. While it checks, other test runs and rebuild dry runs
+on the same PC use one worker.
+
 While building, run only the test files you touched, and run `tools/run_tests.py --changed` once after review fixes
 are in. A release runs the same selection once, on the final merged commit. The full suite is never the default: it
 takes `--all --reason "..."` (`release.py run --all-tests "..."` for a release), for a change that really does affect

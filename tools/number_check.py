@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import release  # noqa: E402
+import run_lock  # noqa: E402
 
 RECORD = "number-check.json"
 UNJUDGED = "the local number check could not judge"   # a person may waive this one
@@ -189,4 +190,5 @@ def judge(data: Path, args, root: Path, run, now: dict) -> tuple[str, str]:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    with run_lock.releasing(ROOT):  # the number check is part of a release: other jobs make room
+        sys.exit(main())

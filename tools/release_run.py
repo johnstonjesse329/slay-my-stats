@@ -44,6 +44,7 @@ import number_check
 from export_check import ROW_RE
 import progress
 import release
+import run_lock
 import ship
 import upload_check
 import worktree_setup
@@ -1533,7 +1534,7 @@ def cmd_run(repo, names=(), also=(), confirm: str | None = None, dry_run: bool =
             r.dry(names)
             say("run: dry run; nothing was changed.")
             return DONE
-        with release.shipper_lock(repo):
+        with release.shipper_lock(repo), run_lock.releasing(repo):
             name = " ".join(names) or (r.rel() or {}).get("id") or "release"
             r.job = progress.start("release", name, worktree=str(r.repo))
             r.go(names, also, confirm)

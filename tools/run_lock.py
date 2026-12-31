@@ -14,6 +14,7 @@ The OS lock covers one byte far past the content, so the holder's details stay r
 """
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
 import os
@@ -31,6 +32,53 @@ POLL_S = 1.0
 REPORT_S = 30.0
 HELD_VAR = "RUN_TESTS_LOCK_HELD"  # set for a run's children: a runner started by a test must not wait for its parent
 BUSY = {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK, getattr(errno, "EDEADLOCK", errno.EDEADLK)}
+
+
+RELEASE_VAR = "SMST_IN_RELEASE"  # set for a release's own children, which keep their workers
+
+
+@contextlib.contextmanager
+def releasing(repo: Path):
+    """Mark, for every worktree, that a release is checking on this PC: one locked file per process, so two markers
+    never hide each other. An OS lock, so the mark of a release that crashed or was killed counts for nothing.
+    Never stops the release: a mark that cannot be made is skipped."""
+    if os.environ.get(RELEASE_VAR):  # already inside a release, which holds its own mark
+        yield
+        return
+    folder = lock_dir(repo, say=lambda text: None)
+    lock = _Lock(folder / f"releasing-{os.getpid()}.lock")
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        lock.try_take()
+    except OSError:
+        pass
+    os.environ[RELEASE_VAR] = "1"
+    try:
+        yield
+    finally:
+        os.environ.pop(RELEASE_VAR, None)
+        if lock.fd is not None:
+            lock.drop()
+            with contextlib.suppress(OSError):
+                lock.path.unlink()
+
+
+def workers_beside_release(repo: Path, wanted: int, say=print) -> int:
+    """`wanted`, or 1 when a release is checking on this PC and this job is not part of it."""
+    if wanted <= 1 or os.environ.get(RELEASE_VAR):
+        return wanted
+    for path in lock_dir(repo, say=lambda text: None).glob("releasing-*.lock"):
+        lock = _Lock(path)
+        try:
+            if lock.try_take():  # left over from a release that was killed
+                lock.drop()
+                path.unlink()
+                continue
+        except OSError:
+            continue
+        say(f"A release is checking on this PC: using 1 worker instead of {wanted}.")
+        return 1
+    return wanted
 
 
 def lock_dir(repo: Path, say=print) -> Path:

@@ -458,6 +458,7 @@ def child_env(tmp: Path, idx: int) -> dict:
     env.update(TMP=str(d), TEMP=str(d), TMPDIR=str(d), PYTHONPYCACHEPREFIX=str(tmp / "pyc"),
                RUN_TESTS_CHILD="1",
                RUN_TESTS_LOCK_HELD="1",  # run_lock.HELD_VAR
+               SMST_IN_RELEASE="1",  # run_lock.RELEASE_VAR: this run already made room; tests keep their workers
                # one CDK synth per run (infra/tests/test_secrets_not_in_lambda_env.py), gone with the run folder
                SMST_SYNTH_CACHE=str(tmp / "synth"),
                # git must not walk from a temp dir up into the repo that holds local_data/
@@ -1307,6 +1308,12 @@ def take_turn(a, root: Path, files: list[Path], held: list, on_turn=None, from_d
         return 2
     if lease.lane == "small":
         a.workers = min(a.workers, SMALL_WORKERS)
+    # asked after the wait, so a release that ended meanwhile costs nothing; fewer workers get more time
+    if not release and not a.calibrate and a.lock_dir is None:
+        wanted = a.workers
+        a.workers = run_lock.workers_beside_release(REPO, wanted)
+        if a.workers < wanted:
+            a.deadline *= 3
     return 0
 
 

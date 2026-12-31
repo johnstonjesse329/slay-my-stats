@@ -85,6 +85,7 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_REPO_ROOT))  # the handler imports run.py
 sys.path.insert(0, str(_REPO_ROOT / "infra" / "lambda" / "ingest"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import run_lock  # noqa: E402
 import blob_cache
 import handler
 import rebuild_scope
@@ -494,6 +495,8 @@ def main():
         sys.exit(__doc__)
 
     workers = max(1, int(arg("--workers") or DEFAULT_WORKERS))
+    if dry_run or "--data-dir" in args:  # a trial; a deploy's real rebuild keeps its workers
+        workers = run_lock.workers_beside_release(_REPO_ROOT, workers)
     try:
         allow_drop = {int(t) for t in (arg("--allow-drop") or "").split(",") if t.strip()}
     except ValueError:
