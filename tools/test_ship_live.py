@@ -68,7 +68,7 @@ class ShipLiveTests(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("ship: refused", r.stdout)
         self.assertIn("not running", r.stdout)
-        log.write_text("ship: all good, Deployed\n")
+        log.write_text("ship: all good\nDeployed abc1234.\n")
         Path(str(log) + ".pid").unlink()
         r = subprocess.run([sys.executable, str(LIVE), "--attach", str(log)],
                            capture_output=True, text=True, timeout=30)
@@ -76,7 +76,7 @@ class ShipLiveTests(unittest.TestCase):
 
     def test_attach_live_pid_ends_with_it(self):
         log = self.dir / "y.log"
-        log.write_text("ship: start\n")
+        log.write_text("ship: start\nDeployed abc1234.\n")
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3)"])
         self.addCleanup(child.kill)
         Path(str(log) + ".pid").write_text(str(child.pid))
@@ -87,6 +87,19 @@ class ShipLiveTests(unittest.TestCase):
         self.assertIn("ship: start", r.stdout)
         self.assertIn("ship_live: done", r.stdout)
         self.assertEqual(r.returncode, 0)
+
+    def test_attach_partial_log_is_not_success(self):
+        log = self.dir / "z.log"
+        for text in ("ship: pushing\n",
+                     "Deployed abc1234.\nship: verifying that gamma shows what the release meant to change.\n"):
+            log.write_text(text)
+            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(2)"])
+            self.addCleanup(child.kill)
+            Path(str(log) + ".pid").write_text(str(child.pid))
+            r = subprocess.run([sys.executable, str(LIVE), "--attach", str(log)],
+                               capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn("run the ship command again", r.stdout)
 
 
 if __name__ == "__main__":

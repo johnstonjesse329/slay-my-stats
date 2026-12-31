@@ -48,6 +48,18 @@ class PeakInputs(unittest.TestCase):
         self.assertEqual([n["enc"] for n in got["timeline"]], ["ENCOUNTER.A"])
 
 
+class ReadLogSeat(unittest.TestCase):
+    def test_a_multiplayer_log_is_read_for_the_uploaders_seat(self):
+        uploader = "76561198000000001"
+        other = {"id": "76561198000000002"}
+        for players, seat in (([other, {"id": uploader}], 1), ([{"id": uploader}], None)):
+            with mock.patch.object(benchmark, "clean_telemetry", return_value={"log": []}), \
+                    mock.patch.object(benchmark, "_final_log", return_value=None) as final, \
+                    mock.patch.object(benchmark, "_run_records"):
+                benchmark.read_log({**RUN, "players": players, "map_point_history": []}, uploader)
+            self.assertEqual(final.call_args[0][1]["partySlot"], seat)
+
+
 class UploadFights(unittest.TestCase):
     def test_showcase_reads_the_uploading_players_deck_and_boss_damage(self):
         uploader = "76561198000000001"
@@ -997,6 +1009,52 @@ class Resume(unittest.TestCase):
         self.assertEqual(payloads, [])
         self.assertTrue(any("benchmark_handoff_conflict" in line for line in self.store.log))
         self.assertNotIn(benchmark.BENCHMARK_KEY, self.store.objects)
+
+    def test_the_default_reserve_hands_off_at_420_s_left_and_not_at_470(self):
+        payloads, _ = self.run_once({}, Context(470), MemStore(self.store.objects))
+        self.assertEqual(payloads, [])
+        payloads, _ = self.run_once({}, Context(420))
+        self.assertEqual([p["resume"] for p in payloads], [1])
+
+    def timed(self, event, publish_s, store):
+        """The time lines of a refresh whose last publish step takes `publish_s` on a fake clock, and
+        whose uploads take 1000 s each to read."""
+        now = [0]
+        real = benchmark.upload_fights
+
+        def read(*args, **kwargs):
+            now[0] += 1000
+            return real(*args, **kwargs)
+
+        def publish(*args):
+            now[0] += publish_s
+
+        with mock.patch.object(benchmark, "_clock", lambda: now[0]), \
+                mock.patch.object(benchmark, "upload_fights", read), \
+                mock.patch.object(benchmark, "publish_pick_screens", publish), \
+                mock.patch.object(benchmark, "READ_WORKERS", 1):
+            self.run_once(event, Context(900), store)
+        lines = [json.loads(line) for line in store.log]
+        return [line for line in lines if "benchmark_publish_s" in line or "benchmark_time_high_failed" in line]
+
+    def test_the_time_after_the_last_clock_look_is_logged_and_warns_above_60_percent(self):
+        # with uploads to read the count starts after them; with none, at entry
+        for store in (MemStore(self.store.objects), self.store):
+            if store is self.store:
+                self.run_once({}, None)  # fills the cache, so nothing is missing below
+            self.assertEqual(self.timed({}, 270, store), [{"benchmark_publish_s": 270, "resume": 0}])
+        self.assertEqual(self.timed({}, 271, self.store), [
+            {"benchmark_publish_s": 271, "resume": 0},
+            {"benchmark_time_high_failed": "publish", "publish_s": 271, "reserve_s": 450, "resume": 0}])
+        self.assertEqual(self.timed({"reserve_s": 100}, 61, self.store)[1]["reserve_s"], 100)
+
+    def test_half_of_the_resumes_used_is_reported(self):
+        self.run_once({}, None)
+        cached = {"cached": 3}
+        self.assertEqual(self.timed({"resume": 3, **cached}, 1, self.store),
+                         [{"benchmark_publish_s": 1, "resume": 3}])
+        self.assertEqual(self.timed({"resume": 4, **cached}, 1, self.store), [
+            {"benchmark_publish_s": 1, "resume": 4}, {"benchmark_time_high_failed": "resumes", "resume": 4}])
 
     def test_high_memory_is_reported_as_a_failure(self):
         resource = mock.Mock()

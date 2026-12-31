@@ -370,7 +370,7 @@ FLOOR_LISTS = (("cardsSkipped", "card_skipped"), ("cardsBought", "card_bought"),
                ("cardsRemoved", "card_removed"), ("relicsForSale", "relic_for_sale"),
                ("relicsBought", "relic_bought"), ("relicsRewarded", "relic_rewarded"),
                ("potionsForSale", "potion_for_sale"), ("potionsBought", "potion_bought"),
-               ("potionsRewarded", "potion_rewarded"))
+               ("potionsRewarded", "potion_rewarded"), ("potionsUntold", "potion_untold"))
 
 # Bump when parse_run / the tables change what a given input file produces: every database built before is
 # then rebuilt in full (the schema is hashed in as well, so a column change needs no bump).
@@ -2105,7 +2105,7 @@ def align_tel(con, run_of, scratch):
     for key, rid in run_of.items():
         nodes = [{"act": a, "floor": f, "type": t, "enc": e, "fight": fi, "turns": tu} for a, f, t, e, fi, tu in con.execute(
             "SELECT act, floor, type, encounter, fight, turns FROM timeline WHERE run_id = ? ORDER BY idx", [rid]).fetchall()]
-        fights = [{"i": i, "enc": e, "closed": bool(c), "turns": [0] * (n or 0)} for i, e, c, n in con.execute(
+        fights = [{"i": i, "enc": e, "closed": bool(c), "turns": [0] * (n or 0), "rounds": n} for i, e, c, n in con.execute(
             "SELECT fight_idx, encounter, closed, turn_count FROM tel_fights WHERE run_key = ? ORDER BY fight_idx",
             [key]).fetchall()]
         final = con.execute("SELECT card, upgrade, added_floor FROM final_deck WHERE run_id = ?", [rid]).fetchall()

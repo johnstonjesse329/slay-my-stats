@@ -109,7 +109,7 @@ const el = id => els[id] || (els[id] = { id, textContent: '', innerHTML: '', hid
   classList: { add() {}, remove() {}, toggle() {} }, addEventListener() {}, insertBefore() {},
   querySelector: () => ({ innerHTML: '' }), querySelectorAll: () => [] });
 const ctx = { console, document: { getElementById: el, createElement: () => ({}) },
-  window: { matchMedia: () => ({ matches: false, addEventListener() {} }) },
+  window: { matchMedia: () => ({ matches: false, addEventListener() {} }) }, PHONE_MQ: { matches: false }, isPhone: () => false,
   DATA: { relicData: {}, characters: ['IRONCLAD'], builds: [], ascensions: [], cardData: {}, cardChar: {} },
   sharedActiveChar: 'ALL', activeAct: () => 0, offerAct: () => 1, actPending: () => false,
   filterRuns: () => input.runs, fmtInt: String, fmtRelicLabel: id => id, fmtCharName: c => c,
@@ -118,14 +118,14 @@ const ctx = { console, document: { getElementById: el, createElement: () => ({})
 vm.createContext(ctx);
 const load = src => vm.runInContext(src, ctx);
 load(cut(read('js/data.js'), 'const countedRelicCache', '\nDATA.runsData.forEach(run => { if (run.relicsOffered)'));
+load(cut(read('js/cards-page.js'), '// Both pick tables open sorted', '// ---- The Cards page itself').replace(/\b(let|const) /g, 'var '));
 load(cut(read('js/cards-page.js'), 'function favTalliesYou', '// The public cohorts'));
 load(cut(read('js/cards-page.js'), 'function siteTotalsGiven', '// The public cohorts'));
 load('var FAV_MIN_SHARE = 0.10, favBuyCounts = () => true;');
 load(cut(read('js/cards-page.js'), 'function favPicksFor', '// One item: picture'));
 load(cut(read('js/cards-page.js'), 'function favMetricFigures', "// One character's row"));
 load('var siteStatsForFavs; const favActScale = t => t; const favTalliesAll = () => ({ picks: input.totals, runs: {} });');
-load(read('js/relics-page.js').replace(/\b(let|const) /g, 'var ').split('// The relic opens on hover')[0]
-  .replace('["you", "all"].forEach(w => {\n  document.getElementById(`relics-who-', '[].forEach(w => {\n  document.getElementById(`relics-who-'));
+load(read('js/relics-page.js').replace(/\b(let|const) /g, 'var ').split('// The relic opens on hover')[0]);
 ctx.bindRelicTips = () => {}; ctx.input = input;
 const rows = () => {
   let html = [];
@@ -187,15 +187,15 @@ class PageTests(unittest.TestCase):
             self.assertEqual(cells[:7], cells[7:], rid)
 
     def test_never_a_choice_reads_dashes(self):
-        self.assertEqual(self.page["table"]["RELIC.ELITE"][:7], ["2", "50%", "—", "—", "—", "—", "—"])
+        self.assertEqual(self.page["table"]["RELIC.ELITE"][:7], ["—", "—", "—", "—", "—", "2", "50.0%"])
 
     def test_totals_without_given_version_dash_only_all_players_win_picked(self):
         for rid, cells in self.page["old"].items():
             want = list(self.page["table"][rid])
-            want[12] = "—"
+            want[9] = "—"
             self.assertEqual(cells, want, rid)
-        self.assertEqual(self.page["old"]["RELIC.BOUGHT"][12], "—")
-        self.assertEqual(self.page["table"]["RELIC.BOUGHT"][12], "100%")
+        self.assertEqual(self.page["old"]["RELIC.BOUGHT"][9], "—")
+        self.assertEqual(self.page["table"]["RELIC.BOUGHT"][9], "100.0%")
 
     def test_an_act_filter_reads_given_version_from_the_acts_file(self):
         self.assertEqual(self.page["oldActs"], self.page["old"])

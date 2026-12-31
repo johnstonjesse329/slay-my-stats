@@ -174,8 +174,100 @@ def _dying_seat(unreceived, fight):
     return over
 
 
+def turns_of(events, seat=None):
+    """How many of the player's turns a fight's events hold, by the game's turn number. The run file's
+    turns_taken is the file writer's TurnNumber when the combat ended (CombatManager.cs), and a seat
+    with extra turns counts further than the others, so pass the writer's `seat` (turn0's targetSlot)."""
+    return len({n for e in events if e.get("k") == "turn0"
+                and (seat is None or (e.get("a") or {}).get("targetSlot", seat) == seat)
+                for n in [(e.get("a") or {}).get("turn")] if type(n) is int})
+
+
+def entry_hp(events, seat=None):
+    """The writer's HP in a fight's first snapshot, else None. Every player is in a snapshot, in the run
+    file's player order; `slot`, where the mod knows it, is that player's index."""
+    for e in events:
+        if e.get("k") == "snap":
+            players = [c for c in (e.get("a") or {}).get("creatures") or [] if c.get("you")]
+            if len(players) > 1:
+                if seat is None:
+                    return None
+                if any(c.get("slot") is not None for c in players):
+                    players = [c for c in players if c.get("slot") == seat]
+                else:
+                    if seat >= len(players):
+                        return -1  # the fight has no player in the writer's seat, so it is not the file's
+                    players = players[seat:seat + 1] if seat >= 0 else []
+            hp = players[0].get("hp") if players else None
+            return hp if type(hp) is int else None
+    return None
+
+
+# Numbers the mod hands out to tell one object or action from another; two tellings of the same fight differ in them.
+# `id`, `action` and `parent` all name an action, from one running count.
+_COUNTERS = {"instance": "instance", "damageId": "damageId", "action": "action", "id": "action", "parent": "action"}
+
+
+def alike(events):
+    """A fight's events up to its end with those numbers renumbered in order of appearance, so which events
+    name the same object still shows: fights that agree here give the same figures everywhere."""
+    ends = next((i + 1 for i, e in enumerate(events) if e.get("k") == "fight1"), len(events))
+    ranks = {}
+
+    def plain(v):
+        if isinstance(v, dict):
+            out = {}
+            for k, x in v.items():
+                if k in ("q", "f"):
+                    continue
+                if k in _COUNTERS and type(x) is int:
+                    seen = ranks.setdefault(_COUNTERS[k], {})
+                    out[k] = seen.setdefault(x, len(seen))
+                else:
+                    out[k] = plain(x)
+            return out
+        return [plain(x) for x in v] if isinstance(v, list) else v
+    return json.dumps([plain(e) for e in events[:ends]], sort_keys=True)
+
+
+def unproven_fights(fights, pairs, timeline):
+    """id() of the paired fights whose floor cannot be shown to be theirs: the log holds more fights of
+    the encounter (finished ones, and an open last fight) than the run file has floors, and the turn
+    count does not single one out (none, or more than the floors, have the file's turns_taken) and neither
+    does the HP the player went in with (the file's HP on entering the floor). Fights that are alike() in
+    everything are not doubted: whichever is taken, the figures are the same."""
+    enc_of = lambda node: node.get("fight") or node.get("enc")
+    nodes = [n for n in timeline
+             if n.get("turns") or str(n.get("enc") or "").startswith("ENCOUNTER.")]
+    out = set()
+    for fight, node in pairs:
+        enc, turns = enc_of(node), node.get("turns")
+        # an open last fight is a candidate too: the run may have ended in it, replaying a finished one
+        finished = [f for f in fights if f.get("enc") == enc and (f.get("closed") or f is fights[-1])]
+        floors = [n for n in nodes if enc_of(n) == enc]
+        if len(finished) <= len(floors):
+            continue
+        same = [f for f in finished if f.get("rounds") == turns]
+        twins = [n for n in floors if n.get("turns") == turns]
+        if len(same) > len(twins):
+            hp = node.get("hpBefore")
+            # a fight whose HP the log does not give cannot be ruled out
+            if hp and fight.get("hp_start") == hp and all(f.get("hp_start") is not None for f in same):
+                same = [f for f in same if f["hp_start"] == hp]
+                twins = [n for n in twins if n.get("hpBefore") == hp]
+        if len(same) > len(twins) and fight in same and len({f.get("alike") for f in same}) == 1 and fight.get("alike"):
+            twins = same
+        # a recorder error on any of them leaves its turn count unreliable
+        if (any(f.get("recorderError") for f in finished)
+                or not turns or not fight.get("closed") or fight.get("rounds") != turns
+                or len(same) > len(twins)):
+            out.add(id(fight))
+    return out
+
+
 def align_fights(fights, timeline):
-    """Match encounters in order, favoring completed attempts when a floor was retried."""
+    """Match encounters in order, favoring completed attempts when a floor was retried, then the
+    attempt whose turn count is the run file's turns_taken, then the one that started at the file's HP."""
     combats = [n for n in timeline if n.get("turns") or str(n.get("enc") or "").startswith("ENCOUNTER.")]
     fight_ids = [f.get("enc") for f in fights]
     node_ids = [n.get("fight") or n.get("enc") for n in combats]
@@ -183,12 +275,17 @@ def align_fights(fights, timeline):
     # An extra matched floor outweighs any number of completed attempts. Matching
     # a readable, completed attempt breaks ties between alignments of equal length.
     n, m = len(fights), len(combats)
-    weights = [2 * (m + 1 + bool(f.get("closed") and f.get("turns"))) for f in fights]
+    weights = [(m + 1) * (m + 1 + bool(f.get("closed") and f.get("turns"))) for f in fights]
 
     def match_weight(i, j):
         # If repeated encounters leave a tie, keep the unfinished final fight
         # on the final combat floor instead of using an earlier abandoned attempt.
-        return weights[i] + (i == n - 1 and j == m - 1 and not fights[i].get("closed"))
+        turns = combats[j].get("turns")
+        same_turns = bool(turns) and fights[i].get("rounds") == turns
+        same_hp = same_turns and fights[i].get("hp_start") == combats[j].get("hpBefore") is not None
+        # each tier outweighs every floor's worth of the tiers under it
+        return (3 * m + 3) * (weights[i] + same_turns) + 2 * same_hp + (
+            i == n - 1 and j == m - 1 and not fights[i].get("closed"))
 
     table = [[0] * (m + 1) for _ in range(n + 1)]
     for i in range(n - 1, -1, -1):
@@ -375,7 +472,7 @@ def public_log(log):
     return out
 
 
-def derive(log, moves, build=None, junk=None):
+def derive(log, moves, build=None, junk=None, seat=None):
     """{"fights": [...], "restart_problems": [...]} for one run's log object.
 
     A fight the player quit and replayed is kept, marked `abandoned` and closed by its
@@ -390,6 +487,8 @@ def derive(log, moves, build=None, junk=None):
     passed in by the caller, and required: a caller with no table passes `{}` on purpose
     (intent then stays zero rather than being guessed), never by leaving it out.
     """
+    writer = seat  # `seat` is reused below for whoever a hit or death is about
+    seen = {}  # (encounter, turns, HP in): the first fight with them, and its events
     if moves is None:
         raise TypeError("derive() needs the enemy move table: pass {} to read a log without one")
     if junk is not None:   # the caller (the ingest Lambda) already resolved the run's own build's junk
@@ -464,6 +563,14 @@ def derive(log, moves, build=None, junk=None):
                 fight["damageBySlot"], _ = fight_hp.owners(own, reading, len(fight["damageBySlot"]),
                                                            build=build or log.get("build"))
             fight["attempt"] = _attempt(a)
+            fight["rounds"] = turns_of(own, writer)
+            fight["hp_start"] = entry_hp(own, writer)
+            key = (fight["enc"], fight["rounds"], fight["hp_start"])
+            if key in seen:
+                # hashed only for fights that nothing else tells apart
+                twin, its_events = seen[key]
+                twin["alike"], fight["alike"] = twin.get("alike") or alike(its_events), alike(own)
+            seen.setdefault(key, (fight, own))
             fight["abandoned"] = False
             fights.append(fight)
             unreceived.clear()  # a hit left unanswered by another attempt is not this fight's killing blow

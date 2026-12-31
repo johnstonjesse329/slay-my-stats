@@ -10,7 +10,8 @@ against the same release on gamma and on prod. Format and examples: intent-check
     python tools/intent_check.py <spec.json>... --url http://127.0.0.1:8090 [--baseline] [--shots] [--player SLUG]
 
 Rules the runner follows:
-  - One browser, a fresh context per check. Per check: open the page, wait for `ready_when` to be visible (the
+  - One browser per engine the checks use (Chromium, or a check's "engine": "webkit"), a fresh context per check.
+    A missing engine is an error, never a pass. Per check: open the page, wait for `ready_when` to be visible (the
     positive loaded state; if it never shows, the check is INCONCLUSIVE, never a pass), run the steps, then
     the expectations. Each expectation auto-waits up to 5 s; a failed feature assertion is never retried.
   - One retry, for a stalled run-data download only (DataWatch): the page never reached `ready_when` and a
@@ -74,7 +75,7 @@ QUIET_CAP_S = 10.0       # a page still busy after this long is inconclusive
 # when the entry ends in "/", else as the exact path. Everything build_site.py / run.py read from the
 # repo root (or import from tools/) is either here or in UI_EXCLUDED; tools/test_intent_check.py enforces it.
 UI_PATHS = (
-    "build_site.py", "run.py", "relic_rolls.py", "shop_prices_seed.py", "dashboard.css", "js/", "site/", "vendor/",
+    "build_site.py", "run.py", "relic_rolls.py", "shop_prices_seed.py", "shop_balance.py", "dashboard.css", "js/", "site/", "vendor/",
     "badge_catalog.json", "card_versions.json", "encounter_slots.json", "event_catalog.json", "shop_prices.json",
     "relic_prices.json", "card_shop.json",
     "encounter_art/",
@@ -107,7 +108,8 @@ def spec_path(branch: str) -> str:
 
 
 TOP_KEYS = {"branch", "summary", "acceptance", "player", "rederive", "reparse", "checks", "numbers"}
-CHECK_KEYS = {"name", "path", "viewport", "ready_when", "steps", "expect", "upload_stub", "patch_runs", "hall_stub", "touch", "hold_months"}
+CHECK_KEYS = {"name", "path", "viewport", "ready_when", "steps", "expect", "upload_stub", "patch_runs", "hall_stub", "touch", "hold_months", "engine"}
+ENGINES = ("chromium", "webkit")
 UPLOAD_STAMP_RX = re.compile(r"\d{8}T\d{6}Z")  # never the whole name: its random suffix is a lookup token
 STEP_KEYS = {"click", "tap", "select", "fill", "wait_for", "pick_files", "scroll", "swipe"}
 EXPECT_OPS = {"count", "min", "max", "absent", "visible", "text", "attr", "topmost", "style"}
@@ -311,6 +313,8 @@ def validate_spec(obj, branch: str) -> list[str]:
             out.append(f"{where}: touch must be true or false")
         if "hold_months" in c and not isinstance(c["hold_months"], bool):
             out.append(f"{where}: hold_months must be true or false")
+        if "engine" in c and c["engine"] not in ENGINES:
+            out.append(f"{where}: engine must be one of {', '.join(ENGINES)}")
         if not _is_str(c.get("name")):
             out.append(f"{where}: name must be a non-empty string")
         path = c.get("path")
@@ -332,6 +336,8 @@ def validate_spec(obj, branch: str) -> list[str]:
                 out += _validate_step(f"{where} step {j + 1}", s)
                 if isinstance(s, dict) and "swipe" in s and c.get("touch") is not True:
                     out.append(f"{where} step {j + 1}: swipe needs \"touch\": true on the check")
+                if isinstance(s, dict) and "swipe" in s and c.get("engine") == "webkit":
+                    out.append(f"{where} step {j + 1}: swipe is Chromium only")
         exp = c.get("expect")
         if not (isinstance(exp, list) and exp):
             out.append(f"{where}: expect must hold at least one expectation")
@@ -975,6 +981,14 @@ class DataWatch:
         return min(found)[2:] if found else None
 
 
+def _launch(pw, engine: str):
+    try:
+        return getattr(pw, engine).launch()
+    except Exception as e:
+        raise IntentError(f"{engine} did not start, so the intent check cannot run (it is never skipped): "
+                          f"{str(e).splitlines()[0][:160]}. Install it with: playwright install {engine}")
+
+
 def run_spec(specs, base_url: str, *, cookie: str | None = None, shots_dir=None, baseline: bool = False,
              player_default: str = DEFAULT_PLAYER, keep_shots: bool = False) -> Result:
     """Run every check of every spec (dicts, already validated) against base_url. See the module docstring."""
@@ -986,7 +1000,7 @@ def run_spec(specs, base_url: str, *, cookie: str | None = None, shots_dir=None,
     if shots:
         shots.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as pw:
-        browser = pw.chromium.launch()
+        browsers = {}   # engine -> its one browser, started by the first check that asks for it
         try:
             for spec in specs:
                 slug = branch_slug(spec["branch"])
@@ -998,6 +1012,10 @@ def run_spec(specs, base_url: str, *, cookie: str | None = None, shots_dir=None,
                     label = f"{slug}: {chk['name']}"
                     w, h = chk.get("viewport") or DEFAULT_VIEWPORT
                     touch = bool(chk.get("touch"))
+                    engine = chk.get("engine") or "chromium"
+                    if engine not in browsers:
+                        browsers[engine] = _launch(pw, engine)
+                    browser = browsers[engine]
                     for first_try in (True, False):
                         context = browser.new_context(viewport={"width": w, "height": h}, has_touch=touch, is_mobile=touch)
                         if cookie and host == GAMMA_HOST:
@@ -1026,7 +1044,8 @@ def run_spec(specs, base_url: str, *, cookie: str | None = None, shots_dir=None,
                     if len(res.failures) == before:
                         res.passed += 1
         finally:
-            browser.close()
+            for browser in browsers.values():
+                browser.close()
     return res
 
 

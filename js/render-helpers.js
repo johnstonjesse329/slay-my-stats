@@ -807,8 +807,10 @@ function fadeMoreRight(scroller) {
   if (scroller._markMore) return scroller._markMore();
   const wrap = scroller.parentElement;
   let table = null;
-  const toggle = () =>
+  const toggle = () => {
     wrap.classList.toggle("more-right", scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - 2);
+    wrap.classList.toggle("scrolled-x", scroller.scrollLeft > 1);
+  };
   const refresh = () => {
     const now = scroller.querySelector("table");
     if (now !== table) {
@@ -959,8 +961,6 @@ function renderActFilter(groupId, rerender) {
   const group = document.getElementById(groupId);
   const gone = siteActStats === false;
   group.hidden = gone;
-  const bar = group.closest("[data-act-bar]");
-  if (bar) bar.hidden = gone;
   if (gone) return;
   const now = activeAct();
   group.innerHTML = `<span class="filter-label">Act</span>` + [0, 1, 2, 3].map(a =>

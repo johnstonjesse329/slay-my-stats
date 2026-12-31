@@ -21,7 +21,7 @@ IMPORT_DIRS = ("", "tools", "tools/power_curve", "infra/lambda/ingest")
 
 PARSER_ENTRY = ("run.py", "infra/lambda/ingest/handler.py")
 # What building a published record runs: the parser, the Lambda around it and all they import.
-PARSER = ("run.py", "relic_rolls.py", "shop_prices_seed.py", "infra/lambda/ingest/*.py",
+PARSER = ("run.py", "relic_rolls.py", "shop_prices_seed.py", "shop_balance.py", "infra/lambda/ingest/*.py",
           *(f"tools/{n}.py" for n in (
               "art_manifest", "build_card_versions", "build_known_ids", "build_measured_cards", "game_builds",
               "game_data_resolver", "local_game_data", "run_db", "run_db_tel", "worktree_setup")),
@@ -40,7 +40,8 @@ NEEDS = {name: _PUBLISHED for name in (
     "choice_gain", "potions_held", "relics_held", "fight_result", "boss_deaths", "cards_in_turn",
     "energy_in_turn", "block_in_turn", "energy_balance", "energy_gained", "log_coverage", "relics_obtained",
     "relics_afford", "relics_vote", "shop_replay", "shop_verdict", "site_totals", "floor_cards", "card_replay",
-    "card_rows", "card_verdict", "card_source", "damage_owner", "peak_damage", "damage_leader")}
+    "card_rows", "card_verdict", "shop_afford", "shop_bought", "shop_for_sale", "shop_potions", "shop_log", "card_source",
+    "damage_owner", "peak_damage", "damage_leader")}
 NEEDS["card_table"] = (*_PUBLISHED, "card_shop.json")
 NEEDS["relic_rolls"] = (*_PUBLISHED, "tools/relic_rolls_replay.py")
 NEEDS["answer_key"] = (*_PUBLISHED, "tools/answer_key.json")

@@ -56,6 +56,7 @@ CARD_VERSIONS = Path(__file__).resolve().parents[2] / "card_versions.json"  # th
 RELIC_PRICES = Path(__file__).resolve().parents[2] / "relic_prices.json"  # shop list prices run.py judges shelves by
 CARD_SHOP = RELIC_PRICES.with_name("card_shop.json")  # the cards a shop sells, which run.py splits a shop visit by
 SHOP_PRICES_SEED = RUN_PY.with_name("shop_prices_seed.py")  # run.py imports it
+SHOP_BALANCE = RUN_PY.with_name("shop_balance.py")  # run.py imports it
 BUILDS_POLICY = Path(__file__).resolve().parents[2] / "tools" / "game_builds_policy.json"
 DERIVE_PY = Path(__file__).resolve().parents[2] / "tools" / "power_curve" / "derive_telemetry.py"
 FIGHT_HP_PY = DERIVE_PY.with_name("fight_hp.py")  # which HP loss counts; derive_telemetry imports it
@@ -115,7 +116,7 @@ def _write_pick_cards(out_path: Path, synergy_json: Path, with_builds: bool = Fa
 # Every plain file _CopyIngestSources copies into the bundle. _ingest_asset_hash() hashes these same
 # tuples, so a file added to the bundle can't be left out of the hash (a change to it alone would not
 # redeploy the Lambda). Required files must exist; optional ones are skipped when absent.
-INGEST_COPIED_REQUIRED = (RUN_PY, RELIC_ROLLS_PY, SHOP_PRICES_SEED, RELIC_PRICES, CARD_SHOP, DERIVE_PY, FIGHT_HP_PY, CONCOCT_CHECKED, KEPT_PY, BUILDS_POLICY)
+INGEST_COPIED_REQUIRED = (RUN_PY, RELIC_ROLLS_PY, SHOP_PRICES_SEED, SHOP_BALANCE, RELIC_PRICES, CARD_SHOP, DERIVE_PY, FIGHT_HP_PY, CONCOCT_CHECKED, KEPT_PY, BUILDS_POLICY)
 INGEST_COPIED_OPTIONAL = (CARD_VERSIONS, MOD_ADVICE, POWER_DATA)
 INGEST_COPIED_TOOLS = (FIGHT_DEMAND_PY,)  # copied into tools/power_curve/
 
@@ -425,7 +426,9 @@ DATA_BUCKET_ALARM_BYTES = 3 * 2**30
 PROCESS_CONCURRENCY = 10  # processing uploads: 1 GB, up to 5 minutes each, the costly one
 MOD_CONCURRENCY = 20  # the game mod's uploads
 INGEST_CONCURRENCY = 20  # the website's uploads
-REBUILD_WORKERS = 60  # profile rebuild workers in flight at once (tools/rebuild.py)
+REBUILD_WORKERS = 60  # the rebuild worker's cap (tools/rebuild.py)
+REBUILD_HEADROOM = 5  # the coordinator stays this far under it: calls right at the limit get throttled
+assert 0 < REBUILD_HEADROOM < REBUILD_WORKERS
 KILL_SWITCH_SERVICES = ["AWS Lambda", "AmazonCloudWatch", "Amazon Simple Storage Service"]
 
 KILL_SWITCH_CODE = """
@@ -981,9 +984,9 @@ class SlayMyStatsStack(Stack):
             environment={
                 "DATA_BUCKET": data_bucket.bucket_name,
                 "REBUILD_WORKER_FUNCTION": rebuild_worker_fn.function_name,
-                # Workers in flight at once: as many as the worker function's own reserved
+                # Workers in flight at once: a few under the worker function's own reserved
                 # concurrency, which is the hard ceiling and leaves uploads' caps untouched.
-                "REBUILD_PARALLEL": str(REBUILD_WORKERS),
+                "REBUILD_PARALLEL": str(REBUILD_WORKERS - REBUILD_HEADROOM),
             },
         )
         data_bucket.grant_read_write(rebuild_fn)
@@ -1212,9 +1215,11 @@ class SlayMyStatsStack(Stack):
                 code=ingest_code,
                 # A run with an empty cache (first deploy, or after a parsing change) reads every
                 # upload, which took over 5 minutes at 512 MB on 2026-12-01. Such a run holds every
-                # upload's parsed runs at once and ran out of memory at 1024 MB on 2026-12-06.
+                # upload's parsed runs at once and ran out of memory at 1024 MB on 2026-12-06. A full
+                # read peaked at 810 MB at 20,400 runs on 2026-12-30, and a linear estimate reaches
+                # 2048 MB near 50,000 runs.
                 timeout=Duration.minutes(15),
-                memory_size=2048,
+                memory_size=3008,
                 environment={"DATA_BUCKET": data_bucket.bucket_name},
             )
             benchmark_fn.add_to_role_policy(iam.PolicyStatement(

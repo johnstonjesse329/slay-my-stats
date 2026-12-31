@@ -27,7 +27,8 @@ What it does, in order:
    "stale: <branch> is now <sha>; that push deploys it", exit 0, nothing written), and deploys that
    exact commit from an export, ending with `Deployed <sha7>.`. So a stage never serves a commit
    the remote refused.
-4. Stays attached until both exit. Output goes to the console and in full to
+4. Stays attached until both exit. A real run is started apart from the calling shell (tools/detach.py): killing
+   that shell does not stop it, and the same command again follows it. Output goes to the console and in full to
    local_data/deploy-logs/<stage>-<sha7>-<time>.log (the main checkout's). Every 30 s it prints
    "still in <step>, <elapsed>", from the `::step` lines deploy.py prints (every step running at once is
    listed: the push validation runs an infra lane and a site lane side by side).
@@ -409,8 +410,9 @@ def rebuild_preview(stage: str, repo: Path, read_marker=None, scopes=None, rollb
         marker = None
     if not isinstance(marker, dict):
         return "  rebuild: unknown (marker unreadable)"
+    owed = "; log re-read owed" if marker.get("derivation") == 0 else ""
     if marker.get("rolled_back"):
-        return "  rebuild: all (first deploy after a rollback)"
+        return f"  rebuild: all ({marker.get('reason') or 'first deploy after a rollback'}{owed})"
     new_p, old_p = inputs["parser_version"], marker.get("parser_version")
     known_changed = marker.get("known_ids_sha256") != inputs["known_ids_sha256"]
     facts = [f"parser {old_p} -> {new_p}" if old_p != new_p else f"parser {new_p} (unchanged)",
@@ -436,6 +438,8 @@ def rebuild_preview(stage: str, repo: Path, read_marker=None, scopes=None, rollb
             verdict = "rebuild: all (parser version moved backwards or is unreadable)"
         elif "known_ids_sha256" not in changed:
             verdict = "rebuild: none (profiles; stats recount only)"
+    if changed != ["derivation"]:
+        verdict += owed
     return "  " + verdict + f"   [{'; '.join(facts)}]"
 
 
@@ -487,6 +491,10 @@ def run_intent_check(stage: str, plan: Plan, repo: Path, out, log: Path, cmd=Non
     print(text.rstrip(), file=out)
     with open(log, "ab") as f:
         f.write(text.encode("utf-8", "replace"))
+    done = f"ship: intent check finished with exit code {rc}."
+    print(done, file=out)
+    with open(log, "ab") as f:
+        f.write((done + "\n").encode("utf-8"))
     if rc != 0:
         print(f"ship: INTENT CHECK FAILED on {stage} for {plan.sha7}: what the release meant to change is NOT confirmed "
               f"(the deploy itself stands). Screenshots and the verdict are above; full log {log}. "
@@ -649,6 +657,16 @@ def default_aws_profile(env) -> str | None:
     return DEPLOY_PROFILE
 
 
+def detached(argv: list, stage: str) -> int:
+    """Run this same command apart from the calling shell, so killing that does not stop a deploy."""
+    tools = str(Path(__file__).resolve().parent)
+    if tools not in sys.path:
+        sys.path.insert(0, tools)
+    import detach
+    return detach.run(REPO, f"ship-{stage}", [sys.executable, str(Path(__file__).resolve()), *argv], argv, cwd=REPO,
+                      about="head")
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Plan, pin, push, then deploy what git accepted, and watch it.",
                                  epilog=f"use: {SHIP_USAGE}")
@@ -671,6 +689,9 @@ def main(argv=None) -> int:
         ap.error("--allow-rewrite is for gamma only; prod never rewrites main")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
+    # a plan only (dry run, or prod not yet confirmed) deploys nothing; a release run is detached as a whole
+    if not a.dry_run and (a.stage == "gamma" or a.confirm_prod) and not os.environ.get("SMS_DETACHED"):
+        return detached(list(sys.argv[1:] if argv is None else argv), a.stage)
     if not check_guard(sys.stdout):
         return 1
     if default_aws_profile(os.environ):

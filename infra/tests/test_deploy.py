@@ -6,6 +6,7 @@ tools/deploy.py answers an empty POST to the ingest URL (any status under 500 pa
 silence fails the deploy) and lets production take only the commit gamma last passed.
 """
 import contextlib
+import hashlib
 import os
 import shutil
 import subprocess
@@ -849,7 +850,7 @@ class UiSelection(unittest.TestCase):
         self.assertIn("daily_only", self.names("js/op-board.js"))     # visits only the Overview
 
     def test_what_prices_shop_relics_is_in_the_gate_and_on_every_page(self):
-        for name in ("shop_prices_seed.py", "relic_prices.json", "card_shop.json"):
+        for name in ("shop_prices_seed.py", "shop_balance.py", "relic_prices.json", "card_shop.json"):
             self.assertIn(name, deploy.TEST_FILES)
             self.assertIn(name, self.uc.SHARED)
 
@@ -1148,6 +1149,7 @@ class ProfileRebuildGuard(unittest.TestCase):
     def setUp(self):
         self.inputs = {"parser_version": 7, "derivation": 3, "known_ids_sha256": "new"}
         self.s3 = mock.Mock()
+        self.s3.put_object.return_value = {"ETag": '"narrowed"'}
         mocks = (
             mock.patch("boto3.client", return_value=self.s3),
             mock.patch.object(deploy, "profile_rebuild_inputs", return_value=self.inputs),
@@ -1181,7 +1183,7 @@ class ProfileRebuildGuard(unittest.TestCase):
                 self.assertTrue(all(arg[-1] == deploy.DATA_BUCKETS["prod"] for arg in args))
                 self.s3.put_object.assert_called_with(Bucket=deploy.DATA_BUCKETS["prod"], Key=deploy.PROFILE_REBUILD_KEY,
                                                         Body=json.dumps(self.inputs).encode(), ContentType="application/json",
-                                                        IfMatch='"old"')
+                                                        IfMatch='"narrowed"')
 
     def test_a_changed_log_reading_alone_re_reads_stored_logs_without_a_raw_reparse(self):
         self.marker({**self.inputs, "derivation": 2})
@@ -1197,7 +1199,7 @@ class ProfileRebuildGuard(unittest.TestCase):
                          / f"prod-derivation3-{(deploy.CURRENT_COMMIT or 'unknown')[:7]}")
         self.s3.put_object.assert_called_with(Bucket=deploy.DATA_BUCKETS["prod"], Key=deploy.PROFILE_REBUILD_KEY,
                                                 Body=json.dumps(self.inputs).encode(), ContentType="application/json",
-                                                IfMatch='"old"')
+                                                IfMatch='"narrowed"')
 
     def test_a_marker_from_before_the_log_reading_was_versioned_rebuilds(self):
         old = {k: v for k, v in self.inputs.items() if k != "derivation"}
@@ -1251,6 +1253,10 @@ class ProfileRebuildGuard(unittest.TestCase):
             self.assertEqual(deploy.main(), 1)
         stamped.assert_not_called()
 
+    def assertOnlyMarkedUnfinished(self):
+        self.s3.put_object.assert_called_once()
+        self.assertEqual(json.loads(self.s3.put_object.call_args.kwargs["Body"])["reason"], deploy.UNFINISHED)
+
     def main_with_rebuild(self):
         """deploy.main() with everything but the rebuild mocked: (exit code, the Gamma OK stamp)."""
         stamped = mock.Mock()
@@ -1278,14 +1284,14 @@ class ProfileRebuildGuard(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(deploy.run.call_count, 1)  # the log pass never started
         stamped.assert_not_called()
-        self.s3.put_object.assert_not_called()
+        self.assertOnlyMarkedUnfinished()
 
     def test_a_failed_raw_reparse_with_no_log_pass_pending_still_only_warns(self):
         self.marker({**self.inputs, "parser_version": 6})
         deploy.run.side_effect = deploy.DeployError("strict reparse failed")
         code, stamped = self.main_with_rebuild()
         self.assertEqual(code, 0)
-        self.s3.put_object.assert_not_called()
+        self.assertOnlyMarkedUnfinished()
 
     def test_a_backfill_that_was_required_but_could_not_be_worked_out_fails_the_deploy(self):
         # the inputs cannot be read, so whether the log pass is owed is unknown: not certified
@@ -1300,13 +1306,13 @@ class ProfileRebuildGuard(unittest.TestCase):
         self.s3.get_object.side_effect = ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
         deploy.rebuild_held_runs("gamma")
         self.assertEqual(deploy.run.call_count, 3)  # a missing marker has no log reading to compare
-        self.assertEqual(self.s3.put_object.call_args.kwargs["IfNoneMatch"], "*")
+        self.assertEqual(self.s3.put_object.call_args_list[0].kwargs["IfNoneMatch"], "*")
 
     def test_failed_rebuild_saves_no_marker(self):
         self.marker({**self.inputs, "parser_version": 6})
         deploy.run.side_effect = [None, deploy.DeployError("stats recount failed")]
         deploy.rebuild_held_runs("gamma")
-        self.s3.put_object.assert_not_called()
+        self.assertOnlyMarkedUnfinished()   # the profile pass finished: only the recount is owed
 
 
     def test_the_inputs_validation_returned_are_not_worked_out_again(self):
@@ -1350,6 +1356,7 @@ class FakeMarkerStore:
             raise ClientError({"Error": {"Code": "PreconditionFailed"}}, "PutObject")
         self.body = Body
         self.writes += 1
+        return {"ETag": str(self.writes)}
 
 
 def fake_build(args):
@@ -1369,7 +1376,7 @@ class PushThenDeploy(unittest.TestCase):
     LINE = f"refs/heads/gamma {SHA} refs/heads/gamma {'0' * 40}\n"
     WRITERS = ("smoke_test_ingest", "upload_changed_dist", "upload_art_object", "invalidate", "smoke_test_site",
                "rebuild_held_runs", "record_gamma_ok", "save_art_manifest",
-               "clear_stage_ok", "record_stage_ok")
+               "clear_stage_ok", "record_stage_ok", "mark_unfinished")
 
     real_record = staticmethod(deploy.record_validated)
     real_is_validated = staticmethod(deploy.is_validated)
@@ -1601,6 +1608,7 @@ class PushThenDeploy(unittest.TestCase):
                         order.append("cdk deploy")
                     return mock.Mock(stdout="[~] changed")
                 with mock.patch.object(deploy, "rebuild_held_runs", self.real_rebuild), \
+                        mock.patch.object(deploy, "mark_unfinished", self.real_unfinished), \
                         mock.patch("boto3.client", return_value=s3):
                     self.assertEqual(self.live(stage, run), 0, self.err.getvalue())
                 self.assertEqual(order, ["build", "clear_stage_ok", "cdk deploy", "smoke_test_ingest",
@@ -1609,6 +1617,7 @@ class PushThenDeploy(unittest.TestCase):
                 s3.get_object.assert_any_call(Bucket=deploy.DATA_BUCKETS[stage], Key=deploy.PROFILE_REBUILD_KEY)
 
     real_mark = staticmethod(deploy.mark_rollback)
+    real_unfinished = staticmethod(deploy.mark_unfinished)
 
     NEW = {"parser_version": 8, "derivation": 4, "stats_layout": "2", "known_ids_sha256": "k"}
     OLD = {"parser_version": 7, "derivation": 3, "stats_layout": "1", "known_ids_sha256": "k"}
@@ -1628,7 +1637,8 @@ class PushThenDeploy(unittest.TestCase):
             return f"{name} = {self.tip[key]}  # why" if isinstance(self.tip, dict) and key in self.tip else ""
         for p in (mock.patch("boto3.client", return_value=self.s3), mock.patch.object(deploy, "git", git),
                   mock.patch.object(deploy, "rebuild_held_runs", self.real_rebuild),
-                  mock.patch.object(deploy, "mark_rollback", self.real_mark)):
+                  mock.patch.object(deploy, "mark_rollback", self.real_mark),
+                  mock.patch.object(deploy, "mark_unfinished", self.real_unfinished)):
             p.start()
             self.addCleanup(p.stop)
 
@@ -1659,7 +1669,7 @@ class PushThenDeploy(unittest.TestCase):
     def test_back_then_forward_rebuilds_every_profile_once(self):
         self.stage_marker(self.NEW)
         self.assertEqual(self.switch(self.OLD, rollback=True), (0, ["rebuild_stats.py"]))
-        self.assertEqual(self.s3.marker, {**self.OLD, "rolled_back": True})
+        self.assertEqual(self.s3.marker, {**self.OLD, "derivation": 0, "rolled_back": True})
         self.assertEqual(self.switch(self.NEW), (0, ["--all", "--measured", "rebuild_stats.py"]))
         self.assertEqual(self.s3.marker, self.NEW)
         self.assertEqual(self.switch(self.NEW), (0, []))
@@ -1679,9 +1689,10 @@ class PushThenDeploy(unittest.TestCase):
         self.calls.upload_changed_dist.side_effect = deploy.DeployError("upload failed")
         self.assertEqual(self.switch(newer_parser)[0], 1)
         self.calls.upload_changed_dist.side_effect = None
-        self.assertEqual(self.s3.marker, self.OLD)
+        owed = {**newer_parser, "rolled_back": True, "reason": deploy.UNFINISHED}
+        self.assertEqual(self.s3.marker, owed)
         self.assertEqual(self.switch(self.OLD, rollback=True), (0, ["rebuild_stats.py"]))
-        self.assertEqual(self.s3.marker, {**self.OLD, "rolled_back": True})
+        self.assertEqual(self.s3.marker, {**self.OLD, "rolled_back": True, "reason": deploy.UNFINISHED})
         self.assertEqual(self.switch(newer_parser), (0, ["--all", "rebuild_stats.py"]))
 
     def test_an_unreadable_tip_flags(self):
@@ -1696,15 +1707,15 @@ class PushThenDeploy(unittest.TestCase):
     def test_a_rollback_while_a_re_read_is_owed_keeps_it_owed(self):
         self.stage_marker(self.OLD)   # derivation 3; the commit with 4 never finished its pass
         self.switch(self.NEW, rollback=True)
-        self.assertEqual(self.s3.marker["derivation"], 3)
+        self.assertEqual(self.s3.marker["derivation"], 0)
         self.assertIn("--measured", self.switch(self.NEW)[1])
 
-    def test_a_second_rollback_keeps_the_flag_and_the_lower_log_reading(self):
+    def test_a_second_rollback_keeps_the_flag_and_the_owed_log_re_read(self):
         self.stage_marker(self.NEW)
         self.switch(self.OLD, rollback=True)
         for inputs in (self.NEW, self.OLD):   # forward to a middle commit, then one whose inputs match
             self.assertEqual(self.switch(inputs, rollback=True), (0, ["rebuild_stats.py"]))
-            self.assertEqual(self.s3.marker, {**inputs, "derivation": 3, "rolled_back": True})
+            self.assertEqual(self.s3.marker, {**inputs, "derivation": 0, "rolled_back": True})
 
     def test_a_missing_or_unreadable_marker_counts_as_no_log_reading(self):
         for value in (None, "not json", {**self.OLD, "derivation": "3"}):
@@ -1738,7 +1749,7 @@ class PushThenDeploy(unittest.TestCase):
         flagged = {**self.NEW, "rolled_back": True}
         self.stage_marker(flagged)
         self.switch(self.NEW, fail="rebuild_profiles.py")
-        self.assertEqual(self.s3.marker, flagged)
+        self.assertEqual(self.s3.marker, {**flagged, "reason": deploy.UNFINISHED})
 
     def test_a_validated_commit_skips_the_browser_checks_in_the_deploy(self):
         with mock.patch.object(deploy, "is_validated", return_value=True):
@@ -1808,8 +1819,8 @@ class ArtDeploy(unittest.TestCase):
                     self.real_check_game_builds()
 
     def ingest_root(self, tmp, cards=True, policy=True, prices=True,
-                    copies=("CARD_VERSIONS", "BUILDS_POLICY", "RELIC_PRICES", "SHOP_PRICES_SEED", "CARD_SHOP"),
-                    replay=True, shop=True,
+                    copies=("CARD_VERSIONS", "BUILDS_POLICY", "RELIC_PRICES", "SHOP_PRICES_SEED", "CARD_SHOP", "SHOP_BALANCE"),
+                    replay=True, shop=True, balance=True,
                     listing=f"INGEST_BUNDLE_FILES = {deploy.INGEST_BUNDLE_FILES!r}\n"):
         root = Path(tmp)
         (root / "tools").mkdir()
@@ -1824,6 +1835,8 @@ class ArtDeploy(unittest.TestCase):
             (root / "relic_prices.json").write_text('{"prices": {}}')
         if replay:
             (root / "shop_prices_seed.py").write_text("NEWEST = (0, 115)\n")
+        if balance:
+            (root / "shop_balance.py").write_text("MAX_STATES = 100_000\n")
         if shop:
             (root / "card_shop.json").write_text('{"cards": {}}')
         body = "".join(f"        shutil.copy({c}, output_dir)\n" for c in copies)
@@ -1839,7 +1852,7 @@ class ArtDeploy(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = self.ingest_root(tmp, copies=())
             (root / "infra" / "slay_my_stats" / "slay_my_stats_stack.py").write_text(
-                "INGEST_COPIED_REQUIRED = (RUN_PY, BUILDS_POLICY, RELIC_PRICES, SHOP_PRICES_SEED, CARD_SHOP)\nINGEST_COPIED_OPTIONAL = (CARD_VERSIONS, X)\n\n"
+                "INGEST_COPIED_REQUIRED = (RUN_PY, BUILDS_POLICY, RELIC_PRICES, SHOP_PRICES_SEED, CARD_SHOP, SHOP_BALANCE)\nINGEST_COPIED_OPTIONAL = (CARD_VERSIONS, X)\n\n"
                 "class _CopyIngestSources:\n    def try_bundle(self, output_dir):\n"
                 "        for src in INGEST_COPIED_REQUIRED:\n            shutil.copy(src, output_dir)\n")
             with mock.patch.object(deploy, "SRC", root):
@@ -1851,16 +1864,19 @@ class ArtDeploy(unittest.TestCase):
                              ({"prices": False}, "relic_prices.json is not in the commit"),
                              ({"replay": False}, "shop_prices_seed.py is not in the commit"),
                              ({"shop": False}, "card_shop.json is not in the commit"),
-                             ({"copies": ("CARD_VERSIONS", "RELIC_PRICES", "SHOP_PRICES_SEED", "CARD_SHOP")},
+                             ({"copies": ("CARD_VERSIONS", "RELIC_PRICES", "SHOP_PRICES_SEED", "CARD_SHOP", "SHOP_BALANCE")},
                               "does not copy BUILDS_POLICY"),
-                             ({"copies": ("BUILDS_POLICY", "RELIC_PRICES", "SHOP_PRICES_SEED", "CARD_SHOP")},
+                             ({"copies": ("BUILDS_POLICY", "RELIC_PRICES", "SHOP_PRICES_SEED", "CARD_SHOP", "SHOP_BALANCE")},
                               "does not copy CARD_VERSIONS"),
-                             ({"copies": ("CARD_VERSIONS", "BUILDS_POLICY", "SHOP_PRICES_SEED", "CARD_SHOP")},
+                             ({"copies": ("CARD_VERSIONS", "BUILDS_POLICY", "SHOP_PRICES_SEED", "CARD_SHOP", "SHOP_BALANCE")},
                               "does not copy RELIC_PRICES"),
-                             ({"copies": ("CARD_VERSIONS", "BUILDS_POLICY", "RELIC_PRICES", "CARD_SHOP")},
+                             ({"copies": ("CARD_VERSIONS", "BUILDS_POLICY", "RELIC_PRICES", "CARD_SHOP", "SHOP_BALANCE")},
                               "does not copy SHOP_PRICES_SEED"),
-                             ({"copies": ("CARD_VERSIONS", "BUILDS_POLICY", "RELIC_PRICES", "SHOP_PRICES_SEED")},
-                              "does not copy CARD_SHOP")):
+                             ({"copies": ("CARD_VERSIONS", "BUILDS_POLICY", "RELIC_PRICES", "SHOP_PRICES_SEED", "SHOP_BALANCE")},
+                              "does not copy CARD_SHOP"),
+                             ({"balance": False}, "shop_balance.py is not in the commit"),
+                             ({"copies": ("CARD_VERSIONS", "BUILDS_POLICY", "RELIC_PRICES", "SHOP_PRICES_SEED", "CARD_SHOP")},
+                              "does not copy SHOP_BALANCE")):
             with self.subTest(text), tempfile.TemporaryDirectory() as tmp:
                 with mock.patch.object(deploy, "SRC", self.ingest_root(tmp, **kwargs)):
                     with self.assertRaisesRegex(deploy.DeployError, text):
@@ -1929,7 +1945,7 @@ class ArtDeploy(unittest.TestCase):
         self.s3.put_object.return_value = {"ETag": '"baseline"'}
         self.assertEqual(deploy.read_art_manifest(self.s3, self.bucket, self.art), (self.art, '"baseline"'))
         self.assertEqual(json.loads(self.s3.put_object.call_args.kwargs["Body"]), self.art)
-        self.assertEqual(self.s3.put_object.call_args.kwargs["IfNoneMatch"], "*")
+        self.assertEqual(self.s3.put_object.call_args_list[0].kwargs["IfNoneMatch"], "*")
 
     def test_existing_manifest_skips_remote_art_listing(self):
         self.s3.get_object.return_value = {"Body": io.BytesIO(json.dumps(self.art).encode()), "ETag": '"art"'}
@@ -1955,7 +1971,7 @@ class ArtDeploy(unittest.TestCase):
         with mock.patch("boto3.client", return_value=self.s3), mock.patch.object(deploy, "run", fake_build), \
                 mock.patch.object(deploy, "SRC", src), \
                 mock.patch.object(deploy, "art_digests", return_value=self.art), \
-                mock.patch.object(deploy, "upload_changed_dist", lambda: stamps.append(read_build_stamp(src)) or []), \
+                mock.patch.object(deploy, "upload_changed_dist", lambda pending: stamps.append(read_build_stamp(src)) or []), \
                 mock.patch.object(deploy, "upload_art_object", calls.upload), \
                 mock.patch.object(deploy, "invalidate", calls.invalidate):
             self.s3.attach_mock(calls, "deploy")
@@ -1976,7 +1992,7 @@ class ArtDeploy(unittest.TestCase):
         with mock.patch("boto3.client", return_value=self.s3), mock.patch.object(deploy, "run", fake_build), \
                 mock.patch.object(deploy, "SRC", src), \
                 mock.patch.object(deploy, "art_digests", return_value=self.art), \
-                mock.patch.object(deploy, "upload_changed_dist", lambda: stamps.append(read_build_stamp(src)) or dist), \
+                mock.patch.object(deploy, "upload_changed_dist", lambda pending: stamps.append(read_build_stamp(src)) or dist), \
                 mock.patch.object(deploy, "upload_art_object"), \
                 mock.patch.object(deploy, "invalidate", invalidate):
             deploy.validate_site(stage)
@@ -1994,6 +2010,109 @@ class ArtDeploy(unittest.TestCase):
     def test_hashed_files_are_not_invalidated(self):
         invalidate = self._deploy_site("prod", ["app.3fa91c20ab.js", "dashboard.0123456789.css", "index.html"])
         invalidate.assert_called_once_with(["/" + self.key, "/index.html"])
+
+
+class SiteUpload(unittest.TestCase):
+    """The upload order, and the invalidation a dead deploy still owes. upload_changed_dist is the real one."""
+    HASHED = "app.0123456789.js"
+    FILES = ("about.html", HASHED, "asset-manifest.json", "index.html", "zz.png")
+
+    def setUp(self):
+        src, git = tempfile.TemporaryDirectory(), tempfile.TemporaryDirectory()
+        self.addCleanup(src.cleanup)
+        self.addCleanup(git.cleanup)
+        self.src = Path(src.name)
+        (self.src / "dist").mkdir()
+        for name in self.FILES:
+            (self.src / "dist" / name).write_text(name)
+        self.remote, self.sent, self.invalidations = {}, [], []
+        self.fail_upload = self.fail_invalidation = None
+        for name, value in (("SRC", self.src), ("run", self.run_aws), ("invalidate", self.invalidate),
+                            ("_git_common", lambda: Path(git.name)), ("art_digests", mock.Mock(return_value={})),
+                            ("read_art_manifest", mock.Mock(return_value=({}, "e")))):
+            p = mock.patch.object(deploy, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        for p in (mock.patch("boto3.client"), mock.patch("sys.stdout", io.StringIO())):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def run_aws(self, args, **kw):
+        if args[1] == "s3api":
+            return mock.Mock(stdout=json.dumps([[k, f'"{v}"'] for k, v in self.remote.items()] or None))
+        key = args[4].split("/", 3)[3]
+        if key == self.fail_upload:
+            raise deploy.DeployError("upload died")
+        self.sent.append(key)
+        self.remote[key] = hashlib.md5(Path(args[3]).read_bytes()).hexdigest()
+
+    def invalidate(self, paths):
+        if self.fail_invalidation:
+            raise deploy.DeployError("invalidation died")
+        self.invalidations.append(sorted(paths))
+
+    def deploy(self, commit="a", stage="prod"):
+        self.sent.clear()
+        deploy.deploy_site(stage, commit * 40)
+
+    def pending(self, stage="prod"):
+        return deploy._pending_invalidation_file(stage)
+
+    def test_pages_go_after_what_they_point_to_and_build_json_last(self):
+        self.deploy()
+        self.assertEqual(self.sent, [self.HASHED, "zz.png", "about.html", "asset-manifest.json", "index.html",
+                                     "build.json"])
+
+    def test_index_html_goes_after_every_other_page(self):
+        keys = ["build.json", "index.html", "page-runs.html", "zz.html", self.HASHED]
+        self.assertEqual(sorted(keys, key=deploy.upload_order),
+                         [self.HASHED, "page-runs.html", "zz.html", "index.html", "build.json"])
+
+    OWED = ["/about.html", "/asset-manifest.json", "/build.json", "/index.html", "/zz.png"]
+
+    def test_a_failed_invalidation_is_owed_to_the_next_deploy_until_it_succeeds(self):
+        self.fail_invalidation = True
+        with self.assertRaises(deploy.DeployError):
+            self.deploy()
+        self.fail_invalidation = False
+        self.deploy("b")
+        self.assertEqual(self.sent, ["build.json"])
+        self.assertEqual(self.invalidations, [self.OWED])
+        self.assertFalse(self.pending().exists())
+        self.deploy("c")
+        self.assertEqual(self.invalidations[-1], ["/build.json"])
+
+    def test_a_deploy_that_dies_mid_upload_still_owes_what_it_sent(self):
+        self.fail_upload = "index.html"
+        with self.assertRaises(deploy.DeployError):
+            self.deploy()
+        self.assertIn("about.html", self.sent)
+        self.fail_upload = None
+        self.deploy("b")
+        self.assertNotIn("about.html", self.sent)
+        self.assertEqual(self.invalidations, [self.OWED])
+
+    def test_an_unreadable_record_invalidates_everything(self):
+        self.pending().write_text("[\"ind", encoding="utf-8")
+        self.deploy()
+        self.assertEqual(self.invalidations, [["/*"]])
+        self.assertFalse(self.pending().exists())
+
+    def test_gamma_keeps_no_record_and_leaves_prods_alone(self):
+        deploy.note_pending_invalidation(self.pending(), ["index.html"])
+        self.deploy(stage="gamma")
+        self.assertEqual(self.invalidations, [])
+        self.assertFalse(self.pending("gamma").exists())
+        self.assertEqual(deploy.read_pending_invalidation(self.pending()), ["index.html"])
+
+    def test_art_is_sent_again_after_a_failed_invalidation(self):
+        self.fail_invalidation = True
+        with mock.patch.object(deploy, "art_digests", return_value={"card_final/a.webp": "ab"}), \
+                mock.patch.object(deploy, "upload_art_object"), \
+                mock.patch.object(deploy, "save_art_manifest") as save:
+            with self.assertRaises(deploy.DeployError):
+                self.deploy()
+        save.assert_not_called()
 
 
 class IngestTestGate(unittest.TestCase):
@@ -2122,7 +2241,7 @@ class IngestTestGate(unittest.TestCase):
             self.gate(["run.py"], out="Ran 0 tests in 0.0s\n\nOK\n")
 
     def test_the_change_list_watches_run_py_lambda_and_tests(self):
-        self.assertEqual(set(deploy.TEST_FILES), {"run.py", "relic_rolls.py", "shop_prices_seed.py", "relic_prices.json",
+        self.assertEqual(set(deploy.TEST_FILES), {"run.py", "relic_rolls.py", "shop_prices_seed.py", "shop_balance.py", "relic_prices.json",
                                                   "card_shop.json", "infra/lambda", "infra/tests",
                                                   "tools/power_curve/derive_telemetry.py",
                                                   "tools/power_curve/fight_hp.py", "tools/power_curve/kept.py",

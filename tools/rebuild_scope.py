@@ -123,6 +123,16 @@ PARSER_SCOPES = {
     # 37: Concoct's Poison is credited to who played Concoct (fight_hp.owners). Only a log that holds Concoct's power
     # reads differently, and only a multiplayer one can (the card is multiplayer only). handler.py is untouched.
     37: {"label": "uploads with Concoct in a fight log", "line_contains": "POWER.CONCOCT_POWER", "handler_unchanged": True},
+    # 38: a floor is read from the finished fight whose turn count is the run file's turns_taken. The pinned
+    # reading changed and DERIVATION_VERSION did not, so this rebuild from the raw uploads carries it.
+    38: {"all": "which logs hold a second finished fight for one floor is only known by reading each run's mod log; "
+               "also a multiplayer shop purchase booked as gold_lost is counted as bought, from any upload type"},
+    # 39: what is left on a shelf counts the gold left as held, older multiplayer shops replay with the uploader's
+    # ID, a row left "price_unknown" is judged from the whole visit (shop_balance.py), and in a solo run a potion
+    # or relic the shop node does not list as bought is given, not bought. A shop visit the mod logged is read
+    # from the log (mod uploads only, so "all" already covers it).
+    39: {"all": "shop card and relic rows can change in any run with a shop, from any upload type; which logs hold "
+               "a second finished fight for a floor is only known by reading them"},
 }
 
 SIDECAR_KEY = "analytics/deploy/profile-rebuild-known-ids.json.gz"

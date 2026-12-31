@@ -41,12 +41,19 @@ Steps:
      fight_demand.json (the build's fallback copy). A failed refresh warns if that file is under 3 days old,
      else stops the deploy; build_site.py itself refuses a file older than 3 days.
   2. After `cdk deploy`: upload only changed site files and art. Site files are compared
-     with top-level S3 objects. Art is compared with the stage's content manifest.
+     with top-level S3 objects. Art is compared with the stage's content manifest. Art goes first, then
+     the site files that pages point to, then HTML and asset-manifest.json (index.html after the
+     other pages), then build.json, so a page is
+     never live before its files and build.json never names a commit whose pages aren't up.
   3. Prod only: CloudFront invalidation of the uploaded paths that keep their
      name (index.html, the manifest, art; /* past ten of them). Content-hashed
      files are new names, never cached, so they're left out. Gamma's CloudFront
      caches nothing, so it never invalidates. The first 1,000 paths a month are
-     free, across both stages.
+     free, across both stages. Before prod uploads a site file under a kept name, its path is written to
+     `slay-my-stats-prod-pending-invalidation` in the git directory, removed only once the invalidation
+     succeeds. A deploy that died in between leaves it, and the next one invalidates those paths too
+     (its retry sees identical files and would otherwise skip them). An unreadable record means /*.
+     Art needs no record: its manifest is saved only after the invalidation, so a retry sends it again.
   2b. Before the upload, `build.json` is written into dist/: `{"commit", "deployed", "stage", "dirty"}`, the
      commit the site was built from (HEAD when the working tree is deployed; dirty is true only if tracked
      files there have uncommitted changes, false for an exported commit). It is the only record on the served site of which commit it is, and tools/whats_at.py live reads it.
@@ -1384,11 +1391,83 @@ def seal_builds(stage: str, store=None, sealed: dict | None = None) -> list[str]
         return []
 
 
-def rebuild_held_runs(stage: str, inputs: dict | None = None) -> None:
+# The "reason" of a rebuild marker that mark_unfinished wrote and no rebuild has replaced yet.
+UNFINISHED = "unfinished rebuild"
+
+
+def read_rebuild_marker(s3, bucket: str) -> tuple[dict | None, str | None]:
+    """The stage's rebuild marker and its ETag. (None, None) when there is none; the value alone is None
+    when it can't be parsed. Any other failure to read raises."""
+    from botocore.exceptions import ClientError
+
+    try:
+        marker = s3.get_object(Bucket=bucket, Key=PROFILE_REBUILD_KEY)
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] not in ("NoSuchKey", "404"):
+            raise
+        return None, None
+    try:
+        value = json.loads(marker["Body"].read())
+    except ValueError:
+        value = None  # Rebuild and replace an unreadable marker.
+    return value, marker["ETag"]
+
+
+def write_rebuild_marker(s3, bucket: str, value: dict, etag: str | None) -> str | None:
+    """Replace the marker read with `etag` (None: create it). Returns the new ETag."""
+    condition = {"IfMatch": etag} if etag else {"IfNoneMatch": "*"}
+    return s3.put_object(Bucket=bucket, Key=PROFILE_REBUILD_KEY, Body=json.dumps(value).encode(),
+                         ContentType="application/json", **condition).get("ETag")
+
+
+def mark_unfinished(stage: str, inputs: dict | None = None) -> tuple[dict | None, str | None]:
+    """Before a forward deploy switches anything: when `inputs` differ from the stage's rebuild marker, write
+    a marker saying what is owed until a rebuild finishes, so that a release taken back after a rebuild that
+    stopped half way (or before it ran) is rebuilt. Uploads already carry the new numbers once the code is
+    live. What is owed:
+    parser or known IDs changed (or no readable marker, or a full rebuild already owed): "rolled_back";
+    log reading changed: derivation 0; only the stats layout changed: the previous marker with a stats
+    layout no commit has. Returns the marker as it was, the ETag now stored and the value now stored, for
+    rebuild_held_runs.
+    A marker that can't be read or written refuses the deploy."""
+    import boto3
+    from botocore.exceptions import BotoCoreError, ClientError
+
+    bucket = DATA_BUCKETS[stage]
+    if inputs is None:
+        inputs = profile_rebuild_inputs()
+    try:
+        with TIMINGS.step("unfinished marker"):
+            s3 = boto3.client("s3", config=retry_config())
+            previous, etag = read_rebuild_marker(s3, bucket)
+            if previous == inputs:
+                return previous, etag, previous
+            old = previous if isinstance(previous, dict) else {}
+            changed = [key for key in inputs if old.get(key) != inputs[key]]
+            flagged = dict(inputs)
+            if not old or old.get("rolled_back") or {"parser_version", "known_ids_sha256"} & set(changed):
+                flagged["rolled_back"] = True
+            if "derivation" in changed:
+                flagged["derivation"] = 0
+            elif "rolled_back" not in flagged:
+                flagged = {**old, "stats_layout": "unfinished"}
+            mark = {**flagged, "reason": UNFINISHED}
+            etag = write_rebuild_marker(s3, bucket, mark, etag)
+    except (BotoCoreError, ClientError, OSError) as exc:
+        raise DeployError(f"deploy refused, nothing was switched: {stage}'s rebuild marker could not be "
+                          f"read or written ({exc}).") from exc
+    return previous, etag, mark
+
+
+def rebuild_held_runs(stage: str, inputs: dict | None = None, marked: tuple | None = None) -> None:
     """Refresh profiles and stats only for inputs the stage has yet to rebuild. `inputs` is what
     validate_site returned; None works them out here. A marker left by a rollback (mark_rollback) rebuilds
     every profile: the profiles uploaded to meanwhile still carry the newer parser's stamp, so --scoped
-    would pass them over. A --rollback deploy does not come here (recount_after_rollback)."""
+    would pass them over. A --rollback deploy does not come here (recount_after_rollback).
+    `marked` is what mark_unfinished returned; None reads the marker here. The clean marker is written only
+    after every pass succeeded; once the profile and log passes have, the mark is narrowed to the stats recount.
+    A marker another writer changed meanwhile is left alone and fails the deploy. When the deploy began with a marker already marked unfinished, any failure
+    here fails the deploy."""
     import boto3
     from botocore.exceptions import BotoCoreError, ClientError
 
@@ -1400,23 +1479,18 @@ def rebuild_held_runs(stage: str, inputs: dict | None = None) -> None:
     # is only certified when this function can prove a pending backfill completed.
     backfill_pending = None
     backfill_done = False
+    unfinished = False  # an earlier deploy left its rebuild unfinished
     try:
         with TIMINGS.step("rebuild gate", warn_on=carried) as gate:
             if inputs is None:
                 inputs = profile_rebuild_inputs()
             s3 = boto3.client("s3", config=retry_config())
-            try:
-                marker = s3.get_object(Bucket=bucket, Key=PROFILE_REBUILD_KEY)
-            except ClientError as exc:
-                if exc.response["Error"]["Code"] not in ("NoSuchKey", "404"):
-                    raise
-                marker = None
-            previous = None
-            if marker:
-                try:
-                    previous = json.loads(marker["Body"].read())
-                except ValueError:
-                    pass  # Rebuild and replace an unreadable marker.
+            if marked is None:
+                previous, etag = read_rebuild_marker(s3, bucket)
+                mark = previous
+            else:
+                previous, etag, mark = marked   # mark: the value the stored marker should still hold
+            unfinished = isinstance(previous, dict) and previous.get("reason") == UNFINISHED
             labels = {"parser_version": "parser version", "stats_layout": "stats layout",
                       "derivation": "log reading", "known_ids_sha256": "known IDs"}
             changed_keys = [key for key in inputs if not isinstance(previous, dict) or previous.get(key) != inputs[key]]
@@ -1424,7 +1498,7 @@ def rebuild_held_runs(stage: str, inputs: dict | None = None) -> None:
             backfill_pending = "derivation" in changed_keys
             rolled_back = isinstance(previous, dict) and bool(previous.get("rolled_back"))
             if rolled_back:
-                changed = ", ".join(filter(None, ("first deploy after a rollback", changed)))
+                changed = ", ".join(filter(None, (UNFINISHED if unfinished else "first deploy after a rollback", changed)))
             gate.note("rebuild needed: " + changed if previous != inputs else "inputs match the last rebuild")
         if previous == inputs:
             print(f"Runs: {stage} parser version, log reading and known IDs match the last successful rebuild. Skipping.")
@@ -1432,14 +1506,16 @@ def rebuild_held_runs(stage: str, inputs: dict | None = None) -> None:
             TIMINGS.skipped("rebuild_stats", "inputs unchanged")
             return
         print(f"Runs: rebuilding {stage} profiles and stats ({changed})...", flush=True)
-        if rolled_back or changed_keys != ["derivation"]:
+        # a stats layout change alone needs no profile pass: the recount below reads every month file itself
+        profiles_owed = rolled_back or changed_keys not in (["derivation"], ["stats_layout"])
+        if profiles_owed:
             with TIMINGS.step("rebuild_profiles", warn_on=carried):
                 # --scoped rebuilds only the profiles the change can affect (tools/rebuild_scope.py) and
                 # prints one decision line; with no earlier marker there is nothing to scope against.
                 mode = "--scoped" if isinstance(previous, dict) and not rolled_back else "--all"
                 run([str(python), str(SRC / "tools" / "rebuild_profiles.py"), mode, "--strict", "--bucket", bucket], stream=True)
         else:
-            TIMINGS.skipped("rebuild_profiles", "log reading changed only")
+            TIMINGS.skipped("rebuild_profiles", "log reading changed only" if backfill_pending else "stats recount only")
         if "derivation" in changed_keys:
             # A change to the log reading needs no re-parse (a raw reparse could also write over a
             # month an upload is writing): every run with a stored log, those without a raw copy
@@ -1466,14 +1542,34 @@ def rebuild_held_runs(stage: str, inputs: dict | None = None) -> None:
         if backfill_pending and not backfill_done:  # guard: a pending backfill that never ran
             raise BackfillFailed(f"{stage} log-reading backfill was required but did not run; "
                                  "the deploy is not certified. Fix it and deploy again.")
+        if profiles_owed or backfill_done:
+            # only the recount is left: a failure there must not cost the passes above again
+            owed = {**inputs, "stats_layout": "unfinished", "reason": UNFINISHED}
+            try:
+                etag, mark = write_rebuild_marker(s3, bucket, owed, etag), owed
+            except (BotoCoreError, ClientError, OSError) as exc:
+                print(f"Warning: {stage}'s rebuild marker was not narrowed to the stats recount ({exc}).",
+                      file=sys.stderr)
         with TIMINGS.step("rebuild_stats", warn_on=carried):
             run([str(python), str(SRC / "tools" / "rebuild_stats.py"), "--bucket", bucket], stream=True)
-        condition = {"IfMatch": marker["ETag"]} if marker else {"IfNoneMatch": "*"}
-        s3.put_object(Bucket=bucket, Key=PROFILE_REBUILD_KEY,
-                      Body=json.dumps(inputs).encode(), ContentType="application/json", **condition)
+        try:
+            write_rebuild_marker(s3, bucket, inputs, etag)
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] not in ("PreconditionFailed", "ConditionalRequestConflict"):
+                raise
+            stored, stored_etag = read_rebuild_marker(s3, bucket)
+            if stored != inputs:
+                if stored != mark:
+                    raise BackfillFailed(f"{stage} rebuild marker was changed by another writer during the rebuild; "
+                                         "it is left as it is and the deploy is not certified. "
+                                         "Deploy again.") from exc
+                write_rebuild_marker(s3, bucket, inputs, stored_etag)
     except BackfillFailed:
         raise
     except carried as exc:
+        if unfinished:
+            raise BackfillFailed(f"{stage} unfinished rebuild did not complete ({exc}); "
+                                 "the deploy is not certified. Fix it and deploy again.") from exc
         if backfill_pending is not False and not backfill_done:
             # Could not read the marker, or the raw reparse failed ahead of the log pass: the
             # backfill is pending or unknowable, so nothing is certified.
@@ -1500,8 +1596,8 @@ def tip_has_versions(stage: str, inputs: dict) -> bool:
 
 def mark_rollback(stage: str, inputs: dict) -> bool:
     """Before a --rollback deploy switches anything: flag the stage's rebuild marker, so the next forward
-    deploy rebuilds every profile. The marker keeps the lower log reading, so a re-read that was owed, or
-    that the older code undoes for new uploads, still runs then. Returns False, writing nothing, when the
+    deploy rebuilds every profile. When the marker's log reading is not the one of `inputs` it stores 0, so
+    the next forward deploy re-reads every log, whichever reading it ships. Returns False, writing nothing, when the
     marker already equals `inputs` and the branch tip has the same versions (a rollback that changes nothing
     the rebuild reads). The marker alone does not show that: a release that failed half way has switched the
     code, and ship.py pushes before it deploys, so the tip covers it. A marker that can't be read or written
@@ -1528,8 +1624,10 @@ def mark_rollback(stage: str, inputs: dict) -> bool:
             if previous == inputs and tip_has_versions(stage, inputs):
                 return False
             old = previous.get("derivation") if isinstance(previous, dict) else None
-            flagged = {**inputs, "derivation": min(old if type(old) is int else 0, inputs["derivation"]),
+            flagged = {**inputs, "derivation": old if type(old) is int and old == inputs["derivation"] else 0,
                        "rolled_back": True}
+            if isinstance(previous, dict) and previous.get("reason") == UNFINISHED:
+                flagged["reason"] = UNFINISHED   # stored runs are still half rebuilt
             condition = {"IfMatch": marker["ETag"]} if marker else {"IfNoneMatch": "*"}
             s3.put_object(Bucket=bucket, Key=PROFILE_REBUILD_KEY, Body=json.dumps(flagged).encode(),
                           ContentType="application/json", **condition)
@@ -1578,13 +1676,50 @@ def write_build_stamp(dist: Path, stage: str, commit: str | None) -> dict:
     return stamp
 
 
-def upload_changed_dist() -> list[str]:
+def _pending_invalidation_file(stage: str) -> Path:
+    return _git_common() / f"slay-my-stats-{stage}-pending-invalidation"
+
+
+def read_pending_invalidation(f: Path) -> list[str]:
+    """The keys uploaded (or about to be) that no invalidation has covered yet. A record that can't be
+    understood means everything ("*")."""
+    try:
+        keys = json.loads(f.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except ValueError:
+        return ["*"]
+    return keys if isinstance(keys, list) and all(isinstance(k, str) for k in keys) else ["*"]
+
+
+def note_pending_invalidation(f: Path, keys: list[str]) -> None:
+    """Add `keys` to the record, replacing the file whole so a crash can't leave half of one."""
+    merged = list(dict.fromkeys([*read_pending_invalidation(f), *keys]))
+    tmp = f.with_name(f.name + ".new")
+    with tmp.open("w", encoding="utf-8") as out:
+        json.dump(merged, out)
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(tmp, f)
+
+
+def upload_order(key: str) -> tuple[int, str]:
+    """Files pages point to, then the other pages and the manifest, then index.html, then build.json."""
+    if key == BUILD_STAMP_NAME:
+        return 3, key
+    if key == "index.html":
+        return 2, key
+    return (1 if key.endswith(".html") or key == "asset-manifest.json" else 0), key
+
+
+def upload_changed_dist(pending: Path | None = None) -> list[str]:
     """
     Upload only the dist/ files whose content differs from S3. `aws s3 sync`
     can't tell: build_site.py rewrites every file, so all of them always look
     newer. Compares MD5 against the S3 ETag, which is the MD5 for any object
     uploaded in one part (dist files are far below the CLI's 8 MB multipart
-    threshold). Returns the uploaded keys.
+    threshold). Uploads in upload_order. With `pending` (prod), the keys that keep their name are recorded
+    there before anything is sent. Returns the uploaded keys.
     """
     listing = run([
         "aws", "s3api", "list-objects-v2", "--bucket", SITE_BUCKET, "--delimiter", "/", "--output", "json",
@@ -1593,16 +1728,16 @@ def upload_changed_dist() -> list[str]:
     remote = {key: etag.strip('"') for key, etag in (json.loads(listing) or [])}
 
     dist = SRC / "dist"
-    uploaded = []
-    for f in sorted(p for p in dist.rglob("*") if p.is_file()):
-        key = f.relative_to(dist).as_posix()
-        if remote.get(key) == hashlib.md5(f.read_bytes()).hexdigest():
-            continue
-        run(["aws", "s3", "cp", str(f), f"s3://{SITE_BUCKET}/{key}", "--no-progress",
-             "--content-type", CONTENT_TYPES[f.suffix],
+    files = {f.relative_to(dist).as_posix(): f for f in dist.rglob("*") if f.is_file()}
+    changed = [key for key in sorted(files, key=upload_order)
+               if remote.get(key) != hashlib.md5(files[key].read_bytes()).hexdigest()]
+    if pending:
+        note_pending_invalidation(pending, [key for key in changed if not _HASHED_KEY.search(key)])
+    for key in changed:
+        run(["aws", "s3", "cp", str(files[key]), f"s3://{SITE_BUCKET}/{key}", "--no-progress",
+             "--content-type", CONTENT_TYPES[files[key].suffix],
              "--cache-control", dist_cache_control(key)])
-        uploaded.append(key)
-    return uploaded
+    return changed
 
 
 def check_top_level() -> None:
@@ -2403,7 +2538,7 @@ def require_feedback_table(commit: str | None) -> None:
 
 # What the ingest test gate watches: run.py (the parser and its help text), the Lambda code and the tests.
 # A push that changes none of these (a site-only nit) skips the gate.
-TEST_FILES = ("run.py", "relic_rolls.py", "shop_prices_seed.py", "relic_prices.json", "card_shop.json", "infra/lambda", "infra/tests", "tools/power_curve/derive_telemetry.py",
+TEST_FILES = ("run.py", "relic_rolls.py", "shop_prices_seed.py", "shop_balance.py", "relic_prices.json", "card_shop.json", "infra/lambda", "infra/tests", "tools/power_curve/derive_telemetry.py",
               "tools/power_curve/fight_hp.py", "tools/power_curve/concoct_checked.json",
               "tools/power_curve/kept.py", "tools/deploy.py")   # this file holds the gate's module list and allowed skips
 # Each module runs in its own process: test_measured patches measured.measured at import, which must not
@@ -2562,7 +2697,8 @@ def check_tests(commit: str | None, st: Step | None = None) -> None:
 # Read from the deployed commit's own copy of this file (bundle_files), so keep it a plain literal bound once.
 INGEST_BUNDLE_FILES = (("card_versions.json", "CARD_VERSIONS"), ("tools/game_builds_policy.json", "BUILDS_POLICY"),
                        ("relic_prices.json", "RELIC_PRICES"), ("shop_prices_seed.py", "SHOP_PRICES_SEED"),
-                       ("card_shop.json", "CARD_SHOP"))
+                       ("card_shop.json", "CARD_SHOP"),
+                       ("shop_balance.py", "SHOP_BALANCE"))
 
 
 def bundle_files() -> tuple[tuple[str, str], ...]:
@@ -2718,11 +2854,14 @@ def deploy_site(stage: str, commit: str | None = None) -> None:
     write_build_stamp(SRC / "dist", stage, commit)
     print("Site: uploading changed dist/ files...", flush=True)
     with TIMINGS.step("dist upload") as st:
-        uploaded = upload_changed_dist()
+        pending = _pending_invalidation_file(stage) if stage == "prod" else None
+        uploaded = upload_changed_dist(pending)
         st.note(f"{len(uploaded)} changed file(s)")
     changed = [*changed_art, *uploaded]
     # A content-hashed name was never requested before this upload, so no edge holds it.
-    stale = [key for key in changed if not _HASHED_KEY.search(key)]
+    # Plus what an earlier deploy uploaded and never invalidated: its files now look unchanged.
+    stale = list(dict.fromkeys([*(key for key in changed if not _HASHED_KEY.search(key)),
+                                *(read_pending_invalidation(pending) if pending else [])]))
     if not stale:
         print("Site: nothing cached changed, skipping CloudFront invalidation.")
         TIMINGS.skipped("invalidation", "nothing cached changed")
@@ -2735,7 +2874,8 @@ def deploy_site(stage: str, commit: str | None = None) -> None:
         # /index.html (the viewer-request rewrite runs before the cache lookup),
         # so invalidating /index.html covers them.
         with TIMINGS.step("invalidation"):
-            invalidate(["/*"] if len(stale) > 10 else ["/" + key for key in stale])
+            invalidate(["/*"] if len(stale) > 10 or "*" in stale else ["/" + key for key in stale])
+            pending.unlink(missing_ok=True)
     if changed_art:
         save_art_manifest(s3, bucket, {**deployed_art, **changed_art}, art_etag)
 
@@ -2903,7 +3043,9 @@ def main() -> int:
                     rebuild_inputs = validate_site(stage, commit, validated=shipped and is_validated(stage, commit),
                                                    inputs=inputs)
                     rollback = "--rollback" in sys.argv
-                    flagged = rollback and mark_rollback(stage, rebuild_inputs)   # before anything is switched
+                    # both write the rebuild marker before anything is switched
+                    flagged = rollback and mark_rollback(stage, rebuild_inputs)
+                    marked = None if rollback else mark_unfinished(stage, rebuild_inputs)
                     clear_stage_ok(stage)   # after the gates that write nothing: a refusal keeps the old pass
                     deploy_infra()
                     with TIMINGS.step("ingest smoke"):
@@ -2915,7 +3057,7 @@ def main() -> int:
                     if rollback:
                         recount_after_rollback(stage, flagged)
                     else:
-                        rebuild_held_runs(stage, rebuild_inputs)
+                        rebuild_held_runs(stage, rebuild_inputs, marked)
                     if stage == "gamma":
                         record_gamma_ok(commit)
                     else:

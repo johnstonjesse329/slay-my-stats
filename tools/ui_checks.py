@@ -137,11 +137,17 @@ CHECKS = (
                  "hall-of-fame"),
           page_flag="--pages", page_tokens=(("solo-run", ("solo",)), ("multi-run", ("multi",))),
           size_flag="--sizes", sizes=OVERFLOW_SIZES, fixed_s=2, size_s=1, unit_s=3.5, usual_s=150),
+    # Cards and Relics behave the same where they show the same kind of thing (switches, shared columns, sort).
+    Check("sibling_pages", "check_sibling_pages.py", pages=("cards", "relics"), usual_s=20),
+    # Tables in WebKit: on a phone, names, pictures, lines, sort arrows, column gaps and control edges; on wider
+    # screens, Cards and Relics row names that are cut off.
+    Check("phone_tables", "check_phone_tables.py", pages=("cards", "relics"), usual_s=120),
     Check("keyboard", "check_keyboard.py", pages=("runs", "solo-run"), usual_s=10),
     Check("polish", "check_polish.py", pages=("overview", "cards", "seeds", "runs", "events", "players", "op-runs"), usual_s=20),
     Check("layout_shift", "check_layout_shift.py", pages=("solo-run", "op-runs", "players", "home"), usual_s=25),
     Check("charts", "check_charts.py", pages=("overview", "solo-run", "multi-run"), usual_s=30),
     Check("daily_only", "check_daily_only.py", pages=("overview",), usual_s=5),
+    Check("portraits", "check_portraits.py", pages=("overview",), usual_s=20),
     Check("nav_overlap", "check_nav_overlap.py", pages=("home", "about"), usual_s=15),
     Check("numbers", "check_numbers.py",
           pages=("overview", "runs", "solo-run", "partners", "cards", "relics", "events", "seeds", "players", "op-runs",
@@ -186,7 +192,7 @@ FILE_PAGES = {
     "site/tips.js": ("tips",),
 }
 SHARED = (
-    "dashboard.css", "site/*.css", "site/boot.js", "build_site.py", "run.py", "relic_rolls.py", "shop_prices_seed.py",
+    "dashboard.css", "site/*.css", "site/boot.js", "build_site.py", "run.py", "relic_rolls.py", "shop_prices_seed.py", "shop_balance.py",
     "relic_prices.json", "card_shop.json", "vendor/*",
     "js/data.js", "js/game-builds.js", "js/page-nav.js", "js/sticky-offsets.js", "js/jump-bar.js", "js/jump-setup.js", "js/render-helpers.js", "js/update.js",
     "js/aggregation.js", "js/popup-place.js", "js/tooltip.js", "js/item-tips.js",

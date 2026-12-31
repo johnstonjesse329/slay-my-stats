@@ -23,6 +23,7 @@ import prod_check  # noqa: E402
 import progress  # noqa: E402
 import release  # noqa: E402
 import release_run  # noqa: E402
+import check_domains
 import local_game_data  # noqa: E402
 import worktree_setup  # noqa: E402
 from test_release import Env, sh  # noqa: E402
@@ -636,6 +637,97 @@ class Recovery(World):
             self.setUp()
 
 
+class Scoped(World):
+    """A release in a repo with a check domain map (tools/check_domains.py)."""
+
+    def mapped(self, value=True):
+        p = mock.patch.object(release, "domain_map", lambda repo, ref: check_domains if value else None)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def run_args(self, files, full_pass=True, changed=None):
+        self.mapped()
+        self.add(files)
+        if full_pass:
+            last = release_run.full_data_file(self.work)
+            last.parent.mkdir(parents=True, exist_ok=True)
+            last.write_text(release_run.data_fingerprint(self.work), encoding="utf-8")
+        if changed:
+            self.write(changed, "changed")
+        self.assertEqual(self.go("a"), 3, self.out())
+        base = sh(self.work, "git", "rev-parse", "origin/main")
+        text = Path(self.rel()["approval"]["path"]).read_text(encoding="utf-8")
+        return self.fake.tests_cmds[0][2:], base, text
+
+    def test_light_files_run_what_they_pick(self):
+        self.fake.tests_out = ("PARTIAL RUN: only the test files the changes since x need (3 of 9), "
+                               "not the full suite.\nTOTAL collected=1 passed=1 failed=0\n")
+        args, base, text = self.run_args({"dashboard.css": "a{}"})
+        self.assertEqual(args, ["--workers", "6", "--deadline", "1500", "--release", "--changed", base])
+        self.assertIn("- tests (scoped: styling): passed", text)
+        self.assertIn("ran: 3 of 9, not the full suite", text)
+        self.assertNotIn("left out", text)
+        self.assertEqual(self.go(dry_run=True), 0)
+        self.assertIn("tests (scoped: styling): done", self.out())
+
+    def test_the_selector_choosing_everything_is_reported_as_the_full_suite(self):
+        self.fake.tests_out = ("Changed since x: 1 file(s); running 9 of 9 test files (full suite: why)\n"
+                               "TOTAL collected=1 passed=1 failed=0\n")
+        _, _, text = self.run_args({"dashboard.css": "a{}"})
+        self.assertIn("- full test suite: passed", text)
+
+    def test_a_page_file_with_a_parser_file_runs_the_full_suite(self):
+        args, base, text = self.run_args({"js/a.js": "1", "infra/lambda/ingest/handler.py": "x = 1\n"})
+        self.assertEqual(args, ["--workers", "6", "--deadline", "1500", "--base", base])
+        self.assertIn("- full test suite: passed", text)
+
+    def test_data_changed_since_the_last_full_pass_runs_the_full_suite(self):
+        args, base, _ = self.run_args({"dashboard.css": "a{}"}, changed="power_data.json")
+        self.assertEqual(args[-2:], ["--base", base])
+
+    def test_no_full_pass_on_record_runs_the_full_suite_and_records_one(self):
+        args, base, _ = self.run_args({"dashboard.css": "a{}"}, full_pass=False)
+        self.assertEqual(args[-2:], ["--base", base])
+        self.assertEqual(release_run.full_data_file(self.work).read_text(encoding="utf-8"),
+                         release_run.data_fingerprint(self.work))
+
+    def test_ready_uses_the_map_of_the_commit_being_released(self):
+        own = Path(check_domains.__file__).read_text(encoding="utf-8").replace('"dashboard.css", ', '"new_folder/*", ')
+        self.branch("a", {"tools/check_domains.py": own, "new_folder/b.css": "b"})
+        self.ready("a")
+        self.assertIn("a", self.state()["entries"])
+
+    def test_the_refusal_names_the_scoped_run_that_is_missing(self):
+        self.approve()
+        c = self.rel()
+        c["checks"]["tests"] = {"tip": c["tip"], "verdict": "failed", "scope": ["styling"]}
+        said = release_run.prod_refusal(self.work, c)
+        self.assertIn("no passing tests (scoped: styling) run", said)
+        self.assertNotIn("full test suite", said)
+
+    def test_ready_refuses_an_unmapped_file(self):
+        self.mapped()
+        self.branch("a", {"js/a.js": "1", "new_folder/b.css": "b"})
+        with self.assertRaisesRegex(release.Refused, "new_folder/b.css.*coordinator.*check_domains"):
+            self.ready("a")
+        self.assertNotIn("a", self.state()["entries"])
+
+    def test_run_stops_on_an_unmapped_file(self):
+        with mock.patch.object(release, "domain_map", lambda repo, ref: None):
+            self.add({"new_folder/b.css": "b"})
+        self.mapped()
+        self.assertEqual(self.go("a"), 1, self.out())
+        self.assertIn("no check domain owns new_folder/b.css", self.out())
+        self.assertEqual(self.fake.tests_cmds, [])
+        self.assertNotIn("ship gamma", self.fake.calls)
+
+    def test_a_scoped_pass_holds_for_its_own_tip_and_base_only(self):
+        r = {"tip": "a", "verdict": "passed", "base": "m", "scope": ["styling"]}
+        self.assertTrue(release_run.settled({"tip": "a", "checks": {"tests": r}}, "tests", "m"))
+        self.assertFalse(release_run.settled({"tip": "b", "checks": {"tests": r}}, "tests", "m"))
+        self.assertFalse(release_run.settled({"tip": "a", "checks": {"tests": r}}, "tests", "n"))
+
+
 class Suite(World):
     def test_runs_alongside_gamma_and_is_listed(self):
         self.add({"run.py": "x = 1\n"})
@@ -740,6 +832,20 @@ class Suite(World):
 
         self.fake.start = refuse
         self.assertEqual(self.go("a"), 2, self.out())
+        self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "unchecked")
+
+    def test_an_OSError_copying_game_data_is_recorded_unchecked(self):
+        self.add()
+        real, calls = release_run.copy_game_data, []
+
+        def first_fails(*a):   # only the copy before the suite; later steps copy for themselves
+            calls.append(a)
+            if len(calls) == 1:
+                raise OSError("nope")
+            real(*a)
+
+        with mock.patch.object(release_run, "copy_game_data", first_fails):
+            self.assertEqual(self.go("a"), 2, self.out())
         self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "unchecked")
 
     def test_failed_gamma_deploy_kills_it(self):
@@ -1756,21 +1862,32 @@ class Resume(World):
     def test_after_compare(self):
         self.crash_then_finish("compare")
 
-    def test_gamma_parts(self):
-        for part in ("push", "deploy", "record", "intent"):
-            with self.subTest(part):
-                self.crash_then_finish(f"gamma:{part}")
-            self.doCleanups()
-            self.setUp()
+    def test_gamma_parts_push(self):
+        self.crash_then_finish("gamma:push")
 
-    def test_prod_parts(self):
-        for part in ("push", "deploy", "record", "intent"):
-            with self.subTest(part):
-                self.crash_then_finish(f"prod:{part}")
-                if part != "push":
-                    self.assertEqual(self.fake.calls.count("before"), 1)
-            self.doCleanups()
-            self.setUp()
+    def test_gamma_parts_deploy(self):
+        self.crash_then_finish("gamma:deploy")
+
+    def test_gamma_parts_record(self):
+        self.crash_then_finish("gamma:record")
+
+    def test_gamma_parts_intent(self):
+        self.crash_then_finish("gamma:intent")
+
+    def test_prod_parts_push(self):
+        self.crash_then_finish("prod:push")
+
+    def test_prod_parts_deploy(self):
+        self.crash_then_finish("prod:deploy")
+        self.assertEqual(self.fake.calls.count("before"), 1)
+
+    def test_prod_parts_record(self):
+        self.crash_then_finish("prod:record")
+        self.assertEqual(self.fake.calls.count("before"), 1)
+
+    def test_prod_parts_intent(self):
+        self.crash_then_finish("prod:intent")
+        self.assertEqual(self.fake.calls.count("before"), 1)
 
 
 class Timeout(unittest.TestCase):

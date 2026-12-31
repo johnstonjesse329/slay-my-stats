@@ -583,7 +583,7 @@ def _final_log(cleaned: dict, parsed: dict):
     """One run's final log (measured.read_final), shared by its rows and records; none when it can't be
     read, and each of those then reads it and handles the failure itself."""
     try:
-        return measured.read_final(cleaned, parsed.get("timeline"), parsed.get("logHealth"))
+        return measured.read_final(cleaned, parsed.get("timeline"), parsed.get("logHealth"), parsed.get("partySlot"))
     except Exception:  # noqa: BLE001 -- derived from game-process input
         return None
 
@@ -3455,10 +3455,20 @@ def process_handler(event, context):
         print(json.dumps({"key": key, **log}))
 
 
-# Workers in flight at once. Matches the worker function's own reserved concurrency (the hard
-# ceiling, set in the stack), which uploads' caps never touch; the stack passes it in the
-# REBUILD_PARALLEL environment variable.
-REBUILD_PARALLEL = 60
+def _rebuild_parallel() -> int:
+    """Workers in flight at once, from the REBUILD_PARALLEL environment variable. The stack sets
+    it a few under the worker function's own reserved concurrency (the hard ceiling), since
+    calls running right at that limit get throttled. Missing or not a whole number of at
+    least 1 means one at a time, with a warning in the log."""
+    raw = os.environ.get("REBUILD_PARALLEL", "")
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if value >= 1:
+        return value
+    print(f"WARNING: REBUILD_PARALLEL is {raw!r}, not a whole number of at least 1: rebuilding one player at a time.")
+    return 1
 
 
 def rebuild_worker_handler(event, context):
@@ -3608,7 +3618,7 @@ def rebuild_handler(event, context):
     after (per player in the workers, merged here); "statsOnly" skips the passes; "dryRun" writes nothing (and recounts
     nothing; it runs the full pass only, since the links pass has nothing new to read
     when pass 1 wrote nothing). Workers are invoked synchronously, at most
-    REBUILD_PARALLEL (60) at once. "allowDrop" (a list of run start times) lets a rebuild remove
+    REBUILD_PARALLEL at once. "allowDrop" (a list of run start times) lets a rebuild remove
     exactly those published runs; any other removal makes that player's rebuild fail
     ("would_drop") with nothing written (see rebuild_profile)."""
     started = time.time()
@@ -3616,7 +3626,7 @@ def rebuild_handler(event, context):
         raise RuntimeError("No game data in this bundle (known_ids.json): modded runs would be rebuilt into the profiles.")
     store = _get_store()
     dry_run = bool(event.get("dryRun"))
-    parallel = int(os.environ.get("REBUILD_PARALLEL", REBUILD_PARALLEL))
+    parallel = _rebuild_parallel()
     summary = {"passes": []}
     if not event.get("statsOnly"):
         if not (event.get("all") or event.get("steamIds")):

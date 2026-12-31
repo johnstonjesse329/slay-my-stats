@@ -11,6 +11,7 @@ run's own build:
              each card wins), the rarity prices from shop_prices.json.
   "unsold"   the other cards the game has or had (tools/retired_ids.json), so that a card in neither list is
              known to be another mod's.
+  "potions"  every potion's rarity, which sets its shop price (MerchantPotionEntry.cs).
   "earlier"  what a card was before a game build: the rarity changes of shop_prices.json "earlier" and the
              changes below. Oldest boundary first; the first one above a run's version that names a field
              wins, and without one the field is today's.
@@ -97,12 +98,22 @@ def snapshot_cards(root: Path = ROOT) -> dict:
     return out
 
 
-def table_from_sources(card_data: dict, shop_prices: dict, retired_ids: dict) -> dict:
+def snapshot_potions(root: Path = ROOT) -> dict:
+    """{potion: rarity} of every snapshot, the newest build winning."""
+    snapshots = Resolver(root)
+    out: dict = {}
+    for build in sorted(snapshots.builds, key=_build_key):
+        for potion in snapshots.ids(build, "potion"):
+            out[potion] = snapshots.payload(build, "potion", potion)["rarity"]
+    return out
+
+
+def table_from_sources(card_data: dict, shop_prices: dict, retired_ids: dict, potions: dict) -> dict:
     sold = {**sold_cards(card_data), **RETIRED}
     known = set(card_data) | {k for k in retired_ids if k.startswith("CARD.")}
     bases = {r: shop_prices["base"].get(r, shop_prices["default"]) for r in RARITIES}
     return {"bases": bases, "colourless": shop_prices["colorlessMultiplier"],
-            "cards": sold, "unsold": sorted(known - set(sold)), "earlier": earlier_values(shop_prices)}
+            "potions": potions, "cards": sold, "unsold": sorted(known - set(sold)), "earlier": earlier_values(shop_prices)}
 
 
 def read(path: Path):
@@ -118,14 +129,14 @@ def main() -> int:
     if not card_data:
         print("skipped: no game-build snapshots in game_builds/")
         return 0
-    want = table_from_sources(card_data, read(SHOP_PRICES), read(RETIRED_IDS))
+    want = table_from_sources(card_data, read(SHOP_PRICES), read(RETIRED_IDS), snapshot_potions())
     if args.write:
         OUT.write_text(json.dumps(want, separators=(",", ":"), sort_keys=True) + "\n", encoding="utf-8")
         print(f"wrote {OUT.name} ({len(want['cards'])} cards)")
         return 0
     have = read(OUT)
     if have != want:
-        wrong = [k for k in ("bases", "colourless", "unsold") if have.get(k) != want[k]]
+        wrong = [k for k in ("bases", "colourless", "unsold", "potions") if have.get(k) != want[k]]
         for key in ("cards", "earlier"):
             old = have.get(key, {})
             wrong += sorted(c for c in set(old) | set(want[key]) if old.get(c) != want[key].get(c))

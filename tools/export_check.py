@@ -7,7 +7,7 @@ of its own, local_data/ready-builds/<sha7>-<pid>, and runs, side by side, from t
 
   check_tests   when its TEST_FILES changed since the merge base with <base> (origin/gamma)
   check_ui      the browser checks tools/ui_checks.py selects for the files changed since then, on the export's build
-  tree tests    always: the tests that scan the whole tree (the commit's select_tests.ALWAYS), so any file can break
+  tree tests    the guard tests the selector picks for changed tools (select_tests.GUARDS), and always the tests that scan the whole tree (the commit's select_tests.ALWAYS), so any file can break
                 them. The export has no git repository (git ls-files there lists nothing and they would pass on
                 nothing), so they run in a throwaway clone of the repo with the commit checked out (objects shared,
                 no hooks, no junctions), local_data/ready-builds/<sha7>-<pid>-tree, with the game data they read
@@ -64,7 +64,8 @@ def changed_files(cwd, base: str, sha: str, paths: tuple = ()) -> list[str]:
 
 # ---- the tree tests, in a throwaway clone ----
 
-def tree_tests(local: Path, sha: str, wt: Path, say=print, workers: int = TREE_WORKERS) -> tuple[int, str]:
+def tree_tests(local: Path, sha: str, wt: Path, say=print, workers: int = TREE_WORKERS,
+               changed: tuple = ()) -> tuple[int, str]:
     """Run `sha`'s own tree-scanning tests, with its own runner, in a clone of `local` made at `wt` with `sha`
     checked out. The caller removes `wt`."""
     local = Path(local)
@@ -89,8 +90,14 @@ def tree_tests(local: Path, sha: str, wt: Path, say=print, workers: int = TREE_W
         if (local / "game_builds").is_dir():
             shutil.copytree(local / "game_builds", wt / "game_builds", dirs_exist_ok=True)
         phase("data copy")
-        always = runpy.run_path(str(wt / "tools" / "select_tests.py"))["ALWAYS"]
+        selector = runpy.run_path(str(wt / "tools" / "select_tests.py"))
+        always = selector["ALWAYS"]
         files = list(always)
+        # The guard tests the selector picks for the tools this commit changed (deleted ones too).
+        tools = [c for c in changed if c.startswith("tools/")]
+        if guards := [g for g in selector.get("GUARDS", ()) if g not in files and (wt / g).is_file()]:
+            if tools:
+                files += sorted(selector["select"](wt, tools, guards)[0].keys() & set(guards))
         if missing := [f for f in files if not (wt / f).is_file()]:
             return CANNOT, f"listed in select_tests.ALWAYS but not in {sha[:7]}: {', '.join(missing)}"
         if not files:
@@ -348,7 +355,8 @@ def check(deploy, base: str, sha: str, say=print, tree: Path | None = None) -> i
         say("export-check: browser step skipped: no covered file changed.")
     if tree:
         workers = TREE_WORKERS if jobs else TREE_WORKERS_ALONE
-        lanes["tree"] = step("tree", lambda: tree_tests(deploy.LOCAL, sha, tree, say, workers))
+        extra = {"changed": tuple(changed)} if any(c.startswith("tools/") for c in changed) else {}
+        lanes["tree"] = step("tree", lambda: tree_tests(deploy.LOCAL, sha, tree, say, workers, **extra))
     if lanes:
         deploy.run_lanes(lanes)
     codes = [code for code, _ in results.values()]

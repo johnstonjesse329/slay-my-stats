@@ -138,6 +138,7 @@ import argparse
 import contextlib
 import copy
 import datetime
+import functools
 import difflib
 import json
 import os
@@ -147,6 +148,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 from pathlib import Path
 
 if os.name == "nt":
@@ -198,6 +200,22 @@ def glines(repo, *args) -> list[str]:
 
 def rev(repo, ref) -> str:
     return gout(repo, "rev-parse", "--verify", f"{ref}^{{commit}}")
+
+
+FULL_SHA = re.compile(r"[0-9a-f]{40}")
+
+
+@functools.lru_cache(maxsize=512)
+def _diff_names(repo: str, a: str, b: str) -> tuple:
+    return tuple(glines(repo, "diff", "--name-only", "--no-renames", a, b))
+
+
+def changed_files(repo, a: str, b: str) -> list[str]:
+    """The files that differ between commits `a` and `b`. Two full shas always give the same answer, so that one is
+    kept; anything else (a ref name, a short sha) can move and is asked for every time. A failure is never kept."""
+    if FULL_SHA.fullmatch(a) and FULL_SHA.fullmatch(b):
+        return list(_diff_names(str(repo), a, b))
+    return list(_diff_names.__wrapped__(str(repo), a, b))
 
 
 def is_ancestor(repo, a, b) -> bool:
@@ -474,6 +492,7 @@ def _ready_checks(repo, cfg, data, branch, sha, summary, with_, requeue):
         raise Refused(why)
     check_clean(repo, cfg, data, branch, sha, set(with_))
     check_data_versions(repo, cfg["BASE"], branch, sha)
+    check_mapped(repo, cfg["BASE"], branch, sha)
     if cfg.get("INTENT"):
         slug = _ic().branch_slug(branch)
         for other, oe in data["entries"].items():
@@ -483,9 +502,30 @@ def _ready_checks(repo, cfg, data, branch, sha, summary, with_, requeue):
     return summary, with_
 
 
-# A deploy redoes stored data when a number differs from its marker, which is only written once it finishes: going
-# back after an unfinished one matches the marker, so half-changed data would stay.
+# A deploy redoes stored data when a number differs from the stage's rebuild marker, a lower one too: that would
+# put an older reading over published numbers (and a parser rebuild saves no backup), so it ships as a new number.
 DATA_VERSIONS = (("DERIVATION_VERSION", "infra/lambda/ingest/handler.py"), ("PARSER_VERSION", "run.py"))
+
+
+def domain_map(repo, ref: str):
+    """The check domain map (tools/check_domains.py) as commit `ref` has it, so a release is judged by its own map and
+    not the running checkout's. None when the commit has none: the site repo does, others do not."""
+    if not gout(repo, "ls-tree", "--name-only", ref, "--", "tools/check_domains.py"):
+        return None
+    module = types.ModuleType("check_domains_of_release")
+    exec(compile(git(repo, "show", f"{ref}:tools/check_domains.py").stdout, f"{ref}:tools/check_domains.py", "exec"),
+         module.__dict__)
+    return module
+
+
+def check_mapped(repo, base: str, branch: str, sha: str) -> None:
+    """Refuse a sha that changes a file no check domain owns."""
+    check_domains = domain_map(repo, sha)
+    if not check_domains:
+        return
+    bad = check_domains.unmapped(glines(repo, "diff", "--name-only", "--no-renames", f"origin/{base}...{sha}"))
+    if bad:
+        raise Refused(f"{branch}: {check_domains.unmapped_message(bad)}.")
 
 
 def check_data_versions(repo, base: str, branch: str, sha: str) -> None:
@@ -1974,7 +2014,13 @@ def main(argv=None) -> int:
         if a.cmd == "status":
             return cmd_status(repo)
         if a.cmd == "run":
-            return _run().cmd_run(repo, a.branches, a.also, a.confirm, a.dry_run)
+            runner = _run()   # first: detach imports this module by name too
+            import detach
+            if not a.dry_run and not detach.inside():   # the whole run outlives the command that asked for it
+                args = list(sys.argv[1:] if argv is None else argv)
+                return detach.run(repo, "release-run", [sys.executable, str(Path(__file__).resolve()), *args], args,
+                                  bare=args == ["run"])
+            return runner.cmd_run(repo, a.branches, a.also, a.confirm, a.dry_run)
         if a.cmd == "waive":
             return _run().cmd_waive(repo, a.check, a.reason)
         if a.cmd == "merge":

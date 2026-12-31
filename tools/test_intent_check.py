@@ -114,6 +114,17 @@ class Validate(unittest.TestCase):
         for v in ("true", 1, None):
             self.has(add(v), "hold_months must be true or false")
 
+    def test_engine_is_chromium_or_webkit_and_swipe_is_chromium_only(self):
+        def add(v, **more):
+            return lambda o: o["checks"][0].update(engine=v, **more)
+        for v in ("chromium", "webkit"):
+            self.assertEqual(self.problems(add(v)), [])
+        for v in ("firefox", "WebKit", "", None, True):
+            self.has(add(v), "engine must be one of chromium, webkit")
+        swipe = {"touch": True, "steps": [{"swipe": "#a"}]}
+        self.assertEqual(self.problems(add("chromium", **swipe)), [])
+        self.has(add("webkit", **swipe), "swipe is Chromium only")
+
     def test_patch_runs_schema(self):
         def add(v):
             return lambda o: o["checks"][0].update(patch_runs=v)
@@ -580,6 +591,59 @@ class HallStubBrowser(unittest.TestCase):
         res = self.run_it("/silent")  # its expectation would pass: only the missing request fails it
         self.assertTrue(res.inconclusive)
         self.assertTrue(any("never requested" in f for f in res.failures), res.failures)
+
+
+class Engines(unittest.TestCase):
+    """Which browser a check runs in, with a stand-in Playwright."""
+
+    def run_engines(self, *engines, missing=()):
+        launched, used = [], []
+
+        class Page:
+            def on(self, *a):
+                pass
+
+        class Browser:
+            def __init__(self, name):
+                self.name, self.closed = name, False
+
+            def new_context(self, **kw):
+                return mock.Mock(new_page=lambda: (used.append(self.name), Page())[1])
+
+            def close(self):
+                self.closed = True
+
+        class Engine:
+            def __init__(self, name):
+                self.name = name
+
+            def launch(self):
+                if self.name in missing:
+                    raise RuntimeError("Executable doesn't exist")
+                launched.append(Browser(self.name))
+                return launched[-1]
+
+        pw = mock.MagicMock()
+        pw.return_value.__enter__.return_value = mock.Mock(chromium=Engine("chromium"), webkit=Engine("webkit"))
+        spec = good()
+        base = spec["checks"][0]
+        spec["checks"] = [{**base, **({"engine": e} if e else {})} for e in engines]
+        with mock.patch.object(ic, "_need_playwright", lambda: pw), mock.patch.object(ic, "_run_check", lambda *a: None):
+            res = ic.run_spec([spec], "http://127.0.0.1:1")
+        return res, [b.name for b in launched], used, all(b.closed for b in launched)
+
+    def test_each_engine_used_starts_once_and_runs_its_own_checks(self):
+        res, launched, used, closed = self.run_engines(None, "webkit", "chromium", "webkit")
+        self.assertEqual((launched, used, closed, res.passed),
+                         (["chromium", "webkit"], ["chromium", "webkit", "chromium", "webkit"], True, 4))
+
+    def test_an_unused_engine_is_not_started(self):
+        self.assertEqual(self.run_engines(None, None)[1], ["chromium"])
+        self.assertEqual(self.run_engines("webkit")[1], ["webkit"])
+
+    def test_a_missing_engine_is_an_error_never_a_pass(self):
+        with self.assertRaisesRegex(ic.IntentError, "webkit did not start.*playwright install webkit"):
+            self.run_engines("webkit", missing=("webkit",))
 
 
 class NoPlaywright(unittest.TestCase):

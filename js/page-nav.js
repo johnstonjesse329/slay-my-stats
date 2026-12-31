@@ -280,7 +280,7 @@ function setFiltersCount(ctl, count) {
   ctl.querySelector(".filters-x").hidden = !count;
 }
 
-// Phones: the Favorites button groups as small selects beside the heading. The buttons stay the state: a
+// Phones: a button group (the Seeds page's scope) as a small select beside its heading. The buttons stay the state: a
 // select lists them, shows the active one and clicks it. `groups` is [[accessible name, buttons]].
 function mirrorFavSelects(host, groups) {
   const shown = groups.filter(([, buttons]) => buttons.length);
@@ -404,7 +404,7 @@ function clearFilters() {
     clearCardsPageChoices();
     resetCardsPageToggles();
   }
-  if (isPhone() && currentPage === "relics") sharedActiveAct = 0;
+  if (isPhone() && currentPage === "relics") clearRelicsPageChoices();
   if (isPhone() && currentPage === "events") eventsAct = "all";
   if (currentPage === "overview") {
     applySharedFilterState({ ...liveSharedFilterState(), modes: [...base.modes], builds: [...base.builds],

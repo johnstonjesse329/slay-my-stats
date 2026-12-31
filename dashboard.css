@@ -95,7 +95,8 @@ html {
   /* Card faces (img.cardface) come in four sizes and no other; a place picks one with
      renderCardFace(id, up, "s"|"m"|"l"|"xl") and a component variable may only alias one
      (--fav-card-w: var(--card-l)). tools/check_styles.py fails on any other width.
-     s: unused. m: Cards table thumbs, what-if lanes. l: Cards favorites, OP boards, the map
+     s: Cards table thumbs on phones and up to 1500px. m: those thumbs above that, what-if lanes. l: Cards favorites,
+     OP boards, the map
      node's hover box. xl: run deck tiles and synergy lanes, Seeds deck preview, the floor box's big card (a cap: a phone
      fills its columns, see .deck-tile-row). The hover card pop-up and the phone lightbox are reading
      views and size themselves (READING_VIEWS in the checker). */
@@ -291,17 +292,7 @@ html { -webkit-tap-highlight-color: transparent; }
   .pb-bar { width: min(78%, 7rem); }
 }
 
-/* Favorites (Cards page): the player's table and all players' side by side,
-   on the same rows and columns, so the same slot sits at the same spot. */
-.fav-panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 560px), 1fr)); gap: 1rem 1.5rem; }
-/* The two panels are the same table, so colour says whose figures they are:
-   gold for yours, a cool blue for everybody's. */
-.fav-panel { padding: 0.5rem 0.6rem 0.3rem; border: 1px solid transparent; border-radius: 8px; }
-.fav-panel h3 { margin: 0 0 0.25rem; font-size: var(--fs-md); font-weight: 800; }
-.fav-panel-you { background: rgba(224, 196, 104, 0.05); border-color: rgba(224, 196, 104, 0.3); }
-.fav-panel-you h3 { color: var(--gold); }
-.fav-panel-all { background: rgba(157, 184, 240, 0.07); border-color: rgba(157, 184, 240, 0.3); }
-.fav-panel-all h3 { color: #9db8f0; }
+/* Favorites (Cards and Relics pages). */
 .pivot.fav-table { width: 100%; min-width: 0; table-layout: fixed; }
 .fav-table th:first-child { width: 5.5rem; }
 .fav-table tbody th { text-align: left; color: var(--text-dim); font-weight: 600; border-bottom: 1px solid var(--hairline); }
@@ -318,8 +309,7 @@ html { -webkit-tap-highlight-color: transparent; }
   .fav-table .fav-item { --fav-face-w: 34px; grid-template-columns: auto auto; column-gap: 0.4rem; min-height: 48px; }
   .fav-table .fav-name, .fav-table .fav-won, .fav-table .fav-count { display: none; }
 }
-/* All characters: one row per character, with favorites grouped by rarity. */
-.fav-panels.fav-panels-bychar { display: block; }
+/* The favorites grid, with favorites grouped by rarity. */
 .fav-bychar-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1.25rem; margin-bottom: 0.6rem; }
 .fav-bychar-bar .fav-metric { margin: 0; }
 .fav-bychar-wrap { max-height: none; }
@@ -370,7 +360,8 @@ html { -webkit-tap-highlight-color: transparent; }
    right-aligned headings. The card's full face opens from its thumbnail or name (shared card pop). */
 .cards-split { display: flex; gap: 1.5rem; align-items: stretch; }
 .relics-list, .cards-list { min-width: 0; max-height: min(70vh, 720px); overflow-y: auto; }
-#relics-table, #cards-table-main { table-layout: fixed; width: 100%; font-variant-numeric: tabular-nums; }
+/* Separate borders: each row line is drawn once, by its cells, and stays with a pinned or stuck cell. */
+#relics-table, #cards-table-main { table-layout: fixed; width: 100%; font-variant-numeric: tabular-nums; border-collapse: separate; border-spacing: 0; }
 #relics-table th, #cards-table-main th { cursor: pointer; user-select: none; white-space: nowrap; padding: 0.6rem 0.75rem; text-align: left; font-size: var(--fs-xs); font-weight: 700; color: var(--text-dim); }
 #relics-table th.cards-num, #cards-table-main th.cards-num { text-align: right; }
 #relics-table th.cards-sorted, #cards-table-main th.cards-sorted { color: var(--text); }
@@ -380,8 +371,15 @@ html { -webkit-tap-highlight-color: transparent; }
 .cards-key { font-size: var(--fs-md); font-weight: 700; color: var(--text); }
 .cards-count, .cards-none { font-size: var(--fs-xs); color: var(--text-dim); }
 #relics-tbody td.cards-all, #cards-tbody td.cards-all { color: var(--text-dim); }
-#relics-table .cards-all-start, #cards-table-main .cards-all-start { border-left: 1px solid var(--hairline); }
-#cards-table-main td.cards-name-cell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The You / All players divider, only where both blocks are on screen. */
+@media (min-width: 901px) {
+  #relics-table .cards-all-start, #cards-table-main .cards-all-start { border-left: 1px solid var(--hairline); }
+}
+/* A column's sort arrow stays with the last word of its heading. */
+.sort-mark { white-space: nowrap; }
+.sort-arrow { margin-left: 0.25em; }
+/* A name too long for its column wraps between words. */
+#cards-table-main td.cards-name-cell { overflow: hidden; }
 #cards-table-main .cards-thumb-wrap { margin-right: 0; flex: none; }
 #relics-table .relics-name, #cards-table-main .relics-name { display: inline-flex; align-items: center; gap: 0.6rem; font-size: var(--fs-md); font-weight: 500; color: var(--text); cursor: pointer; }
 #cards-table-main .relics-name { display: flex; gap: 0.9rem; }
@@ -396,6 +394,28 @@ html { -webkit-tap-highlight-color: transparent; }
   #relics-table th, #cards-table-main th { white-space: normal; vertical-align: bottom; padding-inline: 0.4rem; }
   #relics-table td, #cards-table-main td { padding-inline: 0.4rem; }
 }
+/* Tablet and small desktop: the large thumbnail leaves the name too little room, so the picture is the small size.
+   A word breaks only when the column cannot hold it. */
+@media (min-width: 701px) and (max-width: 1500px) {
+  #cards-table-main .cards-thumb-wrap { --cards-thumb-w: var(--card-s); }
+  #cards-table-main .cards-title-block { overflow-wrap: break-word; }
+}
+/* Below this the columns are too narrow for the longest card word beside the picture: the cells tighten, and from
+   901px the name column takes a fixed width (js/cards-page.js shares out the one-block layout). */
+@media (min-width: 701px) and (max-width: 1150px) {
+  #cards-table-main th, #cards-table-main td { padding-inline: 0.15rem; }
+  #cards-table-main .cards-all-start { padding-left: 0.4rem; }
+  /* Your last figure keeps its full gap from the All players line. */
+  #cards-table-main :is(th, td):has(+ .cards-all-start) { padding-right: 0.4rem; }
+  #cards-table-main .relics-name { gap: 0.5rem; }
+}
+@media (min-width: 901px) and (max-width: 1150px) {
+  #cards-table-main col.col-title { width: 12.25rem !important; }
+  /* Pool holds one unbroken character name, Type a short word, and Offered carries the arrow. */
+  #cards-table-main col.col-owner { width: 10.5% !important; }
+  #cards-table-main col.col-type { width: 6.5% !important; }
+  #cards-table-main col.col-offered { width: 8% !important; }
+}
 /* Phone and tablet: these tables are wider than the screen. The first column stays put while the rest
    scrolls, and the right edge fades while more columns remain (fadeMoreRight). The frozen cells have an
    opaque base with the row's tint laid over it, and shadow dividers: a collapsed border stays behind
@@ -409,16 +429,16 @@ html { -webkit-tap-highlight-color: transparent; }
   /* Fixed column widths: each figure column holds its heading's longest word and a five-digit count, and
      the table is as wide as their sum, scrolling sideways in its own box. */
   #relics-table th.cards-num, #relics-table td.relics-num { padding-inline: 0.4rem; }
-  #relics-table col.relics-col-name { width: 10.5rem !important; }
-  #relics-table col.relics-col-rarity { width: 5.5rem !important; }
-  #relics-table col.relics-col-figure { width: 5rem !important; }
   #relics-table thead tr:last-child th:first-child,
   #relics-table tbody tr:not(.table-more) td:first-child,
   .party-support-table :is(th, td):first-child {
     position: sticky; left: 0; z-index: 1;
     background-color: var(--panel);
-    box-shadow: inset -1px 0 0 var(--hairline), inset 0 -1px 0 var(--hairline);
   }
+  .party-support-table :is(th, td):first-child { box-shadow: inset -1px 0 0 var(--hairline), inset 0 -1px 0 var(--hairline); }
+  /* The pinned column's edge line shows only while columns are scrolled under it (fadeMoreRight). */
+  .scrolled-x #relics-table tbody tr:not(.table-more) td:first-child { box-shadow: inset -1px 0 0 var(--hairline); }
+  .scrolled-x #relics-table thead tr:last-child th:first-child { box-shadow: inset -1px 0 0 var(--hairline), inset 0 -1px 0 var(--hairline); }
   #relics-table .relics-name { display: flex; }
   .party-support-table th:first-child .party-member { white-space: normal; min-width: 6rem; max-width: 8rem; }
   .edge-fade { position: relative; }
@@ -437,25 +457,11 @@ html { -webkit-tap-highlight-color: transparent; }
     background-image: linear-gradient(rgba(255,255,255,0.06), rgba(255,255,255,0.06));
   }
 }
-/* The name column has to hold the longest word of any relic name (tools/check_overflow.py tries every one). Phones
-   narrow it, and narrow the figure columns to match, so two still show beside it. */
-@media (max-width: 409px) {
-  #relics-table col.relics-col-name { width: 9.5rem !important; }
-  #relics-table .relics-name { gap: 0.35rem; }
-  #relics-table .relics-name .fav-pic { width: 26px; height: 26px; }
-}
-/* Narrow phones: a smaller name column, so two figure columns still show beside it. */
-@media (max-width: 380px) {
-  #relics-table col.relics-col-name { width: 8.75rem !important; }
-  #relics-table .relics-name { gap: 0.35rem; font-size: var(--fs-sm); }
-  #relics-table .relics-name .fav-pic { width: 22px; height: 22px; }
-}
-/* The narrowest phones: the art sits above the name, so two figure columns show before any scrolling. */
-@media (max-width: 340px) {
-  #relics-table col.relics-col-name { width: 5.875rem !important; }
-  #relics-table th:first-child, #relics-table td:first-child { padding-inline: 0.2rem; }
-  #relics-table tbody td:first-child { padding-inline: 0.1rem; }
-  #relics-table .relics-name { flex-direction: column; align-items: flex-start; gap: 0.15rem; font-size: var(--fs-xs); }
+/* Tablet: fixed relic column widths. */
+@media (min-width: 701px) and (max-width: 900px) {
+  #relics-table col:nth-child(1) { width: 10.5rem !important; }
+  #relics-table col:nth-child(2) { width: 5.5rem !important; }
+  #relics-table col:nth-child(n+3) { width: 5rem !important; }
 }
 /* Seeds: the same table treatment, filling its pane. */
 #seeds-table th { font-size: var(--fs-xs); font-weight: 700; color: var(--text-dim); padding: 0.6rem 0.75rem; }
@@ -475,14 +481,13 @@ html { -webkit-tap-highlight-color: transparent; }
 .fav-blocks-table td.fav-empty { color: var(--text-dim); }
 .fav-blocks-table .fav-item { border-left: 0; padding-left: 0; }
 /* On narrower screens one distinct favorite per rarity is visible at a time. */
-#relics-who, .fav-bychar-bar .fav-who { display: none; margin-bottom: 0.6rem; }
-.fav-bychar-bar .fav-who { margin: 0; }
+.fav-bychar-bar .fav-who, .fav-bychar-bar.fav-bar-who { display: none; }
 .pivot.fav-card-table { min-width: 0; }
 /* The slot headers follow the table down the page: the wrap must not clip or
    scroll, or the sticky head would stick to it instead of the viewport. */
 .pivot-wrap.fav-bychar-wrap { overflow: visible; contain: none; }
 .fav-card-table thead { position: sticky; top: var(--filter-bar-h, 0px); z-index: 3; }
-.fav-card-table thead th { background: var(--panel); box-shadow: inset 0 -2px 0 var(--hairline); }
+.fav-card-table thead th { background: var(--panel); border-bottom: 0; box-shadow: inset 0 -2px 0 var(--hairline); }
 /* One shared full-width grid of equal columns. Each cell holds You above All players (dimmed a
    little), a hairline between, and a hairline divides one character from the next. */
 .fav-card-table { --fav-card-w: var(--card-l); --fav-h: calc(var(--fav-card-w) * 454 / 332 + 13px); table-layout: fixed; width: 100%; }
@@ -513,7 +518,7 @@ html { -webkit-tap-highlight-color: transparent; }
 .fav-card-table .fav-count { display: block; font-size: var(--fs-xs); }
 .fav-card-table .fav-empty { padding-left: 0.5rem; }
 @media (max-width: 1620px) {
-  .fav-bychar-bar .fav-who { display: flex; }
+  .fav-bychar-bar .fav-who, .fav-bychar-bar.fav-bar-who { display: flex; }
   /* One of You / All players at a time, chosen by the switch above the table. */
   .fav-card-table:not(.show-all) .fav-half-all, .fav-card-table.show-all .fav-half-you,
   .fav-card-table:not(.show-all) .fav-who-all, .fav-card-table.show-all .fav-who-you { display: none; }
@@ -523,7 +528,6 @@ html { -webkit-tap-highlight-color: transparent; }
   .fav-card-table .fav-who-label, .fav-card-table .fav-who-head { display: none; }
 }
 @media (max-width: 1120px) {
-  #relics-who:not([hidden]) { display: flex; }
   .pivot.fav-bychar-table.fav-blocks-table { min-width: 0; }
   .fav-blocks-table .fav-groups { display: none; }
   .fav-blocks-table:not(.show-all) .fav-all, .fav-blocks-table.show-all .fav-you { display: none; }
@@ -538,7 +542,13 @@ html { -webkit-tap-highlight-color: transparent; }
   .fav-card-table thead { position: relative; top: auto; }
   .fav-card-table thead tr, .fav-card-table tbody tr { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .fav-card-table .fav-char-head, .fav-card-table .fav-who-head, .fav-card-table .fav-who-label { display: none; }
-  .fav-card-table th.fav-char { grid-column: 1 / -1; display: flex; align-items: center; gap: 0.6rem; text-align: left; }
+  /* The full width, so its line above crosses the whole grid and the icon, name and run count share one line.
+     That line is the only one between two characters. */
+  .pivot.fav-card-table th.fav-char { grid-column: 1 / -1; display: flex; align-items: center; gap: 0.6rem; text-align: left; width: auto; }
+  .fav-card-table th.fav-char .char-label { display: block; }
+  .fav-card-table tbody tr + tr > td { border-top: 0; }
+  /* Relics have three favorites a row, not four. */
+  .fav-card-table.relics-fav-table thead tr, .fav-card-table.relics-fav-table tbody tr { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .fav-card-table th.fav-char .fav-runs { white-space: nowrap; }
   .fav-card-table thead th:not(:first-child) { text-align: center; }
   .fav-card-table .fav-item { grid-template-columns: minmax(0, 1fr); justify-items: center; row-gap: 0.25rem; }
@@ -557,10 +567,21 @@ html { -webkit-tap-highlight-color: transparent; }
 }
 /* A co-op-only card's rarity carries a small Co-op tag (isCoopCard). */
 .cards-title-block { display: flex; flex-direction: column; min-width: 0; }
-.cards-since { font-size: var(--fs-xs); font-weight: 400; color: var(--text-faint); }
 .cards-coop-tag { display: inline-block; margin-left: 0.4rem; padding: 0 0.35rem; border: 1px solid rgba(157, 184, 240, 0.45); border-radius: 4px; color: #9db8f0; font-size: var(--fs-xs); line-height: 1.4; vertical-align: 1px; }
-/* You / All players: phones only (the desktop table shows both). */
-#cards-who, #relics-table-who { display: none; margin-bottom: 0.6rem; }
+/* You / All players: only where one block of figures is on screen (the desktop table shows both). A segmented
+   control on its own row. */
+#cards-who, #relics-table-who { display: none; width: fit-content; margin-bottom: 0.6rem; }
+/* One block of four figure columns at a time: yours, or (the You / All players switch) all players' in its
+   place. The same width as the Relics table's (and PICK_ONE_BLOCK_MQ in js/cards-page.js). */
+@media (max-width: 900px) {
+  #cards-who:not([hidden]) { display: flex; }
+  #cards-table-main:not(.show-all) th:nth-child(n+9), #cards-table-main:not(.show-all) td:nth-child(n+9),
+  #cards-table-main.show-all th:nth-child(n+5):nth-child(-n+8), #cards-table-main.show-all td:nth-child(n+5):nth-child(-n+8) { display: none; }
+  /* The switch already says which set is showing; the column row is then the first on show, so its underlay
+     takes the upward reach. */
+  #cards-thead .cards-groups { display: none; }
+  #cards-thead .cards-groups + tr th::before { top: -4px; }
+}
 /* Rewards / Shops, above the table's caption. */
 #cards-view { margin-bottom: 0.75rem; }
 /* Seed Data, same idea: a snug list, and the picked seed's deck and relics
@@ -592,8 +613,6 @@ html { -webkit-tap-highlight-color: transparent; }
 @media (max-width: 900px) {   /* the only widths where the column is frozen */
   #relics-table thead tr:last-child th:first-child::before { box-shadow: inherit; background-image: inherit; }
 }
-/* The underlay covers a column divider drawn as a collapsed border, so these header cells draw it. */
-#cards-table-main thead th.cards-all-start, #relics-table thead th.cards-all-start, #cards-table-main thead th.cards-group-all, #relics-table thead th.cards-group-all { box-shadow: inset 1px 0 0 var(--hairline), inset 0 -1px 0 var(--hairline); }
 /* Only the first row reaches up: a lower row's underlay must not cover the line above it. */
 .pb-table thead tr:first-child th::before, .fav-card-table thead tr:first-child th::before, #cards-table-main thead tr:first-child th::before, #seeds-table thead tr:first-child th::before, #relics-table thead tr:first-child th::before { top: -4px; }
 .detail-run-header-row::before { content: ""; position: absolute; z-index: -1; inset: -4px 0 0; background: inherit; pointer-events: none; }
@@ -627,10 +646,12 @@ html { -webkit-tap-highlight-color: transparent; }
   #relics-table thead { top: 0; }
   #relics-table thead tr:last-child th:first-child, #relics-table tbody tr:not(.table-more) td:first-child {
     position: sticky; left: 0; z-index: 1; background-color: var(--panel);
-    box-shadow: inset -1px 0 0 var(--hairline), inset 0 -1px 0 var(--hairline);
   }
+  .scrolled-x #relics-table tbody tr:not(.table-more) td:first-child { box-shadow: inset -1px 0 0 var(--hairline); }
+  .scrolled-x #relics-table thead tr:last-child th:first-child { box-shadow: inset -1px 0 0 var(--hairline), inset 0 -1px 0 var(--hairline); }
 }
 .cards-thumb-wrap { --cards-thumb-w: var(--card-m); display: inline-block; vertical-align: middle; margin-right: 10px; line-height: 0; }
+.cards-thumb-missing { display: block; width: var(--cards-thumb-w); aspect-ratio: 332 / 454; background: var(--panel-2); border-radius: 3px; }
 .cards-thumb-wrap .cardface { width: var(--cards-thumb-w); display: block; border-radius: 3px; box-shadow: 0 1px 4px rgba(0,0,0,0.45); }
 .cards-thumb { width: var(--cards-thumb-w); height: calc(var(--cards-thumb-w) * 0.75); object-fit: contain; border-radius: 4px; vertical-align: middle; }
 /* The table's two blocks of four figures carry their own heading and tint, so
@@ -832,10 +853,19 @@ html { -webkit-tap-highlight-color: transparent; }
   #asc-tracker-cards .asc-sub { margin: 0; }
   #asc-tracker-cards .asc-card:not(.asc-open) .asc-mode > :not(.asc-mode-label, .asc-big, .asc-sub-none) { display: none; }
   /* Open: the two modes' details side by side under the name. */
-  #asc-tracker-cards .asc-card.asc-open { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* Every closed row is 64px inside (mode label 20 + figure 44) and the open row's first line is the same, so
+     nothing in it moves on opening. The space under it is the card's row-gap: WebKit can leave a margin on the
+     modes after the row closes. */
+  #asc-tracker-cards .asc-card:not(.asc-open) .asc-mode { height: 64px; }
+  #asc-tracker-cards .asc-card:not(.asc-open) .asc-big.asc-none { display: none; }
+  #asc-tracker-cards .asc-card:not(.asc-open) .asc-sub-none { display: flex; height: 44px; align-items: center; justify-content: center; }
+  #asc-tracker-cards .asc-card.asc-open { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: 64px 8px; row-gap: 0; }
   #asc-tracker-cards .asc-card.asc-open .asc-toggle { grid-area: 1 / 1 / 2 / -1; }
-  #asc-tracker-cards .asc-card.asc-open .asc-mode { grid-area: 2 / 1; align-self: start; margin-top: 8px; text-align: left; overflow-wrap: anywhere; }
-  #asc-tracker-cards .asc-card.asc-open .asc-mode + .asc-mode { grid-area: 2 / 2; }
+  /* The two sides share the card's rows (label, figure, caption, steps, record, Dread, milestones), so each
+     starts level however the other side's text wraps. */
+  #asc-tracker-cards .asc-card.asc-open .asc-mode { display: grid; grid-template-rows: subgrid; grid-row: 3 / span 7; grid-column: 1; justify-items: stretch; text-align: left; overflow-wrap: anywhere; }
+  #asc-tracker-cards .asc-card.asc-open .asc-mode + .asc-mode { grid-column: 2; }
+  #asc-tracker-cards .asc-card.asc-open .asc-milestone-open { justify-self: start; align-self: start; min-width: 0; padding-inline: 0; text-align: left; }
   /* The milestone table fits the screen: cells wrap rather than scroll sideways. */
   .asc-milestone-dialog { padding: 1rem 0.6rem; }
   .asc-milestone-dialog .asc-milestone-scroll th, .asc-milestone-dialog .asc-milestone-scroll td { white-space: normal; }
@@ -844,9 +874,15 @@ html { -webkit-tap-highlight-color: transparent; }
   .asc-milestone-dialog .asc-milestone-scroll th, .asc-milestone-dialog .asc-milestone-scroll td { padding: 0.45rem 0.25rem; font-size: var(--fs-xs); }
 }
 
+/* Wider phones: room for "No wins yet" on one line beside the longest name. */
+@media (min-width: 428px) and (max-width: 700px) {
+  #asc-tracker-cards .asc-card:not(.asc-open) { grid-template-columns: minmax(0, 1fr) 86px 86px 14px; }
+}
+
 /* The narrowest phones: smaller portrait and figures, so the longest name stays on one line beside them. */
 @media (max-width: 380px) {
-  #asc-tracker-cards .asc-card:not(.asc-open) { grid-template-columns: minmax(0, 1fr) 52px 52px 10px; column-gap: 4px; padding-inline: 6px; }
+  #asc-tracker-cards .asc-card { padding-inline: 6px; }
+  #asc-tracker-cards .asc-card:not(.asc-open) { grid-template-columns: minmax(0, 1fr) 52px 52px 10px; column-gap: 4px; }
   #asc-tracker-cards .asc-char { gap: 4px; }
   #asc-tracker-cards .asc-portrait { width: 28px; height: 28px; }
   #asc-tracker-cards .asc-big { font-size: var(--fs-lg); }
@@ -3541,6 +3577,7 @@ body.suppress-hover-tooltips .run-boon-wrap:is(.boon-reopened, .tip-open) .relic
 .cardface-l  { width: var(--card-l); }
 .cardface-xl { width: var(--card-xl); }
 .cardface.is-missing { background: var(--panel-2); border-radius: 3px; color: transparent; overflow: hidden; }
+span.fav-pic.is-missing { display: block; background: var(--panel-2); }
 
 /* When the tooltip carries a real card face it needs no chrome of its own. */
 .card-tooltip-face {
@@ -3691,6 +3728,7 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 .card-pop { display: none; position: fixed; z-index: 1001; pointer-events: none; filter: drop-shadow(0 6px 18px rgba(0,0,0,0.7)); }
 .card-pop.open { display: block; }
 .card-pop .cardface { display: block; }
+.card-pop-since { margin-top: 4px; padding: 0.25rem 0.5rem; background: var(--panel); border: 1px solid var(--panel-border); border-radius: 6px; font-size: var(--fs-xs); color: var(--text-dim); text-align: center; box-sizing: border-box; width: 0; min-width: 100%; }
 .nt-cardface-dim { opacity: 0.55; }
 /* A shop purchase: full brightness (the rest are dimmed) and a green glow in
    the "bought" tag's colour. No text over the card. */
@@ -3921,36 +3959,56 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
   #pivot-table td.cell .pct, #final-boss-win-table td.cell .pct { font-size: var(--fs-sm); }
   #pivot-table td.cell .meta, #final-boss-win-table td.cell .meta { font-size: var(--fs-xs); }
 
-  /* Card Stats: Pool, Type and Rarity are dropped (the filters above cover
-     them); the numbers stay. The table sets its widths inline, hence
-     !important. */
-  /* Auto layout: a fixed layout leaves the hidden columns' share of the width empty. A long card name
-     breaks inside the word rather than pushing the figure columns out of the panel. */
-  #cards-table-main { width: 100% !important; table-layout: auto; }
-  #cards-table-main .relics-name { gap: 6px; overflow-wrap: anywhere; }
-  #cards-table-main .relics-name { gap: 6px; }
-  #cards-who:not([hidden]) { display: flex; }
-  /* Room for four figure columns: yours, or (the You / All players switch)
-     the all-players four in their place. */
-  #cards-table-main:not(.show-all) th:nth-child(n+9), #cards-table-main:not(.show-all) td:nth-child(n+9),
-  #cards-table-main.show-all th:nth-child(n+5):nth-child(-n+8), #cards-table-main.show-all td:nth-child(n+5):nth-child(-n+8) { display: none; }
+  /* Card Stats: Pool, Type and Rarity are dropped (the filters above cover them); the numbers stay. */
   #cards-table-main th:nth-child(n+2):nth-child(-n+4),
   #cards-table-main td:nth-child(n+2):nth-child(-n+4) { display: none; }
-  #cards-table-main th { white-space: normal !important; padding: 0.3rem 0.15rem !important; font-size: var(--fs-xs) !important; letter-spacing: 0 !important; vertical-align: bottom; }
-  #cards-table-main th:first-child { width: auto !important; }
-  /* Widths only for the four figure columns on show: a hidden column's width would still be reserved. */
-  #cards-table-main:not(.show-all) th:nth-child(5), #cards-table-main.show-all th:nth-child(9)  { width: 46px !important; }
-  #cards-table-main:not(.show-all) th:nth-child(6), #cards-table-main.show-all th:nth-child(10) { width: 50px !important; }
-  #cards-table-main:not(.show-all) th:nth-child(7), #cards-table-main.show-all th:nth-child(11) { width: 50px !important; }
-  #cards-table-main:not(.show-all) th:nth-child(8), #cards-table-main.show-all th:nth-child(12) { width: 52px !important; }
-  #cards-table-main td { padding: 0.18rem 0.15rem !important; font-size: var(--fs-xs) !important; }
-  /* The You / All players switch already says which set is showing. */
-  #cards-thead .cards-groups { display: none; }
-  /* The column row is then the first on show, so its underlay takes the upward reach. */
-  #cards-thead .cards-groups + tr th::before { top: -4px; }
-  .cards-thumb-wrap { margin-right: 6px; }
   .cards-thumb { width: var(--cards-thumb-w); height: calc(var(--cards-thumb-w) * 0.75); }
-  #cards-table-main td:first-child { white-space: normal !important; }
+
+  /* Cards and Relics share one phone layout: the picture above the name, and four figure columns, each as
+     wide as its widest text plus the same gap (pickColgroup names the columns). */
+  :is(#cards-table-main, #relics-table) :is(th, td):first-child { padding-inline: 0; }
+  :is(#cards-table-main, #relics-table) :is(th.cards-num, td.relics-num) { padding-inline: 0; }
+  :is(#cards-table-main, #relics-table) thead th { font-size: var(--fs-xs); white-space: normal; }
+  :is(#cards-table-main, #relics-table) td { padding-block: 0.3rem; font-size: var(--fs-xs); }
+  :is(#cards-table-main, #relics-table) td :is(.cards-key, .cards-count, .cards-none),
+  :is(#cards-table-main, #relics-table) td:is(.cards-key, .cards-count) { font-size: var(--fs-xs); font-weight: 400; color: var(--text); }
+  :is(#cards-table-main, #relics-table) .relics-name { display: flex; flex-direction: column; align-items: flex-start; gap: 0.15rem; font-size: var(--fs-xs); white-space: normal; overflow-wrap: anywhere; }
+  /* No gap before the sort arrow, so a sorted heading fits its column. */
+  :is(#cards-table-main, #relics-table) .sort-arrow { margin-left: 0; }
+  :is(#cards-table-main, #relics-table) col { width: auto !important; }
+  /* Each column holds its heading's widest line, sort arrow included, so sorting moves nothing. */
+  :is(#cards-table-main, #relics-table) col.col-offered { width: 3.95rem !important; }
+  :is(#cards-table-main, #relics-table) col.col-pickRate { width: 3.125rem !important; }
+  :is(#cards-table-main, #relics-table) :is(col.col-winPicked, col.col-picked) { width: 3.8rem !important; }
+  :is(#cards-table-main, #relics-table) col.col-winSkipped { width: 3.8rem !important; }
+  #cards-table-main.shops col.col-winSkipped { width: 4.4rem !important; }
+  #relics-table :is(col.col-obtained, col.col-winObtained) { width: 4.95rem !important; }
+  /* The relic table scrolls sideways, so its name column is stated: what the four figures and the fade leave. */
+  #relics-table col.col-title { width: max(4.75rem, calc(100vw - 20rem)) !important; }
+  /* Narrower than this the card table scrolls sideways instead of crushing the name. */
+  #cards-table-main { min-width: 19.5rem; }
+  #cards-table-main td.cards-name-cell { white-space: normal; }
+  #cards-table-main .cards-title-block { max-width: 100%; }
+  /* The Offered figures are right-aligned and short, so a long name runs into the room left of them. */
+  #cards-table-main td.cards-name-cell { overflow: visible; }
+  #cards-table-main td.cards-name-cell .relics-name { width: calc(100% + 1.2rem); max-width: none; }
+  #cards-table-main .cards-thumb-wrap { --cards-thumb-w: var(--card-s); margin: 0; }
+
+  /* The search box, the switches and the table share both edges, the same gap apart. */
+  :is(#cards-name-filter, #relics-name-filter) { max-width: none !important; width: 100%; box-sizing: border-box; }
+  #cards-view, #cards-who, #relics-table-who { width: 100%; box-sizing: border-box; margin-block: 0 0.75rem; }
+  :is(#cards-view, #cards-who, #relics-table-who) .roster-seg-btn { flex: 1; }
+
+  /* The relic favorites are pictures: the name under each says which relic it is. */
+  .fav-card-table.relics-fav-table .fav-name { display: -webkit-box; -webkit-line-clamp: 4; font-size: var(--fs-xs); }
+  /* Names stay whole words, so each of the three columns gives its name nearly all of its width. */
+  .fav-card-table.relics-fav-table tbody td { padding-inline: 0.15rem; }
+  .fav-card-table.relics-fav-table .fav-half { padding-inline: 0; }
+  /* As on Cards, a long relic name runs into the room left of the Offered figures. While columns are scrolled
+     under the name column it is cut at its own edge, so it never sits on a figure. */
+  #relics-table td:first-child { overflow: visible; }
+  #relics-table td:first-child .relics-name { width: calc(100% + 1.2rem); max-width: none; }
+  .scrolled-x #relics-table td:first-child { overflow: clip; }
 
   /* Seed Data: four tight columns; what a search matched goes on its own
      line under the row instead of in a fifth column. */
@@ -4522,12 +4580,14 @@ html:not(:has(body[data-page]:not([data-page="overview"]))) { scroll-padding-top
   #shared-filter-bar .filter-pills .pill, #filter-page-slot .run-tag-btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
   #filter-page-slot .tag-filter-tags { min-width: 0; max-width: 100%; }
 
-  /* The Favorites switches as selects on the heading's line; the button groups stay as their state. */
+  /* A button group as a select on the heading's line (Seeds). */
   .fav-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin-bottom: 0.25rem; }
   .chart-box .fav-head h2 { flex: 1; margin: 0; }
   .fav-selects { display: flex; gap: 0.4rem; }
   .fav-selects select { box-sizing: border-box; height: 44px; max-width: 100%; padding: 0 0.3rem; background: var(--inset); color: var(--text); border: 1px solid var(--line); border-radius: var(--r-ctl); font: inherit; font-size: var(--fs-sm); field-sizing: content; }
-  .fav-bychar .fav-bychar-bar, .chart-box > #relics-who.relics-who { display: none; }
+  /* The Cards and Relics switches: each on its own row, narrow enough for three choices side by side. */
+  .fav-bychar-bar { flex-direction: column; align-items: flex-start; }
+  .fav-bychar-bar .roster-seg-btn { padding-inline: 8px; font-size: var(--fs-sm); }
 
   /* Events: the search and Expand all share one row (the act chips are in the panel). */
   .events-filter { flex-wrap: nowrap; gap: 0.4rem; }
@@ -4571,8 +4631,10 @@ html:not(:has(body[data-page]:not([data-page="overview"]))) { scroll-padding-top
 
   /* Tables: words stay whole. The name column keeps a width that fits its longest word; a table that is wider than
      the screen scrolls sideways inside its own wrapper (.pivot-wrap), never the page. */
-  #cards-table-main .relics-name { overflow-wrap: normal; word-break: normal; }
-  #relics-table .relics-name { overflow-wrap: break-word; word-break: normal; }
+  /* A name breaks inside a word only when that word is wider than the column, with a hyphen. */
+  :is(#cards-table-main, #relics-table) .relics-name { min-width: 0; max-width: 100%; overflow-wrap: break-word; word-break: normal; -webkit-hyphens: auto; hyphens: auto; }
+  /* A relic's name is bare text, which only "anywhere" lets shrink to the column. */
+  #relics-table .relics-name { overflow-wrap: anywhere; }
   /* Narrow enough that the third figure column (Win % picked, Win % bought) is on screen. */
   #cards-table-main td:first-child, #cards-table-main th:first-child { min-width: 10.25rem; }
   /* The Seeds list flows with the page here, so its column headings stick below the filter bar, not under it. */
@@ -4646,8 +4708,8 @@ html.profile-loading .profile-loading-note { display: flex; margin-top: 48px; }
 @media (max-width: 900px) { html.profile-loading .profile-loading-note { margin-top: 32px; } }
 .help-tip-sub { color: var(--text-faint); }
 
-/* The narrowest phones: the card sits above its name, so the three figure columns still fit. */
-@media (max-width: 360px) {
+/* Narrow phones: the card sits above its name, so all four figure columns show. */
+@media (max-width: 409px) {
   #cards-table-main td:first-child, #cards-table-main th:first-child { min-width: 6.25rem; }
   #cards-table-main .relics-name { flex-direction: column; align-items: flex-start; gap: 2px; }
 }

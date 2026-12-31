@@ -351,6 +351,19 @@ class Tree(unittest.TestCase):
                          (ec.FAIL, "tools/a.py::T::test_x"))
         self.remove()
 
+    def test_a_changed_tool_adds_the_guard_the_selector_picks(self):
+        """Planted mistake: the guard has no result row here, so leaving it out would pass and adding it cannot."""
+        commit(self.repo, "bad.txt", "good")
+        commit(self.repo, "tools/guard.py")
+        sha = commit(self.repo, "tools/select_tests.py", "ALWAYS = ('tools/a.py', 'tools/b.py')\n"
+                     "GUARDS = ('tools/guard.py',)\ndef select(root, changed, tests):\n"
+                     "    return {t: 'x' for t in tests}, ''")
+        self.assertEqual(ec.tree_tests(self.repo, sha, self.wt, self.said.append, changed=("docs/a.md",))[0], ec.PASS)
+        self.remove()
+        self.assertEqual(ec.tree_tests(self.repo, sha, self.wt, self.said.append, changed=("tools/new.py",)),
+                         (ec.CANNOT, "no result row for tools/guard.py"))
+        self.remove()
+
     def test_workers_phases_and_no_second_run(self):
         self.assertEqual(ec.tree_tests(self.repo, self.good, self.wt, self.said.append, 4), (ec.PASS, ""))
         out = "\n".join(self.said)
