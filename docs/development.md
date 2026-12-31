@@ -609,7 +609,7 @@ The `cdk diff` for that file starts after gamma and the upload check, beside wha
 from before. After an interruption, plain `run` carries on from what is already done (an `undo` release too), and
 `run --dry-run` lists the steps. Exit codes: 0 done, 1 failed, 2 could not check, 3 waiting for approval.
 `run` and `merge` start by reading the month's spend from the `slay-my-stats-kill-switch` budget
-(`tools/spend_check.py`) and stop when that plus the release's estimated cost is over $2.10 (70% of $3), or when the
+(`tools/spend_check.py`) and stop when that plus the release's estimated cost is over $3.50 (70% of $5), or when the
 budget cannot be read. A rebuild and its backups are counted only when the release changes a file a rebuild reads.
 `--spend-ok "<reason>"` goes on anyway and is logged in
 `local_data/deploy-logs/spend-ok.log`. `undo`, a plain `run` of an undo release, `run --continue` and `--dry-run`
