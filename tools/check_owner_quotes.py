@@ -25,15 +25,17 @@ import subprocess
 import sys
 
 _WORD = r"""(?<![\w.'"`\[/-])owner(?:['\u2019]s)?(?![\w'"`\]\[(.=])"""
+_QUOTED = re.compile(_WORD + r""":?\s+(?:\w+\s+){0,3}["\u201c](?![\w.]+["\u201d]\s*[:,\]])""", re.I)
 PATTERNS = [
     re.compile(_WORD + r""".{0,40}?\b\d{4}-\d\d-\d\d\b""", re.I),
-    re.compile(_WORD + r""":?\s+(?:\w+\s+){0,3}["\u201c](?![\w.]+["\u201d]\s*[:,\]])""", re.I),
+    _QUOTED,
     re.compile(_WORD + r"""\s+(?:\w+\s+){0,2}?(?:said|asked|added|wants?|wrote|confirmed|picked|ruled|"""
                r"""prefers?|decided|wanted|reacted|rulings?|complaints?|complain\w*|angr\w+|annoy\w*)\b""", re.I),
     re.compile(r"\bhe (?:said|added|asked|wants)\b", re.I),
 ]
-# A code object key, not a remark: it opens the line or follows { or , and its quoted value has no space.
-_CODE_KEY = re.compile(r"""(^\s*|[{,]\s*)owner\s*:\s*(["'])[^"'\s]*\2(?=\s*[,}])""")
+# A code object key, not a remark: it opens the line or follows { or , and its quoted value is one plain token.
+# Only the quoted-passage pattern ignores it.
+_CODE_KEY = re.compile(r"""(^\s*|[{,]\s*)owner\s*:\s*(["'])[\w.%-]*\2(?=\s*[,}])""")
 SKIP_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".zip", ".gz", ".woff", ".woff2", ".ttf", ".bin")
 
 
@@ -53,8 +55,8 @@ def local_only_paths(staged: bool) -> list[str]:
 
 
 def is_hit(line: str) -> bool:
-    line = _CODE_KEY.sub(r"\1", line)
-    return any(p.search(line) for p in PATTERNS)
+    no_key = _CODE_KEY.sub(r"\1", line)
+    return any(p.search(no_key if p is _QUOTED else line) for p in PATTERNS)
 
 
 def _git(*args: str) -> str:

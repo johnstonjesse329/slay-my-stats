@@ -2406,7 +2406,8 @@ def check_ui(stage: str, commit: str | None, st: Step | None = None,
     changed since gamma's last pass can reach, side by side, on the built site, and stop on any failure
     (a cut-off pop-up, sideways scroll, a page that jumps, a bare 4-digit count, a script error ...). A file
     no list names runs every check, and says so. A check that can't run (no local profiles, no Playwright, a
-    browser that won't start, a timeout) is noted and doesn't stop the deploy. DEPLOY_SKIP_POPUPS=1,
+    browser that won't start, a timeout) is noted and doesn't stop the deploy, unless a check file
+    (ui_checks.CHECK_FILES) is among the changed files: then it stops. DEPLOY_SKIP_POPUPS=1,
     DEPLOY_SKIP_PARTNERS=1 and DEPLOY_SKIP_OVERFLOW=1 skip their groups.
     A job that already passed on the same committed files it depends on, borrowed inputs, local profiles and Python and
     Playwright versions (ui_proof_key; release.py export-check records them) is not run again, for up to
@@ -2428,7 +2429,9 @@ def check_ui(stage: str, commit: str | None, st: Step | None = None,
     skipped_groups = tuple(g for g, var in ui_checks.SKIP_VARS.items() if os.environ.get(f"DEPLOY_SKIP_{var}") == "1")
     for g in skipped_groups:
         print(f"Check: skipping the {g} checks (DEPLOY_SKIP_{ui_checks.SKIP_VARS[g]}=1).")
-    sel = ui_checks.select(popup_files_changed(commit))
+    files = popup_files_changed(commit)
+    strict = any(f in ui_checks.CHECK_FILES for f in files or [])   # a changed check must give a verdict
+    sel = ui_checks.select(files)
     todo = ui_checks.order_for_report(ui_checks.plan_jobs(sel, skipped_groups=skipped_groups))
     print("Check: " + ui_checks.describe(sel, skipped_groups=skipped_groups).replace("\n", "\nCheck: "), flush=True)
     if todo:
@@ -2438,6 +2441,8 @@ def check_ui(stage: str, commit: str | None, st: Step | None = None,
         return False
     users = LOCAL / "local_data" / "users"
     if not (users / "_index.json.gz").exists():
+        if strict:
+            raise DeployError(f"a page check changed and no check can run: no local profiles in {users}.")
         print(f"Check: no local profiles in {users}, skipping the UI checks.")
         st.skip("no local profiles")
         return False
@@ -2471,6 +2476,8 @@ def check_ui(stage: str, commit: str | None, st: Step | None = None,
     if failed:
         raise DeployError(f"UI check failed: {', '.join(failed)} (lines above). "
                           "Fix it, or DEPLOY_SKIP_OVERFLOW=1 / DEPLOY_SKIP_POPUPS=1 / DEPLOY_SKIP_PARTNERS=1 to deploy anyway.")
+    if unrun and strict:
+        raise DeployError(f"a page check changed and these gave no verdict: {', '.join(unrun)} (lines above).")
     # The selection covers every file changed since gamma's last pass, so a clean pass of it moves the chain.
     return not unrun and not skipped_groups and not changed
 

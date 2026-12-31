@@ -44,6 +44,12 @@ class CodeKey(unittest.TestCase):
             self.assertTrue(c.is_hit(line), line)
 
 
+    def test_the_key_exemption_does_not_hide_a_remark(self):
+        for line in (f'Shipped, {WORD}: "yes", 2026-12-28', f'- x, {WORD}: "no!", so cut',
+                     f'Bars, {WORD}: "Never!", then', f'{WORD}: "2026-12-30",'):
+            self.assertTrue(c.is_hit(line), line)
+
+
 class LocalOnly(unittest.TestCase):
     def test_steering_paths(self):
         for p in ("CLAUDE.md", "AGENTS.md", ".claude/agents/slay-feedback.md", "sub/CLAUDE.md",

@@ -168,7 +168,8 @@ CHECKS = (
 )
 # The checks' own files (check_domains.PAGE_CHECKS lists the same ones; tools/test_page_checks.py holds them equal). Not
 # imported from there: check_domains names "*.py", which deploy.py would read as every script being loadable.
-CHECK_FILES = frozenset(f for c in CHECKS for f in (c.own, *c.own_files))
+# stall_server.mjs is left out: check_month_stall.py uses it too.
+CHECK_FILES = frozenset(f for c in CHECKS for f in (c.own, *c.own_files)) - {"tools/stall_server.mjs"}
 # The full Overview-to-runs layout-shift run; only the nightly sweep (--all --full-cls) takes it.
 CLS_FULL = Check("cls_full", "check_cls.py", usual_s=400)
 

@@ -11,11 +11,11 @@ from fnmatch import fnmatchcase
 
 # The browser checks' own files: every script and own_files entry of tools/ui_checks.py CHECKS, and nothing else
 # (tools/test_page_checks.py holds the two equal). A change to one runs every page check (ui_checks.select).
-# ui_checks.py itself and helpers that other tools also use stay full.
+# ui_checks.py itself and helpers that other tools also use (stall_server.mjs) stay full.
 PAGE_CHECKS = tuple(f"tools/check_{n}.py" for n in (
     "bundle_smoke", "charts", "cls", "daily_only", "keyboard", "layout_shift", "nav_overlap", "numbers", "overflow",
     "partners_sections", "phone_tables", "polish", "popups", "portraits", "run_link", "sibling_pages", "table_clip",
-)) + ("tools/partners_pages.py", "tools/stall_server.mjs")
+)) + ("tools/partners_pages.py",)
 
 # (domain, light, patterns), in order: the first match wins, except that "full" is looked at before every other.
 # "*" crosses folders.

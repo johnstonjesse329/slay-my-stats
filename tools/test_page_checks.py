@@ -19,7 +19,7 @@ BY_NAME = pytest.mark.parametrize("check", uc.CHECKS, ids=lambda c: c.name)
 
 def table_gaps(table):
     """What differs between the domain's files and the files of `table`."""
-    return set(cd.PAGE_CHECKS) ^ {f for c in table for f in (c.own, *c.own_files)}
+    return set(cd.PAGE_CHECKS) ^ ({f for c in table for f in (c.own, *c.own_files)} - {"tools/stall_server.mjs"})
 
 
 def test_the_domain_is_the_tables_files():
@@ -32,6 +32,12 @@ def test_the_domain_is_the_tables_files():
 @BY_NAME
 def test_a_check_removed_from_the_table_is_seen(check):
     assert table_gaps([c for c in uc.CHECKS if c is not check])
+
+
+def test_a_helper_another_tool_uses_stays_full():
+    assert cd.domain_of("tools/stall_server.mjs") == "full"
+    assert "tools/stall_server.mjs" not in uc.CHECK_FILES
+    assert set(uc.select(["tools/stall_server.mjs"]).picked) == {"run_link"}
 
 
 def test_what_decides_a_release_stays_full():
@@ -79,3 +85,5 @@ def test_the_runner_fails_a_broken_check(copied_tools, check, breakage):
     finally:
         script.write_bytes(good)
     assert got.status == "FAILED", got.err[-500:]
+    # An unbroken check can fail too (no dist/), so the failure has to be the planted one.
+    assert ("SyntaxError" if breakage == "def (:" else "no_such_module_planted") in got.err, got.err[-500:]

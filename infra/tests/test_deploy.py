@@ -809,6 +809,16 @@ class UiBaselineRecordedByCheckUi(unittest.TestCase):
     def test_an_unrun_check_does_not(self):
         self.assertFalse(self.check(["dashboard.css"], code=2))
 
+    def test_a_changed_check_that_cannot_run_stops_the_deploy(self):
+        with self.assertRaisesRegex(deploy.DeployError, "no verdict"):
+            self.check(["tools/check_keyboard.py"], code=2)
+
+    def test_a_changed_check_with_no_profiles_stops_the_deploy(self):
+        (deploy.LOCAL / "local_data" / "users" / "_index.json.gz").unlink()
+        with self.assertRaisesRegex(deploy.DeployError, "no local profiles"):
+            self.check(["tools/check_keyboard.py"])
+        self.assertFalse(self.check(["dashboard.css"]))
+
     def test_nothing_to_run_does_not(self):
         self.assertFalse(self.check([]))
 
