@@ -1,20 +1,300 @@
 {
-  "branch": "claude/rating-cut-rounding",
-  "summary": "A run or act exactly on a rating cut reads the same on the page as in the site's stored figures",
-  "acceptance": [
-    "A run or act whose damage or turns sit exactly on a cut reads Mid, not Rough or Hype by a rounding error"
-  ],
-  "numbers": ["Run page: ratings | Hype, Mid, Rough, OP and cut points"],
-  "player": "rengaket",
-  "checks": [
-    {
-      "name": "A run exactly on the Rough cut reads Mid",
-      "path": "/u/{player}#detail/1791337045",
-      "ready_when": ".run-act-marks .ram-word",
-      "expect": [
-        {"selector": ".run-act-marks .ram-word.meeting", "new": true, "visible": true},
-        {"selector": ".run-act-marks .ram-word.behind", "max": 0, "new": true}
+ "branch": "claude/rating-cut-rounding",
+ "summary": "A run or act exactly on a rating cut reads the same on the page as in the site's stored figures",
+ "acceptance": [
+  "A run or act whose damage or turns sit exactly on a cut reads Mid, not Rough or Hype by a rounding error"
+ ],
+ "numbers": [
+  "Run page: ratings | Hype, Mid, Rough, OP and cut points"
+ ],
+ "player": "fartman",
+ "checks": [
+  {
+   "name": "A run exactly on the Hype cut reads Mid",
+   "path": "/u/{player}#detail/1797737564",
+   "fight_demand_stub": {
+    "encounters": {
+     "ENCOUNTER.NIBBITS_WEAK": {
+      "pool": [
+       44,
+       46
+      ],
+      "many": false,
+      "count": 1,
+      "tiers": [
+       {
+        "turns": 3.6,
+        "taken": 2.33,
+        "rate": 0.9,
+        "n": 1020,
+        "fast": 3,
+        "light": 0.0,
+        "slow": 5,
+        "gross": {
+         "total": 3.35,
+         "rate": 1.02,
+         "light": 0.0,
+         "heavy": 2.33
+        },
+        "heavy": 3.0,
+        "coop": {
+         "turns": 3.74,
+         "taken": 2.04,
+         "rate": 0.74,
+         "n": 466,
+         "fast": 3,
+         "light": 0.0,
+         "slow": 5,
+         "gross": {
+          "total": 2.95,
+          "rate": 0.84,
+          "light": 0.12,
+          "heavy": 1.67
+         },
+         "heavy": 1.75
+        }
+       },
+       {
+        "turns": 4.02,
+        "taken": 2.99,
+        "rate": 0.99,
+        "n": 459,
+        "fast": 3,
+        "light": 0.0,
+        "slow": 5,
+        "gross": {
+         "total": 3.78,
+         "rate": 1.05,
+         "light": 0.0,
+         "heavy": 2.33
+        },
+        "heavy": 3.0,
+        "coop": {
+         "turns": 3.82,
+         "taken": 2.67,
+         "rate": 0.95,
+         "n": 98,
+         "fast": 3,
+         "light": 0.06,
+         "slow": 5,
+         "gross": {
+          "total": 3.47,
+          "rate": 0.9,
+          "light": 0.08,
+          "heavy": 1.75
+         },
+         "heavy": 1.94
+        }
+       }
       ]
+     },
+     "ENCOUNTER.FUZZY_WURM_CRAWLER_WEAK": {
+      "pool": [
+       56,
+       58
+      ],
+      "many": false,
+      "count": 1,
+      "tiers": [
+       {
+        "turns": 3.8,
+        "taken": 0.8,
+        "rate": 0.29,
+        "n": 1005,
+        "fast": 3.0,
+        "light": 0.0,
+        "slow": 5.0,
+        "gross": {
+         "total": 1.29,
+         "rate": 0.32,
+         "light": 0.0,
+         "heavy": 1.2
+        },
+        "heavy": 0.75,
+        "coop": {
+         "turns": 3.9,
+         "taken": 1.11,
+         "rate": 0.38,
+         "n": 439,
+         "fast": 3.0,
+         "light": 0.0,
+         "slow": 5.0,
+         "gross": {
+          "total": 1.65,
+          "rate": 0.4,
+          "light": 0.0,
+          "heavy": 0.88
+         },
+         "heavy": 1.0
+        }
+       },
+       {
+        "turns": 4.25,
+        "taken": 1.53,
+        "rate": 0.47,
+        "n": 453,
+        "fast": 3.0,
+        "light": 0.0,
+        "slow": 6.0,
+        "gross": {
+         "total": 2.12,
+         "rate": 0.48,
+         "light": 0.0,
+         "heavy": 1.33
+        },
+        "heavy": 1.33,
+        "coop": {
+         "turns": 4.33,
+         "taken": 1.5,
+         "rate": 0.45,
+         "n": 79,
+         "fast": 3.0,
+         "light": 0.0,
+         "slow": 5.0,
+         "gross": {
+          "total": 2.17,
+          "rate": 0.5,
+          "light": 0.0,
+          "heavy": 0.92
+         },
+         "heavy": 1.1
+        }
+       }
+      ]
+     },
+     "ENCOUNTER.SLIMES_WEAK": {
+      "pool": [
+       52,
+       55
+      ],
+      "many": true,
+      "count": 3,
+      "tiers": [
+       {
+        "turns": 4.12,
+        "taken": 1.96,
+        "rate": 0.63,
+        "n": 1009,
+        "fast": 3,
+        "light": 0.0,
+        "slow": 5,
+        "gross": {
+         "total": 2.86,
+         "rate": 0.69,
+         "light": 0.0,
+         "heavy": 1.75
+        },
+        "heavy": 1.75,
+        "coop": {
+         "turns": 4.18,
+         "taken": 1.97,
+         "rate": 0.62,
+         "n": 466,
+         "fast": 3,
+         "light": 0.0,
+         "slow": 5,
+         "gross": {
+          "total": 2.82,
+          "rate": 0.69,
+          "light": 0.0,
+          "heavy": 1.38
+         },
+         "heavy": 1.4
+        }
+       },
+       {
+        "turns": 4.38,
+        "taken": 1.91,
+        "rate": 0.57,
+        "n": 482,
+        "fast": 3,
+        "light": 0.0,
+        "slow": 6,
+        "gross": {
+         "total": 2.43,
+         "rate": 0.54,
+         "light": 0.0,
+         "heavy": 1.5
+        },
+        "heavy": 1.5,
+        "coop": {
+         "turns": 4.39,
+         "taken": 2.58,
+         "rate": 0.76,
+         "n": 94,
+         "fast": 3.0,
+         "light": 0.0,
+         "slow": 5.0,
+         "gross": {
+          "total": 3.38,
+          "rate": 0.78,
+          "light": 0.12,
+          "heavy": 1.41
+         },
+         "heavy": 1.44
+        }
+       }
+      ]
+     }
+    },
+    "cuts": {
+     "acts": [
+      {
+       "guard": [
+        0.761,
+        1.548
+       ],
+       "pace": [
+        0.907,
+        1.135
+       ]
+      },
+      {
+       "guard": [
+        0.728,
+        1.706
+       ],
+       "pace": [
+        0.886,
+        1.169
+       ]
+      },
+      {
+       "guard": [
+        0.699,
+        1.959
+       ],
+       "pace": [
+        0.874,
+        1.196
+       ]
+      }
+     ],
+     "run": {
+      "guard": [
+       0.765,
+       1.486
+      ],
+      "pace": [
+       0.909,
+       1.125
+      ]
+     }
     }
-  ]
+   },
+   "ready_when": ".run-act-marks > .ram-run .ram-word",
+   "expect": [
+    {
+     "selector": ".run-act-marks > .ram-run .ram-word.meeting",
+     "new": true,
+     "visible": true
+    },
+    {
+     "selector": ".run-act-marks > .ram-run .ram-word.ahead",
+     "max": 0,
+     "new": true
+    }
+   ]
+  }
+ ]
 }
