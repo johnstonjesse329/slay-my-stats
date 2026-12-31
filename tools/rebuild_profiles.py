@@ -528,6 +528,7 @@ def main():
     scoped = "--scoped" in args and "--all" not in args
     if scoped:
         targets = plan_scoped(store, players, targets, workers, dry_run, "--verbose" in args)
+    targets = handler.biggest_first(store, targets)
 
     opts = {"stale": "--stale" in args, "dry_run": dry_run, "strict": strict, "allow_drop": sorted(allow_drop)}
 

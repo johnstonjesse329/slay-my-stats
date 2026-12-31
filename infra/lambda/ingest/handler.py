@@ -3742,6 +3742,22 @@ def _invoke_worker(steam_id: str, dry_run: bool, client=None, links: bool = Fals
     return out
 
 
+def biggest_first(store, steam_ids) -> list[str]:
+    """The players in the order to hand them to a rebuild: most bytes of raw/ plus telemetry/
+    objects first (from the listings alone), ties and players with neither by ID. If the sizes
+    can't be listed, ID order."""
+    sizes = {}
+    try:
+        for kind in ("raw/", "telemetry/"):
+            for key, size in store.list_sizes(kind, sys.maxsize):
+                steam_id = key.split("/")[1]
+                sizes[steam_id] = sizes.get(steam_id, 0) + size
+    except Exception as e:  # noqa: BLE001 -- the order only saves time; it must not fail a rebuild
+        print(f"WARNING: could not list upload sizes ({type(e).__name__}): rebuilding in ID order.")
+        return sorted(steam_ids)
+    return sorted(steam_ids, key=lambda s: (-sizes.get(s, 0), s))
+
+
 def _rebuild_targets(store, event: dict) -> list[str]:
     """Steam IDs to rebuild: the ones named, or (all) everyone with a profile or a raw upload."""
     if event.get("steamIds"):
@@ -3825,7 +3841,7 @@ def rebuild_handler(event, context):
     if not event.get("statsOnly"):
         if not (event.get("all") or event.get("steamIds")):
             raise ValueError('Say which players: {"all": true} or {"steamIds": [...]}.')
-        targets = _rebuild_targets(store, event)
+        targets = biggest_first(store, _rebuild_targets(store, event))
         nothing = set()  # players with nothing to build a profile from
         for n in range(int(event.get("passes", 2))):
             if n and dry_run:
