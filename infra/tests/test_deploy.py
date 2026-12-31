@@ -1180,6 +1180,8 @@ class ProfileRebuildGuard(unittest.TestCase):
                 args = [call.args[0] for call in deploy.run.call_args_list]
                 self.assertEqual([Path(arg[1]).name for arg in args], ["rebuild_profiles.py", "rebuild_stats.py"])
                 self.assertIn("--strict", args[0])
+                cache = str(deploy.main_checkout().parent / "smst-s3-cache" / "blobs")
+                self.assertEqual([c.kwargs["env"]["SMS_BLOB_CACHE"] for c in deploy.run.call_args_list], [cache, cache])
                 self.assertTrue(all(arg[-1] == deploy.DATA_BUCKETS["prod"] for arg in args))
                 self.s3.put_object.assert_called_with(Bucket=deploy.DATA_BUCKETS["prod"], Key=deploy.PROFILE_REBUILD_KEY,
                                                         Body=json.dumps(self.inputs).encode(), ContentType="application/json",

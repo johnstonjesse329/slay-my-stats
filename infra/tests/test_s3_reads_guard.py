@@ -14,6 +14,7 @@ TOOLS = Path(__file__).resolve().parent.parent.parent / "tools"
 # states its reason. New bulk readers use tools/s3_cache.py; listing a whole prefix is not a
 # reason for an exception.
 ALLOWLIST = {
+    "blob_cache.py",          # is itself a cache: the rebuild tools' reads of these prefixes go through it
     "find_unknown_ids.py",    # one-off scan of the unknown-ID hold; predates the cache
     "rebuild_profiles.py",    # deploy-time rebuild tooling: must see live data
     "rebuild_scope.py",       # deploy-time rebuild tooling: must see live data
