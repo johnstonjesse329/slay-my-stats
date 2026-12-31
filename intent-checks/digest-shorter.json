@@ -8,7 +8,7 @@
     {
       "name": "A won three-act run is marked",
       "path": "/u/{player}#detail/1796183936",
-      "ready_when": "#detail-content .chart-box",
+      "ready_when": ".detail-run-item .detail-run-char",
       "expect": [
         {"selector": "#detail-content[data-full-run]", "min": 1, "new": true}
       ]
