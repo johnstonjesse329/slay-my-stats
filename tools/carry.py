@@ -1,6 +1,6 @@
 """Which test passes of an earlier commit still hold for this one.
 
-A pass is kept only when nothing the test file reaches changed: the whole import chain and every file named on the
+A changed data file drops every pass. Otherwise a pass is kept only when nothing the test file reaches changed: the whole import chain and every file named on the
 way, which is stricter than the selection (tools/areas.py). A test that can open a file under a name built at run
 time never keeps its pass, a changed file no test can be linked to drops every pass, and so does a change to how
 tests run.
@@ -16,8 +16,8 @@ import areas
 import select_tests
 
 DROP_ALL = ("tools/run_tests.py", "tools/carry.py", "test_baseline_failures.json") + areas.EVERY_TEST
-SELECTORS = ("tools/areas.py", "tools/select_tests.py")   # they choose tests and change no result
-LISTING = {"glob", "rglob", "iterdir", "walk", "listdir", "scandir", "import_module", "run_path", "spec_from_file_location"}
+SELECTORS = ("tools/areas.py",)   # it chooses tests and changes no result
+LISTING = {"glob", "rglob", "iterdir", "walk", "listdir", "scandir", "import_module", "run_path", "spec_from_file_location", "missing_imports"}
 
 
 def built_names(source: str) -> bool:
@@ -56,6 +56,9 @@ def keep(root: Path, passed: list[str], changed: list[str]) -> tuple[set, str]:
     for path in changed:
         if areas._match(path, DROP_ALL):
             return set(), f"{path} changes how every test runs"
+    for path in changed:   # a helper can build a data file's name, so its readers cannot all be found
+        if not path.endswith(".py") and not areas._match(path, areas.TEXT + areas.STYLES + areas.PAGE):
+            return set(), f"{path} is data a test may read under a name built at run time"
     graph = select_tests.Graph(root, select_tests.py_files(root), changed)
     if graph.broken:
         return set(), f"{graph.broken[0]} cannot be read"
@@ -73,7 +76,7 @@ def keep(root: Path, passed: list[str], changed: list[str]) -> tuple[set, str]:
         reached = graph.dependents((direct - set(SELECTORS)) | {path})
         if areas._match(path, areas.PAGE):
             reached |= set(select_tests.select(root, [path], sorted(tests))[0])
-        elif not (reached & tests or path in tests) and not areas._match(path, areas.TEXT + areas.STYLES):
+        elif path.endswith(".py") and not (reached & tests or path in tests):
             if not Path(path).name.startswith("test_"):
                 return set(), f"no test can be linked to {path}"
         affected |= reached

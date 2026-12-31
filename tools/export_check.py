@@ -107,7 +107,10 @@ def tree_tests(local: Path, sha: str, wt: Path, say=print, workers: int = TREE_W
             own = set(runpy.run_path(str(wt / "tools" / "areas.py"))["pick"](wt, list(changed), have)[0]) - set(files)
             if own:
                 import release_run
-                release_run.copy_game_data(local, wt)
+                try:
+                    release_run.copy_game_data(local, wt)
+                except release_run.Stop as e:   # tests that need it show NO DATA
+                    say(f"export-check: {e}")
                 files += sorted(own)
                 workers, deadline = max(workers, 6), 1500
         if missing := [f for f in files if not (wt / f).is_file()]:

@@ -58,7 +58,7 @@ def stage_cost() -> tuple[float, float]:
 # What can make a deploy rebuild every stored run: deploy.profile_rebuild_inputs() reads these (and the known game IDs,
 # which change with the data files and their builder).
 REBUILD_FROM = ("run.py", "infra/lambda/ingest/*", "tools/power_curve/derive_telemetry.py", "tools/build_known_ids.py",
-                "tools/deploy.py", "tools/rebuild_*", "[!/]*.json", "tools/game_builds_policy.json")
+                "tools/deploy.py", "tools/rebuild_*", "*.json", "tools/game_builds_policy.json")
 
 
 def may_rebuild(changed) -> bool:

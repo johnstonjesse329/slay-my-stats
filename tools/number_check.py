@@ -41,9 +41,10 @@ def makes_numbers(path: str, rules) -> bool:
     from number_checks import registry
     if registry.irrelevant(path) or path in ORCHESTRATION:
         return False
-    if registry.checks_changed(path) or path in ("tools/number_check.py", "tools/release_data_check.py"):
+    if registry.checks_changed(path) or path.startswith(("tools/number_check", "tools/release_data_check")):
         return True
-    return any(PurePosixPath(path).full_match(n) for rule in rules for n in rule.needs)
+    needs = [n for rule in rules for n in rule.needs] + [n for wanted in registry.NEEDS.values() for n in wanted]
+    return any(PurePosixPath(path).full_match(n) for n in needs)
 
 
 def digest(repo, ref: str, inputs: dict, folder=None) -> str:

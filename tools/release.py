@@ -1950,6 +1950,15 @@ def mark_shipped(repo, stage: str, sha: str, say=print) -> int:
 
 # ---- CLI ----
 
+def game_data_newer(common: Path) -> bool:
+    """True when the ignored game data changed after prod last shipped (or that is unknown): a rebuild reads it."""
+    stamp = common / "slay-my-stats-prod-ok"
+    if not stamp.is_file():
+        return True
+    since = stamp.stat().st_mtime
+    return any(f.is_file() and f.stat().st_mtime > since for f in _run().game_data_files(common.parent))
+
+
 def release_changes(repo, names) -> list | None:
     """The files a release of `names` (or every queued branch) would change on prod; None when that is unknown."""
     try:
@@ -1957,6 +1966,13 @@ def release_changes(repo, names) -> list | None:
         base = f"origin/{cfg['BASE']}"
         entries = read_state(repo)["entries"]
         tips = [e["sha"] for b, e in entries.items() if (b in names if names else e["state"] == "ready")]
+        import ship
+        for stage in ("gamma", "prod"):   # a rollback owes a rebuild whatever this release changes
+            marker = ship.read_rebuild_marker(stage, strict=True)
+            if marker and marker.get("rolled_back"):
+                return None
+        if game_data_newer(common_dir(repo)):   # ignored files, so no diff lists them
+            return None
         return sorted({f for tip in [f"origin/{cfg['GAMMA']}", *tips] for f in changed_files(repo, base, tip)})
     except Exception:  # noqa: BLE001 - unknown is estimated in full
         return None
