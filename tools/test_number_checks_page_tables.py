@@ -360,13 +360,21 @@ class Ratings(unittest.TestCase):
                             seats={pub["ts"]: 0})
             real, replies = page_tables.node_ask, []
             page_tables.node_ask = lambda q: replies.append(real(q)) or replies[-1]
+            def planted(q):
+                reply = copy.deepcopy(replies[0])
+                reply["runs"]["1700000000"]["acts"][0][5] = "ahead"
+                return reply
+
             try:
                 _, bad, _ = page_tables.ratings_partial(player)
+                page_tables.node_ask = planted
+                _, caught, _ = page_tables.ratings_partial(player)
             finally:
                 page_tables.node_ask = real
         got = replies[0]["runs"]["1700000000"]
         self.assertEqual([got["acts"][0][5], got["total"][4]], ["meeting", "meeting"])
         self.assertEqual([b for b in bad if "per rating" not in b[0]], [])
+        self.assertTrue([b for b in caught if "act and run words" in b[0]])
 
 
 if __name__ == "__main__":
