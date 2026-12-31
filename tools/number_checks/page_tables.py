@@ -682,7 +682,7 @@ def reading(f, demand):
     end = f["nodes"][-1] if f["nodes"] else None
     # An abandoned run's gold there is the fight's reward, except the 12 Maw Bank pays on entering the room.
     reward = end and f["abandoned"] and end["gold"] > 0 and not (
-        end["gold"] == 12 and any(r[0] == "RELIC.MAW_BANK" for r in f["held_relics"]))
+        end["gold"] == 12 and "RELIC.MAW_BANK" in f["relic_ids"])
     died_in = None if (f["won"] or not end or end["came_through"] or reward) else end
     tier, acts = int((f["asc"] or 0) >= TOUGH), {}
     for n in fights:

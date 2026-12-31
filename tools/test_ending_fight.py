@@ -55,6 +55,8 @@ CASES = {
     "abandoned with Maw Bank's 12": (run(death(goldGained=12), end={"abandoned": True},
                                          finalRelics=[{"id": "RELIC.MAW_BANK"}]), True),
     "abandoned with 12, no Maw Bank": (run(death(goldGained=12), end={"abandoned": True}), False),
+    "abandoned with 12, Maw Bank lost": (run(death(goldGained=12), end={"abandoned": True},
+                                             relicsLost=[["RELIC.MAW_BANK", 2]]), False),
     "abandoned with Maw Bank and a reward": (run(death(goldGained=27), end={"abandoned": True},
                                                  finalRelics=[{"id": "RELIC.MAW_BANK"}]), False),
     "card offer": (run(node(3, 80, turns=40, hp=0)), False),
@@ -96,9 +98,11 @@ class NumberChecks(unittest.TestCase):
         for name, (case, _) in CASES.items():
             nodes = [{**n, "fight": n["enc"], "gold": n.get("goldGained", 0),
                       "came_through": n.get("hpAfter", 0) > 0 or check.offered(n)} for n in case["timeline"]]
-            held = [(r["id"], 1, None) for r in case.get("finalRelics", [])]
+            final = [r["id"] for r in case.get("finalRelics", [])]
+            held = [(i, 1, None) for i in [*final, *(r[0] for r in case.get("relicsLost", []))]]  # as page.py builds it
             acts, total = page_tables.reading({"nodes": nodes, "won": case["won"], "asc": 0, "mp": False,
-                                               "abandoned": check.abandoned(case), "held_relics": held}, DEMAND)
+                                               "abandoned": check.abandoned(case), "held_relics": held,
+                                               "relic_ids": final}, DEMAND)
             want = check.python_reading(case, DEMAND)
             self.assertEqual([row[:6] for row in acts], [[a["act"] + 1, *(a[k] for k in keys)] for a in want["acts"]], name)
             self.assertEqual(total[:5], [want["run"][k] for k in keys], name)
