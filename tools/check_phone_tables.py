@@ -1,5 +1,6 @@
 """
-Browser check of the tables on a phone, in WebKit (the iPhone's engine) at 375, 390 and 430 px. Local only: it starts
+Browser check of the tables on a phone, in WebKit (the iPhone's engine) at 375, 390 and 430 px, and of the Cards and
+Relics table row names on wider screens (WIDE, the same engine). Local only: it starts
 its own preview server (like tools/check_overflow.py) and never touches a live site.
 
     python tools/check_phone_tables.py [--pages cards,relics,...] [--all] [--plant NAME] [-v]
@@ -32,6 +33,10 @@ What fails, one line each ("FAIL <width> <page> <view> <what>: <detail>"):
   word break       a Cards or Relics name (favorites or table) broken inside a word that fits its column; every
                    card and relic name in the game data is tried. The words in TOO_WIDE are a NOTE.
 
+The wider pass opens Cards and Relics once each, resizes to every WIDE size and has one rule:
+  name cut         a table row name on screen (not the favorites above) is clipped, ellipsed, outside its cell or broken inside a word; every card
+                   and relic name in the game data is tried in the first row. Also fails with no names to read.
+
 Each visible figure heading of a pick table is also clicked, and the headings read again for "sort arrow"
 (wrapped or missing) and "heading cut".
 
@@ -50,6 +55,8 @@ import check_overflow as co                                                     
 import check_sibling_pages as sp                                                            # noqa: E402
 
 WIDTHS = ((375, 812), (390, 844), (430, 932))
+# Tablet to just past the last width the Cards table tightens at (dashboard.css).
+WIDE = ((701, 900), (768, 1024), (901, 800), (1024, 768), (1151, 800), (1280, 720), (1501, 900))
 GAP = 5
 INSET = 12
 # name: (path after the server's address, enforced). "{p}" is the profile.
@@ -78,7 +85,7 @@ TOO_WIDE = {"table": {"Metamorphosis", "Enlightenment"}}
 # Every name in the game data is put into the first favorite and the first table row; a word split over two lines is
 # a fault, unless TOO_WIDE lists it.
 WORDS_JS = r"""
-([page, names, tooWide]) => {
+([page, names, tooWide, wide]) => {
   const out = [], seen = new Set();
   const root = document.querySelector(`#page-${page}`);
   const shown = e => e.getClientRects().length > 0;
@@ -90,7 +97,18 @@ WORDS_JS = r"""
     return td.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight)
       + (el.closest(".relics-name") ? 1.2 * parseFloat(getComputedStyle(document.documentElement).fontSize) : 0);
   };
+  // Wide screens: is this name hidden in part, or outside its cell? One line per table, with a count.
+  const cuts = new Set();
+  const cut = el => {
+    const box = el.closest("td"), edge = box.getBoundingClientRect();
+    const range = document.createRange(); range.selectNodeContents(el);
+    const hidden = [el, box].some(e => getComputedStyle(e).overflowX !== "visible" && e.scrollWidth > e.clientWidth + 1)
+      || el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1;
+    if (!hidden && ![...range.getClientRects()].some(r => r.width && (r.left < edge.left - 1 || r.right > edge.right + 1))) return;
+    cuts.add(el.textContent.trim());
+  };
   const check = (el, node) => {
+    if (wide) cut(el);
     for (const m of node.nodeValue.matchAll(/[^\s-]+-?/g)) {
       const r = document.createRange(); r.setStart(node, m.index); r.setEnd(node, m.index + m[0].length);
       const tops = new Set([...r.getClientRects()].filter(b => b.width > 0.5).map(b => Math.round(b.top / 6)));
@@ -105,13 +123,15 @@ WORDS_JS = r"""
       if (!seen.has(key)) { seen.add(key); out.push([fits ? "word break" : "wide word", `${kind} "${m[0]}": ${width.toFixed(1)}px in ${room(el).toFixed(1)}px`]); }
     }
   };
-  const all = [...root.querySelectorAll(".fav-name, tbody .relics-name .cards-title-block, tbody .relics-name:not(:has(.cards-title-block))")].filter(e => shown(e) && textNode(e));
+  const all = [...root.querySelectorAll(".fav-name, tbody .relics-name .cards-title-block, tbody .relics-name:not(:has(.cards-title-block))")].filter(e => shown(e) && textNode(e) && !(wide && e.matches(".fav-name")));
   all.forEach(el => check(el, textNode(el)));
   [all.find(e => e.matches(".fav-name")), all.find(e => !e.matches(".fav-name"))].filter(Boolean).forEach(el => {
     const node = textNode(el), old = node.nodeValue;
     for (const name of names) { node.nodeValue = name; check(el, node); }
     node.nodeValue = old;
   });
+  if (wide && !all.some(e => !e.matches(".fav-name"))) out.push(["name cut", "table: no names to read"]);
+  if (cuts.size) out.push(["name cut", `table: ${cuts.size} names cut or out of their cell, first "${[...cuts][0]}"`]);
   return out;
 }
 """
@@ -145,6 +165,7 @@ PLANTS = {
     "button": _style("#cards-who-all, #relics-table-who-all { display: none !important; }"),
     "name": "document.querySelector('#page-{page} tbody .relics-name').childNodes.forEach(n => { if (n.nodeType === 3) n.textContent = ''; else if (n.className === 'cards-title-block') n.textContent = ''; })",
     "gap": "document.querySelectorAll('#page-{page} tbody td.cards-key span').forEach(s => { s.style.position = 'relative'; s.style.left = '-40px'; })",
+    "ellipsis": _style("#cards-table-main td.cards-name-cell { overflow: hidden !important; text-overflow: ellipsis !important; white-space: nowrap !important; }"),
     "picture": "const e = document.querySelector('#page-{page} #{page}-tbody, #{page}-tbody').querySelectorAll('tr')[2].querySelector('.cardface, .fav-pic'); e.style.width = '20px'; e.style.height = '20px'",
 }
 
@@ -431,7 +452,7 @@ def check_page(browser, base, slug, size, name, plant, verbose):
             if name in PICK_TABLES:
                 if not page.locator(f"#{PICK_TABLES[name]}").is_visible():
                     faults.append(["no rows", f"{PICK_TABLES[name]}: not on screen"])
-                faults += page.evaluate(WORDS_JS, [name, game_names(name), {k: sorted(v) for k, v in TOO_WIDE.items()}])
+                faults += page.evaluate(WORDS_JS, [name, game_names(name), {k: sorted(v) for k, v in TOO_WIDE.items()}, False])
                 faults += click_headings(page, name, plant)
             seen = set()
             for what, detail in faults:
@@ -439,6 +460,33 @@ def check_page(browser, base, slug, size, name, plant, verbose):
                     seen.add((what, detail))
                     fails.append((label, name, view, what, detail))
         fails += [(label, name, "-", "script error", e) for e in errors[:3]]
+    finally:
+        ctx.close()
+    return fails
+
+
+def check_wide(browser, base, slug, name, plant, verbose):
+    """The "name cut" rule at every WIDE size, on one load of the page: a resize redraws the table."""
+    path = PAGES[name][0]
+    ctx, page, errors = co.open_profile(browser, base, slug, (*WIDE[0], 1, False), path[path.index("#"):], False,
+                                        on_page=sp.fixtures_on)
+    fails = []
+    try:
+        page.wait_for_load_state("load")
+        page.wait_for_selector(f"#page-{name}[data-ready]", state="attached", timeout=30000)
+        co.settle(page, 1200)
+        for width, height in WIDE:
+            page.set_viewport_size({"width": width, "height": height})
+            page.wait_for_timeout(500)
+            if plant:
+                page.evaluate(f"() => {{ {PLANTS[plant].replace('{page}', name)} }}")
+            found = page.evaluate(WORDS_JS, [name, game_names(name), {}, True])
+            if verbose:
+                print(f"read {width} {name} wide: {len(found)} faults")
+            # A broken word is this rule too; on these widths no word is allowed to be too wide.
+            fails += [(f"{width}", name, "wide", "name cut", detail if what == "name cut" else f"broken word, {detail}")
+                      for what, detail in found]
+        fails += [(f"{WIDE[0][0]}", name, "wide", "script error", e) for e in errors[:3]]
     finally:
         ctx.close()
     return fails
@@ -474,6 +522,8 @@ def main():
                 for size in WIDTHS:
                     for name in names:
                         found += check_page(browser, base, slug, size, name, args.plant, args.verbose)
+                for name in [n for n in names if n in PICK_TABLES]:
+                    found += check_wide(browser, base, slug, name, args.plant, args.verbose)
             finally:
                 browser.close()
     except Exception as exc:   # no verdict: not a pass
@@ -486,7 +536,7 @@ def main():
         enforced = PAGES[name][1] and what != "wide word"
         failed += enforced
         print(f"{'FAIL' if enforced else 'NOTE'} {label} {name} {view} {what}: {detail}".encode("ascii", "backslashreplace").decode())
-    print(f"check_phone_tables: {len(WIDTHS)} widths, {len(names)} pages, {failed} failed, {len(found) - failed} noted")
+    print(f"check_phone_tables: {len(WIDTHS)} phone and {len(WIDE)} wide widths, {len(names)} pages, {failed} failed, {len(found) - failed} noted")
     return 1 if failed else 0
 
 

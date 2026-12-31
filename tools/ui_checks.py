@@ -139,8 +139,9 @@ CHECKS = (
           size_flag="--sizes", sizes=OVERFLOW_SIZES, fixed_s=2, size_s=1, unit_s=3.5, usual_s=150),
     # Cards and Relics behave the same where they show the same kind of thing (switches, shared columns, sort).
     Check("sibling_pages", "check_sibling_pages.py", pages=("cards", "relics"), usual_s=20),
-    # Tables on a phone, in WebKit: names, pictures, lines, sort arrows, column gaps, control edges.
-    Check("phone_tables", "check_phone_tables.py", pages=("cards", "relics"), usual_s=90),
+    # Tables in WebKit: on a phone, names, pictures, lines, sort arrows, column gaps and control edges; on wider
+    # screens, Cards and Relics row names that are cut off.
+    Check("phone_tables", "check_phone_tables.py", pages=("cards", "relics"), usual_s=120),
     Check("keyboard", "check_keyboard.py", pages=("runs", "solo-run"), usual_s=10),
     Check("polish", "check_polish.py", pages=("overview", "cards", "seeds", "runs", "events", "players", "op-runs"), usual_s=20),
     Check("layout_shift", "check_layout_shift.py", pages=("solo-run", "op-runs", "players", "home"), usual_s=25),
