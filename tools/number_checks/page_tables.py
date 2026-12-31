@@ -21,6 +21,7 @@ import functools
 import json
 import math
 import re
+import sys
 from collections import Counter
 
 from number_checks import page
@@ -28,6 +29,8 @@ from number_checks.base import Rule, Skipped
 from number_checks.page import TOUCH, facts, node_ask, shown
 
 ROOT = page.ROOT
+sys.path.insert(0, str(ROOT / "tools" / "power_curve"))
+import fight_demand  # noqa: E402
 # Each filter the page offers once, and one pair of them.
 OFFER_FILTERS = {"all runs shown": {}, "solo": {"players": "solo"},
                  "A8+": {"minAsc": 8}, "Ironclad": {"char": "IRONCLAD"},
@@ -635,14 +638,23 @@ WORDS = {"behind": "Rough", "meeting": "Mid", "ahead": "Hype"}
 LANE_WORDS = ("Rough", "Mid", "Hype", "OP")
 
 
+CUT_SCALE = 1e9
+
+
+def at_cut(value):
+    """A pace or guard as it is compared with a cut, to 9 decimals: atCut in js/run-detail.js."""
+    return math.floor(value * CUT_SCALE + 0.5) / CUT_SCALE
+
+
 def band(value, edges):
+    value = at_cut(value)
     return "behind" if value < edges[0] else "ahead" if value > edges[1] else "meeting"
 
 
 def verdict(turns, taken, win_turns, win_taken, cut):
     pace, guard = win_turns / turns, (win_taken + 1) / (taken + 1)
     held = band(guard, cut["guard"])
-    return "ahead" if held == "meeting" and pace > cut["pace"][1] and guard >= 1 else held
+    return "ahead" if held == "meeting" and at_cut(pace) > cut["pace"][1] and at_cut(guard) >= 1 else held
 
 
 _shown = {}
@@ -665,12 +677,35 @@ def thresholds(win_turns, win_taken, cut):
             return n
 
         (low_guard, high_guard), (low_pace, high_pace) = cut["guard"], cut["pace"]
-        hype = edge(-1, (win_taken + 1) / high_guard - 1, lambda t: guard(t) > high_guard)
-        low = edge(-1, (win_taken + 1) / low_guard - 1, lambda t: not guard(t) < low_guard) + 1
-        fast = edge(0, win_turns / high_pace, lambda t: win_turns / t > high_pace)
-        slow = edge(0, win_turns / low_pace, lambda t: not win_turns / t < low_pace) + 1
+        hype = edge(-1, (win_taken + 1) / high_guard - 1, lambda t: at_cut(guard(t)) > high_guard)
+        low = edge(-1, (win_taken + 1) / low_guard - 1, lambda t: not at_cut(guard(t)) < low_guard) + 1
+        fast = edge(0, win_turns / high_pace, lambda t: at_cut(win_turns / t) > high_pace)
+        slow = edge(0, win_turns / low_pace, lambda t: not at_cut(win_turns / t) < low_pace) + 1
         _shown[key] = [hype, low, fast, slow]
     return _shown[key]
+
+
+def last_fight_lost(f):
+    """The node of the fight the player died in, or None."""
+    end = f["nodes"][-1] if f["nodes"] else None
+    # An abandoned run's gold there is the fight's reward, except the 12 Maw Bank pays on entering the room.
+    reward = end and f["abandoned"] and end["gold"] > 0 and not (
+        end["gold"] == 12 and "RELIC.MAW_BANK" in f["relic_ids"])
+    return None if (f["won"] or not end or end["came_through"] or reward) else end
+
+
+def python_words(f, demand):
+    """([[act, word]], [run word, OP] or None) as tools/power_curve/fight_demand.py, which computes the site's
+    stored ratings, reads the run."""
+    died_in, fights = last_fight_lost(f), []
+    for n in f["nodes"]:
+        enc = (n["fight"] or n["enc"]) if n["turns"] else ""
+        if enc in demand["encounters"]:
+            fights.append({"enc": enc, "act": n["act"] - 1, "t": n["turns"], "asc": f["asc"] or 0, "coop": f["mp"],
+                           "died": False, "died_in": n is died_in, "taken": max(0, n["dmg"] - n["healed"])})
+    acts = fight_demand.act_readings(fights, demand["encounters"], demand["cuts"])
+    total = fight_demand.run_reading(acts, demand["cuts"])
+    return [[a["act"] + 1, a["verdict"]] for a in acts], total and [total["verdict"], total["op"]]
 
 
 def reading(f, demand):
@@ -679,11 +714,7 @@ def reading(f, demand):
     and no turns."""
     cuts, encounters = demand["cuts"], demand["encounters"]
     fights = [n for n in f["nodes"] if n["turns"]]
-    end = f["nodes"][-1] if f["nodes"] else None
-    # An abandoned run's gold there is the fight's reward, except the 12 Maw Bank pays on entering the room.
-    reward = end and f["abandoned"] and end["gold"] > 0 and not (
-        end["gold"] == 12 and "RELIC.MAW_BANK" in f["relic_ids"])
-    died_in = None if (f["won"] or not end or end["came_through"] or reward) else end
+    died_in = last_fight_lost(f)
     tier, acts = int((f["asc"] or 0) >= TOUGH), {}
     for n in fights:
         d = encounters.get(n["fight"] or n["enc"])
@@ -740,6 +771,9 @@ def ratings_partial(player):
             words[f["ts"]] = word_of(f, total and [*total[:4], total[4], total[-1]])
             continue
         acts, total = reading(f, demand)
+        t.check(f"{ts} act and run words, page and fight_demand.py",
+                ([[a[0], a[5]] for a in got["acts"]], got["total"] and [got["total"][4], got["total"][-1]]),
+                python_words(f, demand))
         t.check(f"{ts} rating inputs and cut points per act", got["acts"], acts)
         t.check(f"{ts} rating inputs and cut points for the run", got["total"], total)
         words[f["ts"]] = word_of(f, total)
@@ -765,6 +799,7 @@ def ratings_partial(player):
 
 def rule(name, field, truth, partial, done, least, relies=()):
     return Rule(name, field, truth, partial=partial, finish=done, needs=(*page.PAGE_FILES, "card_versions.json",
+                "tools/power_curve/fight_demand.py",
                 "game_builds/*.json", "tools/game_builds_policy.json"), least=least, relies=relies)
 
 
@@ -773,6 +808,6 @@ RULES = [
          "run files, counted again, and for all players the stored totals; node runs the page's own functions",
          tables_partial, tables_finish, 1_750_000, relies=("game_values", "card_rows", "card_verdict")),
     rule("page_ratings", "run rating inputs, cut points and runs per rating",
-         "run files against the winners' averages in _fight-demand; the scale is the site's own rule and stays "
-         "unproven", ratings_partial, page.finish, 38_800),
+         "run files against the winners' averages in _fight-demand, and the page's words against fight_demand.py's; "
+         "the scale is the site's own rule and stays unproven", ratings_partial, page.finish, 38_800),
 ]

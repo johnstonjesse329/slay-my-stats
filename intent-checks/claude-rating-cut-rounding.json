@@ -1,0 +1,20 @@
+{
+  "branch": "claude/rating-cut-rounding",
+  "summary": "A run or act exactly on a rating cut reads the same on the page as in the site's stored figures",
+  "acceptance": [
+    "A run or act whose damage or turns sit exactly on a cut reads Mid, not Rough or Hype by a rounding error"
+  ],
+  "numbers": ["Run page: ratings | Hype, Mid, Rough, OP and cut points"],
+  "player": "rengaket",
+  "checks": [
+    {
+      "name": "A run exactly on the Rough cut reads Mid",
+      "path": "/u/{player}#detail/1791337045",
+      "ready_when": ".run-act-marks .ram-word",
+      "expect": [
+        {"selector": ".run-act-marks .ram-word.meeting", "new": true, "visible": true},
+        {"selector": ".run-act-marks .ram-word.behind", "max": 0, "new": true}
+      ]
+    }
+  ]
+}
