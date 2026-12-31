@@ -84,6 +84,9 @@ def tree_tests(local: Path, sha: str, wt: Path, say=print, workers: int = TREE_W
         no_hooks = ("-c", f"core.hooksPath={os.devnull}")
         _git(local, "clone", "-q", "--shared", "--no-checkout", "--template=", *no_hooks, str(local), str(wt))
         _git(wt, "checkout", "-q", "--detach", sha)
+        # The clone's origin is this folder, so its origin/main is our local branch, often old; tests compare with ours.
+        with contextlib.suppress(Exception):
+            _git(wt, "update-ref", "refs/remotes/origin/main", _git(local, "rev-parse", "origin/main").strip())
         phase("clone")
         for name in TREE_DATA:   # none present: the tests that need them show NO DATA
             if (local / name).is_file():

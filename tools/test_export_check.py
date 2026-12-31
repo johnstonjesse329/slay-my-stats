@@ -355,6 +355,12 @@ class Tree(unittest.TestCase):
                          (ec.FAIL, "tools/a.py::T::test_x"))
         self.remove()
 
+    def test_the_clone_sees_our_origin_main_not_the_local_branch(self):
+        sh(self.repo, "update-ref", "refs/remotes/origin/main", self.good)
+        ec.tree_tests(self.repo, self.good, self.wt, self.said.append)
+        self.assertEqual(sh(self.wt, "rev-parse", "origin/main").strip(), self.good)
+        self.remove()
+
     def test_a_changed_tool_adds_the_guard_the_selector_picks(self):
         """Planted mistake: the guard has no result row here, so leaving it out would pass and adding it cannot."""
         commit(self.repo, "bad.txt", "good")
