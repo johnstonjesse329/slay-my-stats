@@ -2,8 +2,9 @@
 tools/build_run_ids.py — The second table of real game content, for the ingest Lambda (run_ids.json).
 
 infra/lambda/ingest/modded.py checks every ID a run file names against the known IDs
-(tools/build_known_ids.py) and this table. It is a file of its own, outside the deploy's
-profile_rebuild_inputs, so shipping it rebuilds no profile. Sources: game_ids.json (the game source,
+(tools/build_known_ids.py) and this table. It is a file of its own, apart from the known IDs: a
+deploy that changes it runs the scoped rebuild (run_ids_sha256 in tools/deploy.py), which rebuilds
+only the profiles with a flagged or held-off-game ID that is now known. Sources: game_ids.json (the game source,
 tools/extract_game_ids.py), the game data files, every game_builds/ snapshot, tools/retired_ids.json
 and tools/unsettled_ids.json. Written when the Lambda bundle is made; it fails when the extraction
 lacks a kind or is older than the newest snapshot.

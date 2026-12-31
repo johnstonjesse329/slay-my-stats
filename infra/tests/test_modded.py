@@ -309,6 +309,30 @@ class Upload(Tables, Uploads, unittest.TestCase):
         self.assertNotIn("offgame", self.store.profile()["built"])
         self.assertEqual(self.plan(EXTRA | {made}), [])
 
+    def test_a_never_published_held_run_is_released_when_only_the_run_ids_gain_its_id(self):
+        bad, made, _ = planted("potion", T + 2)
+        # held by the known-ID check although the run-ID table has it: rebuilding would not release it
+        listed = "CARD.ONLY_IN_RUN_IDS"
+        stuck = clean_run(T + 3)
+        stuck["players"][0]["deck"].append({"id": listed})
+        with mock.patch.object(handler, "MODDED_POLICY", "hold"), \
+                mock.patch.object(modded, "run_ids", return_value=EXTRA | {listed}):
+            self.send(clean_run(T))
+            handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 60)
+            self.send(clean_run(T + 1), bad, stuck, now=NOW + 600)
+            for path in ("upload", "rebuild"):
+                with self.subTest(path=path):
+                    built = self.store.profile()["built"]
+                    self.assertEqual((sorted(built["held"]), built["offgame"]), (sorted([listed, made]), [made]))
+                    self.assertEqual(self.plan(EXTRA | {listed}), [])
+                    self.assertEqual(self.plan(EXTRA | {listed, made}), [STEAM_ID])
+                handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 900)
+        with mock.patch.object(handler, "MODDED_POLICY", "hold"), \
+                mock.patch.object(modded, "run_ids", return_value=EXTRA | {listed, made}):
+            handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 1200)
+            self.assertIn(T + 2, [r["ts"] for r in self.stored()])
+            self.assertEqual(self.plan(EXTRA | {listed, made}), [])
+
     def publish_then(self, policy):
         """A run published while the tables allowed it, its ID no longer allowed."""
         bad, made, _ = planted("potion")

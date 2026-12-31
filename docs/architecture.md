@@ -389,14 +389,14 @@ or unreadable while running, nothing is flagged and a `run_ids_failed` line is l
 no game data and no gameplay mod holds nothing ("no coverage"). Ancient options that are not relics (Blitz, Neow's
 modifier options, Orobas's locked option) are not read as relic offers.
 
-A summary's `built.offgame` lists the IDs its runs are flagged for. A deploy that changes either table rebuilds only
+A summary's `built.offgame` lists the IDs its runs are flagged or held off-game for. A deploy that changes either table rebuilds only
 the profiles where one of those IDs is now known, then recounts the stats.
 
 What happens to a run only this check catches is `handler.MODDED_POLICY`. With `accept` (the setting in use) the run is
 stored with `offgame: [ids]`, worked out again from the raw copy at every replay, and left out of the same figures as
 an auto-play run (`run.run_excluded`, which every site figure reads). With `hold` it is held like the runs below, and
 a record already published keeps its place, marked `offgame`. A flag set or cleared on a counted run moves the site
-totals and seed file at once (a fastest-win record it held stays empty until a recount). `check_published.py`'s `modded_content` rule, in the daily data check, fails on a counted run
+totals and seed file at once (a fastest-win record it held is removed; the next uploaded win takes it until a recount). `check_published.py`'s `modded_content` rule, in the daily data check, fails on a counted run
 with an ID in neither table. `python tools/modded_ids_dry_run.py <site copy> --out <folder>` lists what the check
 would change.
 

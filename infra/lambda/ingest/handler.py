@@ -2426,7 +2426,8 @@ def build_stamp(held_ids, capped: bool = False, offgame=()) -> dict | None:
     "parser" (tools/rebuild_scope.py reads it to rebuild only the profiles a change can touch):
     the known-ID table's digest and every ID or "BUILD.x" a run was held for. `capped` when the
     held tally hit MAX_HELD_IDS, so the list may be short. `offgame` lists the IDs stored runs are
-    flagged for (modded.py): one turning up in a table gets the profile rebuilt. None without a table."""
+    flagged for, or runs are held for under MODDED_POLICY "hold" (modded.py): one turning up in a
+    table gets the profile rebuilt. None without a table."""
     digest = known_ids_digest()
     if digest is None:
         return None
@@ -2727,7 +2728,7 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
             # only a profile from before tallies reads them (once).
             month_tallies = _tallies_for(store, slug, merged, {**cur.get("tally", {}), **tallied})
             new = _summary(name, merged, _no_raw(cur) - spool.ts, cur.get("parser", run.PARSER_VERSION), month_tallies,
-                           _merge_built(cur.get("built"), held, spool.flagged))
+                           _merge_built(cur.get("built"), held, {**spool.flagged, **blocked}))
             try:
                 store.put(blob_key(slug), _pack(new), {}, got[2])
                 break
@@ -3013,8 +3014,9 @@ def rebuild_profile(store, steam_id: str, now: float | None = None, dry_run: boo
     """
     Re-parse every raw upload a player has made with the current parser and
     rewrite their profile from it; runs with no raw copy stay as they are.
-    Like an upload, it goes a month at a time. Site stats aren't touched:
-    run tools/rebuild_stats.py afterwards. Runs still naming content the game
+    Like an upload, it goes a month at a time. Site totals and the seed file
+    move only for a counted run whose "offgame" flag is set or cleared
+    (_follow_flags); for any other change run tools/rebuild_stats.py afterwards. Runs still naming content the game
     data lacks stay held (counted in "held",
     their IDs in "heldIds"; a build with no game data holds nothing, see unknown_ids);
     one that is already published keeps its published
@@ -3160,6 +3162,7 @@ def _rebuild_profile_once(store, steam_id: str, now: float | None = None, dry_ru
         with _Clock(timings, "coop"):
             coop, coop_drop = _withhold_assisted(*spool.coop(), kept_runs)
             _update_coop(store, slug, coop, [*coop_drop, *early_coop])
+    offgame.update(i for ids in blocked.values() for i in ids)  # held, never published ones too
     with _Clock(timings, "put_summary"):
         try:
             store.put(blob_key(slug), _pack(_summary(doc["name"], months, no_raw, run.PARSER_VERSION, tally,
