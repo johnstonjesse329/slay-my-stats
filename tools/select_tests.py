@@ -59,6 +59,7 @@ ALWAYS = (
     "infra/tests/test_no_syntax_warnings.py",   # every ingest source
     "infra/tests/test_s3_reads_guard.py",       # every tools/**/*.py
     "infra/tests/test_secrets_not_in_lambda_env.py",  # secrets guard over the synthesized stacks
+    "infra/tests/test_spirenet.py",             # every infra test that runs the digest stubs spirenet
     "infra/tests/test_sticky_z_index.py",       # every stylesheet
     "tools/power_curve/test_derive_telemetry.py",     # every .py file: derive() callers
     "tools/test_check_beta_not_filtering.py",   # the beta guard over the repo
