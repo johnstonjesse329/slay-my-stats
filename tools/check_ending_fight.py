@@ -4,6 +4,7 @@ For every run of every profile under --site (the public users/ files, downloaded
   - js/run-detail.js and fight_demand.py give the same acts and the same run reading,
   - in no lost run or act is the verdict, speed mark or damage mark better than with its ending fight left out,
   - the ending fight adds nothing to fight turns,
+  - a run never leaves out an ending fight that lowers the damage ratio of the reading without it,
   - the displayed totals give the displayed verdict,
 and counts the runs whose rating differs from --base (the code at that git revision). It also checks that
 the winners' table and cut points built from those runs are byte-identical to --base's. Exit 1 on any failure.
@@ -133,6 +134,17 @@ def better_than(got, bare, cuts):
     return out
 
 
+def wrongly_left(run, got, bare, demand):
+    """Whether the run says the ending fight was left out although it lowers the damage ratio of `bare`."""
+    if not got["run"] or not bare["run"] or got["run"]["ending"] != "left":
+        return set()
+    fights = fd.timeline_fights(run.get("timeline") or [], demand["encounters"], run["won"], run.get("asc") or 0,
+                                run.get("mp", False), pickup_of(run), held=fd.held_if_abandoned(run))
+    end, was = fd.act_readings(fights, demand["encounters"], demand["cuts"]).ending, bare["run"]
+    lowers = fd.guard_of(fd.plus(was, end)) < fd.guard_of(was)
+    return {"a run leaves out an ending fight that lowers its damage ratio"} if lowers else set()
+
+
 def marks_of(x, cut):
     return (x["verdict"], fd.mark(x["winTurns"] / x["turns"], cut["pace"]),
             fd.mark((x["winTaken"] + 1) / (x["taken"] + 1), cut["guard"]))
@@ -220,7 +232,7 @@ def main():
         if run["won"] or not ending_at(run):
             continue
         ending[(got["run"] or {}).get("ending")] += 1
-        broken = better_than(got, bare, demand["cuts"])
+        broken = better_than(got, bare, demand["cuts"]) | wrongly_left(run, got, bare, demand)
         for what in broken:
             failures[what].append(who)
     print(f"runs read: {len(runs)} ({counts['won']} won, {counts['lost']} lost) against {args.base}")

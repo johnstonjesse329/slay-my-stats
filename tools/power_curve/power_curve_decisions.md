@@ -1936,3 +1936,7 @@ kill gold do not show that, and where the gold can't be told apart the fight is 
 `fight_demand.py` still marks a lost run's last fight and is how winners are told apart, so the winners' averages
 and cut points do not change. `tools/check_ending_fight.py` holds the page and `fight_demand.py` together over
 downloaded runs. The mod's C# copy of the ruler does not have this rule yet.
+
+Where the fights of an act rated only with the ending fight would lift the run, or keep the death from
+counting, the run is read from the acts rated without it, plus the ending fight where that lowers their damage
+ratio. A run never leaves out an ending fight that does.

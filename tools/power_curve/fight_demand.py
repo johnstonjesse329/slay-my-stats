@@ -653,10 +653,14 @@ def run_reading(acts, cuts):
         if whole["verdict"] == "ahead":
             return None
     else:
-        # An act rated only with the ending fight brings its other fights along: they can't lift the run either.
+        # An act rated only with the ending fight brings its other fights along. They can't lift the run
+        # either: then, or if they keep a death from counting, the run is the acts rated without it, plus the
+        # ending fight where that lowers their guard.
         base = read(total(without))
-        if any(RANK[now] > RANK[was] for now, was in zip(marks(whole, cuts["run"]), marks(base, cuts["run"]))):
-            whole, counted = base, False
+        lowers = bool(end) and guard_of(plus(base, end)) < base["guard"]
+        lifted = any(RANK[now] > RANK[was] for now, was in zip(marks(whole, cuts["run"]), marks(base, cuts["run"])))
+        if lifted or (lowers and not counted):
+            whole, counted = read(plus(base, end)) if lowers else base, lowers
     ahead = {a["act"] for a in acts if a["verdict"] == "ahead"}
     return {**whole, "op": OP_ACTS <= ahead, "ending": ("counted" if counted else "left") if end else None}
 

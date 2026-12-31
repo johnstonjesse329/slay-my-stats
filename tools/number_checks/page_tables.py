@@ -763,8 +763,9 @@ def reading(f, demand):
     total = add(pool, end[1]) if end and lowers(pool, end[1]) else pool
     if without[0]:
         better = zip(marks(total, cuts["run"]), marks(without, cuts["run"]))
-        if any(ORDER.index(now) > ORDER.index(was) for now, was in better):
-            total = without
+        lowered = bool(end) and lowers(without, end[1])
+        if any(ORDER.index(now) > ORDER.index(was) for now, was in better) or lowered and total == pool:
+            total = add(without, end[1]) if lowered else without
     elif verdict(*total, cuts["run"]) == "ahead":
         return rated, None
     return rated, [*total, verdict(*total, cuts["run"]), *thresholds(total[2], total[3], cuts["run"]),

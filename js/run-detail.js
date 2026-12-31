@@ -5137,11 +5137,17 @@ function runReading(acts) {
   if (!without.length) {
     if (whole.verdict === "ahead") return null;
   } else {
-    // An act rated only with the ending fight brings its other fights along: they can't lift the run either.
+    // An act rated only with the ending fight brings its other fights along. They can't lift the run either:
+    // then, or if they keep a death from counting, the run is the acts rated without it, plus the ending
+    // fight where that lowers their guard.
     const base = read(total(without));
     const marks = x => [x.verdict, keepMark(x.pace, cut.pace), keepMark(x.guard, cut.guard)];
     const was = marks(base);
-    if (marks(whole).some((mark, i) => KEEP_RANK[mark] > KEEP_RANK[was[i]])) { whole = base; counted = false; }
+    const lowers = !!end && keepGuard(keepPlus(base, end)) < base.guard;
+    if (marks(whole).some((mark, i) => KEEP_RANK[mark] > KEEP_RANK[was[i]]) || (lowers && !counted)) {
+      whole = lowers ? read(keepPlus(total(without), end)) : base;
+      counted = lowers;
+    }
   }
   const op = KEEP_OP_ACTS.every(act => acts.some(a => a.act === act && a.verdict === "ahead"));
   return { ...whole, op, ending: end ? counted ? "counted" : "left" : null };

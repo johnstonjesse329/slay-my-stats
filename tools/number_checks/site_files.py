@@ -1032,9 +1032,11 @@ def reading(run, encounters, cuts, seat=None, fights=None):
         return None
     total = add(pool, extra) if end and lowers(pool) else pool
     if without[0]:
-        if any(order.index(now) > order.index(was)
-               for now, was in zip(marks(total, cuts["run"]), marks(without, cuts["run"]))):
-            total = without
+        lowered = bool(end) and lowers(without)
+        lifted = any(order.index(now) > order.index(was)
+                     for now, was in zip(marks(total, cuts["run"]), marks(without, cuts["run"])))
+        if lifted or lowered and total == pool:
+            total = add(without, extra) if lowered else without
     elif marks(total, cuts["run"])[0] == "ahead":
         return None
     return "op" if OP_ACTS <= ahead else marks(total, cuts["run"])[0]

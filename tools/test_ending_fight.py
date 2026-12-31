@@ -75,6 +75,10 @@ CASES = {
     "a fight before the final floor": run(fights(0, 0, 0) + [node(3, 80, offer=False, hp=0),
                                           {"act": 1, "floor": 4, "type": "rest_site", "enc": "", "turns": 0, "hpAfter": 0}]),
     "won": run(fights(0, 0, 0, 80), won=True),
+    # The second act is rated only with the death, and its two quick fights would lift the run's speed mark.
+    "a death in an act it alone fills, after slow clears": run(
+        [node(i, 6, turns=5) for i in range(5)] + [node(5, 6, turns=2, act=2), node(6, 6, turns=2, act=2),
+                                                    death(7, 80, act=2)]),
 }
 # Abandoned on the reward screen or in the fight, told apart by the gold: (case, whether the fight was won).
 GOLD = {
@@ -156,6 +160,7 @@ class EndingFight(unittest.TestCase):
             bare = check.python_reading({**case, "timeline": [*case["timeline"][:-1], {**case["timeline"][-1], "turns": 0}]},
                                         DEMAND)
             self.assertEqual(check.better_than(got, bare, DEMAND["cuts"]), set(), case)
+            self.assertEqual(check.wrongly_left(case, got, bare, DEMAND), set(), case)
 
     def test_gold_from_the_reward_screen_means_the_fight_was_won(self):
         for name, (_, won) in GOLD.items():
@@ -188,6 +193,11 @@ class EndingFight(unittest.TestCase):
         other = self.both("an act the death alone fills, after a rated one")
         self.assertEqual([a["act"] for a in other["acts"]], [0])
         self.assertNotEqual(other["run"]["verdict"], "ahead")
+
+    def test_a_death_is_not_dropped_with_the_fights_that_would_lift_the_run(self):
+        got = self.both("a death in an act it alone fills, after slow clears")
+        self.assertEqual((got["run"]["verdict"], got["run"]["ending"]), ("behind", "counted"))
+        self.assertEqual((got["run"]["turns"], got["run"]["taken"]), (25, 110))
 
     def test_a_won_run_counts_its_last_fight_as_any_other(self):
         got = self.both("won")
@@ -237,6 +247,16 @@ class FightAverages(unittest.TestCase):
                     "rooms": [{"model_id": "ENCOUNTER.A", "monster_ids": ["MONSTER.A"], "turns_taken": 4}]}
         raw = {"players": [{"character": "CHARACTER.X"}], "win": False, "ascension": 0,
                "map_point_history": [[point(0, 40, True)] * 3 + [point(80, 0, False)]]}
+        self.assertEqual(self.read(raw, ENCOUNTERS, DEMAND["cuts"]), ("behind", "behind"))
+
+    def test_a_death_is_not_dropped_with_the_fights_that_would_lift_the_run(self):
+        def point(taken, turns, hp=40):
+            stats = {"damage_taken": taken, "current_hp": hp, **({"card_choices": [{}]} if hp else {})}
+            return {"map_point_type": "monster", "player_stats": [stats],
+                    "rooms": [{"model_id": "ENCOUNTER.A", "monster_ids": ["MONSTER.A"], "turns_taken": turns}]}
+        raw = {"players": [{"character": "CHARACTER.X"}], "win": False, "ascension": 0,
+               "map_point_history": [[point(6, 5) for _ in range(5)],
+                                     [point(6, 2), point(6, 2), point(80, 4, hp=0)]]}
         self.assertEqual(self.read(raw, ENCOUNTERS, DEMAND["cuts"]), ("behind", "behind"))
 
     def test_random_run_files_read_the_same(self):
