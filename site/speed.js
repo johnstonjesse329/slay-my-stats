@@ -5,7 +5,8 @@
 //   view   k (load|move), s (shown|left|failed|hidden), ms, dl (load of a player page: when the player's data arrived)
 //          shown run views also: su (summary painted), qd (last queued section drawn), js (time in the section steps
 //          under the summary), ly (layout forced after each), pw (how long the page waited for the party members'
-//          copies), a (back to a run already drawn). A view whose run was drawn twice sends no qd, js or ly
+//          copies), a (back to a run already drawn), fa (the run was won and went through all three acts).
+//          A view whose run was drawn twice sends no qd, js or ly
 //          hidden: the document was hidden when it opened and its load is not timed; pr when it was prerendering
 //   taps   n, ms (slowest), c (its control), ev (slowest Event Timing), m, mm, mx (Modded tag), ox (other
 //          pop-ups that closed by themselves)
@@ -78,7 +79,7 @@
     v.done = true;
     const fields = { k: v.k, s, ms: Math.round(now() - v.start), ...(v.dl ? { dl: v.dl } : {}) };
     if (s === "shown" && v.page === "run") {
-      for (const k of ["su", "qd", "js", "ly", "pw", "a"]) {
+      for (const k of ["su", "qd", "js", "ly", "pw", "a", "fa"]) {
         // A second drawing's section figures would be a mix with the first's.
         if (v.draw[k] != null && !(v.draw.twice && /^(qd|js|ly)$/.test(k))) fields[k] = Math.round(v.draw[k]);
       }
@@ -115,9 +116,11 @@
   // `waiting` and `arrived`: the page has nothing left to draw until the party members' copies are in. The first
   // unanswered `waiting` of a drawing counts.
   const drawing = () => (view.page === "run" && !view.done ? view.draw : null);
-  function summary() {
+  // `full`: the run on show was won and has all three acts.
+  function summary(full) {
     const v = view, d = drawing();
     if (!d) return;
+    d.fa = full ? 1 : null;
     delete d.a;
     delete d.from;
     if (d.asked) { d.twice = true; return; }

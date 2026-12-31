@@ -4,7 +4,7 @@ The mod downloads the daily pack (mod_pack.py, mod/v1/pack.json.gz) and rates a 
 When that download fails the mod keeps rating on an old copy, so its ratings drift from the site's.
 Each run the mod uploads carries a small record of what it used; the ingest compares it with the
 current pack and keeps an owner-only note per upload (analytics/snapshots/, never served); the
-morning digest reports the counts and any trouble. Nothing here reaches a public page, file or
+morning digest reports the counts, and alerts on trouble in the newest published mod version. Nothing here reaches a public page, file or
 profile, and nothing here may reject or delay an upload: every read is bounded, anything of the
 wrong type is ignored, and the callers swallow errors.
 
@@ -24,7 +24,12 @@ import gzip
 import json
 import re
 import time
+import urllib.request
 
+import spirenet
+
+# The mod's manifest on its main branch: "version" is the newest published one.
+PUBLISHED_URL = "https://raw.githubusercontent.com/johnstonjesse329/slay-my-stats-mod/main/SlayMyStats.json"
 PACK_META_KEY = "mod/v1/pack.meta.json.gz"
 NOTE_PREFIX = "analytics/snapshots/"
 CLASSES = ("current", "stale", "bad", "unknown", "override", "unchecked")
@@ -113,7 +118,7 @@ def read_pack_meta(store) -> dict | None:
 def upload_note(runs, pack: dict | None, slug: str | None, now: float) -> dict | None:
     """The private note for one upload, from [(ended, version, record)] of the runs it added,
     or None when there are none. {"at", "slug", "versions": {version: {class: n}},
-    "cases": [{"class", "run"}]} with at most MAX_CASES_PER_UPLOAD cases."""
+    "cases": [{"class", "run", "v"}]} with at most MAX_CASES_PER_UPLOAD cases."""
     versions, cases = {}, []
     for ended, version, record in runs:
         c = classify(record, ended, pack)
@@ -122,7 +127,7 @@ def upload_note(runs, pack: dict | None, slug: str | None, now: float) -> dict |
         counts = versions.setdefault(version, {})
         counts[c] = counts.get(c, 0) + 1
         if c in TROUBLE and len(cases) < MAX_CASES_PER_UPLOAD:
-            cases.append({"class": c, "run": ended})
+            cases.append({"class": c, "run": ended, "v": version})
     if not versions:
         return None
     return {"at": int(now), "slug": slug, "versions": versions, "cases": cases}
@@ -135,7 +140,7 @@ def put_note(store, upload_id: str, note: dict | None) -> None:
 
 def report_data(store, now: float, window: float = 86400) -> dict | None:
     """The last window's notes added up for the digest: {"versions": {version: {class: n}},
-    "trouble": {class: n}, "cases": [{"class", "slug", "run"}]} or None when no mod run was
+    "trouble": {class: n}, "cases": [{"class", "slug", "run"}, plus "v" (mod version) when the note has it]} or None when no mod run was
     checked. Reads only what the listing dates inside the window; unreadable notes are skipped."""
     versions, trouble, cases = {}, {c: 0 for c in TROUBLE}, []
     for key, modified in store.list_modified(NOTE_PREFIX):
@@ -161,22 +166,78 @@ def report_data(store, now: float, window: float = 86400) -> dict | None:
         for case in note.get("cases") if isinstance(note.get("cases"), list) else []:
             if isinstance(case, dict) and case.get("class") in TROUBLE and _int(case.get("run")) is not None:
                 cases.append({"class": case["class"], "slug": slug[:60], "run": _int(case["run"])})
+                if isinstance(case.get("v"), str):
+                    cases[-1]["v"] = case["v"][:24]
     if not versions:
         return None
-    return {"versions": versions, "trouble": trouble, "cases": cases[:MAX_CASES_REPORTED],
-            "casesTotal": len(cases)}
+    return {"versions": versions, "trouble": trouble, "cases": cases, "casesTotal": len(cases)}
 
 
 def _version_key(v: str):
     return [int(p) if p.isdigit() else 0 for p in re.split(r"[.+-]", v)]
 
 
-def alert_line(data: dict | None) -> str | None:
-    """The one line put at the top of the digest when any run is stale, bad or override."""
-    if not data or not any(data["trouble"].values()):
+def _parsed(version: str) -> tuple | None:
+    """A version with or without its "v" as numbers, or None when it is not a plain one."""
+    try:
+        return spirenet.parse_version(version if version.startswith("v") else f"v{version}")
+    except spirenet.SpirenetError:
         return None
-    parts = ", ".join(f"{n} {c}" for c, n in data["trouble"].items() if n)
-    return f"MOD SNAPSHOT MISMATCH: {parts} run(s) rated on a snapshot that is not the current one."
+
+
+def published_version(urlopen=None) -> str | None:
+    """The newest published mod version, e.g. "v0.0.22", or None when it can't be read (logged;
+    the alert then covers every version)."""
+    urlopen = urlopen or urllib.request.urlopen
+    try:
+        with spirenet._open(urlopen, PUBLISHED_URL) as resp:
+            version = json.loads(resp.read(spirenet.MAX_BYTES))["version"]
+        spirenet.parse_version(version)
+        return version
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"published_mod_version_failed": type(e).__name__}))
+        return None
+
+
+def mark_published(data: dict | None, urlopen=None) -> None:
+    """Put the newest published version in `data` as "published". Only asked for when there is
+    trouble to judge."""
+    if data and any(data["trouble"].values()):
+        data["published"] = published_version(urlopen)
+
+
+def version_alerts(data: dict, version: str | None) -> bool:
+    """Whether trouble in this mod version raises the alert: it is the newest published one, or
+    that one is not known."""
+    if version is None:
+        return False
+    published = data.get("published")
+    return not published or _parsed(version) == _parsed(published)
+
+
+def alert_line(data: dict | None) -> str | None:
+    """The one line put at the top of the digest when the newest published mod version has stale,
+    bad or override runs; any version's when the newest is not known."""
+    if not data:
+        return None
+    trouble, named = data["trouble"], ""
+    if data.get("published"):
+        found = [counts for v, counts in data["versions"].items() if version_alerts(data, v)]
+        trouble = {c: sum(counts.get(c, 0) for counts in found) for c in TROUBLE}
+        named = f" on mod {data['published']}"
+    if not any(trouble.values()):
+        return None
+    parts = ", ".join(f"{n} {c}" for c, n in trouble.items() if n)
+    # "published" is there but empty when mark_published asked and could not read it.
+    unread = (" (newest mod version could not be read, so all versions are counted)"
+              if "published" in data and not data["published"] else "")
+    return f"MOD SNAPSHOT MISMATCH: {parts} run(s){named} rated on a snapshot that is not the current one{unread}."
+
+
+def shown_cases(data: dict) -> list[dict]:
+    """The cases the digest lists: those of an alerting version first, so older versions' cases
+    can't push them past MAX_CASES_REPORTED."""
+    return sorted(data["cases"], key=lambda c: not version_alerts(data, c.get("v")))[:MAX_CASES_REPORTED]
 
 
 def ordered_versions(data: dict) -> list[tuple[str, dict]]:
@@ -192,9 +253,10 @@ def section(data: dict | None, domain: str) -> tuple[str, str] | None:
         lines.append(f"mod {version}: " + ", ".join(f"{counts[c]} {c}" for c in CLASSES if counts.get(c)))
     if data["cases"]:
         lines.append("")
-        for case in data["cases"]:
+        shown = shown_cases(data)
+        for case in shown:
             lines.append(f"{case['class']}: https://{domain}/u/{case['slug']} run {case['run']}")
-        more = data["casesTotal"] - len(data["cases"])
+        more = data["casesTotal"] - len(shown)
         if more > 0:
             lines.append(f"... and {more} more")
     return "Mod snapshot check", "\n".join(lines)

@@ -2,8 +2,9 @@
 The morning digest's Health section: plain one-liners about things that can go wrong without
 anything failing loudly. Owner-only; nothing here names a player (no Steam IDs, no names).
 
-Each check is its own small function and returns rows, {"label", "text", "flag"}; `flag` rows
-say "check this" and put "health: check this" in the email's subject. run_check keeps the
+Each check is its own small function and returns rows, {"label", "text", "flag", "warn"}; `flag` rows
+say "check this" and put "health: check this" in the email's subject. `warn` rows (every flagged
+one, and some that only need a look) are drawn in the email's warning colour. run_check keeps the
 checks independent: one that itself fails becomes a "<check> could not run: <ExceptionName>"
 row and never stops the email or the others.
 
@@ -46,9 +47,6 @@ CHECK = "check this"
 LOG_PAGES_PER_GROUP = 30       # filter_log_events pages (up to 10,000 events each) read per log group
 LOG_BUDGET_S = 25              # the whole log scan stops here
 BUDGET_TRIES = 3
-# No repo tool attributes spend, so this names where to look.
-BUDGET_HELP = ("Find what drove it: the S3 access logs (log bucket, s3-data/, kept 14 days) and Cost Explorer "
-               "by service and usage type, for the days since the 1st")
 BUDGET_ACTUAL_FLAG = Decimal("0.70")      # flag actual spend at this share of the budget's limit
 BUDGET_FORECAST_FLAG = Decimal("0.80")    # flag the month's forecast at this share of it
 MOD_MIN_RUNS = 5               # a mod version needs this many runs before its share is judged
@@ -57,8 +55,8 @@ DIGEST_MISSED_AFTER_S = 30 * 3600
 PICKS_STALE_AFTER_S = 36 * 3600
 
 
-def row(label: str, text: str, flag: bool = False) -> dict:
-    return {"label": label, "text": text, "flag": bool(flag)}
+def row(label: str, text: str, flag: bool = False, warn: bool = False) -> dict:
+    return {"label": label, "text": text, "flag": bool(flag), "warn": bool(flag or warn)}
 
 
 def _pack(obj) -> bytes:
@@ -119,11 +117,22 @@ def summary(rows: list[dict]) -> dict:
     return {"rows": rows, "flagged": sum(r["flag"] for r in rows)}
 
 
+def shown_rows(health: dict) -> list[dict]:
+    """The rows the email carries: the ones needing attention. Healthy ones are left out."""
+    return [r for r in health["rows"] if r["flag"] or r.get("warn")]
+
+
+def heading_line(health: dict) -> str:
+    """"All clear" only when the section has no rows to show."""
+    if health["flagged"]:
+        return f"{health['flagged']} to check"
+    return "Nothing urgent" if shown_rows(health) else "All clear"
+
+
 def text_section(health: dict) -> tuple[str, str]:
     """(heading, body) of the plain-text part."""
-    flagged = health["flagged"]
-    lines = ["All clear." if not flagged else f"{flagged} to check."]
-    lines += [f"- {_line(r)}" + (f"  <- {CHECK}" if r["flag"] and CHECK not in r["text"] else "") for r in health["rows"]]
+    lines = [heading_line(health) + "."]
+    lines += [f"- {_line(r)}" + (f"  <- {CHECK}" if r["flag"] and CHECK not in r["text"] else "") for r in shown_rows(health)]
     return "Health", "\n".join(lines)
 
 
@@ -307,9 +316,9 @@ def upload_stall_rows(client, groups: list[tuple[str, str]], now: float, pages: 
             text = "none in the last 24 hours"
         if stopped:
             text += " - partly read"
-        return [row(STALL_LABEL, text)]
+        return [row(STALL_LABEL, text, warn=stopped or bool(total))]
     except Exception as e:  # noqa: BLE001
-        return [row(STALL_LABEL, f"could not be read ({type(e).__name__})")]
+        return [row(STALL_LABEL, f"could not be read ({type(e).__name__})", warn=True)]
 
 
 # ---------------------------------------------------------------------------
@@ -321,9 +330,8 @@ def budget_rows(account: str, name: str, client=None, tries: int = BUDGET_TRIES,
     """The kill-switch budget's actual and forecast spend against its limit (budgets:DescribeBudget,
     us-east-1). Run first in the Health section, with a few quick tries, so the slower log checks
     can never starve it. Flags at BUDGET_ACTUAL_FLAG of the limit actual or BUDGET_FORECAST_FLAG of it forecast,
-    and flags a call that fails, a missing actual or an unusable limit. Only a spend flag adds the
-    BUDGET_HELP line; the other flags are about the check itself, not about spend. Billing figures
-    lag by up to a day, and the text says so."""
+    and flags a call that fails, a missing actual or an unusable limit. A forecast below the actual
+    spend is left out: AWS's forecast can lag behind it. An unflagged row says the figures lag."""
     label = "Kill-switch budget"
     if not account:
         return [row(label, f"{CHECK} - could not read the budget (account id unknown)", True)]
@@ -361,12 +369,13 @@ def budget_rows(account: str, name: str, client=None, tries: int = BUDGET_TRIES,
     if actual is None:
         return [row(label, f"{CHECK} - the budget has no actual spend figure", True)]
     text = f"${actual:.2f} of ${limit:.2f} ({actual / limit:.0%})"
-    text += f", forecast ${forecast:.2f}" if forecast is not None else ", no forecast yet"
-    text += " (figures lag by up to a day)"
+    if forecast is not None and forecast >= actual:
+        text += f", forecast ${forecast:.2f}"
     flag = actual >= limit * BUDGET_ACTUAL_FLAG or (forecast is not None and forecast >= limit * BUDGET_FORECAST_FLAG)
     if flag:
-        text = (f"{CHECK} - {text}. Past the limit, uploads, mod uploads and run processing stop on prod "
-                "until the functions' concurrency is restored (undo steps: docs/architecture.md).\n" + BUDGET_HELP)
+        text = f"{CHECK} - {text}. At ${limit:.2f} uploads stop on prod. Undo steps: docs/architecture.md."
+    else:
+        text += (", no forecast yet" if forecast is None else "") + " (figures lag by up to a day)"
     return [row(label, text, flag)]
 
 
@@ -434,7 +443,7 @@ def mod_log_rows(log_health: dict | None) -> list[dict]:
         text = (f"{_n(runs)} run(s), {_n(c.get('cut', 0))} log cut off, "
                 f"{_n(c.get('hookFailures', 0))} with hook failures, {_n(c.get('recorderFatal', 0))} recorder stopped")
         rows.append(row(f"Mod {version} logs", (f"{CHECK} - " if bad else "") + text + (f" ({'; '.join(bad)})" if bad else ""),
-                        bool(bad)))
+                        bool(bad), warn=any(c.get(k, 0) for k in ("cut", "hookFailures", "recorderFatal"))))
     return rows
 
 
@@ -482,6 +491,7 @@ def rebuild_rows(record: dict | None) -> list[dict]:
 # 5. The test site's Lambda metrics
 # ---------------------------------------------------------------------------
 
+GAMMA_THROTTLES_WARN = 10   # a few throttled calls on the test site are routine
 METRICS_BUDGET_S = 25  # the gamma reads stop here
 
 
@@ -524,7 +534,7 @@ def gamma_rows(client, prefix: str, now: float, budget_s: float = METRICS_BUDGET
                 raise TimeoutError("gamma metrics took too long")
             totals[metric] += _day_sum(client, metric, name, now)
     return [row("Test site (gamma)", f"{_n(totals['Throttles'])} throttled calls, "
-                                     f"{_n(totals['Errors'])} function errors in the last 24 hours")]
+                                     f"{_n(totals['Errors'])} function errors in the last 24 hours", warn=totals["Errors"] > 0 or totals["Throttles"] >= GAMMA_THROTTLES_WARN)]
 
 
 # ---------------------------------------------------------------------------

@@ -10,10 +10,12 @@ import json
 from html import escape
 from datetime import datetime, timezone
 
+import health as health_checks
 import views
 
 INK, MUTED, LINK, RULE, SOFT_RULE = "#222", "#888", "#1a5fb4", "#ddd", "#eee"
-WARN = "#b35c00"
+# The one colour for anything that needs attention (_warn), and its background for boxes.
+WARN, WARN_BG = "#b35c00", "#fbeedd"
 BADGES = {"new": ("#e3f1e3", "#2a7a2a"), "Bug": ("#fbe3e3", "#a12a2a"),
           "Feature request": ("#e3ecfb", "#2a4fa1"), "Improvement idea": ("#f1ecdf", "#7a6630"),
           "Kudos": ("#efe3fb", "#6a2aa1")}
@@ -27,6 +29,10 @@ def _n(v) -> str:
     return f"{v:,}"
 
 
+def _warn(html: str) -> str:
+    return f'<span style="color:{WARN}">{html}</span>'
+
+
 def _a(url: str, text: str) -> str:
     return f'<a href="{escape(url)}" style="color:{LINK};text-decoration:none">{escape(text)}</a>'
 
@@ -37,12 +43,12 @@ def _badge(label: str) -> str:
             f'font-size:10px;white-space:nowrap">{escape(SHORT.get(label, label))}</span>')
 
 
-def _table(head, rows, right=(), size=13) -> str:
+def _table(head, rows, right=(), size=13, side=6) -> str:
     """A ruled table. `head` names the columns, `rows` are lists of cell HTML (already
-    escaped), `right` the column numbers to right-align (numbers)."""
+    escaped), `right` the column numbers to right-align (numbers), `side` each cell's side padding."""
     def cell(tag, i, body, rule, extra=""):
         align = "right" if i in right else "left"
-        return (f'<{tag} style="padding:5px 6px;border-bottom:1px solid {rule};text-align:{align};'
+        return (f'<{tag} style="padding:5px {side}px;border-bottom:1px solid {rule};text-align:{align};'
                 f'vertical-align:top{extra}">{body}</{tag}>')
     th = "".join(cell("th", i, escape(h), RULE, f";color:{MUTED};font-size:11px;font-weight:600")
                  for i, h in enumerate(head))
@@ -63,15 +69,21 @@ def _block(html: str, bottom: int = 0) -> str:
 
 
 def _tiles(tiles) -> str:
-    cells = []
-    for label, value, note, color in tiles:
-        note = f' <span style="font-size:12px;font-weight:400;color:{MUTED}">{escape(note)}</span>' if note else ""
-        cells.append(f'<td width="{100 // len(tiles)}%" style="padding:8px 10px;background:#f7f5f0;'
-                     f'border-radius:6px;vertical-align:top"><div style="font-size:11px;color:{MUTED}">'
-                     f'{escape(label)}</div><div style="font-size:20px;font-weight:600;color:{color}">'
-                     f'{escape(value)}{note}</div></td>')
-    return ('<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>'
-            + '<td width="8"></td>'.join(cells) + "</tr></table>")
+    """The headline numbers, three to a row and the rest on a second: five across don't fit a
+    phone, and mail clients can't be told to rearrange them there."""
+    out = []
+    for row in (tiles[:3], tiles[3:]):
+        cells = []
+        for label, value, note, color in row:
+            note = f'<div style="font-size:12px;color:{MUTED}">{escape(note)}</div>' if note else ""
+            cells.append(f'<td width="{100 // len(row)}%" style="padding:8px 10px;background:#f7f5f0;'
+                         f'border-radius:6px;vertical-align:top"><div style="font-size:11px;color:{MUTED}">'
+                         f'{escape(label)}</div><div style="font-size:20px;font-weight:600;color:{color}">'
+                         f'{escape(value)}</div>{note}</td>')
+        if cells:
+            out.append('<table role="presentation" data-tiles width="100%" cellpadding="0" cellspacing="0"><tr>'
+                       + '<td width="8"><div style="width:8px"></div></td>'.join(cells) + "</tr></table>")
+    return '<div style="height:8px;line-height:8px">&nbsp;</div>'.join(out)
 
 
 def held_groups(ids: list[str]) -> list[tuple[str, str]]:
@@ -103,23 +115,23 @@ def _uploads(up: dict, domain: str) -> str:
         rows = []
         for p in up["players"]:
             name = _a(f"https://{domain}/u/{p['slug']}", p["name"]) + (" " + _badge("new") if p["new"] else "")
-            held = (f'<span style="color:{WARN}">{_n(p["held"])}</span>' if p["held"]
+            held = (_warn(_n(p["held"])) if p["held"]
                     else f'<span style="color:#bbb">–</span>')
-            rejected = (f'<span style="color:{WARN}">{_n(p["rejected"])}</span>' if p["rejected"]
+            rejected = (_warn(_n(p["rejected"])) if p["rejected"]
                         else f'<span style="color:#bbb">–</span>')
             rows.append([name, _n(p["added"]), _n(p["uploads"]), held, rejected, escape(p["via"])])
         out.append(_section("Uploads") + _block(_table(["Player", "New runs", "Uploads", "Held", "Rejected", "Via"],
                                                        rows, right=(1, 2, 3, 4))))
     extra = []
     if up["held_unnamed"]:
-        extra.append(f"Players with no profile yet: {_n(up['held_unnamed'])} run(s), all held.")
+        extra.append(_warn(f"Players with no profile yet: {_n(up['held_unnamed'])} run(s), all held."))
     if up["rejected_unnamed"]:
-        extra.append(f"Players with no profile yet: {_n(up['rejected_unnamed'])} run(s) rejected.")
+        extra.append(_warn(f"Players with no profile yet: {_n(up['rejected_unnamed'])} run(s) rejected."))
     if up["rejected_why"]:
-        extra.append("Rejected because of: " + escape(", ".join(up["rejected_why"])))
+        extra.append(_warn("Rejected because of: " + escape(", ".join(up["rejected_why"]))))
     if up["failed"]:
-        extra.append(f'<span style="color:#a12a2a">Failed uploads: {len(up["failed"])} '
-                     f'({escape(", ".join(sorted(set(up["failed"]))))})</span>')
+        extra.append(_warn(f'Failed uploads: {len(up["failed"])} '
+                           f'({escape(", ".join(sorted(set(up["failed"]))))})'))
     if extra:
         out.append(_block(f'<div style="font-size:12px;padding-top:8px">{"<br>".join(extra)}</div>'))
     if up["held_ids"]:
@@ -127,7 +139,7 @@ def _uploads(up: dict, domain: str) -> str:
                 for src, ids in held_groups(up["held_ids"][:HELD_SHOWN])]
         more = len(up["held_ids"]) - HELD_SHOWN
         sub = "A mod, or a newer patch. Most held first." + (f" {more} more not shown." if more > 0 else "")
-        out.append(_section("Held: content the game data doesn't have", sub)
+        out.append(_section(_warn("Held: content the game data doesn't have"), sub)
                    + _block(_table(["Source", "IDs"], rows, size=12)))
     ours = up.get("card_data_version")
     if ours:
@@ -135,8 +147,8 @@ def _uploads(up: dict, domain: str) -> str:
         where = f"stable {ours}" + (f", newest snapshot {newest}" if newest and newest != ours else "")
         if up.get("newer_builds"):
             rows = [[escape(b), _n(n)] for b, n in up["newer_builds"]]
-            out.append(_section("Card data NOT current",
-                                f"These builds have no snapshot ({escape(where)}).")
+            out.append(_section(_warn("Card data NOT current"),
+                                _warn(f"These builds have no snapshot ({escape(where)})."))
                        + _block(_table(["Build", "Runs"], rows, right=(1,), size=12)))
         else:
             out.append(_block(f'<div style="font-size:12px;padding-top:8px">'
@@ -173,71 +185,34 @@ def _feedback(sites: list[dict]) -> str:
     return "".join(out)
 
 
-TAB_NAMES = {"detail": "Runs"}
-
-
-def _views(today: dict, earlier: list[dict], domain: str) -> str:
+def _views(today: dict, earlier: list[dict]) -> str:
+    """Page views as one summary line; the per-page counts stay in the kept day files."""
     days = [today] + earlier
     span = f"{len(days)} days" if len(days) > 1 else "1 day"
-
-    def total(key, name=None):
-        return sum((d.get(key, {}).get(name, 0) if name else d.get(key, 0)) for d in days)
-
-    def names(key):
-        return sorted({n for d in days for n in d.get(key, {})},
-                      key=lambda n: (-today.get(key, {}).get(n, 0), -total(key, n), n))
-
-    rows = []
-    for page in names("pages"):
-        rows.append([escape(page), _n(today["pages"].get(page, 0)), _n(total("pages", page))])
-        if page == "/u/<player>":
-            for tab in names("tabs"):
-                label = TAB_NAMES.get(tab, tab.capitalize())
-                rows.append([f'<span style="color:#666">&nbsp;&nbsp;&nbsp;{escape(label)}</span>',
-                             f'<span style="color:#666">{_n(today.get("tabs", {}).get(tab, 0))}</span>',
-                             f'<span style="color:#666">{_n(total("tabs", tab))}</span>'])
-    left = _table(["Page / tab", "Yesterday", span], rows, right=(1, 2), size=12)
-    sources = sorted(today.get("sources", {}).items(), key=lambda kv: (-kv[1], kv[0]))[:10]
-    if sources:
-        left += (f'<div style="font-size:11px;color:{MUTED};margin-top:8px">Loads from: '
-                 + escape(" · ".join(f"{name} {_n(n)}" for name, n in sources)) + "</div>")
-    right = ""
-    players = sorted(today.get("players", {}).items(), key=lambda kv: (-kv[1], kv[0]))[:10]
-    if players:
-        right += _table(["Top player pages", "Views"],
-                        [[_a(f"https://{domain}/u/{s}", s), _n(n)] for s, n in players], right=(1,), size=12)
-    runs = sorted(today.get("runs", {}).items(), key=lambda kv: (-kv[1], kv[0]))[:10]
-    if runs:
-        right += '<div style="height:12px"></div>' + _table(
-            ["Top runs", "Views"],
-            [[_a(f"https://{domain}/u/{k.replace('#', '#detail/')}", k.replace("#", " · ")), _n(n)]
-             for k, n in runs], right=(1,), size=12)
-    sub = (f"{_n(today['views'])} yesterday · {_n(total('views'))} in {span} · "
-           f"{_n(today['visitors'])} visitors · {_n(today['loads'])} page loads")
-    sub += "".join(f" · {note}" for note in views.partial_notes(days))
-    return (_section("Page views", escape(sub)) + _block(
-        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>'
-        f'<td width="50%" style="vertical-align:top;padding-right:12px">{left}</td>'
-        f'<td width="50%" style="vertical-align:top;padding-left:12px">{right}</td></tr></table>'))
+    total = sum(d.get("views", 0) for d in days)
+    sub = escape(f"{_n(today['views'])} yesterday · {_n(total)} in {span} · "
+                 f"{_n(today['visitors'])} visitors · {_n(today['loads'])} page loads")
+    sub += "".join(f" · {_warn(escape(note))}" for note in views.partial_notes(days))
+    return _section("Page views", sub)
 
 
 def speed_section(report: dict | None) -> str:
-    """The Page speed section (speed.summary), every value escaped: they come from the
+    """The Page speed section (speed.short_table and short_lines), every value escaped: they come from the
     access logs. A failure drops only this section."""
     if not report:
         return ""
     try:
         import speed
-        if not report["received"]:
-            return _section("Page speed", escape(" · ".join(["No reports yet."] + report["partial"])))
-        sub = " · ".join([f"Last 7 days. {speed.footer(report)}"] + report["partial"])
-        out = [_section("Page speed", escape(sub))]
-        for title, head, rows in speed.tables(report):
-            if title:
-                out.append(f'<tr><td style="padding:14px 24px 4px;font-size:13px;font-weight:600">'
-                           f'{escape(title)}</td></tr>')
-            out.append(_block(_table(list(head), [[escape(str(c)) for c in r] for r in rows], size=12)))
-        return "".join(out)
+        styles = {"": "", "warn": f"color:{WARN}", "muted": f"color:{MUTED};font-size:12px"}
+        lines = "".join(f'<div style="padding-top:4px;{styles[style]}">{escape(text)}</div>'
+                        for text, style in speed.short_lines(report))
+        table = ""
+        if report["received"]:
+            rows = [[escape(page)] + [f'<span style="white-space:nowrap">{escape(c)}</span>' for c in cells]
+                    for page, *cells in speed.short_table(report)]
+            table = _block(_table(list(speed.TABLE_HEAD), rows, right=(1, 2)))
+        return (_section("Page speed", escape(speed.SHORT_SUB) if report["received"] else "")
+                + table + _block(f'<div style="font-size:13px">{lines}</div>'))
     except Exception as e:  # noqa: BLE001
         print(json.dumps({"speed_failed": type(e).__name__}))
         return ""
@@ -245,17 +220,26 @@ def speed_section(report: dict | None) -> str:
 
 def _snapshots(data: dict, domain: str) -> str:
     """The mod snapshot check (snapshots.report_data): counts per mod version, then each
-    stale, bad or override run."""
+    stale, bad or override run. Trouble is coloured only in a version that alerts."""
     import snapshots
-    rows = [[escape(v)] + [(f'<span style="color:{WARN}">{_n(c[k])}</span>' if k in snapshots.TROUBLE and c.get(k)
-                            else (_n(c[k]) if c.get(k) else f'<span style="color:#bbb">–</span>'))
-                           for k in snapshots.CLASSES] for v, c in snapshots.ordered_versions(data)]
+
+    def count(version, k, n):
+        if not n:
+            return '<span style="color:#bbb">–</span>'
+        return _warn(_n(n)) if k in snapshots.TROUBLE and snapshots.version_alerts(data, version) else _n(n)
+
+    rows = [[escape(v)] + [count(v, k, c.get(k)) for k in snapshots.CLASSES]
+            for v, c in snapshots.ordered_versions(data)]
     out = _section("Mod snapshot check", "Runs the mod rated, by the stats snapshot it used.") + _block(
-        _table(["Mod"] + list(snapshots.CLASSES), rows, right=tuple(range(1, len(snapshots.CLASSES) + 1)), size=12))
+        _table(["Mod"] + list(snapshots.CLASSES), rows, right=tuple(range(1, len(snapshots.CLASSES) + 1)), size=12,
+               side=3))  # seven columns: wider padding overflows a phone
     if data["cases"]:
-        lines = [f'<span style="color:{WARN}">{escape(c["class"])}</span> '
-                 + _a(f"https://{domain}/u/{c['slug']}", c["slug"]) + f' run {c["run"]}' for c in data["cases"]]
-        more = data["casesTotal"] - len(data["cases"])
+        lines = []
+        shown = snapshots.shown_cases(data)
+        for c in shown:
+            line = f'{escape(c["class"])} ' + _a(f"https://{domain}/u/{c['slug']}", c["slug"]) + f' run {c["run"]}'
+            lines.append(_warn(line) if snapshots.version_alerts(data, c.get("v")) else line)
+        more = data["casesTotal"] - len(shown)
         if more > 0:
             lines.append(f"... and {more} more")
         out += _block(f'<div style="font-size:12px;padding-top:8px">{"<br>".join(lines)}</div>')
@@ -264,17 +248,16 @@ def _snapshots(data: dict, domain: str) -> str:
 
 def _health(health: dict) -> str:
     """The Health section (health.py): "All clear" or how many rows to check, then a row
-    for each check, the ones to check in orange."""
+    for each check, the ones needing attention in the warning colour."""
     flagged = health["flagged"]
-    sub = (f'<span style="color:#2a7a2a">All clear</span>' if not flagged
-           else f'<span style="color:{WARN}">{flagged} to check</span>')
+    line = health_checks.heading_line(health)
+    sub = f'<span style="color:#2a7a2a">{line}</span>' if line == "All clear" else _warn(line) if flagged else line
     rows = []
-    for r in health["rows"]:
-        color = f"color:{WARN}" if r["flag"] else ""
+    for r in health_checks.shown_rows(health):
+        paint = _warn if r.get("warn") else str
         text = escape(r["text"]) + (f' {_badge_check()}' if r["flag"] and "check this" not in r["text"] else "")
-        rows.append([f'<span style="white-space:nowrap">{escape(r["label"])}</span>',
-                     f'<span style="{color}">{text}</span>'])
-    return _section("Health", sub) + _block(_table([], rows, size=12))
+        rows.append([f'<span style="white-space:nowrap">{paint(escape(r["label"]))}</span>', paint(text)])
+    return _section("Health", sub) + (_block(_table([], rows, size=12)) if rows else "")
 
 
 def _workshop(report: dict) -> str:
@@ -329,7 +312,7 @@ def _workshop_broken() -> str:
 
 
 def _badge_check() -> str:
-    return ('<span style="background:#fbeedd;color:#b35c00;padding:1px 6px;border-radius:8px;'
+    return (f'<span style="background:{WARN_BG};color:{WARN};padding:1px 6px;border-radius:8px;'
             'font-size:10px;white-space:nowrap">check this</span>')
 
 
@@ -340,8 +323,8 @@ def render(up: dict, feedback: list[dict], views: tuple | None, domain: str,
     `views` (today, earlier[, page speed figures]) as views_section counted them, or None when that failed,
     `snapshots` snapshots.report_data's counts (or None), `health` health.summary's rows (or None), `workshop` handler.workshop_report's
     data (or None), `alerts` further owner-only lines (each in the
-    same red banner as the snapshot one). Stale, bad or override runs get a banner above the
-    tiles."""
+    same banner as the snapshot one). snapshots.alert_line's line, when there is one, is a
+    banner above the tiles."""
     day = datetime.strptime(up["day"], "%Y-%m-%d").replace(tzinfo=timezone.utc)
     when = f"{day:%A} {day.day} {day:%b %Y}"
     if feedback and feedback[0]["period"] == "weekly":
@@ -360,7 +343,7 @@ def render(up: dict, feedback: list[dict], views: tuple | None, domain: str,
         tiles.append(("Page views", _n(views[0]["views"]), f"{_n(views[0]['visitors'])} visitors", INK))
     import snapshots as snap_mod
     alert = snap_mod.alert_line(snapshots)
-    banner = "".join(_block(f'<div style="background:#fbe3e3;color:#a12a2a;padding:8px 10px;border-radius:6px;'
+    banner = "".join(_block(f'<div style="background:{WARN_BG};color:{WARN};padding:8px 10px;border-radius:6px;'
                             f'font-size:13px;margin-top:16px">{escape(line)}</div>')
                      for line in ([alert] if alert else []) + list(alerts or []))
     news, quiet = _workshop_parts(workshop)
@@ -371,7 +354,7 @@ def render(up: dict, feedback: list[dict], views: tuple | None, domain: str,
             + _uploads(up, domain) + (_snapshots(snapshots, domain) if snapshots else "")
             + (_health(health) if health else "") + quiet
             + _feedback(feedback)
-            + (_views(views[0], views[1], domain) + speed_section(views[2] if len(views) > 2 else None)
+            + (_views(views[0], views[1]) + speed_section(views[2] if len(views) > 2 else None)
                if views else "")
             + '<tr><td style="height:24px"></td></tr>')
     return ('<!doctype html><html><head><meta charset="utf-8">'

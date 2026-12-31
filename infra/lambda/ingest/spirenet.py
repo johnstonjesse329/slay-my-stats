@@ -73,4 +73,4 @@ def rows(urlopen=None) -> list[dict]:
         text = f"up to date ({newest})"
     else:
         text = f"the mod ships {shipped}, newest release is {newest}"
-    return [health.row("Spirenet", text)]
+    return [health.row("Spirenet", text, warn=new > ours)]
