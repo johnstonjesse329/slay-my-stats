@@ -8,6 +8,9 @@
 const PICK_SORT = { key: "offered", dir: -1 };
 // The figure columns both pick tables start with, in this order: [key, label].
 const PICK_FIGURES = [["offered", "Offered"], ["pickRate", "Pick rate"], ["winPicked", "Win % picked"], ["winSkipped", "Win % skipped"]];
+// The Cards columns where one block of figures shows (701-900px).
+const CARDS_ONE_BLOCK_WIDTHS = { title: "32.4%", "owner": "12.2%", type: "7.4%", rarity: "10.2%",
+  offered: "11%", pickRate: "9%", winPicked: "8.9%", winSkipped: "8.9%" };
 // The same figure's column in the All players block: "offered" -> "gOffered".
 const allKey = key => "g" + key[0].toUpperCase() + key.slice(1);
 // Below this width a pick table shows one block of figures at a time, under the You / All players switch
@@ -435,8 +438,8 @@ function renderCardsTable() {
   } else {
     // With one block on show its columns line up with the first cols either way.
     const shown = PICK_ONE_BLOCK_MQ.matches ? cols.slice(0, cols.length - (global ? figures.length : 0)) : cols;
-    // One block alone has room for "Offered" and its arrow on a tablet.
-    pickColgroup(table, shown.map(c => c.key), shown.map(c => c.align === "right" && PICK_ONE_BLOCK_MQ.matches ? "9%" : c.width));
+    // One block alone: the name takes the share that fits the longest card word beside its picture at 701px.
+    pickColgroup(table, shown.map(c => c.key), shown.map(c => PICK_ONE_BLOCK_MQ.matches ? CARDS_ONE_BLOCK_WIDTHS[c.key] : c.width));
   }
   const thClass = (col) => [col.align === "right" && "cards-num", col.all && "cards-all-col", col.groupStart && "cards-all-start",
     cardsSortKey === col.key && "cards-sorted"].filter(Boolean).join(" ");

@@ -95,7 +95,8 @@ html {
   /* Card faces (img.cardface) come in four sizes and no other; a place picks one with
      renderCardFace(id, up, "s"|"m"|"l"|"xl") and a component variable may only alias one
      (--fav-card-w: var(--card-l)). tools/check_styles.py fails on any other width.
-     s: unused. m: Cards table thumbs, what-if lanes. l: Cards favorites, OP boards, the map
+     s: Cards table thumbs on phones and up to 1500px. m: those thumbs above that, what-if lanes. l: Cards favorites,
+     OP boards, the map
      node's hover box. xl: run deck tiles and synergy lanes, Seeds deck preview, the floor box's big card (a cap: a phone
      fills its columns, see .deck-tile-row). The hover card pop-up and the phone lightbox are reading
      views and size themselves (READING_VIEWS in the checker). */
@@ -377,7 +378,8 @@ html { -webkit-tap-highlight-color: transparent; }
 /* A column's sort arrow stays with the last word of its heading. */
 .sort-mark { white-space: nowrap; }
 .sort-arrow { margin-left: 0.25em; }
-#cards-table-main td.cards-name-cell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A name too long for its column wraps between words. */
+#cards-table-main td.cards-name-cell { overflow: hidden; }
 #cards-table-main .cards-thumb-wrap { margin-right: 0; flex: none; }
 #relics-table .relics-name, #cards-table-main .relics-name { display: inline-flex; align-items: center; gap: 0.6rem; font-size: var(--fs-md); font-weight: 500; color: var(--text); cursor: pointer; }
 #cards-table-main .relics-name { display: flex; gap: 0.9rem; }
@@ -391,6 +393,28 @@ html { -webkit-tap-highlight-color: transparent; }
 @media (max-width: 1500px) {
   #relics-table th, #cards-table-main th { white-space: normal; vertical-align: bottom; padding-inline: 0.4rem; }
   #relics-table td, #cards-table-main td { padding-inline: 0.4rem; }
+}
+/* Tablet and small desktop: the large thumbnail leaves the name too little room, so the picture is the small size.
+   A word breaks only when the column cannot hold it. */
+@media (min-width: 701px) and (max-width: 1500px) {
+  #cards-table-main .cards-thumb-wrap { --cards-thumb-w: var(--card-s); }
+  #cards-table-main .cards-title-block { overflow-wrap: break-word; }
+}
+/* Below this the columns are too narrow for the longest card word beside the picture: the cells tighten, and from
+   901px the name column takes a fixed width (js/cards-page.js shares out the one-block layout). */
+@media (min-width: 701px) and (max-width: 1150px) {
+  #cards-table-main th, #cards-table-main td { padding-inline: 0.15rem; }
+  #cards-table-main .cards-all-start { padding-left: 0.4rem; }
+  /* Your last figure keeps its full gap from the All players line. */
+  #cards-table-main :is(th, td):has(+ .cards-all-start) { padding-right: 0.4rem; }
+  #cards-table-main .relics-name { gap: 0.5rem; }
+}
+@media (min-width: 901px) and (max-width: 1150px) {
+  #cards-table-main col.col-title { width: 12.25rem !important; }
+  /* Pool holds one unbroken character name, Type a short word, and Offered carries the arrow. */
+  #cards-table-main col.col-owner { width: 10.5% !important; }
+  #cards-table-main col.col-type { width: 6.5% !important; }
+  #cards-table-main col.col-offered { width: 8% !important; }
 }
 /* Phone and tablet: these tables are wider than the screen. The first column stays put while the rest
    scrolls, and the right edge fades while more columns remain (fadeMoreRight). The frozen cells have an
