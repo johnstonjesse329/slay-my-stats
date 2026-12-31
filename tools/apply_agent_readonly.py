@@ -123,7 +123,7 @@ def check(cost_explorer=False):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Give the agent role read-only access to the account.")
+    ap = argparse.ArgumentParser(allow_abbrev=False, description="Give the agent role read-only access to the account.")
     ap.add_argument("--apply", action="store_true", help="attach both policies (default: dry run)")
     ap.add_argument("--check", action="store_true", help="probe the agent role's reads")
     ap.add_argument("--cost-explorer", action="store_true",

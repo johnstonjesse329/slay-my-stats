@@ -566,7 +566,7 @@ def run(args, s3, ce, cache_root, today: datetime.date, out=print) -> int:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="What drove the S3 request cost on a day (read-only).")
+    ap = argparse.ArgumentParser(allow_abbrev=False, description="What drove the S3 request cost on a day (read-only).")
     ap.add_argument("--site", required=True, choices=sorted(SITES))
     ap.add_argument("--day", action="append", type=valid_day, metavar="YYYY-MM-DD", help="a day to report; repeatable (default: yesterday)")
     ap.add_argument("--since-first", action="store_true", help="every day from the 1st of this month through yesterday")

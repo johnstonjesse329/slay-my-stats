@@ -69,6 +69,12 @@ class Flag(unittest.TestCase):
         for argv, calls in ((["--check"], 0), (["--check", "--cost-explorer"], 1)):
             self.assertEqual(self.asked(apply_agent_readonly.main, argv)[0], calls, argv)
 
+    def test_abbreviated_flag_does_not_ask(self):
+        for main, argv in ((s3_burst_report.main, ["--site", "prod", "--cost"]),
+                           (apply_agent_readonly.main, ["--check", "--cost"])):
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(self.asked(main, argv)[0], 0, argv)
+
     def test_help_says_the_price(self):
         for main in (s3_burst_report.main, apply_agent_readonly.main):
             self.assertIn("$0.01 a request", " ".join(self.asked(main, ["--help"])[1].split()))

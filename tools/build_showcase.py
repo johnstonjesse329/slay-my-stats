@@ -36,7 +36,7 @@ Usage:
         uploads that are new.
 
 The bucket modes need AWS credentials (`aws login`), and read the bucket through the local S3 cache
-(tools/blob_cache.py), so an unchanged object is not downloaded again.
+(tools/blob_cache.py): every read asks S3, and an unchanged object is not downloaded again.
 """
 
 import argparse
@@ -165,7 +165,8 @@ def main() -> None:
     store = handler._get_store()
     if not args.local:
         import blob_cache
-        blob_cache.attach(store)  # in place: handler._store is this same object
+        # In place: handler._store is this same object. What is built here is published, so every read asks S3.
+        blob_cache.attach(store, revalidate=True)
     if args.to_local:
         import build_site
         build_site.write_showcase_synergy(_REPO_ROOT / "infra" / "lambda" / "ingest" / "showcase_synergy.json")

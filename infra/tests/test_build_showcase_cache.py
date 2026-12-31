@@ -45,6 +45,29 @@ class SecondRunTests(unittest.TestCase):
         self.assertGreater(downloaded[0], 0)
         self.assertEqual(downloaded[1], 0)
 
+    def test_object_replaced_after_the_listing_is_read_fresh(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        s3 = FakeS3()
+        live = handler.S3Store.__new__(handler.S3Store)
+        live._s3, live._bucket = s3, "b"
+        key, read = "telemetry/1/2.json.gz", []
+        s3.set(key, b"old", {})
+
+        def refresh(*_):
+            read.append(handler._store.get(key)[0])
+            s3.set(key, b"new!", {})
+            read.append(handler._store.get(key)[0])
+
+        with unittest.mock.patch.object(handler, "S3Store", lambda *a, **k: _fresh(live)), \
+                unittest.mock.patch.object(handler, "_store", None), \
+                unittest.mock.patch.object(benchmark, "refresh", refresh), \
+                unittest.mock.patch.dict(os.environ, {blob_cache.ENV_ROOT: tmp.name}), \
+                unittest.mock.patch.object(sys, "argv", ["build_showcase.py", "--bucket", "b"]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            build_showcase.main()
+        self.assertEqual(read, [b"old", b"new!"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -175,7 +175,8 @@ class BlobCache:
 class _Reads:
     """The get, put and delete of one S3Store, with the listings of the current scope."""
 
-    def __init__(self, store, cache):
+    def __init__(self, store, cache, revalidate):
+        self.revalidate = revalidate
         self.s3, self.bucket, self.cache = store._s3, store._bucket, cache
         self.live_put, self.live_delete = store.put, store.delete
         self.listings = {}  # prefix -> {key: (etag, size, modified in whole seconds)}
@@ -213,7 +214,7 @@ class _Reads:
         return got
 
     def _read(self, key):
-        if CACHEABLE.match(key):
+        if CACHEABLE.match(key) and not self.revalidate:
             listed = self._listed(key)
             if listed is not None:
                 held = self.cache.load(self.bucket, key, listed)
@@ -295,10 +296,11 @@ class _Client:
         return answer
 
 
-def attach(store, cache=None):
+def attach(store, cache=None, revalidate=False):
     """`store` (a handler.S3Store) with its reads going through the cache; lists, HEADs and the
-    conditions on writes are S3Store's own."""
-    reads = _Reads(store, cache or BlobCache())
+    conditions on writes are S3Store's own. With `revalidate`, no read is served from a listing: every
+    get asks S3 at that moment (a conditional GET when there is a copy), for output that gets published."""
+    reads = _Reads(store, cache or BlobCache(), revalidate)
     store._s3 = _Client(store._s3, store._bucket, reads.cache)
     store.get, store.put, store.delete = reads.get, reads.put, reads.delete
     store.new_scope = reads.new_scope
