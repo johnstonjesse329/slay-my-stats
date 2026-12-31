@@ -21,7 +21,7 @@ PAGE = ("js/*.js", "site/*.js", "site/*.html")
 # A style sheet cannot change what a unit test computes: its guards and the page checks (tools/ui_checks.py) cover it.
 STYLES = ("dashboard.css", "site/*.css")
 # The tests that read the repo's own ignore list. Many others name ".gitignore" only to write one in a temp repo.
-IGNORE_READERS = ("tools/test_game_builds.py", "tools/test_number_checks_coverage.py")
+IGNORE_READERS = ("tools/test_game_builds.py", "tools/test_number_checks_coverage.py", "tools/test_preview.py")
 TEXT = ("docs/*", "*.md", "images/*", "intent-checks/*")          # seen only by a test that names the file
 EVERY_TEST = ("conftest.py", "*/conftest.py", "*requirements*")
 

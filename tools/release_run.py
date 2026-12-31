@@ -764,6 +764,11 @@ class Run:
         log.parent.mkdir(parents=True, exist_ok=True)
         files = release.changed_files(self.repo, self.origin("BASE"), c["tip"])
         scope = suite_scope(self.repo, self.origin("BASE"), c["tip"], files)
+        if not (self.all_tests or "").strip():   # asked before gamma is deployed, not by the suite running beside it
+            rc, out = self.runner.run([self.py, str(wt / "tools" / "run_tests.py"), "--changed", base, "--size-only"],
+                                      wt, _env(), True)
+            if rc == 2 and "needs a stated reason" in (out or ""):
+                raise Stop(FAILED, out[out.index("ERROR:"):].strip() if "ERROR:" in out else out.strip())
         # --base: prod's commit before this release, so the tool tests its changes need are picked. --changed: only
         # what the changes since it need (--release: --base gives a release its place in the queue, --changed does not)
         try:

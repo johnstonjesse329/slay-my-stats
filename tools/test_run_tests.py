@@ -926,6 +926,10 @@ def test_a_big_selection_prints_why_and_starts_nothing(tree):
         add(tree, f"test_{i}.py", PASS)
     rc, out = run(tree, "--changed", "HEAD")
     assert rc == 2 and "needs a stated reason" in out and "31 file(s)" not in out and "TOTAL collected" not in out, out
+    rc, out = run(tree, "--changed", "HEAD", "--size-only")   # what release.py asks before it deploys gamma
+    assert rc == 2 and "needs a stated reason" in out, out
+    rc, out = run(tree, "--changed", "HEAD", "--size-only", "--reason", "all new")
+    assert rc == 0 and "BIG SELECTION requested" in out and "TOTAL collected" not in out, out
 
 
 def test_base_and_changed_cannot_be_combined(tree):

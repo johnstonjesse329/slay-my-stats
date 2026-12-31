@@ -272,12 +272,12 @@ def changed_files(discovered: list[Path], root: Path, base: str, listing: bool, 
     print(f"Changed since {base}: {len(changed)} file(s); running {len(picked)} of {len(rel)} test files")
     for name in unseen:
         print(f"NO TEST SEES: {name}")
-    if listing:
+    if listing is True:
         for name in changed:
             print(f"  changed: {name}")
         for name in sorted(picked):
             print(f"  {name}: {picked[name]}")
-    if not listing and (why := too_many(picked, len(rel))):
+    if listing != True and (why := too_many(picked, len(rel))):  # noqa: E712 - "size" still judges
         if not reason:
             print(f"ERROR: {why}", file=sys.stderr)
             return None
@@ -1398,6 +1398,7 @@ def _main(argv: list[str] | None, held: list, on_turn, jobs: list) -> int:
                     help="run only the files the changes since BASE (default origin/main) need")
     ap.add_argument("--list", action="store_true", help="with --changed: print the selection and why, run nothing")
     ap.add_argument("--reason", help="with --all: why this change needs every test; it is printed in the log")
+    ap.add_argument("--size-only", action="store_true", help="with --changed: only say whether the selection may start")
     ap.add_argument("--no-rerun", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--all", action="store_true",
                     help="also run the tool and study tests the diff against --base does not select")
@@ -1471,11 +1472,11 @@ def _main(argv: list[str] | None, held: list, on_turn, jobs: list) -> int:
         warning = base_warning(root, a.changed)
         if warning:
             print(warning)
-        files = changed_files(discovered, root, a.changed, a.list,
+        files = changed_files(discovered, root, a.changed, "size" if a.size_only else a.list,
                               (a.reason or os.environ.get("SMST_TESTS_REASON") or "").strip())
         if files is None:
             return 2
-        if a.list:
+        if a.list or a.size_only:
             return 0
     if a.calibrate:
         want = {Path(f).resolve() for f in a.calibrate}
