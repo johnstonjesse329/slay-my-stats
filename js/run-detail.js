@@ -5236,23 +5236,32 @@ function partyRatingGridHtml(full, players) {
     `<tbody>${row("Party average", full.acts, full.reading)}${rows.join("")}</tbody></table>`;
 }
 
-// The one line a run with a cut-off log gets, under the first act that lost its per-turn stats.
+// The lines a solo run whose log misses fights gets, each under the first act it applies to.
 const logCutNote = floor => `Mod issue encountered: turn stats stop at floor ${floor}.`;
+const logLateNote = floor => `Mod issue encountered: turn stats start at floor ${floor}.`;
+const LOG_GAP_NOTE = "Mod issue encountered: some floors have no turn stats.";
 // A run the mod never reported on (played before it was installed, or uploaded from the game's history) has
 // neither mods nor a turn log: its first act says so, in the same caption.
 const NO_MOD_DATA_NOTE = "No mod data for this run.";
 
-// The first floor whose per-turn stats stop, or null: the floor the site withheld (logCut), else, in a solo run with
-// stats, the first combat floor with no row when no later floor has one. A log that starts late or has a gap in the
-// middle gets none, and a floor left out because its undone turns can't be settled (logUnsettled) is not missing.
-function logCutFloor(run) {
-  if (run.mp) return null;
-  if (Number.isInteger(run.logCut?.floor)) return run.logCut.floor;
-  const rows = run.measured || [];
-  if (run.logCut || !rows.length) return null;
-  const known = new Set([...rows.map(row => row.floor), ...(run.logUnsettled || [])]);
-  const first = (run.timeline || []).find(n => keepFight(n) && n.turns && !known.has(n.floor + 1));
-  return first && !rows.some(row => row.floor > first.floor + 1) ? first.floor + 1 : null;
+// The notes about combat floors with no per-turn stats, as { floor, text }; `floor` places the note. A floor has
+// none when it has no row or the site withheld it (logCut), but one left out because its figures can't be proven
+// (logUnsettled) is not missing. A log that starts late says where it starts; one with a gap before stats resume
+// says so; else one that ends early says where it stops.
+function logNotes(run) {
+  if (run.mp) return [];
+  const cut = Number.isInteger(run.logCut?.floor) ? run.logCut.floor : null;
+  const stats = new Set((run.measured || []).map(row => row.floor));
+  if (!stats.size) return cut === null ? [] : [{ floor: cut, text: logCutNote(cut) }];
+  const known = new Set([...stats, ...(run.logUnsettled || [])]);
+  const missing = (run.timeline || []).filter(n => keepFight(n) && n.turns && !known.has(n.floor + 1)).map(n => n.floor + 1);
+  if (cut !== null && !known.has(cut)) missing.push(cut);
+  const first = Math.min(...stats), last = Math.max(...stats);
+  const gaps = missing.filter(f => f > first && f < last), after = missing.filter(f => f > last);
+  const notes = missing.some(f => f < first) ? [{ floor: first, text: logLateNote(first) }] : [];
+  if (gaps.length) notes.push({ floor: Math.min(...gaps), text: LOG_GAP_NOTE });
+  else if (after.length) notes.push({ floor: Math.min(...after), text: logCutNote(Math.min(...after)) });
+  return notes;
 }
 
 function renderKeepActs(run, nodes, measured) {
@@ -5338,12 +5347,13 @@ function renderKeepActs(run, nodes, measured) {
     `<div class="kr-meters">${totals(whole).map(m => `<div class="ka-half ka-main">${m}</div>`).join("")}</div></div>` : "";
   const unratedCards = acts.unrated.map(u => `<div class="keep-act"><h3><span class="ka-title">Act ${u.act}</span></h3>` +
     `<p class="keep-note">Fur Coat: ${u.n} marked ${u.n === 1 ? "fight" : "fights"} left out (enemies started at 1 HP each), too few other fights to rate this act.</p></div>`).join("");
-  // A run whose log was cut off (logCut: the first floor whose per-turn stats were withheld): its acts without
-  // readings show a dash, and the first act the cut touches carries the note. A multiplayer run draws its own halves.
-  const cutFloor = logCutFloor(run);
-  const cutAct = cutFloor === null ? null : nodes.find(n => n.floor + 1 === cutFloor)?.act ?? acts.find(a => !a.log)?.act ?? null;
-  const noteAct = cutAct === null ? null : acts.find(a => a.act >= cutAct)?.act;
-  const noModAct = cutFloor === null && !(run.mods || []).length && !acts.some(a => a.log) ? acts[0]?.act : null;
+  // A run whose log misses fights (logNotes): its acts without readings show a dash, and each note sits under the
+  // first rated act from its floor on. A multiplayer run draws its own halves.
+  const notes = logNotes(run).map(note => {
+    const act = nodes.find(n => n.floor + 1 === note.floor)?.act ?? acts.find(a => !a.log)?.act ?? null;
+    return { text: note.text, act: act === null ? null : acts.find(a => a.act >= act)?.act };
+  });
+  const noModAct = !notes.length && !(run.mods || []).length && !acts.some(a => a.log) ? acts[0]?.act : null;
   box.innerHTML = wholeCard + acts.map(a => {
     const log = a.log;
     const perTurn = total => (total.value / total.turns).toFixed(1);
@@ -5359,9 +5369,9 @@ function renderKeepActs(run, nodes, measured) {
         perTurnRow(keepIcon("played", KEEP_LINES.played.color), "Cards played", log.played, "") +
         Object.entries(KEEP_RESOURCE_LINES).filter(([key]) => log[key]).map(([key, metric]) =>
           row(keepIcon(metric.icon, metric.color), metric.label, `${(log[key].value / log[key].turns).toFixed(1)}<small>/turn</small>`, {})).join("") + `</div>`
-        : cutFloor !== null ? `<div class="ka-half ka-flow ka-none"><span aria-label="Unavailable" role="img">—</span></div>` : "") +
+        : notes.length ? `<div class="ka-half ka-flow ka-none"><span aria-label="Unavailable" role="img">—</span></div>` : "") +
       `</div>` +
-      (a.act === noteAct ? `<p class="ka-sub ka-cut">${logCutNote(cutFloor)}</p>` : "") +
+      notes.filter(note => note.act === a.act).map(note => `<p class="ka-sub ka-cut">${note.text}</p>`).join("") +
       (a.act === noModAct ? `<p class="ka-sub ka-cut">${NO_MOD_DATA_NOTE}</p>` : "") +
       (a.furCoatOmitted ? `<p class="keep-note">Fur Coat: ${a.furCoatOmitted} marked ${a.furCoatOmitted === 1 ? "fight" : "fights"} (enemies started at 1 HP each) left out of this act's averages and rating; the other ${a.fights} still count.</p>` : "") +
       `</div>`;
