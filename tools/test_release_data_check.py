@@ -244,16 +244,15 @@ def allow(quiet, **limit):
 
 @pytest.fixture
 def enforced(monkeypatch):
-    monkeypatch.setattr(t, "ENFORCE_CEILINGS", True)
+    monkeypatch.setattr(t, "enforces", lambda stage: True)
 
 
 def test_with_ceilings_off_an_unlisted_reason_passes_but_is_counted(tmp_path, capsys, monkeypatch, quiet):
-    assert t.ENFORCE_CEILINGS is False
     unjudging(monkeypatch, Rows("no record (2)", 2), "something new")
     allow(quiet, rows=1)
     rc, out = run(tmp_path, capsys, gold(), "gold_gained")
     assert (rc, t.failed_rules(out)) == (t.PASSED, []), out
-    assert ("These would fail once ceilings are enforced:\n"
+    assert ("These would fail where the ceilings are enforced:\n"
             "not judged, over the written ceiling of 1 rows, gold_gained: no record: 2 of 4 rows (50.00%)\n"
             "not judged, no written exception, gold_gained: something new: 1 of 4 rows (25.00%)\n") in out, out
     assert "Not proven: 3 rows" in out and "release data check: passed, 3 rows not proven: " in out, out
@@ -320,6 +319,24 @@ def test_a_data_folder_is_judged_without_aws(tmp_path, capsys):
                 served=None, client=None)
     out = capsys.readouterr().out
     assert (rc, t.failed_rules(out)) == (t.FAILED, ["gold_gained"]), out
+
+
+@pytest.mark.parametrize("stage, code", [("prod", t.FAILED), ("gamma", t.PASSED), (None, t.FAILED)])
+def test_a_row_over_its_ceiling_fails_unless_the_data_is_gammas(tmp_path, capsys, monkeypatch, quiet, stage, code):
+    folder = tmp_path / "data"
+    for key, body in gold().items():
+        path = folder.joinpath(*key.split("/"))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body)
+    if stage:
+        (folder / ddc.STAGE_FILE).write_text(stage, encoding="utf-8")
+    unjudging(monkeypatch, Rows("no record (2)", 2))
+    allow(quiet, rows=1)
+    rc = t.main(["--rules", "gold_gained", "--data", str(folder), "--workers", "0", "--budget", "600"],
+                served=None, client=None)
+    out = capsys.readouterr().out
+    assert (rc, t.failed_rules(out)) == (code, ["gold_gained"] if code else []), out
+    assert "over the written ceiling of 1 rows, gold_gained: no record: 2 of 3 rows" in out, out
 
 
 class Bucket:

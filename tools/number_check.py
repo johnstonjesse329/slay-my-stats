@@ -68,7 +68,7 @@ def wanted(key: str) -> bool:
 
 def download(data: Path, root: Path, client=None, cache_root: Path | None = None) -> None:
     """Gamma's stored data into `data`, as plain copies (the rebuild writes over them), with the listing.json
-    release_data_check.py --data reads."""
+    release_data_check.py --data reads, and the stage.txt that tells it this is gamma's data."""
     import daily_data_check as ddc
     import deploy
     import s3_cache
@@ -86,6 +86,7 @@ def download(data: Path, root: Path, client=None, cache_root: Path | None = None
     data.mkdir(parents=True, exist_ok=True)
     (data / "listing.json").write_text(json.dumps(
         {k: at for k, at in s3.modified.items() if k.startswith(ddc.LISTED) and wanted(k)}), encoding="utf-8")
+    (data / ddc.STAGE_FILE).write_text("gamma", encoding="utf-8")
 
 
 def rebuild_inputs(root: Path) -> dict:

@@ -784,11 +784,13 @@ its runs are made up; the tool prints how many of its runs that was. A rule that
 finding that does not have the account as its subject, still fails. `EXCEPTIONS` in the tool covers one other test
 profile's "uploader not in the run" findings; remove it when that test data is deleted.
 
-A row a rule could not judge does not fail the check. Every run prints `Not proven: N rows`, N being all such rows,
-and the last line carries N. The `unjudged` list of `tools/release_data_check_accepted.json` holds a ceiling per rule
-and reason (never per run or player). Rows over a ceiling, or with no entry, are listed as ones that would fail once
-ceilings are enforced. They are report only because they were measured on prod's data and gamma's rebuilt data does
-not stay within them; `ENFORCE_CEILINGS` in the tool turns them on. An entry:
+Every run prints `Not proven: N rows`, N being all rows a rule could not judge, and the last line carries N. The
+`unjudged` list of `tools/release_data_check_accepted.json` holds a ceiling per rule and reason (never per run or
+player). The ceilings were measured on prod's data and gamma's rebuilt data does not stay within them, so on gamma's
+data rows over a ceiling, or with no entry, are only listed. On any other data they fail the check. A `--data` folder
+says its stage in `stage.txt` (the daily check's and `number_check.py`'s downloads write it); without one the stage is
+unknown and the ceilings are enforced. The release's own run and `number_check.py`'s download are gamma's, and the
+daily data check does not judge ceilings. An entry:
 
 ```json
 {"rule": "<rule>", "unjudged": "<reason as printed>", "rows": 0, "reason": "<why>"}

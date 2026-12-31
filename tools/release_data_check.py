@@ -5,21 +5,26 @@
 Read only on AWS. Gamma's data was built by the code gamma serves, which must be --expect-commit before and after
 the check. The download, the rules and the accepted-list format are daily_data_check.py's; nothing is written to
 local_data/, no popup is shown, and the scratch folder under the S3 cache root is removed at the end.
+--data FOLDER judges data already downloaded, with no AWS at all.
 NOT_ON_GAMMA names the rules that cannot work there.
 Findings about the upload check's test account (TEST_SLUG) are left out, and each run of this tool says how many
-runs the account has. --data takes gamma's data only, so the same holds there. tools/release_data_check_accepted.json holds gamma's own
+runs the account has. --data is meant for gamma's data: the gamma-only exceptions apply to it too.
+tools/release_data_check_accepted.json holds gamma's own
 test data: {"rule", "version", "field", "reason"}, never runs or players.
 
 With --all each rule's `least` (sized for prod's PROD_RUNS runs) is scaled to the runs gamma holds; with --rules
 only a rule that checked nothing fails for it. --budget is the rules' time, the download not included.
 
-Rows a rule could not judge do not change the exit code: the ceilings are report only (ENFORCE_CEILINGS). Every run
+Rows a rule could not judge are held to the ceilings unless the data is gamma's: the ceilings were measured on
+prod's data, and gamma's rebuilt data does not stay within them, so for gamma they are report only. The download here
+is gamma's. A --data folder says its stage in its stage.txt, which daily_data_check.py's and number_check.py's
+downloads write; a folder without one is of unknown stage and the ceilings are enforced on it. Every run
 that judged prints "Not proven: N rows", N being all of them, and the last line carries N, so a pass never reads as
 clean. An entry under "unjudged" in the accepted file holds the ceiling for one rule and reason:
-{"rule", "unjudged", "rows" or "share", "reason"}. Rows over a ceiling or with no entry are listed as rows that would
-fail once ceilings are enforced, and then they do fail. "unjudged" is the reason as printed (counts left out); "rows" is the
+{"rule", "unjudged", "rows" or "share", "reason"}. Rows over a ceiling or with no entry fail where the ceilings are
+enforced, and are otherwise listed as rows that would fail. "unjudged" is the reason as printed (counts left out); "rows" is the
 most rows allowed (a ceiling is only raised with a "raised because" field), "share" the most as a fraction of the rule's rows (checked plus not judged). Every (rule, reason) is
-printed with its count, pass or fail. --data FOLDER judges data already downloaded, with no AWS at all.
+printed with its count, pass or fail.
 
 An entry with "open": true is a reason still to be settled (the sources differ, or why it cannot be judged is not
 traced). It may hold "rows" beside "share" and is then over only when over both. The open reasons are listed under
@@ -67,9 +72,19 @@ TEST_SUBJECT = re.compile(rf"^(?:players\[|runs\[|seeds |_op-runs )?{ddc.TEST_SL
 PROD_RUNS = 22_291  # what each rule's `least` was sized on
 SHOWN = 20
 SUMMARY = "release data check:"
-# True makes a row not judged over its ceiling, or with no entry, fail the check. Off: the ceilings in the accepted
-# file were measured on prod's data, and gamma's rebuilt data does not stay within them.
-ENFORCE_CEILINGS = False
+
+
+def stage_of(data: Path) -> str | None:
+    """The stage a downloaded data folder says it came from; None when it does not say."""
+    try:
+        return (data / ddc.STAGE_FILE).read_text(encoding="utf-8").strip() or None
+    except OSError:
+        return None
+
+
+def enforces(stage: str | None) -> bool:
+    """Whether a row not judged over its ceiling, or with no entry, fails the check. Only gamma's data is let off."""
+    return stage != "gamma"
 
 
 def failed_rules(output: str) -> list:
@@ -146,11 +161,11 @@ def print_not_proven(found: list, entries: list) -> int:
     return total
 
 
-def judge_unjudged(found: list, checked: Counter, entries: list) -> Counter:
+def judge_unjudged(found: list, checked: Counter, entries: list, enforce: bool = True) -> Counter:
     """Prints every (rule, reason) not judged with its count; returns {rule: rows that fail the check}, which is
-    the rows no ceiling covers when ENFORCE_CEILINGS is on and none when it is off."""
+    the rows no ceiling covers when `enforce` is true and none when it is false."""
     left_out, totals, over, later = unjudged_rows(found), Counter(), Counter(), []
-    failed = "FAILED, " if ENFORCE_CEILINGS else ""
+    failed = "FAILED, " if enforce else ""
     for (rule, _), count in left_out.items():
         totals[rule] += count
     for (rule, why), count in sorted(left_out.items()):
@@ -166,13 +181,13 @@ def judge_unjudged(found: list, checked: Counter, entries: list) -> Counter:
         else:
             print(f"not judged, excepted in writing, {line}")
             continue
-        if ENFORCE_CEILINGS:
+        if enforce:
             print(said)
             over[rule] += count
         else:
             later.append(said)
     if later:
-        print("These would fail once ceilings are enforced:")
+        print("These would fail where the ceilings are enforced:")
         print("\n".join(later))
     return over
 
@@ -224,6 +239,8 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, served=served
             if not (seen.startswith(args.expect_commit) or args.expect_commit.startswith(seen)):
                 raise ddc.Failure(f"gamma serves {seen[:7]}, not {args.expect_commit[:7]}")
 
+        stage = stage_of(args.data) if args.data else "gamma"
+        print(f"ceilings {'enforced' if enforces(stage) else 'report only'}: data of stage {stage or 'unknown'}")
         if args.data:
             checked, passed, found = cp.check(args.data, None, names, None, args.workers, args.budget)
             runs = count_runs(args.data)
@@ -264,7 +281,7 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, served=served
         kept = [f for f in found if not of_upload_tester(f)]
         print(f"written exception, gamma only, account {ddc.TEST_SLUG}: made-up uploads of the upload check: "
               f"{test_runs} runs left out of the number checks")
-        over = judge_unjudged(kept, checked, allowed)
+        over = judge_unjudged(kept, checked, allowed, enforces(stage))
         unproven = cp.stale(kept)
         for f in unproven:
             word = "excepted in writing" if ddc.accepted(f, entries) else "FAILED"

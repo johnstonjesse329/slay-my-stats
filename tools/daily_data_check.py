@@ -53,6 +53,7 @@ from upload_check import TEST_SLUG  # noqa: E402
 cp = None  # check_published, imported only once the daily tests and any deploy are done with the worktree
 
 BUCKET, REGION = "slay-my-stats-data", "us-west-2"
+STAGE_FILE = "stage.txt"  # in a downloaded data folder: the stage it came from
 ACCEPTED = ROOT / "tools" / "daily_data_check_accepted.json"
 KEEP_LOGS = 14
 FETCHERS = 8
@@ -292,6 +293,7 @@ def download(s3, cache_root: Path, data: Path, started: dt.datetime, bucket: str
     (data / "listing.json").write_text(
         json.dumps({k: at for k, at in s3.modified.items() if k.startswith(LISTED)}), encoding="utf-8")
     (data / "aside.json").write_text(json.dumps(held), encoding="utf-8")
+    (data / STAGE_FILE).write_text(stage, encoding="utf-8")
     return aside
 
 
