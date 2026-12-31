@@ -762,8 +762,9 @@ gamma not rebuilt, a rule skipped without
 checking anything, the tool crashed), `release.py waive published --reason "..."` accepts it. A run out of time is tried once more
 after the suite. After a release that rebuilt runs is live, the daily data check is started once.
 
-Written exceptions, gamma only. The upload tester's account (`uploadchecktest`) is left out of every rule, because
-its runs are made up; the tool prints how many of its runs that was. `EXCEPTIONS` in the tool covers one other test
+Written exceptions, gamma only. Findings about the upload tester's account (`uploadchecktest`) are left out, because
+its runs are made up; the tool prints how many of its runs that was. A rule that crashes on its data, or a whole-site
+finding that does not have the account as its subject, still fails. `EXCEPTIONS` in the tool covers one other test
 profile's "uploader not in the run" findings; remove it when that test data is deleted.
 
 A row a rule could not judge does not fail the check. Every run prints `Not proven: N rows`, N being all such rows,

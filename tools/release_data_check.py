@@ -6,8 +6,8 @@ Read only on AWS. Gamma's data was built by the code gamma serves, which must be
 the check. The download, the rules and the accepted-list format are daily_data_check.py's; nothing is written to
 local_data/, no popup is shown, and the scratch folder under the S3 cache root is removed at the end.
 NOT_ON_GAMMA names the rules that cannot work there.
-The upload check's test account (TEST_SLUG) is left out of every rule's findings, and each run of this tool says
-how many of its runs that was. --data takes gamma's data only, so the same holds there. tools/release_data_check_accepted.json holds gamma's own
+Findings about the upload check's test account (TEST_SLUG) are left out, and each run of this tool says how many
+runs the account has. --data takes gamma's data only, so the same holds there. tools/release_data_check_accepted.json holds gamma's own
 test data: {"rule", "version", "field", "reason"}, never runs or players.
 
 With --all each rule's `least` (sized for prod's PROD_RUNS runs) is scaled to the runs gamma holds; with --rules
@@ -60,9 +60,10 @@ NOT_ON_GAMMA = {
 # Each entry goes once its test data is deleted from gamma.
 EXCEPTIONS = [{"player": "jessejustfixit", "expected": "uploader not in the run",
                "reason": "a test profile whose 735 runs were copied from another player; it is not in 79 of them"}]
-# The whole upload check test account is left out, every rule: its runs are made up and need not add up. A
-# whole-site rule files its findings under "site" and names the profile in the field.
-TEST_NAMED = re.compile(rf"(?<![\w-]){ddc.TEST_SLUG}(?![\w-])")
+# The upload check's test account has made-up runs that need not add up, so findings about it are left out, in every
+# rule. A whole-site rule files its findings under "site": one is about the account only when the field starts with
+# it. A rule that crashes on its data, or a finding that names it elsewhere or only in its values, still fails.
+TEST_SUBJECT = re.compile(rf"^(?:players\[|runs\[|seeds |_op-runs )?{ddc.TEST_SLUG}(?![\w-])")
 PROD_RUNS = 22_291  # what each rule's `least` was sized on
 SHOWN = 20
 SUMMARY = "release data check:"
@@ -91,7 +92,7 @@ def count_runs(data: Path, slug: str = "*") -> int:
 def of_upload_tester(f: dict) -> bool:
     """Whether a finding is about the upload check's test account."""
     run = str(f["run"]).split(".")[0]
-    return run == ddc.TEST_SLUG or run == "site" and bool(TEST_NAMED.search(str(f["field"])))
+    return run == ddc.TEST_SLUG or run == "site" and bool(TEST_SUBJECT.match(str(f["field"])))
 
 
 def reason_of(why) -> tuple:
@@ -279,8 +280,8 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, served=served
         scale = min(1, runs / PROD_RUNS) * 0.9 if args.all else 1
         # A rule whose every row is excepted in writing did check: those rows are not counted as checked.
         written = {}
-        for f in found:
-            ok = of_upload_tester(f) or ddc.accepted(f, entries) or not f.get("stale") and excepted(f)
+        for f in kept:
+            ok = ddc.accepted(f, entries) or not f.get("stale") and excepted(f)
             written[f["rule"]] = written.get(f["rule"], True) and bool(ok)
         empty = [rule for rule in cp.unchecked(names, checked, check_least=args.all, scale=scale)
                  if checked[rule] or not written.get(rule)]

@@ -151,11 +151,22 @@ def test_the_same_fault_in_another_profile_still_fails(tmp_path, capsys, slug):
 def test_the_testers_findings_are_left_out_of_every_rule_by_exact_slug():
     found = {"rule": "any", "run": "uploadchecktest", "ts": 1, "field": "x", "expected": 0}
     assert t.of_upload_tester(found)
-    assert t.of_upload_tester({**found, "run": "site", "field": "players[uploadchecktest].chars"})
+    for field in ("players[uploadchecktest].chars", "runs[uploadchecktest 1]", "seeds uploadchecktest 1 x",
+                  "_op-runs uploadchecktest 1 rec", "uploadchecktest.1.with[realplayer 2]"):
+        assert t.of_upload_tester({**found, "run": "site", "field": field}), field
     for change in ({"run": "someone-else"}, {"run": "uploadchecktest2"}, {"run": "site"},
                    {"run": "site", "field": "players[uploadchecktest2].chars"},
-                   {"run": "site", "field": "players[uploadchecktest-2].chars"}):
+                   {"run": "site", "field": "players[uploadchecktest-2].chars"},
+                   {"run": "site", "field": "realplayer.123.with[uploadchecktest 456]"}):
         assert not t.of_upload_tester({**found, **change}), change
+
+
+def test_a_rule_that_judged_only_the_testers_rows_has_checked_too_little(tmp_path, capsys, monkeypatch):
+    found = {"rule": "gold_gained", "run": "uploadchecktest", "ts": 1, "version": "all", "field": "n",
+             "published": None, "expected": None, "exception": None, "unjudged": "no record", "known": None}
+    monkeypatch.setattr(cp, "check", lambda *a, **k: (Counter(), Counter(), [dict(found)]))
+    rc, out = run(tmp_path, capsys, gold(), "gold_gained")
+    assert (rc, t.failed_rules(out)) == (t.FAILED, ["gold_gained"]) and "checked too little" in out, out
 
 
 def overview_bucket():
