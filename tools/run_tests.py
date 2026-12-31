@@ -1344,6 +1344,7 @@ def _main(argv: list[str] | None, held: list, on_turn, jobs: list) -> int:
                     help="run only the files the changes since BASE (default origin/main) need")
     ap.add_argument("--list", action="store_true", help="with --changed: print the selection and why, run nothing")
     ap.add_argument("--reason", help="with --all: why this change needs every test; it is printed in the log")
+    ap.add_argument("--carried", metavar="FILE", help="release.py: a JSON list of test files whose earlier pass holds")
     ap.add_argument("--no-rerun", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--all", action="store_true",
                     help="also run the tool and study tests the diff against --base does not select")
@@ -1422,6 +1423,12 @@ def _main(argv: list[str] | None, held: list, on_turn, jobs: list) -> int:
             return 2
         if a.list:
             return 0
+    if a.carried:
+        carried = set(json.loads(Path(a.carried).read_text(encoding="utf-8")))
+        kept = [f for f in files if f.relative_to(root).as_posix() not in carried]
+        print(f"CARRIED: {len(files) - len(kept)} test file(s) passed on an earlier commit and nothing they reach "
+              "changed; they are not run again")
+        files = kept
     if a.calibrate:
         want = {Path(f).resolve() for f in a.calibrate}
         cal = [p for p in discovered if p.resolve() in want]
