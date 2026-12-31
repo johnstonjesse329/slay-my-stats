@@ -48,6 +48,18 @@ class PeakInputs(unittest.TestCase):
         self.assertEqual([n["enc"] for n in got["timeline"]], ["ENCOUNTER.A"])
 
 
+class ReadLogSeat(unittest.TestCase):
+    def test_a_multiplayer_log_is_read_for_the_uploaders_seat(self):
+        uploader = "76561198000000001"
+        other = {"id": "76561198000000002"}
+        for players, seat in (([other, {"id": uploader}], 1), ([{"id": uploader}], None)):
+            with mock.patch.object(benchmark, "clean_telemetry", return_value={"log": []}), \
+                    mock.patch.object(benchmark, "_final_log", return_value=None) as final, \
+                    mock.patch.object(benchmark, "_run_records"):
+                benchmark.read_log({**RUN, "players": players, "map_point_history": []}, uploader)
+            self.assertEqual(final.call_args[0][1]["partySlot"], seat)
+
+
 class UploadFights(unittest.TestCase):
     def test_showcase_reads_the_uploading_players_deck_and_boss_damage(self):
         uploader = "76561198000000001"

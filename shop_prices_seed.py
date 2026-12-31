@@ -59,6 +59,9 @@ DOLLY = "RELIC.DOLLYS_MIRROR"      # copies one deck card when obtained
 # Cards (MerchantInventory.cs): the shelf is seven slots, two Attacks, two Skills, a Power, then an Uncommon and
 # a Rare colourless card. MerchantCardEntry.GetCost is the base price.
 CARD_BASES = {"Common": 50, "Uncommon": 75, "Rare": 150}
+CAULDRON = "RELIC.CAULDRON"        # hands out free potions when obtained
+CAULDRON_POTIONS = 5
+POTION_BASES = {"Common": 50, "Uncommon": 75, "Rare": 100}    # MerchantPotionEntry.GetCost; any other rarity: 50
 COLOURLESS = "Colourless"          # a colourless card's kind, in place of its type
 COLOURLESS_FACTOR = 1.15
 SHELF = 7
@@ -370,19 +373,31 @@ def _net_id(player):
         return None
 
 
+def _exact_id(player, account):
+    """The player's Steam ID as the game had it, or None. A multiplayer shop was seeded from it, and an
+    upload through the website rounds the 17 digits in the file (it was read as a float64), so only the
+    account the run was uploaded by can give it back, and only for that account's own seat."""
+    try:
+        exact = int(account)
+        return exact if float(player["id"]) == float(exact) else None
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+
 def replay_shops(data: dict, seat: int, rarity_of) -> dict:
     """The relic quotes of walk_shops."""
     return walk_shops(data, seat, rarity_of)[0]
 
 
-def walk_shops(data: dict, seat: int, rarity_of) -> tuple:
+def walk_shops(data: dict, seat: int, rarity_of, account=None) -> tuple:
     """(quotes, rolls) for the player at seat. quotes is {node index: [set of possible prices per relic row]},
     the rows being the node's relic_choices that name a relic. rolls is {node index: the shop's own draws} for
-    pricing its cards; a visit with The Courier held keeps them, its first shelf being drawn before any restock.
+    pricing its cards; a visit with The Courier held keeps them, its first shelf being drawn before any restock,
+    followed by its restocks' draws when their number is known.
     A shop that cannot be replayed has no entry. rarity_of(relic) is "Common", "Uncommon", "Rare", "Shop" or None.
 
     Nothing is replayed for a Blitz run, a run with a gameplay mod, one without a seed, a build outside
-    ERAS, a multiplayer run before v0.107.1 (its seeding does not match), or a seed starting with "old":
+    ERAS, a multiplayer run before v0.107.1 without the player's exact Steam ID, or a seed starting with "old":
     the game marks a save it converted in the middle of a run that way (Runs/RunRngSet.cs,
     Saves/Migrations/SerializableRuns/SerializableRunV18ToV19.cs), and which generator drew its shops
     cannot be told."""
@@ -399,7 +414,9 @@ def walk_shops(data: dict, seat: int, rarity_of) -> tuple:
     net_id = 0
     if era[2] == "netid":
         net_id = _net_id(players[seat])
-        if len(players) > 1 or net_id is None:
+        if len(players) > 1:
+            net_id = _exact_id(players[seat], account)
+        if net_id is None:
             return {}, {}
     stream = shop_stream(era, seed, seat, net_id)
     draws, first = era[3], era[4]
@@ -416,7 +433,7 @@ def walk_shops(data: dict, seat: int, rarity_of) -> tuple:
         if "shop" in _room_values(node, "room_type"):
             rolls = [next(stream) for _ in range(draws)]
             if COURIER in held:
-                own[index] = rolls[:draws]
+                own[index] = rolls     # the restocks' draws are added to it below
                 if courier_draws_unknown(data, ps, held, got):
                     break   # no quotes here, and how far the stream moved is unknown
                 bought, per_relic, others = restock_draws(ps, version)
@@ -466,7 +483,56 @@ def _arrangements(left, bought, card_info):
     return out
 
 
-def card_shelf(ps, held, got, hoarder, version, card_info, rolls=None, relic_paid=None, screen=()) -> dict:
+def lost_gold_buys(ps, held, got, version, card_info, relic_rarity, potion_rarity, screen=()) -> list:
+    """The picked card rows of a shop that are proven purchases, or []. A run file written on another
+    player's PC books a purchase as a picked row with the gold in gold_lost. Proof: no other card source
+    on the floor, and gold_lost covers the lowest price of every card, relic and potion taken (potions are
+    free on a floor that got a Cauldron, up to the five it gives and none when potions are listed as bought).
+    The caller rules out modded runs and Blitz."""
+    picked = [c["card"]["id"] for c in _dicts(ps.get("card_choices"))
+              if c.get("was_picked") and isinstance(c.get("card"), dict) and c["card"].get("id")]
+    lost = ps.get("gold_lost")
+    if not picked or screen or type(lost) not in (int, float) or lost <= 0:
+        return []
+    all_held = held | got
+    if got & set(CARD_GIVERS) or all_held & {PARASOL, BING_BONG}:
+        return []
+    if Counter(picked) - Counter(_card_ids(ps.get("cards_gained"))):
+        return []
+    discount = (0.5 if MEMBERSHIP in all_held else 1.0) * (0.8 if COURIER in all_held else 1.0)
+    least, saving = 0, 0
+    for card in picked:
+        info = card_info(card)
+        if not card_slots(info):
+            return []
+        base = card_base(*info)
+        full = card_bounds(base, discount)[0]
+        least += full
+        if info[1] != COLOURLESS:    # one card of a shop is on sale
+            saving = max(saving, full - card_bounds(base, discount, True)[0])
+    bases = OLD_BASES if version < CHEAPER_FROM else BASES
+    for relic in got:
+        rarity = relic_rarity(relic)
+        if rarity not in bases:
+            return []
+        least += bounds(bases[rarity], discount)[0]
+    potions = [p.get("choice") for p in _dicts(ps.get("potion_choices")) if p.get("was_picked")]
+    paid = len(potions)
+    if CAULDRON in got:    # Cauldron.cs: it gives five; a potion beyond those, or listed as bought, was paid for
+        paid = min(max(paid - CAULDRON_POTIONS, len(ps.get("bought_potions") or [])), paid)
+    if paid:
+        rarities = [potion_rarity(p) for p in potions]
+        if not all(rarities):
+            return []
+        # MerchantPotionEntry.cs: the price rolls between the same edges as a card's. Which potions were
+        # the free ones is not recorded, so the cheapest count as the paid ones
+        least += sum(sorted(card_bounds(POTION_BASES.get(r, POTION_BASES["Common"]), discount)[0]
+                            for r in rarities)[:paid])
+    return picked if lost >= least - saving else []
+
+
+def card_shelf(ps, held, got, hoarder, version, card_info, rolls=None, relic_paid=None, screen=(),
+               buys=()) -> dict:
     """One shop visit's cards, split into
     rewards: [(card, picked)] from reward screens (Orrery and the like), whose picks cost nothing,
     left:    [Left] the cards still on the shelf,
@@ -485,6 +551,12 @@ def card_shelf(ps, held, got, hoarder, version, card_info, rolls=None, relic_pai
     rows = [(c["card"]["id"], bool(c.get("was_picked"))) for c in _dicts(ps.get("card_choices"))
             if isinstance(c.get("card"), dict) and isinstance(c["card"].get("id"), str) and c["card"]["id"]]
     gained = _card_ids(ps.get("cards_gained"))
+    listed = []      # the shelf copies of proven purchases (buys), which are still listed unpicked
+    for card in buys:    # lost_gold_buys: these picked rows are purchases
+        rows.remove((card, True))
+        if COURIER not in held and (card, False) in rows:
+            rows.remove((card, False))
+            listed.append(card)
     if PARASOL in held:    # the whole shop was taken for free
         return {"rewards": [], "left": [Left(c, void="gold") for c, p in rows if not p], "bought": [],
                 "granted": gained}
@@ -583,7 +655,7 @@ def card_shelf(ps, held, got, hoarder, version, card_info, rolls=None, relic_pai
                     sure[gained[i]] -= 1
                     kept.append(i)
         certain = len(rows) - tail    # the shelf is after the last pick
-        return {"rewards": rows[:certain] + [(c, True) for c in screen],
+        return {"listed": listed, "buys": list(buys), "rewards": rows[:certain] + [(c, True) for c in screen],
                 "left": [Left(c, void="price_unknown") for c, _ in rows[certain:]],
                 "bought": [gained[i] for i in kept],
                 "granted": [c for i, c in enumerate(gained) if i not in _taken(gained, kept, picks)]}
@@ -608,7 +680,8 @@ def card_shelf(ps, held, got, hoarder, version, card_info, rolls=None, relic_pai
         else:
             left.append(Left(card, bounds=card_bounds(base, discount, on_sale)))
     taken = _taken(gained, kept, picks)
-    return {"rewards": rows[:len(rows) - length] + [(c, True) for c in screen], "left": left, "bought": bought,
+    return {"listed": listed, "buys": list(buys),
+            "rewards": rows[:len(rows) - length] + [(c, True) for c in screen], "left": left, "bought": bought,
             "granted": [c for i, c in enumerate(gained) if i not in taken]}
 
 

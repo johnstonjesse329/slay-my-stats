@@ -245,7 +245,7 @@ def records(log, slot, timeline=None, *, log_health=None, final=None, reading=No
     is (events, read_damage(events)), used when those are the very events read here. `build` is the run's game
     version (default: the log's), which decides Concoct's Poison (fight_hp.owners)."""
     # Attempts the player quit and replayed are for private study: never part of a record.
-    final = final or read_final(log, timeline, log_health)
+    final = final or read_final(log, timeline, log_health, slot)
     ev = final.projected.get("log") or []
     if not ev:
         return None  # nothing public to read (a log of only abandoned attempts): no records, like no log
@@ -255,6 +255,10 @@ def records(log, slot, timeline=None, *, log_health=None, final=None, reading=No
     solo = _solo(ev)
     if solo:
         ev, solved, unsure = final.events, final.solved, final.unsure
+    # An attempt no floor took counts for nothing; one that cannot be placed is as unsure as an unsettled fight.
+    if final.discarded:
+        ev = [e for e in ev if e.get("q") not in final.discarded]
+    unsure = unsure | final.doubtful
     # What this log can say. `action0` and `damageCalc` arrived with the card-attributed hits,
     # `energy+` events and sourceSlot; a log without them cannot name the card or count gained energy.
     new_mod = "action0" in kinds
