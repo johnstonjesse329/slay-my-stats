@@ -20,6 +20,7 @@ import signal
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 MARK = "SMS_DETACHED"
@@ -195,7 +196,8 @@ def run(repo, key: str, cmd: list, argv: list, *, cwd=None, about: str = "tip", 
             else:
                 if state and old is None:
                     print(f"detach: the earlier run ended without recording a result. Log: {state['log']}", file=out)
-                stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+                # unique per run: two runs in one second from one process shared a log and a result file
+                stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
                 state = {"argv": argv, "cmd": cmd, "cwd": cwd, "head": now.get("head"), "at": release.now(),
                          "log": str(folder / f"{key}-{stamp}.log")}
                 _write(state_path, state)
