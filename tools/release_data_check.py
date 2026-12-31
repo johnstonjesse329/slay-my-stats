@@ -5,7 +5,9 @@
 Read only on AWS. Gamma's data was built by the code gamma serves, which must be --expect-commit before and after
 the check. The download, the rules and the accepted-list format are daily_data_check.py's; nothing is written to
 local_data/, no popup is shown, and the scratch folder under the S3 cache root is removed at the end.
-NOT_ON_GAMMA names the rules that cannot work there. tools/release_data_check_accepted.json holds gamma's own
+NOT_ON_GAMMA names the rules that cannot work there.
+Findings about the upload check's test account (TEST_SLUG) are left out, and each run of this tool says how many
+runs the account has. --data takes gamma's data only, so the same holds there. tools/release_data_check_accepted.json holds gamma's own
 test data: {"rule", "version", "field", "reason"}, never runs or players.
 
 With --all each rule's `least` (sized for prod's PROD_RUNS runs) is scaled to the runs gamma holds; with --rules
@@ -57,9 +59,11 @@ NOT_ON_GAMMA = {
 # A written exception for gamma only (this tool reads nothing else; the nightly check of prod does not use it).
 # Each entry goes once its test data is deleted from gamma.
 EXCEPTIONS = [{"player": "jessejustfixit", "expected": "uploader not in the run",
-               "reason": "a test profile whose 735 runs were copied from another player; it is not in 79 of them"},
-              {"player": "uploadchecktest", "rule": "relic_rolls", "runs": (1798563291, 1798565237, 1798565879, 1798566215),
-               "reason": "made-up uploads whose chest log holds junk on purpose, which the site rightly drops"}]
+               "reason": "a test profile whose 735 runs were copied from another player; it is not in 79 of them"}]
+# The upload check's test account has made-up runs that need not add up, so findings about it are left out, in every
+# rule. A whole-site rule files its findings under "site": one is about the account only when the field starts with
+# it. A rule that crashes on its data, or a finding that names it elsewhere or only in its values, still fails.
+TEST_SUBJECT = re.compile(rf"^(?:players\[|runs\[|seeds |_op-runs )?{ddc.TEST_SLUG}(?![\w-])")
 PROD_RUNS = 22_291  # what each rule's `least` was sized on
 SHOWN = 20
 SUMMARY = "release data check:"
@@ -80,9 +84,15 @@ def served_commit(root: Path) -> str:
     return release.served_sha(root, "gamma")
 
 
-def count_runs(data: Path) -> int:
+def count_runs(data: Path, slug: str = "*") -> int:
     import check_published as cp
-    return sum(len(cp.read_gz(path)["runs"]) for path in (data / "users").glob(f"*/{cp.MONTHS}"))
+    return sum(len(cp.read_gz(path)["runs"]) for path in (data / "users").glob(f"{slug}/{cp.MONTHS}"))
+
+
+def of_upload_tester(f: dict) -> bool:
+    """Whether a finding is about the upload check's test account."""
+    run = str(f["run"]).split(".")[0]
+    return run == ddc.TEST_SLUG or run == "site" and bool(TEST_SUBJECT.match(str(f["field"])))
 
 
 def reason_of(why) -> tuple:
@@ -170,8 +180,7 @@ def judge_unjudged(found: list, checked: Counter, entries: list) -> Counter:
 def excepted(f: dict):
     """The written exception a finding falls under, or None: everything an entry names must match."""
     return next((e for e in EXCEPTIONS if str(f["run"]).split(".")[0] == e["player"]
-                 and ("expected" not in e or str(f["expected"]) == e["expected"])
-                 and ("rule" not in e or f["rule"] == e["rule"]) and ("runs" not in e or f["ts"] in e["runs"])), None)
+                 and str(f["expected"]) == e["expected"]), None)
 
 
 def short(value) -> str:
@@ -218,6 +227,7 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, served=served
         if args.data:
             checked, passed, found = cp.check(args.data, None, names, None, args.workers, args.budget)
             runs = count_runs(args.data)
+            test_runs = count_runs(args.data, ddc.TEST_SLUG)
         else:
             same_commit()
             cache_root = Path(cache_root or os.environ.get("SMST_S3_CACHE")
@@ -245,18 +255,22 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, served=served
                     args.workers, wait, sleep, rules=names, votes=False, budget=args.budget, timings=timings,
                     bucket=deploy.DATA_BUCKETS["gamma"], stage="gamma")
                 runs = count_runs(max(work.glob("first-*")))
+                test_runs = count_runs(max(work.glob("first-*")), ddc.TEST_SLUG)
                 same_commit()
             finally:
                 shutil.rmtree(scratch, ignore_errors=True)
                 lock.drop()
 
-        over = judge_unjudged(found, checked, allowed)
-        unproven = cp.stale(found)
+        kept = [f for f in found if not of_upload_tester(f)]
+        print(f"written exception, gamma only, account {ddc.TEST_SLUG}: made-up uploads of the upload check: "
+              f"{test_runs} runs left out of the number checks")
+        over = judge_unjudged(kept, checked, allowed)
+        unproven = cp.stale(kept)
         for f in unproven:
             word = "excepted in writing" if ddc.accepted(f, entries) else "FAILED"
             print(f"{word}, could not judge ({cp.STALE_WHY}), {f['rule']}: {short(f['field'])}: "
                   f"shown {short(f['published'])}, expected {short(f['expected'])}")
-        unaccepted = [f for f in cp.failures(found) if not ddc.accepted(f, entries)]
+        unaccepted = [f for f in cp.failures(kept) if not ddc.accepted(f, entries)]
         bad = [f for f in unaccepted if not excepted(f)]
         for e in EXCEPTIONS:
             skips = [f for f in unaccepted if excepted(f) is e]
@@ -266,7 +280,7 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, served=served
         scale = min(1, runs / PROD_RUNS) * 0.9 if args.all else 1
         # A rule whose every row is excepted in writing did check: those rows are not counted as checked.
         written = {}
-        for f in found:
+        for f in kept:
             ok = ddc.accepted(f, entries) or not f.get("stale") and excepted(f)
             written[f["rule"]] = written.get(f["rule"], True) and bool(ok)
         empty = [rule for rule in cp.unchecked(names, checked, check_least=args.all, scale=scale)
@@ -296,7 +310,7 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, served=served
         code = FAILED if by_rule else OUT_OF_TIME if unfinished else UNJUDGED if idle else PASSED
         if code == UNJUDGED:
             print(f"could not judge: skipped and checked nothing: {', '.join(idle)}")
-        unproved = print_not_proven(found, allowed)
+        unproved = print_not_proven(kept, allowed)
     except KeyboardInterrupt:
         raise
     except BaseException as e:  # noqa: BLE001 - SystemExit too: anything else says nothing about the numbers

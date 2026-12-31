@@ -352,6 +352,7 @@ and `last.json` are in the repo folder's `local_data/daily_data_check/`. It show
 - a rule that checked nothing, or fewer items than its `least`
 - rules unfinished after 10 minutes
 - a check that cannot finish, or a previous one that did not
+- the upload tester's account (`uploadchecktest`) being in the live data
 
 Event counts are compared with the log the site keeps (the publishable copy
 with the most events, the later on a tie). A figure that differs is listed as published from a shorter copy, not
@@ -761,9 +762,10 @@ gamma not rebuilt, a rule skipped without
 checking anything, the tool crashed), `release.py waive published --reason "..."` accepts it. A run out of time is tried once more
 after the suite. After a release that rebuilt runs is live, the daily data check is started once.
 
-Written exceptions, gamma only, are in `EXCEPTIONS` in the tool, each with its reason: one test profile's "uploader
-not in the run" findings, and the chest-log findings of four made-up uploads by the upload tester. The tool prints how
-many it skipped. Remove each when its test data is deleted.
+Written exceptions, gamma only. Findings about the upload tester's account (`uploadchecktest`) are left out, because
+its runs are made up; the tool prints how many of its runs that was. A rule that crashes on its data, or a whole-site
+finding that does not have the account as its subject, still fails. `EXCEPTIONS` in the tool covers one other test
+profile's "uploader not in the run" findings; remove it when that test data is deleted.
 
 A row a rule could not judge does not fail the check. Every run prints `Not proven: N rows`, N being all such rows,
 and the last line carries N. The `unjudged` list of `tools/release_data_check_accepted.json` holds a ceiling per rule

@@ -126,11 +126,47 @@ def test_the_exception_is_not_the_live_sites(tmp_path, monkeypatch, capsys):
     assert rc == 1 and last["failures_by_rule"], capsys.readouterr().out
 
 
-def test_the_upload_testers_exception_is_one_rule_on_named_runs():
-    found = {"player": None, "rule": "relic_rolls", "run": "uploadchecktest", "ts": 1798563291, "expected": 0}
-    assert t.excepted(found)
-    for change in ({"run": "someone-else"}, {"ts": 1798563292}, {"rule": "gold_gained"}):
-        assert not t.excepted({**found, **change}), change
+def upload_tester(slug):
+    """Made-up data for the profile `slug` whose published gold total is one off its run file."""
+    pub = daily.page()
+    pub["goldGained"] += 1
+    objects = {k.replace(made.SLUG, slug): v for k, v in daily.bucket(pub).items()}
+    objects[f"ids/{made.ACCOUNT}.json.gz"] = daily.packed({"slug": slug})
+    return objects
+
+
+def test_the_upload_testers_account_is_left_out_and_counted(tmp_path, capsys):
+    rc, out = run(tmp_path, capsys, upload_tester("uploadchecktest"), "gold_gained")
+    assert rc == t.PASSED and "account uploadchecktest: " in out and ": 1 runs left out" in out, out
+    rc, out = run(tmp_path, capsys, gold(), "gold_gained")   # said with nothing of it there too
+    assert rc == t.PASSED and ": 0 runs left out" in out, out
+
+
+@pytest.mark.parametrize("slug", ["someone-else", "uploadchecktest2", "uploadchecktest-2"])
+def test_the_same_fault_in_another_profile_still_fails(tmp_path, capsys, slug):
+    rc, out = run(tmp_path, capsys, upload_tester(slug), "gold_gained")
+    assert (rc, t.failed_rules(out)) == (t.FAILED, ["gold_gained"]), out
+
+
+def test_the_testers_findings_are_left_out_of_every_rule_by_exact_slug():
+    found = {"rule": "any", "run": "uploadchecktest", "ts": 1, "field": "x", "expected": 0}
+    assert t.of_upload_tester(found)
+    for field in ("players[uploadchecktest].chars", "runs[uploadchecktest 1]", "seeds uploadchecktest 1 x",
+                  "_op-runs uploadchecktest 1 rec", "uploadchecktest.1.with[realplayer 2]"):
+        assert t.of_upload_tester({**found, "run": "site", "field": field}), field
+    for change in ({"run": "someone-else"}, {"run": "uploadchecktest2"}, {"run": "site"},
+                   {"run": "site", "field": "players[uploadchecktest2].chars"},
+                   {"run": "site", "field": "players[uploadchecktest-2].chars"},
+                   {"run": "site", "field": "realplayer.123.with[uploadchecktest 456]"}):
+        assert not t.of_upload_tester({**found, **change}), change
+
+
+def test_a_rule_that_judged_only_the_testers_rows_has_checked_too_little(tmp_path, capsys, monkeypatch):
+    found = {"rule": "gold_gained", "run": "uploadchecktest", "ts": 1, "version": "all", "field": "n",
+             "published": None, "expected": None, "exception": None, "unjudged": "no record", "known": None}
+    monkeypatch.setattr(cp, "check", lambda *a, **k: (Counter(), Counter(), [dict(found)]))
+    rc, out = run(tmp_path, capsys, gold(), "gold_gained")
+    assert (rc, t.failed_rules(out)) == (t.FAILED, ["gold_gained"]) and "checked too little" in out, out
 
 
 def overview_bucket():
