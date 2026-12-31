@@ -4,9 +4,7 @@
 
 Nothing real is started: ship.py, the upload check, the prod check and cdk are played by Fake.
 """
-import ast
 import contextlib
-import io
 import json
 import os
 import re
@@ -358,16 +356,6 @@ class Happy(World):
         self.assertEqual(self.go(), 0)
         self.assertEqual(self.fake.calls, HAPPY + AFTER)
 
-    def test_daily_test_warning_is_shown_and_never_blocks(self):
-        folder = self.work / "local_data" / "daily_tests"   # the throwaway repo's, never the real one
-        folder.mkdir(parents=True)
-        (folder / "last.json").write_text(json.dumps({"status": "finished", "verdict": "failed",
-                                                      "failures": ["t::broken"]}), encoding="utf-8")
-        self.approve()
-        self.assertTrue(self.out().startswith("WARNING (daily tests):"), self.out())
-        self.assertIn("t::broken", Path(self.rel()["approval"]["path"]).read_text(encoding="utf-8"))
-        self.assertEqual(self.cont(), 0, self.out())
-
     def test_daily_data_check_warning_is_its_own_line_and_never_blocks(self):
         folder = self.work / "local_data" / "daily_data_check"
         folder.mkdir(parents=True)
@@ -663,16 +651,10 @@ class Scoped(World):
         p.start()
         self.addCleanup(p.stop)
 
-    def run_args(self, files, full_pass=True, changed=None):
+    def run_args(self, files, **more):
         self.mapped()
         self.add(files)
-        if full_pass:
-            last = release_run.full_data_file(self.work)
-            last.parent.mkdir(parents=True, exist_ok=True)
-            last.write_text(release_run.data_fingerprint(self.work), encoding="utf-8")
-        if changed:
-            self.write(changed, "changed")
-        self.assertEqual(self.go("a"), 3, self.out())
+        self.assertEqual(self.go("a", **more), 3, self.out())
         base = sh(self.work, "git", "rev-parse", "origin/main")
         text = Path(self.rel()["approval"]["path"]).read_text(encoding="utf-8")
         return self.fake.tests_cmds[0][2:], base, text
@@ -688,26 +670,32 @@ class Scoped(World):
         self.assertEqual(self.go(dry_run=True), 0)
         self.assertIn("tests (scoped: styling): done", self.out())
 
-    def test_the_selector_choosing_everything_is_reported_as_the_full_suite(self):
-        self.fake.tests_out = ("Changed since x: 1 file(s); running 9 of 9 test files (full suite: why)\n"
+    def test_mixed_domains_run_what_the_changes_need_never_everything(self):
+        args, base, text = self.run_args({"js/a.js": "1", "infra/lambda/ingest/handler.py": "x = 1\n"})
+        self.assertEqual(args, ["--workers", "6", "--deadline", "1500", "--release", "--changed", base])
+        self.assertNotIn("full test suite", text)
+
+    def test_the_full_suite_needs_a_reason_and_the_log_has_it(self):
+        args, _, text = self.run_args({"dashboard.css": "a{}"}, all_tests="changes what every release tests")
+        self.assertEqual(args[-3:], ["--all", "--reason", "changes what every release tests"])
+        self.assertIn("FULL SUITE requested: changes what every release tests", self.out())
+        self.assertIn("- full test suite: passed", text)
+
+    def test_asking_for_every_test_is_not_met_by_a_scoped_pass(self):
+        self.run_args({"dashboard.css": "a{}"})
+        self.assertEqual(self.go(all_tests="it changes every test"), 3, self.out())
+        self.assertEqual(len(self.fake.tests_cmds), 2)
+        self.assertIn("--all", self.fake.tests_cmds[1])
+        with self.assertRaisesRegex(release.Refused, "reason"):
+            self.go(all_tests=" ")
+
+    def test_a_rerun_and_an_unseen_file_reach_the_approval_file(self):
+        self.fake.tests_out = ("NO TEST SEES: tools/x.py\nPASSED ON RERUN: tools/test_y.py (it failed once)\n"
                                "TOTAL collected=1 passed=1 failed=0\n")
         _, _, text = self.run_args({"dashboard.css": "a{}"})
-        self.assertIn("- full test suite: passed", text)
-
-    def test_a_page_file_with_a_parser_file_runs_the_full_suite(self):
-        args, base, text = self.run_args({"js/a.js": "1", "infra/lambda/ingest/handler.py": "x = 1\n"})
-        self.assertEqual(args, ["--workers", "6", "--deadline", "1500", "--base", base])
-        self.assertIn("- full test suite: passed", text)
-
-    def test_data_changed_since_the_last_full_pass_runs_the_full_suite(self):
-        args, base, _ = self.run_args({"dashboard.css": "a{}"}, changed="power_data.json")
-        self.assertEqual(args[-2:], ["--base", base])
-
-    def test_no_full_pass_on_record_runs_the_full_suite_and_records_one(self):
-        args, base, _ = self.run_args({"dashboard.css": "a{}"}, full_pass=False)
-        self.assertEqual(args[-2:], ["--base", base])
-        self.assertEqual(release_run.full_data_file(self.work).read_text(encoding="utf-8"),
-                         release_run.data_fingerprint(self.work))
+        for line in ("NO TEST SEES: tools/x.py", "PASSED ON RERUN: tools/test_y.py"):
+            self.assertIn(line, text)
+            self.assertIn(line, self.out() + text)
 
     def test_ready_uses_the_map_of_the_commit_being_released(self):
         own = Path(check_domains.__file__).read_text(encoding="utf-8").replace('"dashboard.css", ', '"new_folder/*", ')
@@ -753,20 +741,20 @@ class Suite(World):
         self.assertEqual(self.fake.calls[2:8], ["tests start", "ship gamma", "upload", "published", "cdk", "tests wait"])
         cmd = self.fake.tests_cmds[0]
         base = sh(self.work, "git", "rev-parse", "origin/main")
-        self.assertEqual(cmd[2:], ["--workers", "6", "--deadline", "1500", "--base", base])
+        self.assertEqual(cmd[2:], ["--workers", "6", "--deadline", "1500", "--release", "--changed", base])
         self.assertTrue(Path(cmd[1]).parent.parent.name.endswith("-release"))
         text = Path(self.rel()["approval"]["path"]).read_text(encoding="utf-8")
         self.assertIn("- full test suite: passed", text)
         self.assertEqual(self.go(dry_run=True), 0)
         self.assertIn("full test suite: done", self.out())
 
-    def test_game_data_runs_all_and_is_copied(self):
+    def test_game_data_is_copied_and_does_not_run_everything(self):
         self.add({"card_versions.json": "{}"})
         self.write("power_data.json", "new")
         self.write("game_builds/v1.json", "{}")
         self.assertEqual(self.go("a"), 3, self.out())
         cmd = self.fake.tests_cmds[0]
-        self.assertEqual(cmd[-3:], ["--base", sh(self.work, "git", "rev-parse", "origin/main"), "--all"])
+        self.assertEqual(cmd[-2:], ["--changed", sh(self.work, "git", "rev-parse", "origin/main")])
         wt = Path(cmd[1]).parent.parent
         self.assertEqual((wt / "power_data.json").read_text(), "new")
         self.assertTrue((wt / "game_builds" / "v1.json").is_file())
@@ -893,49 +881,12 @@ class Suite(World):
 NOT_NEEDED = "AWS changes: not needed: no stack file, Lambda input or added or removed page in this release."
 
 
-def printed_left_out(names: list) -> str:
-    """What run_tests.py prints for these left-out files, by running its own statements."""
-    tree = ast.parse((ROOT / "tools" / "run_tests.py").read_text(encoding="utf-8"))
-    block, = [n for n in ast.walk(tree) if isinstance(n, ast.If) and isinstance(n.test, ast.Name)
-              and n.test.id == "omitted" and "LEFT OUT" in ast.unparse(n)]
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out):
-        exec(compile(ast.Module(block.body, []), "run_tests.py", "exec"),
-             {"omitted": [ROOT / n for n in names], "root": ROOT, "base": "abc1234"})
-    return out.getvalue()
-
-
-class LeftOut(World):
-    NAMES = ["tools/test_release.py", "tools/power_curve/test_fight_demand.py"]
-    LINE = f"  - left out: 2 test files this release's changes don't need: {', '.join(NAMES)}"
-
+class Approval(World):
     def text(self):
         return Path(self.rel()["approval"]["path"]).read_text(encoding="utf-8")
 
-    def suite_lines(self, out):
-        self.fake.tests_out = out + "TOTAL collected=1\nRESULT: green\n"
+    def test_aws_not_needed(self):
         self.approve()
-        lines = self.text().splitlines()
-        return lines[lines.index("- full test suite: passed") + 1]
-
-    def rewrite(self):
-        with release.queue(self.work) as data:
-            del data["release"]["approval"]
-        self.assertEqual(self.go(), 3, self.out())
-        return self.text()
-
-    def test_run_tests_own_wording_is_read(self):
-        self.assertEqual(release_run.left_out_of(printed_left_out(self.NAMES)),
-                         {"count": 2, "names": self.NAMES})
-
-    def test_some_left_out(self):
-        self.assertEqual(self.suite_lines(printed_left_out(self.NAMES)), self.LINE)
-        r = self.rel()["checks"]["tests"]
-        self.assertEqual((r["left_out"], r["base"]), ({"count": 2, "names": self.NAMES},
-                                                      sh(self.work, "git", "rev-parse", "origin/main")))
-
-    def test_none_left_out_and_aws_not_needed(self):
-        self.assertEqual(self.suite_lines(""), "  - left out: none")
         self.assertIn(NOT_NEEDED, self.text().splitlines())
 
     def test_aws_that_ran_has_no_not_needed_line(self):
@@ -943,42 +894,6 @@ class LeftOut(World):
         self.assertEqual(self.go("a"), 3, self.out())
         self.assertIn("## AWS changes", self.text())
         self.assertNotIn("not needed: no stack", self.text())
-
-    def test_unreadable_is_unknown_and_still_passes(self):
-        for out in ("LEFT OUT: several files\n", "LEFT OUT: 3 files\n  a.py\n", "LEFT OUT: 1 file\n"):
-            self.assertIsNone(release_run.left_out_of(out), out)
-        self.assertRegex(self.suite_lines("LEFT OUT: several files\n"),
-                         r"^  - left out: unknown \(see .*\.tests-\d+\.log\)$")
-
-    def test_older_record_is_unknown(self):
-        self.suite_lines("")
-        with release.queue(self.work) as data:
-            r = data["release"]["checks"]["tests"]
-            del r["left_out"], r["log"]
-        self.assertRegex(self.rewrite(), r"  - left out: unknown \(see .*\.tests-\d+\.log\)\n")
-
-    def test_adopted_suite(self):
-        self.add()
-        log = self.work / "output" / "releases" / "left.log"
-        log.parent.mkdir(parents=True, exist_ok=True)
-        start = self.fake.start
-
-        def left_running(cmd, cwd, env, _):
-            start(cmd, cwd, env, log)
-            log.write_text(printed_left_out(self.NAMES) + "TOTAL collected=1\nRESULT: green\n", encoding="utf-8")
-            raise Crash("killed")
-
-        self.fake.start = left_running
-        with self.assertRaises(Crash):
-            self.go("a")
-        with release.queue(self.work) as data:   # what a run that died with its suite going had recorded
-            c = data["release"]
-            c.setdefault("checks", {})["tests"] = {
-                "tip": c["tip"], "verdict": "running", "pid": 999999999, "started": None, "log": str(log),
-                "base": sh(self.work, "git", "rev-parse", "origin/main")}
-        self.assertEqual(self.go(), 3, self.out())
-        self.assertEqual(self.fake.calls.count("tests start"), 1)
-        self.assertIn(self.LINE, self.text().splitlines())
 
 
 class Killed(World):

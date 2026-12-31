@@ -24,7 +24,6 @@ and gives the next command. This module never rolls prod back by itself.
 """
 import contextlib
 import filecmp
-import hashlib
 import importlib
 import json
 import os
@@ -424,28 +423,9 @@ def waivable(name: str, r: dict) -> bool:
 FAILING = re.compile(r"^(NEW FAILURE |!! |\s+(NOT RUN|TIMEOUT): )")
 
 
-def game_data_changed(files: list) -> bool:
-    return any(n == "tools/game_builds_policy.json" or ("/" not in n and n.endswith(".json")) for n in files)
-
-
 def game_data_files(src: Path) -> list[Path]:
     files = [src / n for n in (*worktree_setup.REQUIRED, *worktree_setup.COPY_ONLY)]
     return files + (sorted(src.glob(local_game_data.SNAPSHOTS)) or [src / local_game_data.SNAPSHOTS])
-
-
-def data_fingerprint(src: Path) -> str:
-    """A hash of everything copy_game_data copies from `src`, run logs included."""
-    logs = (f for d in local_game_data.RUN_LOG_DIRS for f in (src / d).rglob("*") if f.is_file())
-    total = hashlib.sha256()
-    for f in sorted([*game_data_files(src), *logs]):
-        got = hashlib.sha256(f.read_bytes()).hexdigest() if f.is_file() else "missing"
-        total.update(f"{f.relative_to(src).as_posix()} {got}\n".encode())
-    return total.hexdigest()
-
-
-def full_data_file(main_dir: Path) -> Path:
-    """Holds the data_fingerprint of the last full suite that passed."""
-    return main_dir / "output" / "releases" / "full-pass-data.txt"
 
 
 def copy_game_data(src: Path, wt: Path) -> None:
@@ -466,6 +446,9 @@ def copy_game_data(src: Path, wt: Path) -> None:
             shutil.copyfile(f, to)
 
 
+SHOWN = ("PASSED ON RERUN:", "NO TEST SEES:")   # lines of a green suite a person still has to read
+
+
 def tests_verdict(rc: int, text: str) -> str:
     lines = text.splitlines()
     if not any(x.startswith("TOTAL collected=") for x in lines):
@@ -475,44 +458,18 @@ def tests_verdict(rc: int, text: str) -> str:
     return "unchecked" if any(x.startswith(("NO DATA:", "NO RUN LOGS:")) for x in lines) else "passed"
 
 
-def left_out_of(text: str) -> dict | None:
-    """The test files the suite's summary says it left out (none without that line), or None when it cannot be read."""
-    lines = text.splitlines()
-    at = [i for i, x in enumerate(lines) if x.startswith("LEFT OUT:")]
-    if not at:
-        return {"count": 0, "names": []} if lines else None
-    head = re.match(r"LEFT OUT: (\d+) ", lines[at[-1]])
-    after = "".join(lines[at[-1] + 1:at[-1] + 2])
-    names = [n for n in after.strip().split(", ") if n] if after.startswith("  ") else []
-    return {"count": len(names), "names": names} if head and names and len(names) == int(head[1]) else None
-
-
-def left_out_line(suite: dict) -> str:
-    """The approval file's line under the suite's verdict."""
-    got = suite.get("left_out")
-    if got is None:
-        log = suite.get("log") or "".join(re.findall(r"\blog (.+)$", suite.get("detail", ""))) or "the suite's log"
-        return f"  - left out: unknown (see {log})"
-    if not got["count"]:
-        return "  - left out: none"
-    return (f"  - left out: {got['count']} test files this release's changes don't need: "
-            f"{', '.join(got['names'])}")
-
-
 def suite_scope(repo, base: str, tip: str, files: list) -> list[str] | None:
-    """The domains of a release whose tests can be picked from its changes, or None for the full suite. Stops on a
-    file no domain owns; anything that goes wrong deciding is the full suite."""
+    """The domains a release's changes touch: its tests are picked from those changes (None in a repo with no domain
+    map). Stops on a file no domain owns, so that the map gets it; nothing here ever turns into the full suite."""
     try:
         check_domains = release.domain_map(repo, tip)
         if not check_domains:
             return None
         bad = check_domains.unmapped(files)
         if not bad:
-            if game_data_changed(files) or not check_domains.light_only(files):
-                return None
-            return sorted({check_domains.domain_of(f) for f in files})
+            return sorted({check_domains.domain_of(f) for f in files}) or ["no file changes"]
     except Exception:
-        return None
+        return ["areas unknown"]
     raise Stop(FAILED, f"{check_domains.unmapped_message(bad)}.")
 
 
@@ -660,7 +617,9 @@ def healthy(before: dict) -> list[str]:
 # ---- the run ----
 
 class Run:
-    def __init__(self, repo, say=print, runner=None, sleep=time.sleep, allow_unfinished: bool = False):
+    def __init__(self, repo, say=print, runner=None, sleep=time.sleep, allow_unfinished: bool = False,
+                 all_tests: str = ""):
+        self.all_tests = all_tests   # why this release needs every test; "" runs only what its changes need
         self.repo, self.say, self.sleep = Path(repo), say, sleep
         self.allow_unfinished = allow_unfinished
         self.runner = runner or Runner()
@@ -675,8 +634,7 @@ class Run:
         """The daily test run's and daily data check's warnings, one line each, or "". They never block or change
         a verdict."""
         lines = []
-        for module, what, result in (("daily_tests", "daily tests", "daily test"),
-                                     ("daily_data_check", "daily data check", "daily data check")):
+        for module, what, result in (("daily_data_check", "daily data check", "daily data check"),):
             try:
                 folder = self.main_dir / "local_data" / module
                 line = importlib.import_module(module).warning_line(folder)
@@ -774,13 +732,17 @@ class Run:
         not started again."""
         c = self.rel()
         base = self.origin("BASE")
-        if settled(c, "tests", base):
+        done = (c.get("checks") or {}).get("tests") or {}
+        # a request for every test is met only by a record of every test
+        if settled(c, "tests", base) and not (self.all_tests and done.get("scope")):
             self.say(f"run: {suite_said((c.get('checks') or {}).get('tests') or {})}: done.")
             return None
         self.job.step("tests start")
         end_suites(self.repo, c["tip"], self.say)
         r = (c.get("checks") or {}).get("tests") or {}
-        if r.get("verdict") == "running" and r.get("tip") == c["tip"]:
+        if self.all_tests and r.get("verdict") == "running" and r.get("scope"):
+            end_suites(self.repo, say=self.say)
+        elif r.get("verdict") == "running" and r.get("tip") == c["tip"]:
             running = alive(r)
             if running or log_result(r) is not None:
                 why = self.head_moved(c) or ("" if same_base(r, base, c["tip"]) else "it ran against another base")
@@ -807,21 +769,18 @@ class Run:
         try:
             log.unlink(missing_ok=True)   # an earlier run's summary must never be read as this one's
             copy_game_data(self.main_dir, wt)
-            self.data = data_fingerprint(self.main_dir)
-            last = full_data_file(self.main_dir)
-            if scope and (not last.is_file() or last.read_text(encoding="utf-8") != self.data):
-                self.say("run: the ignored game data is not what the last full suite passed on, so the full suite runs.")
-                scope = None
-            self.scope = scope
-            args = ["--workers", "6", "--deadline", "1500",
-                    *(["--release", "--changed", base] if scope else ["--base", base]),
-                    *(["--all"] if game_data_changed(files) else [])]
+            full = (self.all_tests or "").strip()
+            self.scope = None if full else scope
+            args = ["--workers", "6", "--deadline", "1500", "--release",
+                    *(["--all", "--reason", full] if full else ["--changed", base])]
+            if full:
+                self.say(f"run: FULL SUITE requested: {full}")
             self.say(f"run: tools/run_tests.py {' '.join(args)} (in the background, "
                      f"it may wait its turn behind other test runs; output in {log})")
             handle = self.runner.start([self.py, str(wt / "tools" / "run_tests.py"), *args], wt,
                                        {**_env(), progress.PARENT_VAR: c["id"]}, log)
             record(self.repo, c, "tests", "running", f"run_tests.py running, log {log}", pid=handle.pid,
-                   started=proc_start(handle.pid), log=str(log), base=base, scope=scope, data=self.data)
+                   started=proc_start(handle.pid), log=str(log), base=base, scope=scope)
             self.watching, self.suite_base = True, base
         except OSError as e:
             self.say(f"run: the full test suite could not start: {e}")
@@ -852,17 +811,13 @@ class Run:
         elif dirty:
             verdict, detail = "unchecked", f"the release worktree was changed ({'; '.join(dirty[:10])}), log {log}"
             self.say(f"run: {detail}")
-        # the selector can still choose everything (its own reasons), and then this was the full suite
         partial = re.search(r"^PARTIAL RUN: .*\((\d+ of \d+)\), not the full suite", text, re.MULTILINE)
-        if "(full suite: " in text:
-            self.scope = None
         said = suite_said({"scope": self.scope})
         record(self.repo, c, "tests", verdict, detail, base=self.suite_base, log=str(log),
-               left_out=left_out_of(text), scope=self.scope, ran=partial[1] if partial and self.scope else None)
+               notes=[x for x in text.splitlines() if x.startswith(SHOWN)], scope=self.scope, ran=partial[1] if partial and self.scope else None)
+        for line in [x for x in text.splitlines() if x.startswith(SHOWN)]:
+            self.say(f"  {line}")
         if verdict == "passed":
-            if not self.scope and self.data:
-                full_data_file(self.main_dir).parent.mkdir(parents=True, exist_ok=True)
-                full_data_file(self.main_dir).write_text(self.data, encoding="utf-8")
             self.say(f"run: {said}: passed.")
             return
         for line in [x for x in text.splitlines()
@@ -1263,8 +1218,7 @@ class Run:
             if suite.get("scope"):
                 text.append(f"  - only the test files this release's changes need ran"
                             f"{': ' + suite['ran'] if suite.get('ran') else ''}, not the full suite")
-            else:
-                text.append(left_out_line(suite))
+            text += [f"  - {line}" for line in suite.get("notes") or []]
             text.append("- upload: " + (up.get("verdict", "not run") if upload_needed(self.repo, c) else "not needed"))
             if warning := self.daily_warning():
                 text += [f"- {line}" for line in warning.splitlines()]
@@ -1514,13 +1468,15 @@ class Run:
 
 
 def cmd_run(repo, names=(), also=(), confirm: str | None = None, dry_run: bool = False, say=print, runner=None,
-            sleep=time.sleep, allow_unfinished: bool = False) -> int:
+            sleep=time.sleep, allow_unfinished: bool = False, all_tests: str = "") -> int:
     if not release.settings(repo).get("PROOF"):
         raise release.Refused("run is for the site repo.")
+    if all_tests and not all_tests.strip():
+        raise release.Refused("--all-tests needs the reason this release needs every test.")
     names, also = list(dict.fromkeys(names)), list(also)
     if (confirm is not None and names) or (also and not names):
         raise release.Refused("--continue takes no branch names, and --also needs them.")
-    r = Run(repo, say, runner, sleep, allow_unfinished)
+    r = Run(repo, say, runner, sleep, allow_unfinished, all_tests)
     if warning := r.daily_warning():
         say(warning)
     try:

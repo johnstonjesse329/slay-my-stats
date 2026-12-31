@@ -85,6 +85,7 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_REPO_ROOT))  # the handler imports run.py
 sys.path.insert(0, str(_REPO_ROOT / "infra" / "lambda" / "ingest"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import blob_cache
 import handler
 import rebuild_scope
 import run
@@ -101,10 +102,22 @@ def _dir_store(data_dir):
     return SharedDirStore(handler.DirStore(data_dir), data_dir)
 
 
+def _s3_store(bucket):
+    """The live bucket, its bulk reads going through the local cache (tools/blob_cache.py)."""
+    return blob_cache.attach(handler.S3Store(bucket, config=handler.s3_client_config()))
+
+
+def _new_scope():
+    """Before each player's work: the cache lists afresh. A local folder has no cache."""
+    new_scope = getattr(_STORE, "new_scope", None)
+    if new_scope:
+        new_scope()
+
+
 def _init_worker(bucket, data_dir):
     """Pool initializer: a store is not picklable, so each worker process builds its own."""
     global _STORE
-    _STORE = handler.S3Store(bucket, config=handler.s3_client_config()) if bucket else _dir_store(data_dir)
+    _STORE = _s3_store(bucket) if bucket else _dir_store(data_dir)
 
 
 def _map(fn, items, workers, bucket, store):
@@ -130,6 +143,7 @@ def _rebuild_one(opts, item):
     or an S3 error that outlived its retries) must not stop the pool."""
     steam_id, slug = item
     try:
+        _new_scope()
         if opts["stale"]:
             got = _STORE.get(handler.blob_key(slug)) if slug else None
             version = handler._unpack(got[0]).get("parser", 0) if got else None
@@ -187,6 +201,7 @@ def _measured_one(dry_run, item, backup_dir=None):
     """(slug, summary | None, error text | None); never raises."""
     steam_id, slug = item
     try:
+        _new_scope()
         store = _Backup(_STORE, backup_dir) if backup_dir else _STORE
         return slug, rederive_measured(store, steam_id, slug, dry_run, redo=True), None
     except Exception as e:  # noqa: BLE001 -- the pool finishes; the failure is counted
@@ -201,6 +216,7 @@ def _timed(fn, item):
 
 def _relink_one(steam_id):
     try:
+        _new_scope()
         return steam_id, handler.refresh_profile_links(_STORE, steam_id), None
     except Exception as e:  # noqa: BLE001 -- the pool finishes; failures are listed by the caller
         return steam_id, None, failure_text(e, steam_id)
@@ -431,7 +447,7 @@ def main():
     global _DATA_DIR
     if arg("--data-dir"):
         _DATA_DIR = Path(arg("--data-dir")).resolve()
-    store = handler.S3Store(bucket, config=handler.s3_client_config()) if bucket else _dir_store(_DATA_DIR)
+    store = _s3_store(bucket) if bucket else _dir_store(_DATA_DIR)
     dry_run = "--dry-run" in args
     strict = "--strict" in args
     if "--index" in args:

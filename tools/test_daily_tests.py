@@ -68,7 +68,7 @@ class Daily(unittest.TestCase):
         self.assertEqual((self.go(), self.popups), (0, []))
         self.assertEqual((self.last()["status"], self.last()["verdict"]), ("finished", "passed"))
         cmd = self.calls[-1]
-        self.assertEqual(cmd[2:5], ["--all", "--workers", "6"])
+        self.assertEqual(cmd[2:7], ["--all", "--reason", "the nightly run", "--workers", "6"])
         self.assertFalse({"--base", "--release"} & set(cmd))
         self.assertEqual(self.warning(), "")
         self.assertIn("over 2 days old", self.warning(dt.timedelta(days=3)))

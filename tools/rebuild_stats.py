@@ -29,6 +29,8 @@ from pathlib import Path
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_REPO_ROOT))  # the handler imports run.py
 sys.path.insert(0, str(_REPO_ROOT / "infra" / "lambda" / "ingest"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import blob_cache
 import handler
 
 _DATA_DIR = _REPO_ROOT / "local_data"
@@ -39,7 +41,8 @@ def main():
     args = sys.argv[1:]
     bucket = args[args.index("--bucket") + 1] if "--bucket" in args else None
     data_dir = Path(args[args.index("--data-dir") + 1]) if "--data-dir" in args else _DATA_DIR
-    store = handler.S3Store(bucket, config=handler.s3_client_config()) if bucket else handler.DirStore(data_dir)
+    store = (blob_cache.attach(handler.S3Store(bucket, config=handler.s3_client_config())) if bucket
+             else handler.DirStore(data_dir))
     workers = max(1, int(args[args.index("--workers") + 1]) if "--workers" in args else DEFAULT_WORKERS)
     r = handler.recount_stats(store, workers, report=lambda line: print(line, flush=True))
     print(f"{r['players']} players, {r['allRuns']} runs ({r['solo']} solo, "
