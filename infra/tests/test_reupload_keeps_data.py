@@ -232,8 +232,21 @@ class Combine(unittest.TestCase):
         got = handler.combine(prev, new, True)
         self.assertEqual(got["measured"], [{"floor": 1, "v": "old"}, {"floor": 2, "v": "new"}])
         self.assertEqual(got["records"], {"a": 1, "b": 3, "c": 4})
-        self.assertEqual((got["logCut"], got["logHealth"]), ({"floor": 2}, {"v": 1}))
+        self.assertNotIn("logCut", got)  # floor 2 has a row
+        self.assertEqual(got["logHealth"], {"v": 1})
         self.assertEqual(len(got["timeline"]), 2)
+
+    def test_a_further_copy_gives_no_row_to_a_floor_the_fuller_log_reached_without_one(self):
+        prev = self.record(2, measured=[{"floor": 1}])
+        new = self.record(3, measured=[{"floor": 1}, {"floor": 2}, {"floor": 3}])
+        self.assertEqual(handler.combine(prev, new, True)["measured"], [{"floor": 1}, {"floor": 3}])
+
+    def test_a_log_cut_never_names_a_floor_with_a_row(self):
+        prev = self.record(1, measured=[{"floor": 1}])
+        for floor, cut in ((1, None), (2, {"floor": 2})):
+            with self.subTest(floor):
+                new = self.record(2, logCut={"floor": floor})
+                self.assertEqual(handler.combine(prev, new, True).get("logCut"), cut)
 
     def test_lists_are_joined_by_what_each_entry_is(self):
         def entry(floor, kind, taken):

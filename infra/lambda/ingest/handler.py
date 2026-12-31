@@ -2376,17 +2376,21 @@ def _union(prev: list, new: list, name: str) -> tuple[list, bool]:
 
 
 def _add_floors(prev: dict, new: dict, out: dict) -> None:
-    """`out` gets prev's log block, plus what `new`, whose history goes further, has and prev lacks."""
+    """`out` gets prev's log block, plus what `new`, whose history goes further, has and prev lacks. Rows are
+    added only past prev's last floor: a floor prev reached with no row was withheld by its fuller log."""
     rows = prev.get("measured") or []
-    have = {row.get("floor") for row in rows}
-    rows = sorted(rows + [row for row in new.get("measured") or [] if row.get("floor") not in have],
+    last = max((n.get("floor") or 0 for n in prev.get("timeline") or []), default=0)
+    rows = sorted(rows + [row for row in new.get("measured") or [] if row.get("floor") > last],
                   key=lambda row: row.get("floor"))
     found = dict(prev.get("records") or {})
     for k, v in (new.get("records") or {}).items():
         if found.get(k) is None:
             found[k] = v
+    cut = prev.get("logCut") or new.get("logCut")
+    if cut and cut.get("floor") in {row.get("floor") for row in rows}:
+        cut = None
     block = {"measured": rows, "records": found,
-             "logCut": prev.get("logCut") or new.get("logCut"),
+             "logCut": cut,
              "logHealth": prev.get("logHealth") or new.get("logHealth")}
     for name in LOG_BLOCK:
         out.pop(name, None)
