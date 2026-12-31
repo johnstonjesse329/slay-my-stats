@@ -5241,6 +5241,19 @@ const logCutNote = floor => `Mod issue encountered: turn stats stop at floor ${f
 // neither mods nor a turn log: its first act says so, in the same caption.
 const NO_MOD_DATA_NOTE = "No mod data for this run.";
 
+// The first floor whose per-turn stats stop, or null: the floor the site withheld (logCut), else, in a solo run with
+// stats, the first combat floor with no row when no later floor has one. A log that starts late or has a gap in the
+// middle gets none, and a floor left out because its undone turns can't be settled (logUnsettled) is not missing.
+function logCutFloor(run) {
+  if (run.mp) return null;
+  if (Number.isInteger(run.logCut?.floor)) return run.logCut.floor;
+  const rows = run.measured || [];
+  if (run.logCut || !rows.length) return null;
+  const known = new Set([...rows.map(row => row.floor), ...(run.logUnsettled || [])]);
+  const first = (run.timeline || []).find(n => keepFight(n) && n.turns && !known.has(n.floor + 1));
+  return first && !rows.some(row => row.floor > first.floor + 1) ? first.floor + 1 : null;
+}
+
 function renderKeepActs(run, nodes, measured) {
   const box = document.getElementById("detail-keep-acts");
   const party = detailParty?.length ? detailParty : null;
@@ -5326,7 +5339,7 @@ function renderKeepActs(run, nodes, measured) {
     `<p class="keep-note">Fur Coat: ${u.n} marked ${u.n === 1 ? "fight" : "fights"} left out (enemies started at 1 HP each), too few other fights to rate this act.</p></div>`).join("");
   // A run whose log was cut off (logCut: the first floor whose per-turn stats were withheld): its acts without
   // readings show a dash, and the first act the cut touches carries the note. A multiplayer run draws its own halves.
-  const cutFloor = !run.mp && Number.isInteger(run.logCut?.floor) ? run.logCut.floor : null;
+  const cutFloor = logCutFloor(run);
   const cutAct = cutFloor === null ? null : nodes.find(n => n.floor + 1 === cutFloor)?.act ?? acts.find(a => !a.log)?.act ?? null;
   const noteAct = cutAct === null ? null : acts.find(a => a.act >= cutAct)?.act;
   const noModAct = cutFloor === null && !(run.mods || []).length && !acts.some(a => a.log) ? acts[0]?.act : null;
