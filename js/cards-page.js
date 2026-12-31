@@ -39,7 +39,24 @@ function sortKeyFor(key, showAll, figures) {
   return base ? (showAll ? allKey(base) : base) : key;
 }
 
-const pickPct = (v, none = "—") => v == null ? `<span class="cards-none">${none}</span>` : `<span>${v}%</span>`;
+const pickPct = (v, none = "—") => v == null ? `<span class="cards-none">${none}</span>` : `<span>${v.toFixed(1)}%</span>`;
+// A pick table heading; the sort arrow (dir 0: not sorted) is kept on the line of the heading's last word.
+function sortHeadHtml(label, dir) {
+  if (!dir) return label;
+  // On a phone a "Win % …" heading keeps its arrow on the first line, so the column is only as wide as its words.
+  const head = isPhone() && label.startsWith("Win % ");
+  const at = head ? 4 : label.lastIndexOf(" ") + 1, end = head ? 5 : label.length;
+  return `${label.slice(0, at)}<span class="sort-mark">${label.slice(at, end)}<span class="sort-arrow">${dir < 0 ? "▾" : "▴"}</span></span>${label.slice(end)}`;
+}
+// A pick table's columns by key, which dashboard.css sizes on phones; `widths` pins them on wider screens.
+function pickColgroup(table, keys, widths = []) {
+  let colgroup = table.querySelector("colgroup");
+  if (!colgroup) {
+    colgroup = document.createElement("colgroup");
+    table.insertBefore(colgroup, table.firstChild);
+  }
+  colgroup.innerHTML = keys.map((key, i) => `<col class="col-${key}"${widths[i] ? ` style="width:${widths[i]}"` : ""}>`).join("");
+}
 // "Win % skipped": offers none of which were skipped read "never".
 const pickSkipPct = (v, offers, wait = "—") => pickPct(v, offers ? "never" : wait);
 
@@ -410,20 +427,16 @@ function renderCardsTable() {
 
   // A fixed-layout table takes its column widths from the first row, which is
   // now the colspan group heading, so pin them in a colgroup. Phones hide the
-  // group row and set their own column widths in dashboard.css, so they drop
-  // the pin and let those widths apply.
+  // group row and the Pool, Type and Rarity columns, and size the rest in dashboard.css.
   const table = document.getElementById("cards-table-main");
-  let colgroup = table.querySelector("colgroup");
+  table.classList.toggle("shops", cardsView === "shops");
   if (isPhone()) {
-    if (colgroup) colgroup.remove();
+    pickColgroup(table, ["title", ...figures.map(([key]) => key)]);
   } else {
-    if (!colgroup) {
-      colgroup = document.createElement("colgroup");
-      table.insertBefore(colgroup, table.firstChild);
-    }
     // With one block on show its columns line up with the first cols either way.
     const shown = PICK_ONE_BLOCK_MQ.matches ? cols.slice(0, cols.length - (global ? figures.length : 0)) : cols;
-    colgroup.innerHTML = shown.map(c => `<col style="width:${c.width}">`).join("");
+    // One block alone has room for "Offered" and its arrow on a tablet.
+    pickColgroup(table, shown.map(c => c.key), shown.map(c => c.align === "right" && PICK_ONE_BLOCK_MQ.matches ? "9%" : c.width));
   }
   const thClass = (col) => [col.align === "right" && "cards-num", col.all && "cards-all-col", col.groupStart && "cards-all-start",
     cardsSortKey === col.key && "cards-sorted"].filter(Boolean).join(" ");
@@ -437,7 +450,7 @@ function renderCardsTable() {
   document.getElementById("cards-thead").innerHTML = groupRow + `<tr>
     ${cols.map(c => {
       const cls = thClass(c);
-      return `<th${cls ? ` class="${cls}"` : ""} data-sort="${c.key}" tabindex="0">${c.label}${cardsSortKey === c.key ? (cardsSortDir < 0 ? " ▾" : " ▴") : ""}</th>`;
+      return `<th${cls ? ` class="${cls}"` : ""} data-sort="${c.key}" tabindex="0">${sortHeadHtml(c.label, cardsSortKey === c.key && cardsSortDir)}</th>`;
     }).join("")}
   </tr>`;
 
@@ -470,12 +483,13 @@ function renderCardsTable() {
     const src = cardImgSrc(r.id);
     const art = (cardFaceAvailable()
       ? renderCardFace(r.id, 0, "m", { thumb: "lg" })
-      : "") || (src ? `<img loading="lazy" src="${thumbSrc(src)}" alt="" class="cards-thumb">` : "");
+      : "") || (src ? `<img loading="lazy" src="${thumbSrc(src)}" alt="" class="cards-thumb">`
+      : `<span class="cards-thumb-missing"></span>`);
     // The thumbnail and the name are one trigger, so hovering, tapping or
     // tabbing to either opens the card.
-    const icon = art ? `<span class="cards-thumb-wrap">${art}</span>` : "";
+    const icon = `<span class="cards-thumb-wrap">${art}</span>`;
     return `<tr>
-    <td class="cards-name-cell"><span class="fav-item relics-name" data-card-id="${r.id}" ${cardPopAttrs(r.id)} tabindex="0">${icon}<span class="cards-title-block">${r.title}<span class="cards-since">${r.since}</span></span></span></td>
+    <td class="cards-name-cell"><span class="fav-item relics-name" data-card-id="${r.id}" ${cardPopAttrs(r.id)} data-card-since="${r.since}" tabindex="0">${icon}<span class="cards-title-block">${r.title}</span></span></td>
     <td class="cards-pool">${r.pool === "colorless" ? `${charIconHtml(r.pool)}${r.owner}` : charLabelHtml(r.pool)}</td>
     <td style="color:${TYPE_COLOR[r.type] || "var(--text-dim)"}">${r.type}</td>
     <td style="color:${RARITY_COLOR[r.rarity] || "var(--text-dim)"}">${r.rarity}${isCoopCard(r.id) ? `<span class="cards-coop-tag">Multi</span>` : ""}</td>

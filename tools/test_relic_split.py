@@ -109,7 +109,7 @@ const el = id => els[id] || (els[id] = { id, textContent: '', innerHTML: '', hid
   classList: { add() {}, remove() {}, toggle() {} }, addEventListener() {}, insertBefore() {},
   querySelector: () => ({ innerHTML: '' }), querySelectorAll: () => [] });
 const ctx = { console, document: { getElementById: el, createElement: () => ({}) },
-  window: { matchMedia: () => ({ matches: false, addEventListener() {} }) }, PHONE_MQ: { matches: false },
+  window: { matchMedia: () => ({ matches: false, addEventListener() {} }) }, PHONE_MQ: { matches: false }, isPhone: () => false,
   DATA: { relicData: {}, characters: ['IRONCLAD'], builds: [], ascensions: [], cardData: {}, cardChar: {} },
   sharedActiveChar: 'ALL', activeAct: () => 0, offerAct: () => 1, actPending: () => false,
   filterRuns: () => input.runs, fmtInt: String, fmtRelicLabel: id => id, fmtCharName: c => c,
@@ -187,7 +187,7 @@ class PageTests(unittest.TestCase):
             self.assertEqual(cells[:7], cells[7:], rid)
 
     def test_never_a_choice_reads_dashes(self):
-        self.assertEqual(self.page["table"]["RELIC.ELITE"][:7], ["—", "—", "—", "—", "—", "2", "50%"])
+        self.assertEqual(self.page["table"]["RELIC.ELITE"][:7], ["—", "—", "—", "—", "—", "2", "50.0%"])
 
     def test_totals_without_given_version_dash_only_all_players_win_picked(self):
         for rid, cells in self.page["old"].items():
@@ -195,7 +195,7 @@ class PageTests(unittest.TestCase):
             want[9] = "—"
             self.assertEqual(cells, want, rid)
         self.assertEqual(self.page["old"]["RELIC.BOUGHT"][9], "—")
-        self.assertEqual(self.page["table"]["RELIC.BOUGHT"][9], "100%")
+        self.assertEqual(self.page["table"]["RELIC.BOUGHT"][9], "100.0%")
 
     def test_an_act_filter_reads_given_version_from_the_acts_file(self):
         self.assertEqual(self.page["oldActs"], self.page["old"])
