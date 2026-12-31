@@ -4840,10 +4840,13 @@ function furCoatNodes(run, nodes, measured) {
 
 // The timeline index of the fight the player died in, or -1: a lost run's fight on its final floor with no HP
 // left and no card or relic offer after it. An abandoned run that gained gold there had won it (abandoning sets
-// HP to 0). fight_demand.py's run_fights marks the same fight.
+// HP to 0), unless the gold is the 12 Maw Bank pays on entering the room. fight_demand.py's run_fights marks the
+// same fight.
 const keepEndingFight = (run, nodes) => {
   const i = nodes.length - 1, n = nodes[i];
-  return !run.won && n && keepFight(n) && !(n.hpAfter > 0) && !(run.end?.abandoned && n.goldGained > 0) &&
+  const won = run.end?.abandoned && n?.goldGained > 0 &&
+    !(n.goldGained === 12 && run.finalRelics?.some(r => r.id === "RELIC.MAW_BANK"));
+  return !run.won && n && keepFight(n) && !(n.hpAfter > 0) && !won &&
     !["cardsRewarded", "cardsSkipped", "relicsRewarded", "relicsForSale"].some(k => n[k]?.length) ? i : -1;
 };
 

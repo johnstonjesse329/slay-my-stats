@@ -1930,7 +1930,8 @@ boss missing. The fight the player died in now counts like any other, toward an 
 damage taken and winners', in every case. Its turns are waived on both sides, so dying fast earns nothing on
 speed. It can raise a rating where little damage was taken in it, and that is accepted: there is no comparison
 with the reading without it. It is a lost run's fight on the final floor with no HP left and no card or relic
-offer there; an abandoned run that gained gold on that floor had won it (abandoning sets HP to 0). `died` in
+offer there; an abandoned run that gained gold on that floor had won it (abandoning sets HP to 0), except the
+12 gold Maw Bank pays on entering a room, where the run holds Maw Bank. `died` in
 `fight_demand.py` still marks a lost run's last fight and is how winners are told apart, so the winners' averages
 and cut points do not change. `tools/check_ending_fight.py` holds the page, `fight_demand.py` and `run_db.py`
 together over downloaded runs. The mod's C# copy of the ruler does not have this rule yet.

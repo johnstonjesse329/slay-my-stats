@@ -80,13 +80,19 @@ def abandoned(run):
     return bool((run.get("end") or {}).get("abandoned"))
 
 
+def holds_maw(run):
+    return any(r.get("id") == "RELIC.MAW_BANK" for r in run.get("finalRelics") or [])
+
+
 def died_in(run):
     """Whether the run's last node is the fight the player died in: the page's keepEndingFight."""
     tl = run.get("timeline") or []
     if run["won"] or not tl or not tl[-1].get("turns"):
         return False
     n = tl[-1]
-    return not (n.get("hpAfter") or 0) > 0 and not offered(n) and not (abandoned(run) and (n.get("goldGained") or 0) > 0)
+    gold = n.get("goldGained") or 0
+    reward = abandoned(run) and gold > 0 and not (gold == 12 and holds_maw(run))
+    return not (n.get("hpAfter") or 0) > 0 and not offered(n) and not reward
 
 
 def fights_of(run, demand):
@@ -120,7 +126,7 @@ def db_word(run, demand):
     nodes = [{**n, "hp_after": n.get("hpAfter"), "gold": n.get("goldGained"), "offered": offered(n)}
              for n in run.get("timeline") or []]
     return run_db.rate_run({"won": run["won"], "mp": run.get("mp", False), "asc": run.get("asc") or 0,
-                            "abandoned": abandoned(run)}, nodes, demand["encounters"], demand["cuts"])
+                            "abandoned": abandoned(run), "maw": holds_maw(run)}, nodes, demand["encounters"], demand["cuts"])
 
 
 def rounded(reading):

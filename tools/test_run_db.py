@@ -1683,7 +1683,9 @@ class RatingsMatchTheSite(unittest.TestCase):
         # (its turns are waived).
         ends = [({}, {}, "OP"), ({"cardsSkipped": [S]}, {}, "Mid"), ({"relicsForSale": ["RELIC.X"]}, {}, "Mid"),
                 ({"goldGained": 15}, {"end": {"abandoned": True}}, "Mid"),
-                ({"goldGained": 15}, {"end": {"abandoned": False}}, "OP")]
+                ({"goldGained": 15}, {"end": {"abandoned": False}}, "OP"),
+                ({"goldGained": 12}, {"end": {"abandoned": True}, "finalRelics": [{"id": "RELIC.MAW_BANK"}]}, "OP"),
+                ({"goldGained": 12}, {"end": {"abandoned": True}}, "Mid")]
         lost_from = ts + 5
         for k, (floor, extra, _) in enumerate(ends):
             r = rating_run(lost_from + k, [2, 2, 2], [5, 5, 5], won=False, asc=0, **extra)
@@ -1704,7 +1706,7 @@ class RatingsMatchTheSite(unittest.TestCase):
             con.close()
             site_runs = [{"asc": r.get("asc"), "mp": r.get("mp", False), "won": r["won"], "ts": r["ts"],
                           "mode": r.get("mode"), "timeline": r["timeline"], "measured": r.get("measured"),
-                          "end": r.get("end")} for r in runs]
+                          "end": r.get("end"), "finalRelics": r.get("finalRelics")} for r in runs]
             harness = tmp / "harness.js"
             harness.write_text(HARNESS)
             out = subprocess.run(["node", str(harness), str(JS)], input=json.dumps({"demand": demand, "runs": site_runs,

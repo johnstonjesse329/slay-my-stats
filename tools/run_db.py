@@ -1400,16 +1400,18 @@ def fur_coat_pickup(added, lost, picked_floor):
 
 
 def rate_run(run, nodes, demand, cuts, pickup=float("inf"), removed_by_floor=None):
-    """The site's rating word for one run, or None. run = {won, mp, asc, abandoned}; nodes = timeline dicts with
+    """The site's rating word for one run, or None. run = {won, mp, asc, abandoned, maw (holds Maw Bank)}; nodes = timeline dicts with
     act, floor, turns, dmg, healed, enc, fight (act counted from 1), and on the last one hp_after, gold and
     offered (a card or relic offer on that floor). The fight the player died in (js keepEndingFight) counts its
     damage and no turns."""
     removed_by_floor = removed_by_floor or {}
     keep_fight = lambda n: (n.get("fight") or n.get("enc")) if n.get("turns") else ""
     end = nodes[-1] if nodes else {}
+    gold = end.get("gold") or 0
+    # Gold on an abandoned run's last floor is the fight's reward, except the 12 Maw Bank pays on entering the room.
+    reward = run.get("abandoned") and gold > 0 and not (run.get("maw") and gold == 12)
     ending = len(nodes) - 1 if (not run["won"] and keep_fight(end) and not (end.get("hp_after") or 0) > 0
-                                and not end.get("offered")
-                                and not (run.get("abandoned") and (end.get("gold") or 0) > 0)) else -1
+                                and not end.get("offered") and not reward) else -1
     acts = {}
     for i, n in enumerate(nodes):
         d = demand.get(keep_fight(n))
@@ -1496,6 +1498,8 @@ def rate_runs(con, demand_path, measured_path, only=None):
                   USING (run_id, floor)
                 WHERE f.kind IN ('card_rewarded', 'card_skipped', 'relic_rewarded', 'relic_for_sale')""").fetchall():
         nodes_of[rid][-1]["offered"] = True
+    maw = {r[0] for r in con.execute(
+        f"SELECT run_id FROM relics WHERE relic = 'RELIC.MAW_BANK' AND kept AND {mine}").fetchall()}
     out = []
     for rid, (ts, won, mp, asc, mode, quit_) in runs.items():
         if mode == "dread" or not nodes_of.get(rid):
@@ -1506,7 +1510,8 @@ def rate_runs(con, demand_path, measured_path, only=None):
         rem = removed.get(rid)
         if rem is None and math.isfinite(pickup):  # the site's DATA.measuredRuns, keyed by ts
             rem = {m["floor"]: m.get("removed") for m in side.get(str(ts), []) if m.get("removed") is not None}
-        word = rate_run({"won": won, "mp": mp, "asc": asc, "abandoned": quit_}, nodes, demand, cuts, pickup, rem)
+        word = rate_run({"won": won, "mp": mp, "asc": asc, "abandoned": quit_, "maw": rid in maw},
+                        nodes, demand, cuts, pickup, rem)
         if word:
             out.append((word, rid))
     if out:
