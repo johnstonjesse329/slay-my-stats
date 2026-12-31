@@ -28,6 +28,7 @@ EVERY_TEST = ("conftest.py", "*/conftest.py", "*requirements*")
 GUARDS = {
     "tools/test_check_domains.py": ("*",),
     "infra/tests/test_check_styles.py": ("*.css", "js/*", "site/*", "run.py", "tools/check_style*"),
+    "infra/tests/test_cost_explorer_guard.py": ("tools/*.py",),
     "infra/tests/test_deploy.py": ("js/*", "site/*", "tools/check_*.py"),
     "infra/tests/test_dread_icon_labels.py": ("js/*.js",),
     "infra/tests/test_in_site_links.py": ("run.py", "build_site.py", "js/*", "site/*"),
