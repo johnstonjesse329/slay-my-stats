@@ -388,6 +388,8 @@ bundle build fails when a kind is missing or the extraction is older than the ne
 or unreadable while running, nothing is flagged and a `run_ids_failed` line is logged. As with held runs, a build with
 no game data and no gameplay mod holds nothing ("no coverage"). Ancient options that are not relics (Blitz, Neow's
 modifier options, Orobas's locked option) are not read as relic offers.
+Known gap: a card named only in the mod's combat event log (`telemetry.log[].a.card`) is not caught, because catching
+it would take a new read of the log (the nightly benchmark does not read a lost run's log).
 
 A summary's `built.offgame` lists the IDs its runs are flagged or held off-game for. A deploy that changes either table rebuilds only
 the profiles where one of those IDs is now known, then recounts the stats.
