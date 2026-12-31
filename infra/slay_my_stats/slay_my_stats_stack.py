@@ -1233,9 +1233,9 @@ class SlayMyStatsStack(Stack):
                 # upload, which took over 5 minutes at 512 MB on 2026-12-01. Such a run holds every
                 # upload's parsed runs at once and ran out of memory at 1024 MB on 2026-12-06. A full
                 # read peaked at 810 MB at 20,400 runs on 2026-12-30, and a linear estimate reaches
-                # 2048 MB near 50,000 runs.
+                # 2048 MB near 50,000 runs. It hands off to a new invocation when a read runs short of time.
                 timeout=Duration.minutes(15),
-                memory_size=3008,
+                memory_size=2048,
                 environment={"DATA_BUCKET": data_bucket.bucket_name},
             )
             benchmark_fn.add_to_role_policy(iam.PolicyStatement(
