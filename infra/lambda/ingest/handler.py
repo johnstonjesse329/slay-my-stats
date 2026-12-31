@@ -2736,7 +2736,7 @@ def _replay_raw(store, steam_id: str, now: float, dry_run: bool, lookup_name, st
     listed = sum(1 for k in store.list(f"raw/{steam_id}/") if RAW_KEY_RE.match(k))
     for key, body in _raw_uploads(store, steam_id, None if lost else failed_reads):
         read += 1
-        raised = len(crashed)
+        raised, taken = len(crashed), len(accepted)
         try:
             if dry_run:
                 with Spool() as spool:
@@ -2748,6 +2748,8 @@ def _replay_raw(store, steam_id: str, now: float, dry_run: bool, lookup_name, st
                                     crashed=crashed, accepted=accepted)
                 refused = res.get("rejected", 0)
         except IngestError as exc:
+            if len(accepted) > taken:  # its runs were taken, so saving them is what failed
+                raise IngestError(422, "build_failed", f"No profile was built: saving an upload failed ({exc.code}).")
             if strict and (exc.status >= 500 or exc.status == 409):
                 raise
             unreadable += 1
@@ -2761,6 +2763,7 @@ def _replay_raw(store, steam_id: str, now: float, dry_run: bool, lookup_name, st
                 raise
             unreadable += 1
             skip(f"broken {type(exc).__name__}")
+            failed_reads.append(type(exc).__name__)  # fails the rebuild if a later upload is accepted
             continue
         skip("refused", refused - (len(crashed) - raised))
         rejected += refused

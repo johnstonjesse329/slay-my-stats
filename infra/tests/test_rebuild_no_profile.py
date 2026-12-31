@@ -21,6 +21,9 @@ OTHER_ID = "76561198000000002"
 class NoProfile(Uploads, unittest.TestCase):
     def setUp(self):
         super().setUp()
+        p = patch.object(handler, "lookup_steam_name", lambda steam_id: "Other")  # never ask Steam
+        p.start()
+        self.addCleanup(p.stop)
         self.ingest(body_of(minimal_run(1700000001)))
 
     def add_raw(self, body):
@@ -140,6 +143,27 @@ class NoProfile(Uploads, unittest.TestCase):
                 raise OSError("boom")
             return real(k)
         with patch.object(self.store, "get", get):
+            self.assertBuildFails()
+
+    def test_a_failed_save_after_runs_were_accepted_fails(self):
+        self.add_raw(body_of(minimal_run(1700000002)))
+        for status, code in ((503, "busy"), (409, "conflict")):
+            with self.subTest(code=code), \
+                    patch.object(handler, "_merge_month", side_effect=handler.IngestError(status, code, "x")):
+                self.assertBuildFails()
+            self.store.delete(handler.id_key(OTHER_ID))
+
+    def test_a_crashed_upload_before_an_accepted_one_fails(self):
+        self.add_raw(body_of(minimal_run(1700000002)))
+        self.store.put(handler.raw_key(OTHER_ID, "B" * 16, NOW + 1), body_of(minimal_run(1700000003)), {}, None)
+        real, calls = handler.run.parse_run_data, []
+
+        def parse(*args, **kw):
+            calls.append(1)
+            if len(calls) == 1:
+                raise ZeroDivisionError("boom")
+            return real(*args, **kw)
+        with patch.object(handler.run, "parse_run_data", parse):
             self.assertBuildFails()
 
     def test_an_id_record_with_no_profile_and_nothing_to_build_fails(self):
