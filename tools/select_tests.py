@@ -138,6 +138,7 @@ TOOL_TESTS = (
     "tools/test_release_run.py",
     "tools/test_run_lock.py",
     "tools/test_run_tests.py",
+    "tools/test_spend_check.py",
     "tools/test_whats_at.py",
     "tools/test_work_status.py",
     "tools/test_worktree_remove.py",
@@ -187,6 +188,7 @@ WORKFLOW = (
         "select_tests",
         "shared_dir_store",
         "ship",
+        "spend_check",
         "ui_checks",
         "ui_closure",
         "upload_check",
@@ -200,6 +202,7 @@ WORKFLOW = (
     "infra/tests/test_auto_queue.py", "infra/tests/test_auto_snapshot.py",   # the second: imported by the first
     "infra/tests/test_ship.py", "tools/test_check_pushed_history.py", "tools/test_install_shared_hooks.py",
     "tools/test_release.py", "tools/test_release_run.py", "tools/test_run_tests.py",
+    "tools/test_spend_check.py",
     "tools/test_worktree_remove.py", "tools/test_progress.py", "tools/test_work_status.py",
 )
 MODULES = ("tools/*.py", "infra/lambda/*.py", "infra/slay_my_stats/*.py", "infra/tests/test_*.py",

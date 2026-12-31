@@ -609,6 +609,12 @@ The `cdk diff` for that file starts after gamma and the upload check, beside wha
 `run --continue <sha7>` is the approval: it runs the prod check, ships prod, and compares the prod check with the one
 from before. After an interruption, plain `run` carries on from what is already done (an `undo` release too), and
 `run --dry-run` lists the steps. Exit codes: 0 done, 1 failed, 2 could not check, 3 waiting for approval.
+`run` and `merge` start by reading the month's spend from the `slay-my-stats-kill-switch` budget
+(`tools/spend_check.py`) and stop when that plus the release's estimated cost is over $2.10 (70% of $3), or when the
+budget cannot be read. `--spend-ok "<reason>"` goes on anyway and is logged in
+`local_data/deploy-logs/spend-ok.log`. `undo`, a plain `run` of an undo release, `run --continue` and `--dry-run`
+only warn.
+
 A `run` (and a `ship.py` that deploys, called directly) is started apart from the shell that asked for it
 (`tools/detach.py`), so a tool timeout or a closed shell does not stop it. The calling command only prints the run's
 log and returns its exit code. The same command again (or plain `run`) follows a run that is still going, or gives

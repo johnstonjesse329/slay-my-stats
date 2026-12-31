@@ -5,11 +5,13 @@
     python tools/release.py status | drop <branch> | hold <branch> | requeue <branch>
     python tools/release.py waiting "<what>" | waiting --clear    # what a release ready for prod waits for, for
                                   tools/work_status.py; dropped by itself on a new release, a new tip or going to prod
-    python tools/release.py run [<branch>...] [--also <sha>] [--continue <sha7>] [--dry-run]   # site only: the whole
+    python tools/release.py run [<branch>...] [--also <sha>] [--continue <sha7>] [--dry-run]
+                                  [--spend-ok "<reason>"]   # site only: the whole
                                   release with one approval stop; exit 0 done, 1 failed, 2 unchecked, 3 approval
                                   (tools/release_run.py)
     python tools/release.py waive <upload|number|published|aws|prod> --reason "..."   # a person only, never an agent on its own
     python tools/release.py merge <branch>... [--also <sha>] [--worktree <path>] [--wait-quiet <min> [--wait-max <min>]]
+                                  [--spend-ok "<reason>"]   # site: stops when the month's AWS spend is too high
                                                        # the shipper only
     python tools/release.py undo <branch>... [--merge <sha7>]... [--all] [--keep <branch>] [--also <sha>] [--data-ok "<reason>"]
                                   [--worktree <path>]
@@ -1948,6 +1950,16 @@ def mark_shipped(repo, stage: str, sha: str, say=print) -> int:
 
 # ---- CLI ----
 
+def spend_gate(repo, spend_ok: str = "", warn_only: bool = False) -> None:
+    """tools/spend_check.py on this month's AWS spend (site repo only). Refused when the release must not start."""
+    if not settings(repo).get("PROOF"):
+        return
+    import spend_check
+    log = common_dir(repo).parent / "local_data" / "deploy-logs" / "spend-ok.log"
+    if not spend_check.check(print, log, spend_ok, warn_only):
+        raise Refused("this month's AWS spend does not allow a release (see the spend lines above).")
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Releases: ready queue, one shipper merges onto gamma, gated ship.",
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
@@ -1969,6 +1981,7 @@ def main(argv=None) -> int:
     p.add_argument("--continue", dest="confirm", metavar="SHA7")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--allow-unfinished-rebuild", action="store_true")
+    p.add_argument("--spend-ok", default="", metavar="REASON")
     p = sub.add_parser("waive")
     p.add_argument("check")
     p.add_argument("--reason", required=True)
@@ -1978,6 +1991,7 @@ def main(argv=None) -> int:
     p.add_argument("--worktree")
     p.add_argument("--wait-quiet", type=float, metavar="MINUTES")
     p.add_argument("--wait-max", type=float, default=20.0, metavar="MINUTES")
+    p.add_argument("--spend-ok", default="", metavar="REASON")
     p = sub.add_parser("undo")
     p.add_argument("branches", nargs="+")
     p.add_argument("--merge", action="append", default=[], metavar="SHA")
@@ -2025,13 +2039,17 @@ def main(argv=None) -> int:
                 args = list(sys.argv[1:] if argv is None else argv)
                 return detach.run(repo, "release-run", [sys.executable, str(Path(__file__).resolve()), *args], args,
                                   bare=args == ["run"])
+            undoing = not a.branches and (read_state(repo).get("release") or {}).get("kind") == "undo"
+            spend_gate(repo, a.spend_ok, warn_only=a.dry_run or a.confirm is not None or undoing)
             return runner.cmd_run(repo, a.branches, a.also, a.confirm, a.dry_run,
                                   allow_unfinished=a.allow_unfinished_rebuild)
         if a.cmd == "waive":
             return _run().cmd_waive(repo, a.check, a.reason)
         if a.cmd == "merge":
+            spend_gate(repo, a.spend_ok)
             return cmd_merge(repo, a.worktree, quiet=a.wait_quiet, wait_max=a.wait_max, branches=a.branches, also=a.also)
         if a.cmd == "undo":
+            spend_gate(repo, warn_only=True)
             return cmd_undo(repo, a.branches, a.keep, a.data_ok, a.worktree, a.also, merges=a.merge, every=a.every,
                             allow_unfinished=a.allow_unfinished_rebuild)
         if a.cmd == "check-ship":
