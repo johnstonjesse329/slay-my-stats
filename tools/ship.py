@@ -410,8 +410,9 @@ def rebuild_preview(stage: str, repo: Path, read_marker=None, scopes=None, rollb
         marker = None
     if not isinstance(marker, dict):
         return "  rebuild: unknown (marker unreadable)"
+    owed = "; log re-read owed" if marker.get("derivation") == 0 else ""
     if marker.get("rolled_back"):
-        return "  rebuild: all (first deploy after a rollback)"
+        return f"  rebuild: all ({marker.get('reason') or 'first deploy after a rollback'}{owed})"
     new_p, old_p = inputs["parser_version"], marker.get("parser_version")
     known_changed = marker.get("known_ids_sha256") != inputs["known_ids_sha256"]
     facts = [f"parser {old_p} -> {new_p}" if old_p != new_p else f"parser {new_p} (unchanged)",
@@ -437,6 +438,8 @@ def rebuild_preview(stage: str, repo: Path, read_marker=None, scopes=None, rollb
             verdict = "rebuild: all (parser version moved backwards or is unreadable)"
         elif "known_ids_sha256" not in changed:
             verdict = "rebuild: none (profiles; stats recount only)"
+    if changed != ["derivation"]:
+        verdict += owed
     return "  " + verdict + f"   [{'; '.join(facts)}]"
 
 

@@ -487,6 +487,14 @@ class RebuildPreview(unittest.TestCase):
     def test_the_first_deploy_after_a_rollback_says_all(self):
         d = self.checkout(22)
         self.assertEqual(self.line(d, self.marker(d, rolled_back=True)), "  rebuild: all (first deploy after a rollback)")
+        self.assertEqual(self.line(d, self.marker(d, rolled_back=True, reason="unfinished rebuild")),
+                         "  rebuild: all (unfinished rebuild)")
+
+    def test_an_owed_log_re_read_is_named(self):
+        d = self.checkout(22)
+        self.assertEqual(self.line(d, self.marker(d, rolled_back=True, derivation=0)),
+                         "  rebuild: all (first deploy after a rollback; log re-read owed)")
+        self.assertIn("log re-read owed", self.line(d, self.marker(d, derivation=0, stats_layout="unfinished")))
 
     def test_a_rollback_says_profiles_are_not_rebuilt(self):
         d = self.checkout(22)
