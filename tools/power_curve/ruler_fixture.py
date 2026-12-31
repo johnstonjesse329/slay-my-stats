@@ -83,7 +83,7 @@ def expected(raw, table, cuts):
     fights = found[0] if found else []
     players = []
     for who in range(len(fights[0]["each"]) if fights else 0):
-        acts = fd.act_readings(fights, table, cuts, lambda f: f["each"][who], who)
+        acts = fd.act_readings(fights, table, cuts, lambda f: f["each"][who])
         players.append({"acts": acts, "run": fd.run_reading(acts, cuts)})
     return {"fights": len(fights),
             "readings": [{k: r[k] for k in ("enc", "act", "ask", "doing", "damage")}

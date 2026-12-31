@@ -179,7 +179,7 @@ def is_op(fights, encounters, cuts, slot=None) -> bool:
         acts = act_readings(fights, encounters, cuts)
     else:
         scored = [f for f in fights if slot < len(f["each"])]
-        acts = act_readings(scored, encounters, cuts, taken=lambda f: f["each"][slot], seat=slot)
+        acts = act_readings(scored, encounters, cuts, taken=lambda f: f["each"][slot])
     reading = run_reading(acts, cuts)
     return bool(reading and reading["op"])
 

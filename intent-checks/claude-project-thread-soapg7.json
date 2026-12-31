@@ -1,9 +1,9 @@
 {
   "branch": "claude/project-thread-soapg7",
-  "summary": "The fight that ended a lost run counts in its rating when it lowers it, and its icon shows with a red cross",
+  "summary": "The damage of the fight that ended a lost run counts in its rating, and its icon shows with a red cross",
   "acceptance": [
     "A run lost to a boss after easy fights in that act reads Rough for the act and the run, not Hype",
-    "The act card shows the boss's icon with a red cross, and hovering it says whether it counted"
+    "The act card shows the boss's icon with a red cross, and hovering it says the run was lost there"
   ],
   "numbers": [
     "Run page: ratings | Hype, Mid, Rough, OP and cut points"
@@ -29,7 +29,7 @@
           "selector": "#detail-keep-acts .keep-lost",
           "attr": [
             "data-tip",
-            "Lost here. Its damage counts, its speed doesn't."
+            "Lost here."
           ],
           "new": true
         },

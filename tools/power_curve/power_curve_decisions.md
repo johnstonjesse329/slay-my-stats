@@ -1920,23 +1920,17 @@ with the damage taken line on another chart.
 
 2026-11-29: the rating marks are now strength bars everywhere.
 
-### The ending fight counts when it lowers a rating
+### The fight the player died in counts its damage and no turns
 
 This replaces the earlier statements in this file that the last or fatal fight of a lost run is left out of act
 and run totals, and that an abandoned run's last fight is read as the one that ended it.
 
 Leaving out the last fight of every lost run let a run that died to a boss after easy fights read Hype with the
-boss missing. The ending fight (run lost, fight on the final floor, not survived) now adds its damage taken, and
-winners', to its act and to the run, only where that lowers the damage ratio. It adds no turns to either side, so
-it cannot move pace. No verdict, speed mark or damage mark may be better than with it left out, and an act it
-alone brings to three fights is never Hype. A fight that was survived counts as any other. Survived means HP left,
-or a card or relic offer on that floor (abandoning a run sets HP to 0 even after the rewards), or, for an
-abandoned run, gold that can only be the fight's own reward. Maw Bank's 12 on entering a room and Hand of Greed's
-kill gold do not show that, and where the gold can't be told apart the fight is the ending one. `died` in
+boss missing. The fight the player died in now counts like any other, toward an act's three fights too: all its
+damage taken and winners', in every case. Its turns are waived on both sides, so dying fast earns nothing on
+speed. It can raise a rating where little damage was taken in it, and that is accepted: there is no comparison
+with the reading without it. It is a lost run's fight on the final floor with no HP left and no card or relic
+offer there; an abandoned run that gained gold on that floor had won it (abandoning sets HP to 0). `died` in
 `fight_demand.py` still marks a lost run's last fight and is how winners are told apart, so the winners' averages
-and cut points do not change. `tools/check_ending_fight.py` holds the page and `fight_demand.py` together over
-downloaded runs. The mod's C# copy of the ruler does not have this rule yet.
-
-Where the fights of an act rated only with the ending fight would lift the run, or keep the death from
-counting, the run is read from the acts rated without it, plus the ending fight where that lowers their damage
-ratio. A run never leaves out an ending fight that does.
+and cut points do not change. `tools/check_ending_fight.py` holds the page, `fight_demand.py` and `run_db.py`
+together over downloaded runs. The mod's C# copy of the ruler does not have this rule yet.

@@ -1627,8 +1627,7 @@ function grab(name) {
 }
 const names = ["KEEP_ACT_MIN", "KEEP_OP_ACTS", "KEEP_WORDS", "keepTier", "keepTaken", "keepWinners", "keepFight",
   "furCoatPickupFloor", "furCoatFight", "keepMark", "keepVerdict", "keepActCut", "measuredStrengthByNode",
-  "KEEP_REWARD_GOLD", "KEEP_MAW_GOLD", "keepRewardTaken", "keepSurvived", "keepEndingFight", "keepPlus", "keepGuard", "KEEP_RANK",
-  "actReadings", "runReading"];
+  "keepEndingFight", "actReadings", "runReading"];
 const input = JSON.parse(fs.readFileSync(0, "utf8"));
 const code = `
 const DATA = { fightDemand: input.demand, measuredRuns: input.measuredRuns };
@@ -1680,17 +1679,15 @@ class RatingsMatchTheSite(unittest.TestCase):
         coat["measured"] = [{"floor": f + 1, "removed": 1} for f in range(1, 10)]  # one-turn fights Fur Coat marked
         runs.append(coat)
         runs.append(rating_run(ts + 4, [1, 1, 1], [0, 0, 0]))  # the same fights with no Fur Coat: rated
-        # Lost runs that are Mid if their last fight was won (it took no damage) and Rough if it ended the run.
-        ends = [({}, {}, "Rough"), ({"cardsSkipped": [S]}, {}, "Mid"), ({"relicsForSale": ["RELIC.X"]}, {}, "Mid"),
+        # Lost runs with fast fights and one 40-turn last fight: Mid if it was won, OP if the player died in it
+        # (its turns are waived).
+        ends = [({}, {}, "OP"), ({"cardsSkipped": [S]}, {}, "Mid"), ({"relicsForSale": ["RELIC.X"]}, {}, "Mid"),
                 ({"goldGained": 15}, {"end": {"abandoned": True}}, "Mid"),
-                ({"goldGained": 15}, {"end": {"abandoned": False}}, "Rough"),
-                ({"goldGained": 12}, {"end": {"abandoned": True}, "finalRelics": [{"id": "RELIC.MAW_BANK"}]}, "Rough"),
-                ({"goldGained": 20}, {"end": {"abandoned": True}, "cardsLost": [["CARD.HAND_OF_GREED", 1, 2]]}, "Rough")]
+                ({"goldGained": 15}, {"end": {"abandoned": False}}, "OP")]
         lost_from = ts + 5
         for k, (floor, extra, _) in enumerate(ends):
-            r = rating_run(lost_from + k, [4, 4, 4], [7, 7, 7], won=False, asc=0, **extra)
-            r["timeline"][-1]["dmg"] = 6
-            r["timeline"].append(node(10, "monster", "ENCOUNTER.F6", act=3, turns=4, dmg=0, healed=0,
+            r = rating_run(lost_from + k, [2, 2, 2], [5, 5, 5], won=False, asc=0, **extra)
+            r["timeline"].append(node(10, "monster", "ENCOUNTER.F6", act=3, turns=40, dmg=5, healed=0,
                                       **{"hpAfter": 0, **floor}))
             runs.append(r)
         with tempfile.TemporaryDirectory() as tmp:
@@ -1707,7 +1704,7 @@ class RatingsMatchTheSite(unittest.TestCase):
             con.close()
             site_runs = [{"asc": r.get("asc"), "mp": r.get("mp", False), "won": r["won"], "ts": r["ts"],
                           "mode": r.get("mode"), "timeline": r["timeline"], "measured": r.get("measured"),
-                          **{k: r[k] for k in ("end", "finalRelics", "finalDeck", "cardsLost") if k in r}} for r in runs]
+                          "end": r.get("end")} for r in runs]
             harness = tmp / "harness.js"
             harness.write_text(HARNESS)
             out = subprocess.run(["node", str(harness), str(JS)], input=json.dumps({"demand": demand, "runs": site_runs,
