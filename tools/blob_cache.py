@@ -11,23 +11,10 @@ ETag, size and LastModified (to the second). Everything else is a real GET: a ke
 lacks (new or deleted), a mismatch, a damaged blob, a key this process has written or deleted.
 A metadata-only rewrite inside the same second as the cached one is not seen.
 
-`attach(store)` puts this behind a handler.S3Store. Call store.new_scope() before each player's work
-so the listings are fresh. Why a change between the listing and the use is caught or harmless:
-
-  raw/<id>/        the rebuild never writes them and lists their keys live; a replaced one is
-                   parsed as it was until the next rebuild.
-  telemetry/<id>/  listed again after every profile read, so a log is never older than the month it
-                   is computed into; an upload that replaces one later also writes that month (412).
-  users/<slug>*    summary, months, seeds, links: every write is conditional on the ETag read (412).
-                   Read without a write: a run that arrived since is linked and counted by its own
-                   upload, and a recount's stats write is conditional on a live read made first.
-  coop/            writes and deletes are conditional (412). Listed again after every links read,
-                   so a links file is never built from seeds older than itself.
-  ids/             written once, create-only; kept across scopes. One removed meanwhile reads as it was.
-  anything else    (users/_*: player list, stats; build registry) is read live: every worker writes
-                   them, or there are too few for a listing to pay.
-
-A listing costs about 12 GETs, so this saves bytes and request counts, not always request money.
+`attach(store)` puts this behind a handler.S3Store. Only the bulk per-player objects are cached
+(raw uploads, logs, month files). Summaries, indexes, stats, seeds, links, co-op files and ids are
+always read live: a listing costs about 12 GETs, more than it would save on those. Call
+store.new_scope() before each player's work so the listings are fresh.
 """
 
 import hashlib
@@ -44,10 +31,7 @@ from pathlib import Path
 ENV_ROOT = "SMS_BLOB_CACHE"  # tools/deploy.py sets it: a deploy runs from an export, not the checkout
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# The part of a key that is listed to vouch for it; a key matching none is read live.
-_GROUPS = (re.compile(r"^((?:raw|telemetry)/[^/]+/|coop/|ids/)[^/]+$"),
-           re.compile(r"^(users/[^/_][^/]*?)(?:\.json\.gz|/[^/]+\.json\.gz)$"))
-_LINKS = re.compile(r"^users/[^/_][^/]*/_coop\.json\.gz$")
+CACHEABLE = re.compile(r"^(?:(?:raw|telemetry)/[^/]+/[^/]+|users/[^/_][^/]*/\d{4}-\d{2}\.json\.gz)$")
 _SUMMARY_OR_MONTH = re.compile(r"^users/[^/_][^/]*(?:\.json\.gz|/\d{4}-\d{2}\.json\.gz)$")
 _HEADERS = ("ContentType", "ContentEncoding", "CacheControl", "ContentDisposition", "ContentLanguage")
 
@@ -164,43 +148,34 @@ class _Reads:
         self.s3, self.bucket, self.cache = store._s3, store._bucket, cache
         self.live_get, self.live_put, self.live_delete = store.get, store.put, store.delete
         self.listings = {}  # prefix -> {key: (etag, size, modified in whole seconds)}
-        self.served = {}  # key -> the ETag last handed out
         self.lock = threading.Lock()
 
-    def new_scope(self, *, everything=False):
+    def new_scope(self):
         with self.lock:
-            self.listings = {p: v for p, v in self.listings.items() if p == "ids/" and not everything}
+            self.listings = {}
 
-    def _drop_listings(self, start):
-        with self.lock:
-            for prefix in [p for p in self.listings if p.startswith(start)]:
-                del self.listings[prefix]
-
-    def _listed(self, prefix, key):
+    def _listed(self, key):
+        prefix = key.rsplit("/", 1)[0] + "/"
         with self.lock:  # held while listing: one listing at a time, none outlives a drop made after it
             listing = self.listings.get(prefix)
             if listing is None:
-                pages = self.s3.get_paginator("list_objects_v2").paginate(Bucket=self.bucket, Prefix=prefix)
+                pages = self.s3.get_paginator("list_objects_v2").paginate(
+                    Bucket=self.bucket, Prefix=prefix, Delimiter="/")
                 listing = self.listings[prefix] = {
                     o["Key"]: (o["ETag"], o["Size"], int(o["LastModified"].timestamp()))
                     for page in pages for o in page.get("Contents", [])}
             return listing.get(key)
 
     def get(self, key):
-        got = self._read(key)
-        self.served[key] = got[2] if got else None
-        # What is read next must be at least as new as this.
-        if _LINKS.match(key):
-            self._drop_listings("coop/")
-        elif _SUMMARY_OR_MONTH.match(key):
-            self._drop_listings("telemetry/")
-        return got
-
-    def _read(self, key):
-        match = next(filter(None, (g.match(key) for g in _GROUPS)), None)
-        if match is None:
+        if _SUMMARY_OR_MONTH.match(key):
+            # A log is only as current as its listing: list again after any profile read, so a log
+            # is never older than the month its figures are written into.
+            with self.lock:
+                for prefix in [p for p in self.listings if p.startswith("telemetry/")]:
+                    del self.listings[prefix]
+        if not CACHEABLE.match(key):
             return self.live_get(key)
-        listed = self._listed(match.group(1), key)
+        listed = self._listed(key)
         if listed is not None:
             held = self.cache.load(self.bucket, key, listed)
             if held is not None:
@@ -227,7 +202,7 @@ class _Reads:
         try:
             return write(key, *args)
         except BaseException:
-            self.new_scope(everything=True)  # someone else is writing (412): trust no listing
+            self.new_scope()  # someone else is writing (412), so no listing here can be trusted
             raise
         finally:
             self.forget(key)
@@ -236,9 +211,6 @@ class _Reads:
         return self._write(self.live_put, key, data, metadata, if_match)
 
     def delete(self, key, if_match=None):
-        # handler empties a coop/ file without a condition; an entry added since it was read would go too.
-        if if_match is None and key.startswith("coop/"):
-            if_match = self.served.get(key)
         return self._write(self.live_delete, key, if_match)
 
 
