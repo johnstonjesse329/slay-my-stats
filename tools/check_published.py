@@ -5600,7 +5600,10 @@ def check_player(data, account, slug, rule_names, since):
             kept_docs[ts] = doc
             if run is not None:
                 runs[ts] = run
+        clashed = run is not None and conditions.clash(run)
         for rule in (BY_NAME[r] for r in per_run):
+            if clashed and any(rule.name == name for name, _ in conditions.CONDITIONS):
+                note(rule.name, ts, pub.get("build"), "players", "published", conditions.CLASH)
             if run is None:
                 checked[rule.name] += 1
                 note(rule.name, ts, pub.get("build"), "players", "published", "uploader not in the run")

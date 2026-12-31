@@ -8,6 +8,7 @@ reasons is checked again by reading the raw uploads and the stored logs here, no
 does not fit is listed by profile and start time. No Steam ID is printed."""
 import datetime as dt
 import gzip
+import itertools
 import json
 import os
 import shutil
@@ -25,7 +26,6 @@ from number_checks import conditions as c  # noqa: E402
 
 RULES = {rule for rule, _ in c.CONDITIONS}
 SHOWN = 8
-ROUNDING = 16  # two ids this close can be the same double at the size of a Steam ID
 
 
 def uploads(folder: Path) -> dict:
@@ -54,15 +54,19 @@ def names_seat(log) -> bool:
 
 def near(player_id, account: str) -> bool:
     """Whether a run file's player id is this account, in whole numbers: some builds store the id as a double,
-    which moves it by at most ROUNDING."""
+    which moves it by at most c.ROUNDING."""
     try:
-        return abs(int(player_id) - int(account)) <= ROUNDING
+        return abs(int(player_id) - int(account)) <= c.ROUNDING
     except (TypeError, ValueError):
         return False
 
 
 def misfit(why: str, row, copies: list, account: str, key: str, stored: set, fetch) -> str | None:
     """What contradicts the recorded reason for one row, or None."""
+    for d in copies:
+        ids = [str(p.get("id")) for p in d.get("players") or []]
+        if any(near(a, b) for a, b in itertools.combinations(ids, 2)):
+            return "two players have ids within rounding of each other"
     logs = [events((d.get("telemetry") or {}).get("log")) for d in copies]
     if why in (c.NO_LOG, c.NO_EVENT_LOG):
         if any(logs):

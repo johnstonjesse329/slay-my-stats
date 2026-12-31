@@ -4,6 +4,8 @@ A count can grow to cover a real gap; a condition is asked of each row, so a run
 uploader's own row, can never fall under it. A row the condition does not hold for is held to its ceiling in
 tools/release_data_check_accepted.json like any other (none is written for these reasons, so it fails).
 tools/prove_unjudged.py proves the same conditions row by row by its own reading of the data."""
+ROUNDING = 16  # two ids this close can be the same double at the size of a Steam ID
+CLASH = "two players of the run have ids within rounding of each other"
 STORED_LOGS = "stored_logs.json"  # in a downloaded data folder: {account: [start times]} of telemetry/
 NO_LOG = "the run has no log"
 NO_EVENT_LOG = "no event log to compare with"
@@ -22,6 +24,18 @@ class Row(str):
 
     def __getnewargs__(self):
         return str(self), self.seat, self.floor, self.field
+
+
+def clash(run) -> bool:
+    """Two players of the run have ids too close to tell apart, so no row of it can be excepted."""
+    ids = []
+    for p in run.doc.get("players") or []:
+        try:
+            ids.append(int(p.get("id")))
+        except (TypeError, ValueError, OverflowError):
+            pass
+    ids.sort()
+    return any(b - a <= ROUNDING for a, b in zip(ids, ids[1:]))
 
 
 def _no_log(run, why, stored):
@@ -67,4 +81,4 @@ def holds(rule: str, why: str, run, stored) -> bool:
     """Whether this not-judged row of `run` is excepted. `stored`: the start times of the account's stored
     logs, None when they were not listed."""
     condition = CONDITIONS.get((rule, str(why)))
-    return bool(condition and condition(run, why, stored))
+    return bool(condition and not clash(run) and condition(run, why, stored))

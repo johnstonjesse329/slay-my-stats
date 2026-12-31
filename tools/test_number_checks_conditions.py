@@ -76,3 +76,25 @@ def test_a_rounded_id_is_still_the_uploaders_own_row():
     row = lambda seat: c.Row(c.TEAMMATE, seat, 3, "gold")
     assert c.holds("gold_balance", row(1), run, None)
     assert not c.holds("gold_balance", row(0), run, None)
+
+
+def test_two_players_within_rounding_except_nothing():
+    close = str(int(ME) + c.ROUNDING)
+    row = c.Row(c.TEAMMATE, 1, 3, "gold")
+    assert not c.holds("gold_balance", row, a_run(players=(ME, MATE, str(int(MATE) + c.ROUNDING))), set())
+    assert not c.holds(*NO_LOG, a_run(players=(ME, close)), set())
+    assert c.holds(*NO_LOG, a_run(players=(ME, str(int(close) + 1))), set()), "just outside"
+
+
+def test_two_players_within_rounding_fail_the_check(tmp_path, monkeypatch):
+    monkeypatch.setattr(cp, "_GAME", daily.GAME)
+    doc = made.run_file()
+    doc["players"].append({**doc["players"][0], "id": str(int(made.ACCOUNT) + c.ROUNDING)})
+    objects = daily.bucket(daily.page())
+    objects[daily.RAW] = daily.packed(doc)
+    ddc.cp = cp
+    data = tmp_path / "data"
+    ddc.download(ddc.Counted(daily.FakeS3(objects)), tmp_path / "cache", data, ddc.now())
+    _, _, found = cp.check(data, None, {"log_fight_turns"}, None, 0, None)
+    assert c.CLASH in [f["expected"] for f in cp.failures(found)]
+    assert not any(f.get("proven") for f in found)
