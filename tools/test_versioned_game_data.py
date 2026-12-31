@@ -251,6 +251,7 @@ ALLOWED = {
     "test_number_checks_page_partners.py": "test: picks a current multiplayer card for made-up runs of no version",
     "test_daily_data_check.py": "test: a made-up input hash under that name",
     "test_number_check.py": "test: a made-up ignored data file under that name in a temp repo",
+    "test_carry.py": "test: a made-up data file under that name in a temp folder",
     "find_unknown_ids.py": "checks ingested ids against the current data (unknown ids), not meanings",
     "game_data_resolver.py": "the resolver: its docs name the files it replaces",
     "game_builds.py": "the snapshot / materialise tool itself",

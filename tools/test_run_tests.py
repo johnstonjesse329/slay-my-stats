@@ -932,6 +932,18 @@ def test_a_big_selection_prints_why_and_starts_nothing(tree):
     assert rc == 0 and "BIG SELECTION requested" in out and "TOTAL collected" not in out, out
 
 
+def test_carried_files_are_not_run_and_a_run_of_none_still_totals(tree):
+    add(tree, "test_a.py", PASS)
+    add(tree, "test_b.py", FAIL)
+    keep = tree / "carried.json"
+    keep.write_text(json.dumps(["infra/tests/test_b.py"]), encoding="utf-8")
+    rc, out = run(tree, "--all", "--reason", "t", "--carried", str(keep))
+    assert rc == 0 and "CARRIED: 1 test file(s)" in out and "collected=1 passed=1" in out, out
+    keep.write_text(json.dumps(["infra/tests/test_b.py", "infra/tests/test_a.py"]), encoding="utf-8")
+    rc, out = run(tree, "--all", "--reason", "t", "--carried", str(keep))
+    assert rc == 0 and "TOTAL collected=0" in out, out
+
+
 def test_base_and_changed_cannot_be_combined(tree):
     with pytest.raises(SystemExit):
         rt.main(["--root", str(tree), "--base", "before", "--changed"])

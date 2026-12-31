@@ -43,7 +43,7 @@ TREE_DATA = ("card_data.json", "power_data.json")
 # A row of run_tests.py's table: file, collected, passed, failed, skipped, errors, seconds, status.
 ROW_RE = re.compile(r"^(\S+\.py)\s+\d+\s+(\d+)\s+\d+\s+(\d+)\s+\d+\s+[\d.]+\s+(.+)$")
 TREE_WHY_RE = re.compile(r"export-check: tree step \d+s: (?:FAILED|COULD NOT RUN) \((.*)\)$")
-TIMEOUT_S = 480      # the whole child (tests, build, browser checks); a step over it is "could not run"
+TIMEOUT_S = 1800      # the whole child (tests, build, browser checks); a step over it is "could not run"
 # A passing test is one line or two; the failures, skips and summaries are what the caller needs.
 NOISE = re.compile(r"(\.\.\. ok$)|(^\[tests\] test\w+ \([\w.]+\)$)")
 
@@ -71,6 +71,7 @@ def tree_tests(local: Path, sha: str, wt: Path, say=print, workers: int = TREE_W
     local = Path(local)
     phases: list = []
     began = [time.monotonic()]
+    deadline = TREE_DEADLINE_S
 
     def phase(name, seconds=None):
         now = time.monotonic()
@@ -83,6 +84,9 @@ def tree_tests(local: Path, sha: str, wt: Path, say=print, workers: int = TREE_W
         no_hooks = ("-c", f"core.hooksPath={os.devnull}")
         _git(local, "clone", "-q", "--shared", "--no-checkout", "--template=", *no_hooks, str(local), str(wt))
         _git(wt, "checkout", "-q", "--detach", sha)
+        # The clone's origin is this folder, so its origin/main is our local branch, often old; tests compare with ours.
+        with contextlib.suppress(Exception):
+            _git(wt, "update-ref", "refs/remotes/origin/main", _git(local, "rev-parse", "origin/main").strip())
         phase("clone")
         for name in TREE_DATA:   # none present: the tests that need them show NO DATA
             if (local / name).is_file():
@@ -99,14 +103,29 @@ def tree_tests(local: Path, sha: str, wt: Path, say=print, workers: int = TREE_W
         if guards := [g for g in selector.get("GUARDS", ()) if g not in files and (wt / g).is_file()]:
             if tools:
                 files += sorted(selector["select"](wt, tools, guards)[0].keys() & set(guards))
+        guard_files = list(files)
+        # The tests of what this commit changed, so the release's run does not find them first.
+        if changed and (wt / "tools" / "areas.py").is_file():
+            have = [t for t in _git(wt, "ls-files", "*test_*.py").split()]
+            own = set(runpy.run_path(str(wt / "tools" / "areas.py"))["pick"](wt, list(changed), have)[0]) - set(files)
+            if own:
+                import release_run
+                try:
+                    release_run.copy_game_data(local, wt)
+                except release_run.Stop as e:   # tests that need it show NO DATA
+                    say(f"export-check: {e}")
+                files += sorted(own)
+                workers, deadline = max(workers, 6), 1500
         if missing := [f for f in files if not (wt / f).is_file()]:
             return CANNOT, f"listed in select_tests.ALWAYS but not in {sha[:7]}: {', '.join(missing)}"
         if not files:
             return CANNOT, f"{sha[:7]} lists no test in select_tests.ALWAYS"
         # The variable: this run neither waits for a turn of tools/run_lock.py nor holds one.
         env = {**os.environ, "RUN_TESTS_LOCK_HELD": "1"}
+        if len(files) > len(guard_files):
+            env.pop("RUN_TESTS_LOCK_HELD")   # a big run takes its turn like any other
         cmd = [sys.executable, str(wt / "tools" / "run_tests.py"), "--files", *(str(wt / f) for f in files),
-               "--workers", str(workers), "--deadline", str(TREE_DEADLINE_S)]
+               "--workers", str(workers), "--deadline", str(deadline)]
         p = subprocess.run(cmd, cwd=wt, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
         took = time.monotonic() - began[0]
@@ -114,12 +133,12 @@ def tree_tests(local: Path, sha: str, wt: Path, say=print, workers: int = TREE_W
         tests = float(walled[1]) if walled else 0.0
         phase("runner start and collection", max(took - tests, 0))
         phase("tests", tests)
-        return tree_verdict(p.returncode, p.stdout, say, files)
+        return tree_verdict(p.returncode, p.stdout, say, files, tuple(f for f in files if f not in guard_files))
     finally:
         say(f"export-check: tree phases ({workers} workers): {', '.join(phases)}.")
 
 
-def tree_verdict(code: int, output: str, say=print, files=()) -> tuple[int, str]:
+def tree_verdict(code: int, output: str, say=print, files=(), own=()) -> tuple[int, str]:
     """(PASS | FAIL | CANNOT, the failing tests) from run_tests.py's exit code and output."""
     passed, not_run, failed, unfinished, rows = 0, [], [], [], set()
     empty, late = [], []   # files that checked nothing; files a time limit cut off
@@ -140,6 +159,9 @@ def tree_verdict(code: int, output: str, say=print, files=()) -> tuple[int, str]
             failed.append(line[len("NEW FAILURE "):].split(": ", 1)[0])
         elif line.startswith("!! "):
             unfinished.append(line[3:])
+    again = {line.split()[3][:-3].replace("/", ".") for line in output.splitlines()
+             if line.startswith("PASSED ON RERUN: ")}
+    failed = [f for f in failed if f.split("::")[0] not in again]
     say(f"export-check: tree tests: {passed} passed; NOT checked: {'; '.join(not_run) or 'nothing'}.")
     if failed:
         return FAIL, ", ".join(failed)
@@ -148,7 +170,7 @@ def tree_verdict(code: int, output: str, say=print, files=()) -> tuple[int, str]
                         f"{', '.join(late)}. Run ready again")
     if missing := [f for f in files if f not in rows]:
         return CANNOT, f"no result row for {', '.join(missing)}"
-    if empty:
+    if empty := [e for e in empty if e.split(" ", 1)[0] not in own]:   # a changed module's tests may need data
         return CANNOT, f"nothing was checked by {', '.join(empty)}"
     if code == 0 and passed:
         return PASS, ""

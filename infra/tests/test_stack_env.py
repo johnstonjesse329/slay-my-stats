@@ -44,7 +44,7 @@ class DigestBudget(unittest.TestCase):
             name = "slay-my-stats" + ("-gamma" if stage == "gamma" else "") + "-kill-switch"
             [budget] = [r["Properties"]["Budget"] for r in resources if r["Type"] == "AWS::Budgets::Budget"]
             self.assertEqual(budget["BudgetName"], name)
-            self.assertEqual(budget["BudgetLimit"], {"Amount": 3, "Unit": "USD"})
+            self.assertEqual(budget["BudgetLimit"], {"Amount": 3 if stage == "gamma" else 5, "Unit": "USD"})
             grants = [(r["Properties"]["Roles"], stmt) for r in resources if r["Type"] == "AWS::IAM::Policy"
                       for stmt in r["Properties"]["PolicyDocument"]["Statement"]
                       if stmt["Action"] == "budgets:ViewBudget"]

@@ -28,6 +28,7 @@ branch's own build and on the `origin/main` baseline; `ship.py` runs it again on
       "patch_runs": {"mod": "SpeedX", "which": "newest"},   optional; see "Patched runs" below
       "hold_months": true,               optional boolean; see "Held month files" below
       "hall_stub": {"feats": {}},                       optional; see "Stubbed Hall of Fame" below
+      "fight_demand_stub": {"encounters": {}, "cuts": {}},   optional; see "Fixed fight figures" below
       "upload_stub": {"files": [{"name": "1.run", "text": "{}"}], "result": {...}},   optional: for the /upload page, stands in for sign-in, the upload URL, S3 and the result poll, so a pick_files step can run on any stage
       "steps": [                         optional, run in order
         {"click": "selector"},
@@ -160,6 +161,15 @@ prod); it edits only the browser's in-flight copy, nothing is written to disk or
   "expect": [{"selector": ".example-run-row .example-mod-chip", "min": 1, "new": true}]
 }
 ```
+
+## Fixed fight figures
+
+Run and act ratings read winners' averages and cut points that the site recounts every night, so a check on one would
+move under it. A check may carry `"fight_demand_stub": {"encounters": {...}, "cuts": {...}}` (the shape of
+`fight_demand.json`, only the encounters the asserted run fought). The runner serves it in the browser in place of both
+copies the page can read, the one in `catalog.json` and the live `users/_fight-demand.json.gz`, the same on every build
+and stage. A check whose `catalog.json` could not be replaced FAILS (inconclusive). Ratings of other fights read as
+unrated, so assert only on the run whose figures the stub holds.
 
 ## Stubbed Hall of Fame
 

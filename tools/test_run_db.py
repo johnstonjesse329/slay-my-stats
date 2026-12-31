@@ -1626,7 +1626,7 @@ function grab(name) {
   return src.slice(i, j);
 }
 const names = ["KEEP_ACT_MIN", "KEEP_OP_ACTS", "KEEP_WORDS", "keepTier", "keepTaken", "keepWinners", "keepFight",
-  "furCoatPickupFloor", "furCoatFight", "keepMark", "keepVerdict", "keepActCut", "measuredStrengthByNode",
+  "furCoatPickupFloor", "furCoatFight", "CUT_SCALE", "atCut", "keepMark", "keepVerdict", "keepActCut", "measuredStrengthByNode",
   "keepEndingFight", "actReadings", "runReading"];
 const input = JSON.parse(fs.readFileSync(0, "utf8"));
 const code = `
@@ -1659,6 +1659,25 @@ def rating_run(ts, turns, dmg, **extra):
             tl.append(node(floor, "monster", f"ENCOUNTER.F{(act - 1) * 3 + k}", act=act, turns=t, dmg=d, healed=0))
             floor += 1
     return dict(run_one(), ts=ts, timeline=tl, fights=[], won=extra.pop("won", True), **extra)
+
+
+class ExactlyOnACut(unittest.TestCase):
+    """Floats leave a guard or pace one step off the cut it sits exactly on; neither side of it counts."""
+
+    CUT = {"guard": [0.764, 3.4], "pace": [0.874, 1.196]}
+    OVER = (0.1 + 0.2 + 2.1) + 1        # 3.4000000000000004
+    UNDER = 147.98          # (this + 1) / 195 is a step under 0.764
+    PACE = 23.92 / 20                   # a step over 1.196
+
+    def test_guard_on_either_cut_is_mid(self):
+        for guard in (self.OVER, (self.UNDER + 1) / 195):
+            self.assertNotIn(guard, self.CUT["guard"])
+            self.assertEqual(run_db.keep_mark(guard, self.CUT["guard"]), "meeting")
+            self.assertEqual(run_db.keep_verdict(1.0, guard, self.CUT), "meeting")
+
+    def test_pace_on_the_fast_cut_does_not_lift_a_mid(self):
+        self.assertGreater(self.PACE, 1.196)
+        self.assertEqual(run_db.keep_verdict(self.PACE, 1.5, self.CUT), "meeting")
 
 
 class RatingsMatchTheSite(unittest.TestCase):
