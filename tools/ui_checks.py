@@ -25,9 +25,9 @@ Any other file that looks like site UI (a stylesheet, a page, a js/ or site/ scr
 lists is a gap: it runs everything and prints "unmapped: <file> (add it to tools/ui_checks.py)". A test
 (infra/tests/test_deploy.py) fails while any tracked such file is in no list. A changed js/ or site/ script
 also runs the bundle smoke check (tools/check_bundle_smoke.py: every page, no script error), a 20 second
-safety net under the narrower checks. A check script's own change runs that check whole, and so does a change to
-any tools module a check script imports, directly or through other tools modules (derived from the import lines,
-see importers_of()); a check script is therefore never listed in SHARED.
+safety net under the narrower checks. A change to the checks' own files (check_domains.PAGE_CHECKS) runs every
+check. A change to any other tools module a check script imports, directly or through other tools modules (derived
+from the import lines, see importers_of()), runs the checks that import it, whole.
 
 The unit of work is a job: a check plus the pages and window sizes it is told to do. A check that can take
 --pages and --sizes is split into several jobs once its estimated time passes SPLIT_S (by window size, then
@@ -60,6 +60,8 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+
+import check_domains
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -304,7 +306,7 @@ def select(changed, table=CHECKS) -> Selection:
         path = path.replace("\\", "/")
         if matches(path, SMOKE_TRIGGERS):
             run_whole(smoke, path)        # any script gets the smoke check, mapped or not
-        if matches(path, SHARED):
+        if matches(path, SHARED) or path in check_domains.PAGE_CHECKS:   # a changed check: run every one
             run_whole([c.name for c in table], path)
             continue
         if matches(path, UNMAPPED_ON_PURPOSE):

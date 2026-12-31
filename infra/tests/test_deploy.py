@@ -859,13 +859,10 @@ class UiSelection(unittest.TestCase):
         self.assertEqual(bad, [], "a check script in SHARED runs every check on every edit; rely on import tracking "
                                   "(importers_of) and put shared helpers in a module like tools/preview_server.py")
 
-    def test_a_check_script_change_picks_only_itself_and_its_importers(self):
-        self.assertEqual(self.names("tools/check_popups.py"), {"popups"})
-        ov = self.names("tools/check_overflow.py")
-        self.assertIn("overflow", ov)
-        self.assertTrue({"numbers", "cls_still", "layout_shift", "polish", "popups", "bundle_smoke"} <= ov, ov)
-        self.assertFalse({"keyboard"} & ov, ov)
-        self.assertEqual(self.names("tools/preview_server.py"), {c.name for c in self.uc.CHECKS})
+    def test_a_check_script_or_its_helper_change_picks_every_check(self):
+        every = {c.name for c in self.uc.CHECKS}
+        for f in ("tools/check_popups.py", "tools/check_keyboard.py", "tools/partners_pages.py", "tools/preview_server.py"):
+            self.assertEqual(self.names(f), every, f)
 
     def test_a_tools_module_imported_by_a_check_picks_that_check_without_being_mapped(self):
         import tempfile
@@ -877,13 +874,6 @@ class UiSelection(unittest.TestCase):
             with mock.patch.object(self.uc, "_TOOLS", Path(d)), mock.patch.object(self.uc, "_IMPORTERS", {}):
                 self.assertEqual(set(self.uc.select(["tools/helper_b.py"], table).picked), {"fake"})
                 self.assertEqual(self.uc.select(["tools/helper_b.py"], table).pages["fake"], None)
-
-    def test_a_check_script_picks_itself_whole(self):
-        sel = self.uc.select(["tools/check_keyboard.py"])
-        self.assertEqual((set(sel.picked), sel.pages["keyboard"]), ({"keyboard"}, None))
-        self.assertEqual(self.names("tools/check_cls.py"), {"cls_still"})
-        self.assertEqual(self.names("tools/partners_pages.py", "tools/check_bundle_smoke.py"),
-                         {"partners_sections", "table_clip", "bundle_smoke"})
 
     def test_a_file_with_no_browser_check_picks_nothing(self):
         for f in ("site/pages/about.html", "site/whats-new/2026-12-08-partners.html", "README.md", "infra/x.py", "tools/check_styles.py"):

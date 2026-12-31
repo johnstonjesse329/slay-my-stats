@@ -9,9 +9,18 @@ from __future__ import annotations
 
 from fnmatch import fnmatchcase
 
+# The browser checks' own files: every script and own_files entry of tools/ui_checks.py CHECKS, and nothing else
+# (tools/test_page_checks.py holds the two equal). A change to one runs every page check (ui_checks.select).
+# ui_checks.py itself and helpers that other tools also use stay full.
+PAGE_CHECKS = tuple(f"tools/check_{n}.py" for n in (
+    "bundle_smoke", "charts", "cls", "daily_only", "keyboard", "layout_shift", "nav_overlap", "numbers", "overflow",
+    "partners_sections", "phone_tables", "polish", "popups", "portraits", "run_link", "sibling_pages", "table_clip",
+)) + ("tools/partners_pages.py", "tools/stall_server.mjs")
+
 # (domain, light, patterns), in order: the first match wins, except that "full" is looked at before every other.
 # "*" crosses folders.
 DOMAINS = (
+    ("page_checks", True, PAGE_CHECKS),
     ("styling", True, ("dashboard.css", "site/*.css")),
     ("page", True, ("js/*", "site/*")),
     ("docs", True, ("docs/*", "*.md", "images/*", "intent-checks/*")),
@@ -21,8 +30,8 @@ DOMAINS = (
                      # the signed-in upload path (release_run.UPLOAD_FILES)
                      "site/upload.js", "site/pages/upload.html", "site/boot.js")),
 )
-# Patterns of "full" that do not reach into this folder: an intent check is JSON, and stays light.
-FULL_EXCEPT = ("intent-checks/*",)
+# Patterns of "full" that do not reach these: an intent check is JSON, and stays light, and so do the page checks.
+FULL_EXCEPT = ("intent-checks/*", *PAGE_CHECKS)
 
 
 def _match(path: str, patterns) -> bool:

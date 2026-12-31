@@ -609,8 +609,12 @@ that crashes or SKIPs counts), nothing
 ships to prod. If `main` already has the tip and there is no saved before-report, the prod comparison is unchecked.
 
 Tests run once per release, on the final merged commit, after any test run already going. Every file belongs to a
-check domain (`tools/check_domains.py`, by folder): `styling`, `page` and `docs` are light, the rest is `full`, and
-full wins, and the upload path's site files are `full`. `ready` and `run` read the map of the commit being released.
+check domain (`tools/check_domains.py`, by folder): `styling`, `page`, `docs` and `page_checks` are light, the rest is
+`full`, and full wins, and the upload path's site files are `full`. `page_checks` is a file list instead: the browser
+checks' own scripts and `own_files` in `ui_checks.CHECKS` (`tools/test_page_checks.py` holds the two equal). A change to
+one runs every page check, at `ready` and in the gamma deploy. `ui_checks.py` (it decides what is skipped) and helpers
+other tools share (`preview_server.py`, `check_month_stall.py`) stay `full`. No test catches a check that always
+passes. `ready` and `run` read the map of the commit being released.
 A release whose changed files are all light, with no game data change, and whose main checkout's ignored game data
 (run logs included) is what the last full suite passed on, runs `--release --changed` with the
 `origin/main` commit, so only the tests its changes pick run; the selector's own reasons to run everything still

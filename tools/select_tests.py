@@ -70,7 +70,7 @@ ALWAYS = (
 )
 # Tests of the hand-kept lists about tools/. Any change to a tool picks them, and `release.py ready` runs them
 # (tools/export_check.py).
-GUARDS = ("tools/test_select_tests.py",)
+GUARDS = ("tools/test_select_tests.py", "tools/test_page_checks.py")
 WEB = ("js/*.js", "site/*", "dashboard.css")
 # The page number rules run this page code; their tests reach it by glob, several imports deep.
 PAGE_CODE = ("js/*.js", "site/boot.js")

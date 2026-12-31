@@ -321,9 +321,9 @@ class ReuseByFile(unittest.TestCase):
             self.assertEqual(todo, self.jobs, code)
             self.assertIn("could not tell which committed files count", why)
 
-    def test_a_check_script_reruns_its_jobs(self):
+    def test_a_check_script_reruns_every_job(self):
         todo, _ = self.rerun("tools/check_popups.py")
-        self.assertEqual({j.check.name for j in todo}, {"popups"})
+        self.assertEqual(todo, self.jobs)
 
     def test_a_page_file_reruns_only_the_jobs_on_its_pages(self):
         todo, why = self.rerun("js/partners.js")
