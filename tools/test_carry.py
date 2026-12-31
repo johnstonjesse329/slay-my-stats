@@ -104,7 +104,7 @@ def test_newer_game_data_counts_as_a_rebuild(tmp_path):
 
 
 def test_the_spend_estimate_counts_a_rebuild_only_when_one_can_happen(tmp_path, monkeypatch):
-    monkeypatch.setattr(spend_check, "read_spend", lambda: 2.0)
+    monkeypatch.setattr(spend_check, "read_spend", lambda: 3.4)
     said: list = []
     assert spend_check.check(said.append, tmp_path / "log", changed=["dashboard.css", "tools/areas.py"])
     assert not spend_check.check(said.append, tmp_path / "log", changed=["card_versions.json"])
