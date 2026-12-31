@@ -50,6 +50,9 @@ players you pick (see [Co-op links](architecture.md#co-op-links)). A seed you pl
 the character in the list, the start time in place of the date for attempts on the same day, and "Attempt 2 of 3" in
 the run's header with links to the others.
 
+The damage you take in the fight you lose counts like any other fight's, but its turns don't. Its icon on the
+act card has a red cross.
+
 ![Runs tab showing a run's rating and Floor charts](../images/site-run-detail.png)
 
 **Cards:** each character's most-picked, best win rate and most-bought card of each rarity, yours beside every player's, then pick and win rates for every card. A Rewards / Shops switch picks which offers the table counts: card rewards from fights, events and Ancients, or shop cards you could afford, as buy rate and win rates bought and unbought. Cards and Relics work the same way: both tables open sorted by Offered and start with the same four figures (Offered, Pick rate, Win % picked, Win % skipped, which reads "never" when an item was never skipped), with You / All players side by side on windows wider than 900px and one at a time below that (the sort stays on the same figure; sorting all players' rates puts items with under 50 offers last). Sorting all players' rates puts cards with under 50 offers last. The favorites' Most picked counts rewards only. Tapping or hovering a card in the table also shows the game versions and number of runs behind its row.

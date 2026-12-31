@@ -188,7 +188,7 @@ def _intern(value):
 
 # the keys of a fight as fight_demand.run_fights builds it, in its order
 FIGHT_FIELDS = ("enc", "floor", "ids", "t", "taken", "gross_taken", "each", "asc", "char", "build", "kind", "act",
-                "coop", "share", "possible_fur_coat", "died")
+                "coop", "share", "possible_fur_coat", "died", "died_in")
 _FIGHT_FIELD_SET = frozenset(FIGHT_FIELDS)
 _FIGHT_KEYS = dict.fromkeys(FIGHT_FIELDS).keys()
 _UNPACKED = "unpacked"  # the pool's count of fights left as dicts; every other key of the pool is a tuple

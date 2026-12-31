@@ -675,24 +675,30 @@ def thresholds(win_turns, win_taken, cut):
 
 def reading(f, demand):
     """([per act: act, turns, taken, winners' turns, winners' taken, verdict, the four thresholds],
-    the run's: the same without the act, plus OP, or None)."""
+    the run's: the same without the act, plus OP, or None). The fight the player died in counts its damage
+    and no turns."""
     cuts, encounters = demand["cuts"], demand["encounters"]
     fights = [n for n in f["nodes"] if n["turns"]]
-    last = None if f["won"] or not fights else fights[-1]
+    end = f["nodes"][-1] if f["nodes"] else None
+    # An abandoned run's gold there is the fight's reward, except the 12 Maw Bank pays on entering the room.
+    reward = end and f["abandoned"] and end["gold"] > 0 and not (
+        end["gold"] == 12 and "RELIC.MAW_BANK" in f["relic_ids"])
+    died_in = None if (f["won"] or not end or end["came_through"] or reward) else end
     tier, acts = int((f["asc"] or 0) >= TOUGH), {}
     for n in fights:
         d = encounters.get(n["fight"] or n["enc"])
         line = d and d["tiers"][tier]
         how = line and (f["mp"] and line.get("coop") or line)
-        if n is last or not how or not how.get("turns"):
+        if not how or not how.get("turns"):
             continue
         a = acts.get(n["act"])
         if a is None:
             a = acts[n["act"]] = [0, 0, 0, 0, 0]
         a[0] += 1
-        a[1] += n["turns"]
+        if n is not died_in:
+            a[1] += n["turns"]
+            a[3] += how["turns"]
         a[2] += max(0, n["dmg"] - n["healed"])
-        a[3] += how["turns"]
         a[4] += how["taken"]
     rated, total, ahead = [], [0, 0, 0, 0], set()
     for act, (count, *sums) in sorted(acts.items()):

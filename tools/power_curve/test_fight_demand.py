@@ -704,9 +704,13 @@ class ActReadings(unittest.TestCase):
         row = fd.act_readings([fight(t=4)] * 3, ACTS, CUTS)[0]
         self.assertEqual(row["guard"], 46)
 
-    def test_the_fight_that_ended_the_run_is_left_out(self):
-        fights = [fight()] * 3 + [fight(t=50, taken=999, died=True)]
-        self.assertEqual(fd.act_readings(fights, ACTS, CUTS)[0]["fights"], 3)
+    def test_the_fight_the_player_died_in_counts_its_damage_and_no_turns(self):
+        before = fd.act_readings([fight()] * 2, ACTS, CUTS)
+        fights = [fight()] * 2 + [{**fight(t=50, taken=999, died=True), "died_in": True}]
+        row = fd.act_readings(fights, ACTS, CUTS)[0]
+        self.assertEqual((before, row["fights"], row["turns"], row["taken"]), ([], 3, 2 * 3, 999))
+        survived = fd.act_readings([fight()] * 2 + [fight(t=50, died=True)], ACTS, CUTS)[0]
+        self.assertEqual(survived["turns"], 2 * 3 + 50)
 
     def test_too_few_fights_is_no_reading(self):
         self.assertEqual(fd.act_readings([fight()] * (fd.ACT_MIN - 1), ACTS, CUTS), [])

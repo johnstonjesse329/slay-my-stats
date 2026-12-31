@@ -2368,6 +2368,10 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
 .ka-title { display: inline-flex; align-items: center; gap: 0.75rem; white-space: nowrap; }
 .keep-kinds { display: inline-flex; gap: 0.6rem; color: var(--text-dim); font-size: var(--fs-sm); font-weight: 400; }
 .keep-kind { display: inline-flex; align-items: center; gap: 0.25rem; }
+/* The fight that ended a lost run: its icon with a red cross at the bottom right. */
+.keep-lost { position: relative; margin-right: 6px; }
+.keep-lost i { position: absolute; right: -8px; bottom: -4px; width: 16px; height: 16px; border-radius: 50%; background: var(--loss);
+  color: #000; font-size: var(--fs-xs); font-style: normal; font-weight: 700; line-height: 15px; text-align: center; pointer-events: none; }
 /* A card is two halves: what the act took and how long it took against the average win, then
    what the deck did per turn. Each half is one grid whose rows are its cells in order (label
    and icon, then the figure, then the average win's or its note),

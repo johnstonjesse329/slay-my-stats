@@ -4841,6 +4841,18 @@ function furCoatNodes(run, nodes, measured) {
   return marked;
 }
 
+// The timeline index of the fight the player died in, or -1: a lost run's fight on its final floor with no HP
+// left and no card or relic offer after it. An abandoned run that gained gold there had won it (abandoning sets
+// HP to 0), unless the gold is the 12 Maw Bank pays on entering the room. fight_demand.py's run_fights marks the
+// same fight.
+const keepEndingFight = (run, nodes) => {
+  const i = nodes.length - 1, n = nodes[i];
+  const won = run.end?.abandoned && n?.goldGained > 0 &&
+    !(n.goldGained === 12 && run.finalRelics?.some(r => r.id === "RELIC.MAW_BANK"));
+  return !run.won && n && keepFight(n) && !(n.hpAfter > 0) && !won &&
+    !["cardsRewarded", "cardsSkipped", "relicsRewarded", "relicsForSale"].some(k => n[k]?.length) ? i : -1;
+};
+
 // Whatever the map called the room: a "?" room or an event can hide a fight of either kind.
 const keepRank = n => n.type === "boss" ? "Boss" : /_ELITE$/.test(keepFight(n)) ? "Elite" : "";
 
@@ -4978,12 +4990,13 @@ const keepVerdict = (pace, guard, cut) => {
 
 // fight_demand.py's act_readings and lacking: keep them together. Turns and damage taken
 // are the run file's on every run, logged or not, because winners' averages are built
-// from them. A log adds what a run file can't say.
+// from them. A log adds what a run file can't say. The fight the player died in counts its
+// damage and no turns (`died` is its icon).
 function actReadings(run, nodes, measured, partyCosts = null) {
   // A fight_demand.json from before the quarters has nothing to read an act against.
   if (!DATA.fightDemand?.cuts) return Object.assign([], { unrated: [] });
   const demand = DATA.fightDemand.encounters;
-  const lastFight = nodes.findLastIndex(keepFight);
+  const ending = keepEndingFight(run, nodes);
   const furCoat = furCoatPickupFloor(run);
   const evidence = measured || (Number.isFinite(furCoat) && measuredStrengthByNode(run, nodes));
   const omitted = new Map();
@@ -4991,24 +5004,25 @@ function actReadings(run, nodes, measured, partyCosts = null) {
   nodes.forEach((n, i) => {
     const d = demand[keepFight(n)];
     const how = d && keepWinners(run, d);
-    if (!how || (!run.won && i === lastFight)) return;
-    if (furCoatFight(n, evidence?.[i], d.count, furCoat, true)) {
+    if (!how) return;
+    if (furCoatFight(n, evidence?.[i], d.count, furCoat, i !== ending)) {
       omitted.set(n.act, (omitted.get(n.act) || 0) + 1);
       return;
     }
     if (!acts.has(n.act)) acts.set(n.act, { act: n.act, fights: 0, kinds: {}, turns: 0, winTurns: 0, taken: 0, healed: 0, winTaken: 0, log: null, idx: [] });
     const a = acts.get(n.act);
     a.fights++;
-    a.idx.push(i);
-    const key = keepIconKey(n);
-    a.kinds[key] = (a.kinds[key] || 0) + 1;
-    a.turns += n.turns;
-    a.winTurns += how.turns;
     const cost = partyCosts?.[i];
     const taken = keepTaken(n);
     a.taken += cost?.taken ?? taken;
     a.healed += cost?.healed ?? (n.dmg || 0) - taken;
     a.winTaken += how.taken;
+    const key = keepIconKey(n);
+    if (i === ending) { a.died = key; return; }
+    a.idx.push(i);
+    a.kinds[key] = (a.kinds[key] || 0) + 1;
+    a.turns += n.turns;
+    a.winTurns += how.turns;
     const m = !run.mp && measured && measured[i];
     if (!m) return;
     a.log = a.log || { turns: 0, removed: 0 };
@@ -5149,11 +5163,11 @@ function runReadingHtml(run, { short = false, reading = runReadingOf(run) } = {}
   const opLine = `${keepBarsHtml("op", 4, "OP", ` aria-hidden="true"`)} OP: Acts ${KEEP_OP_ACTS.join(" and ")} each rated Hype on their own`;
   if (short) {
     const tip = keepReadingTip(r, r.op ? opLine : `${keepBarsHtml(r.verdict, 4, word, ` aria-hidden="true"`)} ${word} against the average win on this run's fights`,
-      keepWhy(r), run.won ? [] : ["Not counting the fight that ended it."]);
+      keepWhy(r));
     return keepBarsHtml(r.op ? "op" : r.verdict, 4, r.op ? "OP" : word, ` data-tip="${tip}"`);
   }
   // The rating card already has meters, so its pill only adds context about the run.
-  const note = [r.op ? opLine : "", run.won ? "" : "Not counting the fight that ended it."].filter(Boolean).join("\n");
+  const note = r.op ? opLine : "";
   const attrs = note ? ` data-tip="${note.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}" tabindex="0"` : "";
   if (r.op) return `<span class="run-reading op"${attrs}>${keepBarsHtml("op", 4, "OP", ` aria-hidden="true"`)}OP</span>`;
   return `<span class="run-reading ${r.verdict}"${attrs}>${keepBarsHtml(r.verdict, 4, word, ` aria-hidden="true"`)}${word}</span>`;
@@ -5305,7 +5319,10 @@ function renderKeepActs(run, nodes, measured) {
     const label = `${KEEP_KINDS[kindOf(key)]}: ${n}`;
     const attrs = encounterTipAttrs(key, fmtNodeLabel(key)) || `title="${label}"`;
     return `<span class="keep-kind" ${attrs}>${nodeIconHtml(key, 27, kindOf(key))}${n}</span>`;
-  }).join("");
+  }).join("") + diedMark(a.died);
+  // The icon of the fight the player died in, marked with a cross.
+  const diedMark = key => !key ? "" :
+    `<span class="keep-kind keep-lost" tabindex="0" role="img" aria-label="Lost here." data-tip="Lost here.">${nodeIconHtml(key, 27, kindOf(key))}<i aria-hidden="true">×</i></span>`;
   // A total's fight turns and damage taken (two strings), each a line with its meter under it. The run's
   // rating and every act card draw them with this, so their bars match.
   const totals = x => {

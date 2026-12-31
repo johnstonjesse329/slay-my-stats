@@ -1400,12 +1400,18 @@ def fur_coat_pickup(added, lost, picked_floor):
 
 
 def rate_run(run, nodes, demand, cuts, pickup=float("inf"), removed_by_floor=None):
-    """The site's rating word for one run, or None. run = {won, mp, asc}; nodes = timeline dicts with act,
-    floor, turns, dmg, healed, enc, fight (act counted from 1)."""
+    """The site's rating word for one run, or None. run = {won, mp, asc, abandoned, maw (holds Maw Bank)}; nodes = timeline dicts with
+    act, floor, turns, dmg, healed, enc, fight (act counted from 1), and on the last one hp_after, gold and
+    offered (a card or relic offer on that floor). The fight the player died in (js keepEndingFight) counts its
+    damage and no turns."""
     removed_by_floor = removed_by_floor or {}
     keep_fight = lambda n: (n.get("fight") or n.get("enc")) if n.get("turns") else ""
-    fights = [i for i, n in enumerate(nodes) if keep_fight(n)]
-    last = fights[-1] if fights else -1
+    end = nodes[-1] if nodes else {}
+    gold = end.get("gold") or 0
+    # Gold on an abandoned run's last floor is the fight's reward, except the 12 Maw Bank pays on entering the room.
+    reward = run.get("abandoned") and gold > 0 and not (run.get("maw") and gold == 12)
+    ending = len(nodes) - 1 if (not run["won"] and keep_fight(end) and not (end.get("hp_after") or 0) > 0
+                                and not end.get("offered") and not reward) else -1
     acts = {}
     for i, n in enumerate(nodes):
         d = demand.get(keep_fight(n))
@@ -1414,16 +1420,17 @@ def rate_run(run, nodes, demand, cuts, pickup=float("inf"), removed_by_floor=Non
             line = d["tiers"][int(run["asc"] >= 8)]
             how = (run["mp"] and line.get("coop")) or line
             how = how if how.get("turns") else None
-        if not how or (not run["won"] and i == last):
+        if not how:
             continue
         rem = removed_by_floor.get(n["floor"] + 1) if math.isfinite(pickup) else None
-        if (n["floor"] + 1 > pickup and n.get("turns") == 1 and (d.get("count") or 0) > 0
+        if (i != ending and n["floor"] + 1 > pickup and n.get("turns") == 1 and (d.get("count") or 0) > 0
                 and rem is not None and rem > 0 and rem <= d["count"]):
             continue
         a = acts.setdefault(n["act"], {"act": n["act"], "fights": 0, "turns": 0, "winTurns": 0, "taken": 0, "winTaken": 0})
         a["fights"] += 1
-        a["turns"] += n["turns"]
-        a["winTurns"] += how["turns"]
+        if i != ending:
+            a["turns"] += n["turns"]
+            a["winTurns"] += how["turns"]
         a["taken"] += max(0, (n.get("dmg") or 0) - (n.get("healed") or 0))
         a["winTaken"] += how["taken"]
     rated = []
@@ -1475,16 +1482,26 @@ def rate_runs(con, demand_path, measured_path, only=None):
     for rid, kept, got in con.execute(
             f"SELECT run_id, kept, obtained_floor FROM relics WHERE relic = ? AND {mine}", [FUR_COAT_ID]).fetchall():
         coat[rid][0 if kept else 1] = got
-    runs = {rid: (ts, bool(won), bool(mp), asc or 0, mode) for rid, ts, won, mp, asc, mode in con.execute(
-        f"SELECT run_id, ts, won, multiplayer, ascension, mode FROM runs WHERE {mine}").fetchall()}
+    runs = {rid: (ts, bool(won), bool(mp), asc or 0, mode, bool(quit_)) for rid, ts, won, mp, asc, mode, quit_
+            in con.execute("SELECT run_id, ts, won, multiplayer, ascension, mode, abandoned "
+                           f"FROM runs WHERE {mine}").fetchall()}
     nodes_of = collections.defaultdict(list)
-    for rid, act, floor, enc, fight, dmg, healed, turns, picked in con.execute(
-            "SELECT run_id, act, floor, encounter, fight, damage_taken, healed, turns, relic_picked "
-            f"FROM timeline WHERE {mine} ORDER BY run_id, idx").fetchall():
+    for rid, act, floor, enc, fight, dmg, healed, turns, picked, hp_after, gold in con.execute(
+            "SELECT run_id, act, floor, encounter, fight, damage_taken, healed, turns, relic_picked, hp_after, "
+            f"gold_gained FROM timeline WHERE {mine} ORDER BY run_id, idx").fetchall():
         nodes_of[rid].append({"act": act, "floor": floor, "enc": enc, "fight": fight, "dmg": dmg, "healed": healed,
-                              "turns": turns, "relic_picked": picked})
+                              "turns": turns, "relic_picked": picked, "hp_after": hp_after, "gold": gold})
+    # A card or relic offer on a run's final floor: the fight there was won.
+    for (rid,) in con.execute(
+            f"""SELECT DISTINCT f.run_id FROM floor_items f
+                JOIN (SELECT run_id, max(floor) AS floor FROM timeline WHERE {mine} GROUP BY run_id) l
+                  USING (run_id, floor)
+                WHERE f.kind IN ('card_rewarded', 'card_skipped', 'relic_rewarded', 'relic_for_sale')""").fetchall():
+        nodes_of[rid][-1]["offered"] = True
+    maw = {r[0] for r in con.execute(
+        f"SELECT run_id FROM relics WHERE relic = 'RELIC.MAW_BANK' AND kept AND {mine}").fetchall()}
     out = []
-    for rid, (ts, won, mp, asc, mode) in runs.items():
+    for rid, (ts, won, mp, asc, mode, quit_) in runs.items():
         if mode == "dread" or not nodes_of.get(rid):
             continue
         nodes = nodes_of[rid]
@@ -1493,7 +1510,8 @@ def rate_runs(con, demand_path, measured_path, only=None):
         rem = removed.get(rid)
         if rem is None and math.isfinite(pickup):  # the site's DATA.measuredRuns, keyed by ts
             rem = {m["floor"]: m.get("removed") for m in side.get(str(ts), []) if m.get("removed") is not None}
-        word = rate_run({"won": won, "mp": mp, "asc": asc}, nodes, demand, cuts, pickup, rem)
+        word = rate_run({"won": won, "mp": mp, "asc": asc, "abandoned": quit_, "maw": rid in maw},
+                        nodes, demand, cuts, pickup, rem)
         if word:
             out.append((word, rid))
     if out:
@@ -2319,7 +2337,7 @@ def _build(args, holder):
     anc_new, anc_old, anc_missing, anc_unchosen = check_ancient_screens(con)
     steps.mark("ancient guard")
     demand_arg, measured_arg = getattr(args, "demand", None), getattr(args, "measured", None)
-    fp = stat_fp(demand_arg, measured_arg) + "|" + derivation_key()
+    fp = stat_fp(demand_arg, measured_arg, __file__) + "|" + derivation_key()  # __file__: the rating rules
     if not full_build and "rating" in {r[0] for r in con.execute("DESCRIBE runs").fetchall()} \
             and state_get(con, "ratings_inputs") == fp:
         # same baseline: only the runs just loaded need a rating; nothing loaded means nothing to do

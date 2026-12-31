@@ -283,6 +283,7 @@ def facts(doc, seat, pub=None):
                 "gold": num(s.get("gold_gained")),
                 "potions_held": sum(potions.values()),
                 "rewarded": bool(choices) or num(s.get("gold_gained")) > 0,
+                "came_through": num(s.get("current_hp")) > 0 or any(choices) or bool(rows),
                 "alive_any": any(num(x.get("current_hp")) > 0 for x in stats if isinstance(x, dict)),
             })
     f.update(nodes=nodes, floor=len(nodes), rest=rest, ambiguous=ambiguous, cards_at=cards_at,

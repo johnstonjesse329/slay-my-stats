@@ -794,14 +794,14 @@ def off_map(doc):
     return False
 
 
-ENC, FLOOR, IDS, TURNS, TAKEN, GROSS, EACH, ACT, COAT = range(9)
+ENC, FLOOR, IDS, TURNS, TAKEN, GROSS, EACH, ACT, COAT, DIED_IN = range(10)
 
 
 def fights_of(f):
     """The fights of one run that the averages and ratings read, or [] for a run they leave out whole:
     abandoned, auto-played, or with a sign of a debug console command. One fight is (encounter, floor,
     monsters, turns, mean taken less healed, mean taken, each seat's taken less healed, act, could be a
-    Fur Coat fight)."""
+    Fur Coat fight, the player died in it)."""
     cached = f.get("_fights")
     if cached is not None:
         return cached
@@ -830,7 +830,11 @@ def fights_of(f):
                 gross = [s.get("damage_taken") or 0 for s in stats]
                 out.append((room["model_id"], floor, tuple(m for m in room["monster_ids"] if m not in PETS),
                             room["turns_taken"], statistics.mean(each), statistics.mean(gross), each, act,
-                            floor > coat and room["turns_taken"] == 1))
+                            floor > coat and room["turns_taken"] == 1, False))
+    # `stats` and `floor` are still the final floor's.
+    if out and not doc.get("win") and out[-1][FLOOR] == floor and not any(
+            (s.get("current_hp") or 0) > 0 or s.get("card_choices") or s.get("relic_choices") for s in stats):
+        out[-1] = (*out[-1][:COAT], False, True)
     return out
 
 
@@ -921,20 +925,21 @@ def line_for(run, x, encounters):
 
 def act_sums(run, encounters, seat=None, fights=None):
     """One row per act with enough fights to read: each fight against its own winners, the act summed.
-    The fight that ended a lost run is left out. `seat` reads that player's damage, else the mean."""
+    The fight the player died in counts its damage and no turns. `seat` reads that player's damage, else the
+    mean."""
     fights = run["fights"] if fights is None else fights
-    last = None if run["won"] or not fights else fights[-1]
     acts = defaultdict(list)
     for x in fights:
-        if x is not last and not x[COAT] and (how := line_for(run, x, encounters)):
+        if not x[COAT] and (how := line_for(run, x, encounters)):
             acts[x[ACT]].append((x, how))
     out = []
     for act in sorted(acts):
         part = acts[act]
         if len(part) < ACT_MIN:
             continue
-        turns = sum(x[TURNS] for x, _ in part)
-        won_turns = sum(how["turns"] for _, how in part)
+        timed = [(x, how) for x, how in part if not x[DIED_IN]]
+        turns = sum(x[TURNS] for x, _ in timed)
+        won_turns = sum(how["turns"] for _, how in timed)
         taken = sum(x[TAKEN] if seat is None else x[EACH][seat] for x, _ in part)
         won_taken = sum(how["taken"] for _, how in part)
         out.append((act, turns, won_turns, taken, won_taken))
@@ -1039,9 +1044,13 @@ def gone_fights(f):
             gross = row.get("dmg") or 0
             taken = max(0, gross - (row.get("healed") or 0))
             fights.append((enc, row["floor"] + 1, None, row["turns"], taken, gross, (taken,),
-                           row["act"] - 1, False))
+                           row["act"] - 1, False, False))
+            last = row
     if not fights:
         return None
+    if (not pub.get("won") and last is pub["timeline"][-1] and not (last.get("hpAfter") or 0) > 0
+            and not any(last.get(k) for k in ("cardsRewarded", "cardsSkipped", "relicsRewarded", "relicsForSale"))):
+        fights[-1] = (*fights[-1][:DIED_IN], True)
     return {"fights": fights, "asc": pub.get("asc") or 0, "coop": bool(pub.get("mp")), "won": bool(pub.get("won")),
             "build": tuple(int(n) for n in re.findall(r"\d+", pub.get("build") or "")), "char": pub.get("char")}
 
@@ -1182,7 +1191,7 @@ def rated(found, encounters):
     for x, removed in zip(found["run"]["fights"], found["removed"]):
         if x[COAT]:
             count = (encounters.get(x[ENC]) or {}).get("count") or 0
-            x = (*x[:COAT], bool(count > 0 and removed and 0 < removed <= count))
+            x = (*x[:COAT], bool(count > 0 and removed and 0 < removed <= count), *x[COAT + 1:])
         out.append(x)
     return out
 

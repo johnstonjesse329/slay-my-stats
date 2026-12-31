@@ -255,9 +255,16 @@ def run_fights(runs, any_mode=False):
                             # this pickup, one-turn wins can be 1 HP fights.
                             "possible_fur_coat": floor > coat_floor and room["turns_taken"] == 1,
                             "died": False,
+                            "died_in": False,
                         })
         if fights:
             fights[-1]["died"] = not raw.get("win")
+            # The fight the player died in (the page's keepEndingFight): on the final floor, with no HP left and
+            # nothing offered. `died` is also set on a last fight that was survived. `stats` and `floor` are
+            # still the final floor's.
+            if fights[-1]["died"] and fights[-1]["floor"] == floor and not any(
+                    (s.get("current_hp") or 0) > 0 or s.get("card_choices") or s.get("relic_choices") for s in stats):
+                fights[-1].update(died_in=True, possible_fur_coat=False)
             out.append(fights)
     return out
 
@@ -432,17 +439,17 @@ def act_totals(fights, demand, taken=lambda f: f["taken"]):
     Over 1 is better than winners on all three: pace is their turns over yours, guard is
     their damage taken over yours, with 1 added to both so an act with none still divides,
     and each is what's left of guard once pace is out of it, their damage a turn over
-    yours. The fight that ended the run is left out: it says how the run ended, and every
-    lost run would read behind for it."""
+    yours. The fight the player died in counts its damage and no turns, theirs or winners'."""
     out = []
     for act in sorted({f["act"] for f in fights}):
-        part = [(f, how) for f in fights if f["act"] == act and not f["died"] and not f.get("possible_fur_coat")
+        part = [(f, how) for f in fights if f["act"] == act and not f.get("possible_fur_coat")
                 and f["enc"] in demand
                 and (how := winners_of(f, demand[f["enc"]]))]
         if len(part) < ACT_MIN:
             continue
-        turns = sum(f["t"] for f, _ in part)
-        win_turns = sum(how["turns"] for _, how in part)
+        timed = [(f, how) for f, how in part if not f.get("died_in")]
+        turns = sum(f["t"] for f, _ in timed)
+        win_turns = sum(how["turns"] for _, how in timed)
         got = sum(taken(f) for f, _ in part)
         win_got = sum(how["taken"] for _, how in part)
         pace, guard = win_turns / turns, (win_got + 1) / (got + 1)
@@ -478,8 +485,7 @@ def run_reading(acts, cuts):
     """A run as a whole, from its act_readings: their totals through the same verdict,
     against the quarters of winning runs, so it follows from the acts it sits above. None
     with no act to read. op is both OP_ACTS reading ahead, whichever way they got there,
-    and takes no win: the fight that ended a lost run is left out here as it is from an
-    act. The page's runReading is this function; keep them together."""
+    and takes no win. The page's runReading is this function; keep them together."""
     whole = run_totals(acts)
     if not whole:
         return None

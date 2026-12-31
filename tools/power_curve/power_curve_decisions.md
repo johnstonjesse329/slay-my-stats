@@ -1919,3 +1919,19 @@ the chart's nearest pair is Cards drawn to Energy gained at 33.4. Card cost keep
 with the damage taken line on another chart.
 
 2026-11-29: the rating marks are now strength bars everywhere.
+
+### The fight the player died in counts its damage and no turns
+
+This replaces the earlier statements in this file that the last or fatal fight of a lost run is left out of act
+and run totals, and that an abandoned run's last fight is read as the one that ended it.
+
+Leaving out the last fight of every lost run let a run that died to a boss after easy fights read Hype with the
+boss missing. The fight the player died in now counts like any other, toward an act's three fights too: all its
+damage taken and winners', in every case. Its turns are waived on both sides, so dying fast earns nothing on
+speed. It can raise a rating where little damage was taken in it, and that is accepted: there is no comparison
+with the reading without it. It is a lost run's fight on the final floor with no HP left and no card or relic
+offer there; an abandoned run that gained gold on that floor had won it (abandoning sets HP to 0), except the
+12 gold Maw Bank pays on entering a room, where the run holds Maw Bank. `died` in
+`fight_demand.py` still marks a lost run's last fight and is how winners are told apart, so the winners' averages
+and cut points do not change. `tools/check_ending_fight.py` holds the page, `fight_demand.py` and `run_db.py`
+together over downloaded runs. The mod's C# copy of the ruler does not have this rule yet.
