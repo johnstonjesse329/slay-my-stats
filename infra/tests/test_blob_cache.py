@@ -258,8 +258,34 @@ class BlobCacheTests(Base):
         store.delete(MONTH)
         self.assertIsNone(store.get(MONTH))
 
+    def test_coop_is_listed_again_after_a_links_read(self):
+        coop, links = "coop/S.json.gz", "users/bob/_coop.json.gz"
+        self.s3.set(coop, b"old")
+        self.s3.set(links, b"links")
+        store = self.cached()
+        store.get(coop)
+        self.s3.set(coop, b"new")  # another writer
+        store.get(links)
+        self.assertEqual(store.get(coop)[0], b"new")
+
+    def test_emptying_a_coop_file_keeps_an_entry_added_since(self):
+        self.s3.set("coop/S.json.gz", b"mine")
+        store = self.cached()
+        store.get("coop/S.json.gz")
+        self.s3.set("coop/S.json.gz", b"mine and theirs")
+        with self.assertRaises(handler.StoreConflict):
+            store.delete("coop/S.json.gz")
+        self.assertEqual(store.get("coop/S.json.gz")[0], b"mine and theirs")
+
+    def test_coop_is_served_from_its_listing(self):
+        self.s3.set("coop/S.json.gz", b"x")
+        self.cached().get("coop/S.json.gz")
+        self.s3.gets = 0
+        self.cached().get("coop/S.json.gz")
+        self.assertEqual(self.s3.gets, 0)
+
     def test_shared_files_are_always_live(self):
-        for key in ("coop/S.json.gz", "ids/1.json.gz", "users/bob.json.gz", "users/bob/_coop.json.gz",
+        for key in ("ids/1.json.gz", "users/bob.json.gz", "users/bob/_coop.json.gz",
                     "users/bob/_seeds.json.gz", "users/_index.json.gz", "users/_stats.json.gz"):
             self.s3.set(key, b"x")
             self.cached().get(key)
