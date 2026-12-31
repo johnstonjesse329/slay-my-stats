@@ -830,10 +830,19 @@ html { -webkit-tap-highlight-color: transparent; }
   #asc-tracker-cards .asc-sub { margin: 0; }
   #asc-tracker-cards .asc-card:not(.asc-open) .asc-mode > :not(.asc-mode-label, .asc-big, .asc-sub-none) { display: none; }
   /* Open: the two modes' details side by side under the name. */
-  #asc-tracker-cards .asc-card.asc-open { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* Every closed row is 64px inside (mode label 20 + figure 44) and the open row's first line is the same, so
+     nothing in it moves on opening. The space under it is the card's row-gap: WebKit can leave a margin on the
+     modes after the row closes. */
+  #asc-tracker-cards .asc-card:not(.asc-open) .asc-mode { height: 64px; }
+  #asc-tracker-cards .asc-card:not(.asc-open) .asc-big.asc-none { display: none; }
+  #asc-tracker-cards .asc-card:not(.asc-open) .asc-sub-none { display: flex; height: 44px; align-items: center; justify-content: center; }
+  #asc-tracker-cards .asc-card.asc-open { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: 64px 8px; row-gap: 0; }
   #asc-tracker-cards .asc-card.asc-open .asc-toggle { grid-area: 1 / 1 / 2 / -1; }
-  #asc-tracker-cards .asc-card.asc-open .asc-mode { grid-area: 2 / 1; align-self: start; margin-top: 8px; text-align: left; overflow-wrap: anywhere; }
-  #asc-tracker-cards .asc-card.asc-open .asc-mode + .asc-mode { grid-area: 2 / 2; }
+  /* The two sides share the card's rows (label, figure, caption, steps, record, Dread, milestones), so each
+     starts level however the other side's text wraps. */
+  #asc-tracker-cards .asc-card.asc-open .asc-mode { display: grid; grid-template-rows: subgrid; grid-row: 3 / span 7; grid-column: 1; justify-items: stretch; text-align: left; overflow-wrap: anywhere; }
+  #asc-tracker-cards .asc-card.asc-open .asc-mode + .asc-mode { grid-column: 2; }
+  #asc-tracker-cards .asc-card.asc-open .asc-milestone-open { justify-self: start; align-self: start; min-width: 0; padding-inline: 0; text-align: left; }
   /* The milestone table fits the screen: cells wrap rather than scroll sideways. */
   .asc-milestone-dialog { padding: 1rem 0.6rem; }
   .asc-milestone-dialog .asc-milestone-scroll th, .asc-milestone-dialog .asc-milestone-scroll td { white-space: normal; }
@@ -842,9 +851,15 @@ html { -webkit-tap-highlight-color: transparent; }
   .asc-milestone-dialog .asc-milestone-scroll th, .asc-milestone-dialog .asc-milestone-scroll td { padding: 0.45rem 0.25rem; font-size: var(--fs-xs); }
 }
 
+/* Wider phones: room for "No wins yet" on one line beside the longest name. */
+@media (min-width: 428px) and (max-width: 700px) {
+  #asc-tracker-cards .asc-card:not(.asc-open) { grid-template-columns: minmax(0, 1fr) 86px 86px 14px; }
+}
+
 /* The narrowest phones: smaller portrait and figures, so the longest name stays on one line beside them. */
 @media (max-width: 380px) {
-  #asc-tracker-cards .asc-card:not(.asc-open) { grid-template-columns: minmax(0, 1fr) 52px 52px 10px; column-gap: 4px; padding-inline: 6px; }
+  #asc-tracker-cards .asc-card { padding-inline: 6px; }
+  #asc-tracker-cards .asc-card:not(.asc-open) { grid-template-columns: minmax(0, 1fr) 52px 52px 10px; column-gap: 4px; }
   #asc-tracker-cards .asc-char { gap: 4px; }
   #asc-tracker-cards .asc-portrait { width: 28px; height: 28px; }
   #asc-tracker-cards .asc-big { font-size: var(--fs-lg); }
