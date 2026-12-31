@@ -150,6 +150,7 @@ WORKFLOW = (
     *("tools/%s.py" % n for n in (   # one name a line, sorted: separate additions then merge by themselves
         "auto_queue",
         "auto_snapshot",
+        "blob_cache",
         "build_showcase",
         "build_watch",
         "check_domains",

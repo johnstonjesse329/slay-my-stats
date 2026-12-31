@@ -379,8 +379,18 @@ stats, indexes) are refused. `CachedStore` wraps `handler.S3Store` for tools wri
 The cache lives in `E:\GitHub repos\smst-s3-cache\<stage>\<key>` (a sibling of the repo, outside git;
 override with `SMST_S3_CACHE`). It is bulk data: keep it on E:, never C:. Deploy-time rebuild tools keep
 reading live data, but `rebuild_profiles.py --measured` lists a player's `telemetry/<id>/` once and only
-fetches the logs that exist, instead of asking for one per stored run. `infra/tests/test_s3_reads_guard.py` fails when a new tool reads those prefixes without
-the cache.
+fetches the logs that exist, instead of asking for one per stored run.
+
+The rebuild tools and data snapshots use a second cache, `tools/blob_cache.py` (default
+`smst-s3-cache\blobs` beside the checkout; override with `SMS_BLOB_CACHE`). An object is served from
+it only when a listing shows the same ETag, size and LastModified.
+
+`tools/data_backup.py take <gamma|prod>` snapshots a data bucket (`raw/` listed only) under
+`D:\SlayMyStats\backups`, downloading only what changed since the cache saw it. `verify <snapshot>`
+re-hashes it and `export <snapshot> --to <folder>` copies it out. Read-only on S3.
+
+`infra/tests/test_s3_reads_guard.py` fails when a tool under `tools/` gains a new S3 read that is not
+listed there with its reason.
 
 ### Deploying
 
