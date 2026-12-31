@@ -13,7 +13,6 @@ import sys
 from pathlib import Path
 
 import builds as game_builds
-import run
 
 KINDS = ("CHARACTER", "CARD", "RELIC", "EVENT", "ENCOUNTER", "MONSTER", "POTION", "ENCHANTMENT",
          "MODIFIER", "ACT", "AFFLICTION")
@@ -23,24 +22,48 @@ MAX_STORED_IDS = 50
 KNOWN, UNKNOWN, NO_COVERAGE = "known", "unknown", "no coverage"
 _RUN_IDS = Path(__file__).with_name("run_ids.json")
 _run_ids = None
+# An ancient_choice entry records every option offered, not only relics. The game's own others: Neow's
+# modifier options and Blitz (by title table) and Orobas's locked third option (by key).
+_NOT_RELIC_TABLES = ("modifiers", "ascension")
+_NOT_RELIC_KEYS = ("OPTION_POOL_3_LOCKED",)
+
+
+def offered_relic(choice: dict) -> str | None:
+    """The RELIC. ID an ancient_choice entry offers, or None when it offers no relic. The relic is the
+    TextKey, except where the title is a relic's own with another TextKey (Sea Glass). Any shape is
+    taken: a partner's entries are read by nothing else."""
+    title = choice.get("title")
+    title = title if isinstance(title, dict) else {}
+    key, text = title.get("key"), choice.get("TextKey")
+    key = key if isinstance(key, str) else ""
+    text = text if isinstance(text, str) else ""
+    if title.get("table") in _NOT_RELIC_TABLES or text in _NOT_RELIC_KEYS:
+        return None
+    name = key.split(".")[0] if "." in key and ".options." not in key else text
+    if not name:
+        return None
+    return name if name.startswith("RELIC.") else f"RELIC.{name}"
 
 
 def run_ids() -> frozenset | None:
-    """The second table, from the bundle; in the repo, cut on the spot. None without game data: then
-    nothing is checked. In Lambda a missing table raises rather than letting modded runs count."""
+    """The second table, from the bundle; in the repo, cut on the spot. None when missing or unreadable:
+    then nothing is flagged, uploads and the nightly go on, and a "run_ids_failed" line says so (the
+    health digest counts those)."""
     global _run_ids
     if _run_ids is None:
         try:
             _run_ids = frozenset(json.loads(_RUN_IDS.read_text(encoding="utf-8")))
         except (OSError, ValueError) as e:
-            if os.environ.get("AWS_LAMBDA_FUNCTION_NAME"):
-                raise RuntimeError(f"run_ids.json is missing or unreadable in the Lambda bundle: {e}") from e
+            error = e
             try:
+                if os.environ.get("AWS_LAMBDA_FUNCTION_NAME"):
+                    raise error  # the bundle has no tools/ to cut it from
                 sys.path.append(str(Path(__file__).resolve().parents[3] / "tools"))
                 import build_run_ids
                 _run_ids = frozenset(build_run_ids.load())
-            except (OSError, ValueError, ImportError, IndexError):
+            except (OSError, ValueError, ImportError, IndexError) as e2:
                 _run_ids = frozenset()
+                print(json.dumps({"run_ids_failed": type(e2).__name__, "detail": str(e2)[:200]}))
     return _run_ids or None
 
 
@@ -65,7 +88,7 @@ def ids_of(data: dict) -> set:
         elif type(x) is dict:
             for k, v in x.items():
                 if k == "ancient_choice" and type(v) is list:  # an offered relic is named without its "RELIC."
-                    found.update(filter(None, (run._ancient_relic_id(a) for a in v if type(a) is dict)))
+                    found.update(filter(None, (offered_relic(a) for a in v if type(a) is dict)))
                 if not k.startswith("slay_my_stats_"):
                     todo.append(k)
                     todo.append(v)
@@ -79,8 +102,10 @@ def classify(data: dict, known: frozenset | None = None, extra: frozenset | None
     if known is None:
         import handler  # late: handler imports this module
         known = handler.known_ids()
+    if not known:
+        return KNOWN, set()
     extra = run_ids() if extra is None else extra
-    if not known or not extra:
+    if not extra:
         return KNOWN, set()
     unknown = {i for i in ids_of(data) if i not in known and i not in extra}
     if not unknown:

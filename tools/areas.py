@@ -32,6 +32,7 @@ GUARDS = {
     "infra/tests/test_deploy.py": ("js/*", "site/*", "tools/check_*.py"),
     "infra/tests/test_dread_icon_labels.py": ("js/*.js",),
     "infra/tests/test_in_site_links.py": ("run.py", "build_site.py", "js/*", "site/*"),
+    "infra/tests/test_modded.py": ("run.py", "infra/lambda/*.py", "tools/*.py"),
     "infra/tests/test_month_fetch_options.py": ("js/*.js", "site/*.js"),
     "infra/tests/test_no_syntax_warnings.py": ("infra/lambda/*.py",),
     "infra/tests/test_s3_reads_guard.py": ("tools/*.py",),

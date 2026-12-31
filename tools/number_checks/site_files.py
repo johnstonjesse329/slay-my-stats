@@ -1887,6 +1887,18 @@ def _real_content():
     return frozenset(build_known_ids.load(with_builds=True)), frozenset(build_run_ids.load())
 
 
+def _not_a_relic(choice):
+    """Whether an ancient_choice entry offers no relic: Neow's modifier options and Blitz (title table),
+    Orobas's locked third option."""
+    title = choice.get("title")
+    table = title.get("table") if isinstance(title, dict) else None
+    return table in ("modifiers", "ascension") or choice.get("TextKey") == "OPTION_POOL_3_LOCKED"
+
+
+# What a published record names for Blitz and the locked option, though no relic exists by that name.
+_NO_SUCH_RELIC = frozenset({"RELIC.BLITZ", "RELIC.OROBAS"})
+
+
 def _named(value, out):
     """Every ID a record or run file names, the mod's own report aside, added to `out`."""
     if isinstance(value, str):
@@ -1895,9 +1907,12 @@ def _named(value, out):
     elif isinstance(value, dict):
         for key, item in value.items():
             if key == "ancient_choice" and isinstance(item, list):  # the offered relic, named without "RELIC."
-                for a in filter(lambda a: isinstance(a, dict), item):
-                    title, text = (a.get("title") or {}).get("key", ""), a.get("TextKey", "")
-                    relic = title.split(".")[0] if "." in title else text  # Sea Glass: the TextKey is a character
+                for a in filter(lambda a: isinstance(a, dict) and not _not_a_relic(a), item):
+                    title = a.get("title")
+                    key_, text = title.get("key") if isinstance(title, dict) else None, a.get("TextKey")
+                    key_, text = key_ if isinstance(key_, str) else "", text if isinstance(text, str) else ""
+                    # Sea Glass: the TextKey is a character; a relic option's own title has ".options."
+                    relic = key_.split(".")[0] if "." in key_ and ".options." not in key_ else text
                     if relic:
                         out.add(relic if relic.startswith("RELIC.") else f"RELIC.{relic}")
             if not key.startswith("slay_my_stats_") and key != "telemetry":
@@ -1909,8 +1924,9 @@ def _named(value, out):
 
 
 def modded_partial(player):
-    """Every counted run, its stored record and every uploaded copy, names only real content. A build
-    with no game data and no gameplay mod has no coverage: counted apart, never a failure."""
+    """Every counted run names only real content, in its stored record and in the uploaded copy the
+    record was made from (a later held duplicate made nothing). A build with no game data and no
+    gameplay mod has no coverage: counted apart, never a failure."""
     ingest = str(Path(__file__).resolve().parents[2] / "infra" / "lambda" / "ingest")
     if ingest not in sys.path:
         sys.path.append(ingest)
@@ -1920,10 +1936,13 @@ def modded_partial(player):
     for ts, f in facts(player).items():
         if not counted(f):
             continue
-        copies = player.copies.get(ts) or []
-        found = set()
-        for doc in (f["pub"], *copies):
+        copies = [player.docs[ts]] if player.docs.get(ts) is not None else []
+        found, recorded = set(), set()
+        for doc in copies:
             _named(doc, found)
+        _named(f["pub"], recorded)
+        modifiers = {f"RELIC.{i.split('.', 1)[1]}" for i in found | recorded if i.startswith("MODIFIER.")}
+        found |= recorded - _NO_SUCH_RELIC - modifiers
         found = {i for i in found if i not in known and i not in extra}
         if found:
             gameplay = any(isinstance(m, dict) and m.get("affects_gameplay") is True

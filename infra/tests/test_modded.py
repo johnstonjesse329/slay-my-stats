@@ -20,11 +20,13 @@ sys.path[:0] = [str(REPO), str(REPO / "infra" / "lambda" / "ingest"), str(REPO /
 
 import benchmark  # noqa: E402
 import handler  # noqa: E402
+import health  # noqa: E402
 import modded  # noqa: E402
 import run  # noqa: E402
 from number_checks import base, site_files  # noqa: E402
 from test_ingest import NOW, PAL_ID, STEAM_ID, Uploads, body_of, minimal_run, named  # noqa: E402
 
+RUN_IDS = modded.run_ids  # the real loader, before Tables replaces it
 T = 1700000001
 SHOP_BUILD = "v0.99.1"
 
@@ -148,6 +150,46 @@ class Reader(Tables, unittest.TestCase):
         self.assertEqual(modded.offgame_ids(d), ["ACT.SOME-MOD_ACT", "ACT.UNSAFE"])
         self.assertTrue(all(handler.check_safe(i) for i in modded.offgame_ids(d)))
 
+    def test_the_games_own_non_relic_ancient_options_are_not_relics(self):
+        options = [("ascension", "BLITZ.NEOW.title", "BLITZ"),
+                   ("modifiers", "DRAFT.title", "DRAFT"),
+                   ("modifiers", "SEALED_DECK.neow_title", "SEALED_DECK"),
+                   ("ancients", "OROBAS.pages.INITIAL.options.OPTION_POOL_3_LOCKED.title", "OPTION_POOL_3_LOCKED"),
+                   ("ancients", "PAEL.pages.INITIAL.options.REAL.title", "REAL"),
+                   ("relics", "REAL.title", "REAL"),
+                   ("relics", "REAL.IRONCLAD.title", "IRONCLAD")]
+        for seat in (0, 1):
+            d = clean_run()
+            d["map_point_history"][0][0]["player_stats"][seat]["ancient_choice"] = [
+                {"title": {"table": t, "key": k}, "TextKey": x, "was_chosen": False} for t, k, x in options]
+            self.assertEqual(modded.offgame_ids(d), [], seat)
+            named = set()
+            site_files._named(d, named)
+            self.assertEqual({i for i in named if i not in KNOWN}, set(), seat)
+
+    def test_odd_ancient_shapes_on_either_seat_do_not_raise(self):
+        for seat in (0, 1):
+            d = clean_run()
+            d["map_point_history"][0][0]["player_stats"][seat]["ancient_choice"] = [
+                {"title": "REAL.title"}, {"title": ["x"], "TextKey": 5}, {"title": {"key": 7}, "TextKey": None},
+                {"title": {"table": [], "key": None}, "TextKey": ["x"]}, "REAL", None]
+            self.assertEqual(modded.offgame_ids(d), [], seat)
+            site_files._named(d, set())
+
+    def test_a_missing_run_id_table_flags_nothing_and_says_so(self):
+        d, _, _ = planted("potion")
+        said = io.StringIO()
+        with mock.patch.object(modded, "_run_ids", None), mock.patch.object(modded, "_RUN_IDS", Path("no/such")), \
+                mock.patch.dict("os.environ", {"AWS_LAMBDA_FUNCTION_NAME": "x"}), \
+                mock.patch.object(modded, "run_ids", RUN_IDS), contextlib.redirect_stdout(said):
+            self.assertEqual(modded.offgame_ids(d), [])
+        self.assertEqual(health.failure_keys(said.getvalue()), ["run_ids_failed"])
+
+    def test_without_known_ids_the_second_table_is_not_read(self):
+        with mock.patch.object(handler, "known_ids", return_value=None), \
+                mock.patch.object(modded, "run_ids", side_effect=AssertionError("read")):
+            self.assertEqual(modded.classify(clean_run()), (modded.KNOWN, set()))
+
     def test_no_coverage_is_its_own_outcome(self):
         d, made, _ = planted("potion", build_id="v9.9.9")
         self.assertEqual(modded.classify(d), (modded.NO_COVERAGE, {made}))
@@ -253,11 +295,12 @@ class DailyCheck(Tables, unittest.TestCase):
         self.addCleanup(patch.stop)
         self.rule = next(r for r in site_files.RULES if r.name == "modded_content")
 
-    def judge(self, pub, copies):
+    def judge(self, pub, copies, docs=None):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         player = base.Player("ann", STEAM_ID, "ann", Path(folder.name), pubs={pub["ts"]: pub},
-                             copies={pub["ts"]: copies})
+                             copies={pub["ts"]: copies}, docs=docs or ({pub["ts"]: copies[-1]} if copies else {}),
+                             seats={pub["ts"]: 0})
         return self.rule.finish(player.data, {"ann": self.rule.partial(player)})
 
     def test_every_planted_id_fails_from_the_raw_copy_and_from_the_record(self):
@@ -268,6 +311,17 @@ class DailyCheck(Tables, unittest.TestCase):
             for record, copies in ((pub, [clean_run(), bad]), ({**pub, "x": [made]}, [])):
                 n, found, _ = self.judge(record, copies)
                 self.assertEqual((n, [f[1] for f in found]), (1, [made]), name)
+
+    def test_a_later_held_duplicate_did_not_make_the_record(self):
+        pub = {"ts": T, "floor": 9, "build": SHOP_BUILD}
+        bad, _, _ = planted("deck")
+        player_docs = {pub["ts"]: clean_run()}
+        self.assertEqual(self.judge(pub, [clean_run(), bad], docs=player_docs), (1, [], []))
+
+    def test_a_record_of_blitz_or_a_locked_option_passes(self):
+        pub = {"ts": T, "floor": 9, "build": SHOP_BUILD, "modifiers": [{"id": "MODIFIER.REAL"}],
+               "relicsOffered": {"RELIC.BLITZ": [], "RELIC.OROBAS": [], "RELIC.REAL": []}}
+        self.assertEqual(self.judge(pub, []), (1, [], []))
 
     def test_excluded_runs_pass_and_no_coverage_is_counted_apart(self):
         bad, made, _ = planted("potion")
