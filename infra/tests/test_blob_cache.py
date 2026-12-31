@@ -9,6 +9,7 @@ import tempfile
 import unittest
 import unittest.mock
 from datetime import datetime, timezone
+from email.utils import formatdate
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parent.parent.parent
@@ -58,12 +59,16 @@ class FakeS3:
     def etag(self, key):
         return f'"{hashlib.md5(self.objects[key][0]).hexdigest()}"'
 
-    def get_object(self, Bucket, Key):
+    def get_object(self, Bucket, Key, IfNoneMatch=None):
         self.gets += 1
         self.fetched.append(Key)
         if Key not in self.objects:
             raise _NoSuchKey("NoSuchKey")
         body, meta, when = self.objects[Key]
+        if IfNoneMatch == self.etag(Key):
+            unchanged = _ClientError("304")
+            unchanged.response["ResponseMetadata"] = {"HTTPHeaders": {"last-modified": formatdate(when, usegmt=True)}}
+            raise unchanged
         sent = body[:len(body) - self.cut]
         self.bytes += len(sent)
         return {"Body": _Body(sent), "ContentLength": len(body), "ETag": self.etag(Key), "Metadata": dict(meta),
@@ -73,6 +78,7 @@ class FakeS3:
         if (IfMatch and (Key not in self.objects or self.etag(Key) != IfMatch)) or (IfNoneMatch and Key in self.objects):
             raise _ClientError("PreconditionFailed")
         self.set(Key, Body, Metadata)
+        return {"ETag": self.etag(Key)}
 
     def head_object(self, Bucket, Key):
         if Key not in self.objects:
@@ -141,7 +147,7 @@ class SecondRunTests(unittest.TestCase):
         fetched = {}  # key -> the version a GET last brought
         real_get = s3.get_object
 
-        def get_object(Bucket, Key):
+        def get_object(Bucket, Key, **condition):
             listed = bool(blob_cache.CACHEABLE.match(Key))
             if Key not in s3.objects:
                 kinds["absent"] += 1
@@ -149,7 +155,7 @@ class SecondRunTests(unittest.TestCase):
                 unchanged = fetched.get(Key) == (s3.etag(Key), s3.objects[Key][2])
                 kinds["live" if not listed else "unchanged" if unchanged else "changed"] += 1
                 fetched[Key] = (s3.etag(Key), s3.objects[Key][2])
-            return real_get(Bucket=Bucket, Key=Key)
+            return real_get(Bucket=Bucket, Key=Key, **condition)
 
         s3.get_object = get_object
         self.addCleanup(setattr, rebuild_profiles, "_STORE", rebuild_profiles._STORE)
@@ -257,6 +263,45 @@ class BlobCacheTests(Base):
         self.assertEqual(store.get(MONTH)[0], b"mine")
         store.delete(MONTH)
         self.assertIsNone(store.get(MONTH))
+
+    def test_a_write_is_read_back_by_another_process_with_no_get(self):
+        writer = self.cached()
+        for key in (MONTH, RAW, "coop/S.json.gz"):
+            writer.put(key, b"mine", {"a": "3"}, writer.etag(key))
+        self.s3.gets = 0
+        reader = self.cached()
+        for key in (MONTH, RAW, "coop/S.json.gz"):
+            self.assertEqual(reader.get(key), self.live().get(key), key)
+            self.s3.gets -= 1  # the live read it was compared with
+        self.assertEqual(self.s3.gets, 0)
+
+    def test_a_written_shared_file_is_not_downloaded(self):
+        store = self.cached()
+        for key in ("users/bob.json.gz", "users/bob/_seeds.json.gz", "users/_stats.json.gz", MONTH):
+            store.put(key, b"mine", {}, store.etag(key))
+            self.s3.bytes = 0
+            self.assertEqual(store.get(key)[0], b"mine")
+            self.assertEqual(self.cached().get(key)[0], b"mine")
+            self.assertEqual(self.s3.bytes, 0, key)
+
+    def test_another_writer_after_our_put_is_fetched(self):
+        for key in (MONTH, "users/bob/_seeds.json.gz"):
+            self.cached().put(key, b"mine", {}, self.live().etag(key))
+            self.s3.set(key, b"them")  # same size
+            self.assertEqual(self.cached().get(key)[0], b"them", key)
+
+    def test_a_listed_put_takes_its_last_modified(self):
+        store = self.cached()
+        store.put(MONTH, b"mine", {}, store.etag(MONTH))
+        self.cached().get(MONTH)
+        self.s3.set(MONTH, b"mine", {"a": "4"})  # metadata only, later
+        self.assertEqual(self.cached().get(MONTH)[3], {"a": "4"})
+
+    def test_failed_put_is_not_cached(self):
+        store = self.cached()
+        with self.assertRaises(handler.StoreConflict):
+            store.put(MONTH, b"refused", {}, '"stale"')
+        self.assertIsNone(blob_cache.BlobCache(self.root).row("b", MONTH))
 
     def test_coop_is_listed_again_after_a_links_read(self):
         coop, links = "coop/S.json.gz", "users/bob/_coop.json.gz"

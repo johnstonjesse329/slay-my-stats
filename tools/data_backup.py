@@ -150,6 +150,16 @@ def _write(folder, key, body):
     path.write_bytes(body)
 
 
+def _remove(data, key):
+    """Delete a staged file and the folders it leaves empty: a later key may need the name."""
+    path = data / key
+    path.unlink()
+    for folder in path.parents:
+        if folder == data or any(folder.iterdir()):
+            break
+        folder.rmdir()
+
+
 def _finish(partial, final, manifest):
     (partial / "data").mkdir(parents=True, exist_ok=True)
     (partial / "manifest.json").write_text(json.dumps(manifest))
@@ -195,7 +205,7 @@ def _read(s3, cache, bucket, partial, listed, free):
             return objects, downloaded
         for key in changed:   # all removed before the next writes: a key may differ only in case
             if objects.pop(key, None) is not None:
-                (partial / "data" / key).unlink()
+                _remove(partial / "data", key)
         todo = sorted(k for k in changed if _retained(k) and k in listed)
     raise BackupError(f"the bucket was still changing after {RETRY_PASSES} retry passes: "
                       f"{len(changed)} keys, first {min(changed)!r}")

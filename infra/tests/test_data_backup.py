@@ -176,6 +176,21 @@ class DataBackupTests(unittest.TestCase):
         self.assertEqual(held(snapshot), full_copy(self.s3))
         self.assertIn("raw/1/b.ndjson.gz", json.loads((snapshot / "manifest.json").read_text())["objects"])
 
+    def test_a_retry_can_turn_a_folder_of_keys_into_one_key(self):
+        self.s3.put("ids/team/a/member", b"x")
+        get, done = self.s3.get_object, []
+
+        def wrapped(Bucket, Key):
+            got = get(Bucket, Key)
+            if Key == "ids/team/a/member" and not done:
+                done.append(1)
+                del self.s3.objects[Key]
+                self.s3.put("ids/team", b"y")
+            return got
+
+        self.s3.get_object = wrapped
+        self.assertEqual(held(self.take("first")), full_copy(self.s3))
+
     def test_a_missing_get_of_a_listed_key_is_retried(self):
         get, missed = self.s3.get_object, []
 

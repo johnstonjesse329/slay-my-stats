@@ -2,21 +2,24 @@
 tools/blob_cache.py — a verified local copy of the S3 objects the rebuild tools read in bulk.
 
 Bytes are kept once, in a file named by their sha256; a SQLite (WAL) index maps (bucket, key) to
-that file with the ETag, size, LastModified, content headers and metadata of the GET that brought
-it. A blob is in place before its row, every read re-hashes it, and a body shorter or longer than
-S3 announced is never kept.
+that file with the ETag, size, LastModified, content headers and metadata of the GET or PUT that
+brought it. A blob is in place before its row, every read re-hashes it, and a body shorter or longer
+than S3 announced is never kept.
 
-A cached object is served with no request only when a listing taken in this scope shows the same
-ETag, size and LastModified (to the second). Everything else is a real GET: a key the listing
-lacks (new or deleted), a mismatch, a damaged blob, a key this process has written or deleted.
-A metadata-only rewrite inside the same second as the cached one is not seen.
+A successful put is kept too, so what was just written is not downloaded again. PutObject returns no
+LastModified: such a row is trusted when a listing or response shows its ETag (and size, in a
+listing), and takes that LastModified then. A failed put and a delete drop the row.
 
-`attach(store)` puts this behind a handler.S3Store. Only the bulk per-player objects are cached
-(raw uploads, logs, month files, co-op files). Summaries, indexes, stats, seeds, links and ids are
-always read live: a listing costs about 12 GETs, more than it would save on those. Call
-store.new_scope() before each player's work so the listings are fresh. coop/ writes and deletes are
-conditional (412), and coop/ is listed again after every links read, so a links file is never built
-from seeds older than itself.
+The bulk per-player objects (raw uploads, logs, month files, co-op files) are served with no request
+when a listing taken in this scope shows the same ETag, size and LastModified (to the second).
+Everything else (summaries, indexes, stats, seeds, links, ids, and a key the listing lacks or that
+this process has just written) is a GET conditional on the cached ETag, which brings no body when
+unchanged: a listing costs about 12 GETs, more than it would save on those. A metadata-only rewrite
+inside the same second as the cached one, or before a put's row has a LastModified, is not seen.
+
+`attach(store)` puts this behind a handler.S3Store. Call store.new_scope() before each player's work
+so the listings are fresh. coop/ writes and deletes are conditional (412), and coop/ is listed again
+after every links read, so a links file is never built from seeds older than itself.
 """
 
 import hashlib
@@ -28,6 +31,7 @@ import sqlite3
 import sys
 import threading
 import time
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 ENV_ROOT = "SMS_BLOB_CACHE"  # tools/deploy.py sets it: a deploy runs from an export, not the checkout
@@ -88,31 +92,54 @@ class BlobCache:
         return None if held is None else held[:4]
 
     def entry(self, bucket, key, listed):
-        """load(), followed by the content headers of the GET that brought the copy."""
+        """load(), followed by the content headers of the copy."""
+        held = self.row(bucket, key)
+        if held is None:
+            return None
+        body, modified, etag, metadata, headers = held
+        if (etag, len(body)) != listed[:2]:
+            return None
+        if modified is None:
+            modified = listed[2]
+            self.adopt(bucket, key, etag, modified)
+        elif int(modified) != listed[2]:
+            return None
+        return body, modified, etag, metadata, headers
+
+    def row(self, bucket, key):
+        """(body, modified, etag, metadata, headers) of the copy, current or not, when it still
+        hashes to its name. `modified` is None for a put no listing or response has shown yet."""
         try:
             row = self._db().execute("SELECT sha256, etag, size, modified, metadata, headers FROM objects "
                                      "WHERE bucket = ? AND key = ?", (bucket, key)).fetchone()
             if row is None:
                 return None
             sha, etag, size, modified, metadata, headers = row
-            if (etag, size, int(modified)) != listed:
-                return None
             body = self._blob(sha).read_bytes()
-            if hashlib.sha256(body).hexdigest() != sha:
+            if len(body) != size or hashlib.sha256(body).hexdigest() != sha:
                 return None
             return body, modified, etag, json.loads(metadata), json.loads(headers)
         except (OSError, sqlite3.Error, ValueError) as exc:
             self._warn(exc)
             return None
 
+    def adopt(self, bucket, key, etag, modified):
+        """Give a put's row the LastModified S3 has since shown for it."""
+        try:
+            self._db().execute("UPDATE objects SET modified = ? WHERE bucket = ? AND key = ? AND etag = ? "
+                               "AND modified IS NULL", (modified, bucket, key, etag))
+        except (OSError, sqlite3.Error) as exc:
+            self._warn(exc)
+
     def save(self, bucket, key, body, obj):
-        """Keep what a GET returned: the blob first, then the row that points at it."""
+        """Keep what a GET returned or a PUT sent: the blob first, then the row that points at it."""
         try:
             sha = hashlib.sha256(body).hexdigest()
             self._publish(self._blob(sha), body, sha)
             headers = {h: obj[h] for h in _HEADERS if h in obj}
             self._db().execute("INSERT OR REPLACE INTO objects VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                               (bucket, key, sha, obj["ETag"], len(body), obj["LastModified"].timestamp(),
+                               (bucket, key, sha, obj["ETag"], len(body),
+                                obj["LastModified"].timestamp() if "LastModified" in obj else None,
                                 json.dumps(headers), json.dumps(obj.get("Metadata", {}))))
         except (OSError, sqlite3.Error) as exc:
             self._warn(exc)
@@ -149,7 +176,7 @@ class _Reads:
 
     def __init__(self, store, cache):
         self.s3, self.bucket, self.cache = store._s3, store._bucket, cache
-        self.live_get, self.live_put, self.live_delete = store.get, store.put, store.delete
+        self.live_put, self.live_delete = store.put, store.delete
         self.listings = {}  # prefix -> {key: (etag, size, modified in whole seconds)}
         self.served = {}  # key -> the ETag last handed out
         self.lock = threading.Lock()
@@ -185,18 +212,34 @@ class _Reads:
         return got
 
     def _read(self, key):
-        if not CACHEABLE.match(key):
-            return self.live_get(key)
-        listed = self._listed(key)
-        if listed is not None:
-            held = self.cache.load(self.bucket, key, listed)
-            if held is not None:
-                return held
+        if CACHEABLE.match(key):
+            listed = self._listed(key)
+            if listed is not None:
+                held = self.cache.load(self.bucket, key, listed)
+                if held is not None:
+                    return held
+        return self._get(key, self.cache.row(self.bucket, key))
+
+    def _get(self, key, held):
+        """A GET, conditional on the copy's ETag when there is one."""
+        condition = {"IfNoneMatch": held[2]} if held else {}
         try:
-            obj = self.s3.get_object(Bucket=self.bucket, Key=key)
+            obj = self.s3.get_object(Bucket=self.bucket, Key=key, **condition)
         except self.s3.exceptions.NoSuchKey:
             self.cache.drop(self.bucket, key)
             return None
+        except self.s3.exceptions.ClientError as e:
+            if not held or e.response.get("Error", {}).get("Code") not in ("304", "NotModified"):
+                raise
+            body, modified, etag, metadata, _ = held
+            sent = e.response.get("ResponseMetadata", {}).get("HTTPHeaders", {}).get("last-modified")
+            shown = parsedate_to_datetime(sent).timestamp() if sent else None
+            if modified is None and shown is not None:
+                self.cache.adopt(self.bucket, key, etag, shown)
+                return body, shown, etag, metadata
+            if modified is not None and (shown is None or int(shown) == int(modified)):
+                return body, modified, etag, metadata
+            return self._get(key, None)  # the same bytes written again: its metadata may differ
         body = obj["Body"].read()
         if len(body) != obj["ContentLength"]:
             raise OSError(f"S3 download cut short: {len(body)} of {obj['ContentLength']} bytes")
@@ -205,6 +248,9 @@ class _Reads:
 
     def forget(self, key):
         self.cache.drop(self.bucket, key)
+        self._unlist(key)
+
+    def _unlist(self, key):
         with self.lock:
             for listing in self.listings.values():
                 listing.pop(key, None)
@@ -214,10 +260,11 @@ class _Reads:
         try:
             return write(key, *args)
         except BaseException:
+            self.cache.drop(self.bucket, key)
             self.new_scope()  # someone else is writing (412), so no listing here can be trusted
             raise
         finally:
-            self.forget(key)
+            self._unlist(key)
 
     def put(self, key, data, metadata, if_match):
         return self._write(self.live_put, key, data, metadata, if_match)
@@ -229,10 +276,27 @@ class _Reads:
         return self._write(self.live_delete, key, if_match)
 
 
+class _Client:
+    """The store's S3 client, keeping what each successful put_object sent."""
+
+    def __init__(self, s3, bucket, cache):
+        self._s3, self._bucket, self._cache = s3, bucket, cache
+
+    def __getattr__(self, name):
+        return getattr(self._s3, name)
+
+    def put_object(self, **sent):
+        answer = self._s3.put_object(**sent)
+        self._cache.save(self._bucket, sent["Key"], sent["Body"],
+                         {**{h: sent[h] for h in (*_HEADERS, "Metadata") if h in sent}, "ETag": answer["ETag"]})
+        return answer
+
+
 def attach(store, cache=None):
     """`store` (a handler.S3Store) with its reads going through the cache; lists, HEADs and the
     conditions on writes are S3Store's own."""
     reads = _Reads(store, cache or BlobCache())
+    store._s3 = _Client(store._s3, store._bucket, reads.cache)
     store.get, store.put, store.delete = reads.get, reads.put, reads.delete
     store.new_scope = reads.new_scope
     return store
