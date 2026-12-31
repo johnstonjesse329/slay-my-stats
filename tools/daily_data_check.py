@@ -51,6 +51,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import run_lock  # noqa: E402
 from daily_tests import default_popup, previous_result, write_json  # noqa: E402
 from upload_check import TEST_SLUG  # noqa: E402
+from number_checks.conditions import STORED_LOGS  # noqa: E402
 
 cp = None  # check_published, imported only once the daily tests and any deploy are done with the worktree
 
@@ -296,7 +297,18 @@ def download(s3, cache_root: Path, data: Path, started: dt.datetime, bucket: str
         json.dumps({k: at for k, at in s3.modified.items() if k.startswith(LISTED)}), encoding="utf-8")
     (data / "aside.json").write_text(json.dumps(held), encoding="utf-8")
     (data / STAGE_FILE).write_text(stage, encoding="utf-8")
+    (data / STORED_LOGS).write_text(json.dumps(stored_logs(s3, bucket)), encoding="utf-8")
     return aside
+
+
+def stored_logs(s3, bucket: str) -> dict:
+    """{account: [start times]} of the logs stored under telemetry/. A listing only: none is fetched."""
+    out = {}
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix="telemetry/"):
+        for o in page.get("Contents", []):
+            _, account, name = o["Key"].split("/", 2)
+            out.setdefault(account, []).append(int(name.removesuffix(".json.gz")))
+    return out
 
 
 # -- What counts --------------------------------------------------------------

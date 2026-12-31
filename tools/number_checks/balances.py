@@ -13,11 +13,10 @@ from pathlib import Path
 from typing import NamedTuple
 
 from number_checks.base import Rule
+from number_checks.conditions import TEAMMATE, Row
 from number_checks.run_file import _NEEDS, floors, lost_cards, seat_stats
 
 EXCEPTIONS = Path(__file__).with_name("balance_exceptions.json")
-TEAMMATE = ("the run file is the uploader's machine's view of a teammate, which can miss gold spent or "
-            "health changes")
 ROWS, USED = "balance rows judged", "balance exception used"
 FIELD = re.compile(r"slot (\d+) floor (\d+) (\w+)")
 
@@ -120,7 +119,7 @@ def balance(run, name, figures):
                     continue
                 want = rule(prev, s, at)
                 if want is not None and seat != run.seat:
-                    unjudged.append(TEAMMATE)
+                    unjudged.append(Row(TEAMMATE, seat, floor.index, field))
                     continue
                 n += 1
                 if want is not None:

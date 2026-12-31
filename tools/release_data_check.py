@@ -26,6 +26,10 @@ enforced, and are otherwise listed as rows that would fail. "unjudged" is the re
 most rows allowed (a ceiling is only raised with a "raised because" field), "share" the most as a fraction of the rule's rows (checked plus not judged). Every (rule, reason) is
 printed with its count, pass or fail.
 
+A row for which number_checks/conditions.py's condition holds (a run with no stored log, a multiplayer log that names
+no seats, a teammate's balance row) passes whatever the ceilings say; it is still counted as not proven, and a row of
+the same reason that the condition does not hold for is held to its ceiling.
+
 An entry with "open": true is a reason still to be settled (the sources differ, or why it cannot be judged is not
 traced). It may hold "rows" beside "share" and is then over only when over both. The open reasons are listed under
 "Not proven". A row built before the data was rebuilt is not one of these: it fails unless excepted.
@@ -165,11 +169,18 @@ def judge_unjudged(found: list, checked: Counter, entries: list, enforce: bool =
     """Prints every (rule, reason) not judged with its count; returns {rule: rows that fail the check}, which is
     the rows no ceiling covers when `enforce` is true and none when it is false."""
     left_out, totals, over, later = unjudged_rows(found), Counter(), Counter(), []
+    proven = unjudged_rows([f for f in found if f.get("proven")])
     failed = "FAILED, " if enforce else ""
     for (rule, _), count in left_out.items():
         totals[rule] += count
     for (rule, why), count in sorted(left_out.items()):
         total = checked[rule] + totals[rule]
+        if proven[rule, why]:
+            say(f"not judged, excepted by a condition that holds for each row, {rule}: {why}: "
+                f"{proven[rule, why]} of {total} rows")
+            count -= proven[rule, why]   # the rest are held to the ceiling
+            if not count:
+                continue
         line = f"{rule}: {why}: {count} of {total} rows ({count / total:.2%})"
         e = next((e for e in entries if (e["rule"], e["unjudged"]) == (rule, why)), None)
         if e is None:

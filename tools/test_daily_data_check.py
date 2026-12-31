@@ -577,7 +577,7 @@ def test_the_data_folder_gets_when_each_key_changed_without_a_second_listing(tmp
     assert listed == {k: CHANGED.timestamp() for k in objects if not k.startswith("ids/")}
     assert (tmp_path / "data" / "mod" / "v1" / "pack.json.gz").is_file()
     # users/ and mod/ are listed for the download and once more to see that nothing changed
-    assert s3._client.listed == ["users/", "users/", "mod/", "mod/", "ids/", "raw/"]
+    assert s3._client.listed == ["users/", "users/", "mod/", "mod/", "ids/", "raw/", "telemetry/"]
 
 
 def test_the_data_folder_names_the_runs_of_a_set_aside_upload(tmp_path):

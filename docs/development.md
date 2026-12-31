@@ -803,6 +803,12 @@ live data. An entry:
 The check prints every (rule, reason) with its count and share, so the entries can be written from its output.
 `--data <folder>` runs the same judgement on data already downloaded, without AWS.
 
+A few reasons are excepted by a condition asked of each row instead of a ceiling (`tools/number_checks/conditions.py`):
+a run with no log in any upload and none stored under `telemetry/` (`log_fight_turns`, `damage_leader`), a multiplayer
+log in which no event names a seat (`damage_leader`), and a teammate's gold or HP row (`gold_balance`, `hp_balance`).
+A row of one of those reasons that the condition does not hold for fails. `python tools/prove_unjudged.py` proves the
+same rows one by one from the live data (read only) by its own reading of it, and lists any that do not fit.
+
 Rows where two sources differ, and rows whose cause the code does not settle, have entries marked `"open": true`,
 capped at the measured share plus 1% of itself (under 50 rows also the count plus 2; the entry is over only when over
 both). Those reasons are listed under `Not proven`. `tools/release_check_unjudged.py <full run log>` writes

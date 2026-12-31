@@ -187,7 +187,7 @@ from game_builds import build_key  # noqa: E402
 from game_data_resolver import Resolver  # noqa: E402
 import relic_rolls  # noqa: E402  (only for the reasons of dropped chests)
 import relic_rolls_replay  # noqa: E402
-from number_checks import balances  # noqa: E402
+from number_checks import balances, conditions  # noqa: E402
 from number_checks import run_file as number_run_file  # noqa: E402
 from number_checks.base import NotJudged, Player, Rule, Skipped, differs  # noqa: E402
 from number_checks.registry import (HASHES, all_rules, run_within, select_changed,  # noqa: E402
@@ -5475,10 +5475,19 @@ def check_player(data, account, slug, rule_names, since):
                       "log_coverage", "damage_owner", "peak_damage"} & rule_names) or any(r.log and r.name in rule_names for r in RULES)
     copies, logs = raw_runs(data, account, by_ts.keys() if wants_log else ()) if account else ({}, {})
 
-    def note(rule, ts, build, field, published, expected, exception=None, unjudged=None, known=None):
+    def note(rule, ts, build, field, published, expected, exception=None, unjudged=None, known=None, **more):
         found.append({"rule": rule, "run": name, "ts": ts, "version": build or "?", "field": field,
                       "published": published, "expected": expected, "exception": exception,
-                      "unjudged": unjudged, "known": known})
+                      "unjudged": unjudged, "known": known, **more})
+
+    stored = None  # start times of the account's stored logs; None: the data does not say
+    listing = data / conditions.STORED_LOGS
+    if account and listing.is_file():
+        stored = set(json.loads(listing.read_text(encoding="utf-8")).get(account, ()))
+
+    def cannot(rule, run, ts, pub, why):
+        proven = {"proven": True} if conditions.holds(rule.name, why, run, stored) else {}
+        note(rule.name, ts, pub.get("build"), rule.field, None, None, unjudged=why, **proven)
 
     def wanted_time(ts):
         return since is None or (ts or 0) >= since
@@ -5514,7 +5523,7 @@ def check_player(data, account, slug, rule_names, since):
         try:
             result = _timed(checked, rule.name, rule.fn, run)
         except NotJudged as why:
-            note(rule.name, ts, pub.get("build"), rule.field, None, None, unjudged=str(why))
+            cannot(rule, run, ts, pub, str(why))
             return
         if isinstance(result, Skipped):
             checked[SKIPPED, rule.name, result.reason] += 1
@@ -5529,7 +5538,7 @@ def check_player(data, account, slug, rule_names, since):
             mod = run.doc.get("slay_my_stats_mod")
             checked[LACKS_FIGHT, str((mod.get("version") if isinstance(mod, dict) else None) or "unknown")] += 1
         for why in unjudged:
-            note(rule.name, ts, pub.get("build"), rule.field, None, None, unjudged=why)
+            cannot(rule, run, ts, pub, why)
         if rule.name == "relic_rolls" and not bad and set(unjudged) == {QUIT_BEFORE_CHEST_SAVE}:
             checked[ROLLS_LOGGED, "quit before the save"] += 1
         if not bad and (unjudged or not n):
