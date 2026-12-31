@@ -20,13 +20,16 @@ import modded  # noqa: E402
 
 
 class table:
-    """Patches adding `ids` to the run-ID table and the known-ID table (handler.unknown_ids). Without game
-    data there is no table and nothing is checked."""
+    """Patches adding `ids` to the run-ID table and, with `unknown_too`, to the known-ID table
+    (handler.unknown_ids). Without game data there is no table and nothing is checked."""
 
-    def __init__(self, *ids):
-        run, known = modded.run_ids(), handler.known_ids()
-        self._patches = [mock.patch.object(modded, "run_ids", return_value=run and run | frozenset(ids)),
-                         mock.patch.object(handler, "known_ids", return_value=known and known | frozenset(ids))]
+    def __init__(self, *ids, unknown_too=False):
+        run = modded.run_ids()
+        self._patches = [mock.patch.object(modded, "run_ids", return_value=run and run | frozenset(ids))]
+        if unknown_too:  # for fixtures the benchmark reads, which asks handler.unknown_ids of every copy
+            known = handler.known_ids()
+            self._patches.append(mock.patch.object(handler, "known_ids",
+                                                   return_value=known and known | frozenset(ids)))
 
     def start(self):
         for p in self._patches:

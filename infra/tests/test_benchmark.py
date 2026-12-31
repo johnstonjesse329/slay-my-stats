@@ -17,7 +17,7 @@ import benchmark
 from handler import StoreConflict
 import fixture_ids
 
-_IDS = fixture_ids.table("CARD.A", "CARD.B", "CARD.C", "ENCOUNTER.A", "ENCOUNTER.B", "MONSTER.X", "RELIC.X")  # made-up IDs of these fixtures
+_IDS = fixture_ids.table("CARD.A", "CARD.B", "CARD.C", "ENCOUNTER.A", "ENCOUNTER.B", "MONSTER.X", "RELIC.X", unknown_too=True)  # made-up IDs of these fixtures
 
 
 def setUpModule():

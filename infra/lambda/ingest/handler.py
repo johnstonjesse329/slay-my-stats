@@ -1626,8 +1626,8 @@ def _update_index(store, slug: str, name: str, runs: int, now: float, totals: di
         entry.update(totals or {})
         counted = entry.pop("n", None)  # runs that count; the list shows these, not every stored run
         if counted is not None:
-            if counted == 0 and runs > 0:
-                return _drop_from_index(store, slug)  # every run is from an auto-play game
+            if counted == 0:
+                return _drop_from_index(store, slug)  # nothing to count: auto-play games only, or no runs left
             runs = counted
         updated = old["updated"] if keep_updated and "updated" in old else int(now)
         players.append({"slug": slug, "name": name, "runs": runs, "updated": updated, **entry})
@@ -3027,8 +3027,8 @@ def _rebuild_profile_once(store, steam_id: str, now: float | None = None, dry_ru
 
 def _refresh_index(store, roster: dict) -> None:
     """Rewrite the roster figures of the listed players from a recount's run_totals, in one write: the
-    run count shown is the runs counted, and a player with none (every run from an auto-play game)
-    leaves the list. Their profile and month files stay where they were."""
+    run count shown is the runs counted, and a player with none (only auto-play games, or no
+    runs left) leaves the list. Their profile and month files stay where they were."""
     if not roster:
         return
     for _ in range(INDEX_RETRIES):
@@ -3041,7 +3041,7 @@ def _refresh_index(store, roster: dict) -> None:
                 continue
             stored, totals = got
             counted = totals.get("n", stored)
-            if counted == 0 and stored > 0:
+            if counted == 0:
                 continue
             out.append({**p, "runs": counted, **{k: v for k, v in totals.items() if k != "n"}})
         try:

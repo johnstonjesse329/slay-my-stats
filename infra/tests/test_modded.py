@@ -221,7 +221,7 @@ class Upload(Tables, Uploads, unittest.TestCase):
     def release(self, made, now):
         with mock.patch.object(modded, "run_ids", return_value=EXTRA | {made}), \
                 mock.patch.object(handler, "known_ids", return_value=KNOWN | {made}):
-            handler.rebuild_profile(self.store, STEAM_ID, now=now)
+            handler.rebuild_profile(self.store, STEAM_ID, now=now, lookup_name=named("Mr. Bean!"))
 
     def test_every_planted_id_is_held_on_both_paths_and_released_when_added(self):
         for mod in (False, True):
@@ -285,6 +285,15 @@ class Upload(Tables, Uploads, unittest.TestCase):
         self.assertEqual(self.times(), [T + 1])
         self.assertEqual(self.store.profile()["built"]["offgame"], [made])
         self.assertEqual(handler.recount_stats(self.store, 1)["allRuns"], 1)
+
+    def test_a_player_left_with_no_runs_leaves_the_list(self):
+        none = handler.run_totals([])
+        for drop in (lambda: handler._update_index(self.store, "mrbean", "Mr Bean", 0, NOW, none),
+                     lambda: handler._refresh_index(self.store, {"mrbean": (0, none)})):
+            handler._update_index(self.store, "mrbean", "Mr Bean", 1, NOW)
+            self.assertEqual([p["slug"] for p in handler._read_index(self.store)[0]], ["mrbean"])
+            drop()
+            self.assertEqual(handler._read_index(self.store)[0], [])
 
     def test_a_partners_copy_of_the_same_game_is_held_too_and_nothing_links_them(self):
         bad, _, _ = planted("offered only")  # offered to one seat, named in every copy of the game

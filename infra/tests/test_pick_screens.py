@@ -14,7 +14,7 @@ import pick_screens
 from test_benchmark import MemStore, NOW, PLAYER_A, profile, raw_key, run_doc, upload
 import fixture_ids
 
-_IDS = fixture_ids.table("CARD.DEFEND", "CARD.STRIKE", "CARD.W", "CARD.X", "CARD.Y", "CARD.Z")  # made-up IDs of these fixtures
+_IDS = fixture_ids.table("CARD.DEFEND", "CARD.STRIKE", "CARD.W", "CARD.X", "CARD.Y", "CARD.Z", unknown_too=True)  # made-up IDs of these fixtures
 
 
 def setUpModule():

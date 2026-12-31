@@ -11,7 +11,7 @@ import hall
 import run
 import fixture_ids
 
-_IDS = fixture_ids.table("CARD.A", "ENCOUNTER.A", "ENCOUNTER.B", "MONSTER.X")  # made-up IDs of these fixtures
+_IDS = fixture_ids.table("CARD.A", "ENCOUNTER.A", "ENCOUNTER.B", "MONSTER.X", unknown_too=True)  # made-up IDs of these fixtures
 
 
 def setUpModule():

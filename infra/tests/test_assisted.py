@@ -22,7 +22,7 @@ import run  # noqa: E402
 import test_benchmark as tb  # noqa: E402
 import fixture_ids  # noqa: E402
 
-_IDS = fixture_ids.table("CARD.A", "ENCOUNTER.A", "MONSTER.X")  # made-up IDs of these fixtures
+_IDS = fixture_ids.table("CARD.A", "ENCOUNTER.A", "MONSTER.X", unknown_too=True)  # made-up IDs of these fixtures
 
 
 def setUpModule():
