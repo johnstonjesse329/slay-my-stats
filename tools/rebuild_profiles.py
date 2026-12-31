@@ -108,18 +108,16 @@ def _s3_store(bucket):
 
 
 def _new_scope():
-    """Before each player's work: the cache forgets what it saw change. A local folder has no cache."""
+    """Before each player's work: the cache lists afresh. A local folder has no cache."""
     new_scope = getattr(_STORE, "new_scope", None)
     if new_scope:
         new_scope()
 
 
-def _init_worker(bucket, data_dir, pass_id=None):
+def _init_worker(bucket, data_dir):
     """Pool initializer: a store is not picklable, so each worker process builds its own."""
     global _STORE
     _STORE = _s3_store(bucket) if bucket else _dir_store(data_dir)
-    if pass_id:
-        _STORE.join_pass(pass_id)
 
 
 def _map(fn, items, workers, bucket, store):
@@ -127,15 +125,13 @@ def _map(fn, items, workers, bucket, store):
     whose processes each build their own store. A pool process that dies is a loud failure."""
     global _STORE
     items = list(items)
-    start_pass = getattr(store, "start_pass", None)
-    pass_id = start_pass() if start_pass else None  # one listing per call, shared with the workers
     if workers <= 1 or len(items) <= 1:
         _STORE = store
         yield from map(fn, items)
         return
     try:
         with ProcessPoolExecutor(max_workers=min(workers, len(items)), initializer=_init_worker,
-                                 initargs=(bucket, str(_DATA_DIR), pass_id)) as pool:
+                                 initargs=(bucket, str(_DATA_DIR))) as pool:
             yield from pool.map(fn, items)
     except BrokenProcessPool:
         sys.exit("A rebuild worker process died (BrokenProcessPool); the rebuild is incomplete. "

@@ -384,8 +384,7 @@ fetches the logs that exist, instead of asking for one per stored run.
 The rebuild tools and data snapshots use a second cache, `tools/blob_cache.py` (default
 `smst-s3-cache\blobs` beside the checkout; override with `SMS_BLOB_CACHE`). It keeps what the tools
 download and what they write. An object is served from it when a listing shows it unchanged, or a
-GET conditional on its ETag says so (no download). A rebuild pass takes that listing once
-(`users/`, `coop/`, `raw/`, `telemetry/`) and shares it with its worker processes.
+GET conditional on its ETag says so (no download).
 
 `tools/data_backup.py take <gamma|prod>` snapshots a data bucket (`raw/` listed only) under
 `D:\SlayMyStats\backups`, downloading only what changed since the cache saw it. `verify <snapshot>`
