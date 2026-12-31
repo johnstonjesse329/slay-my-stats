@@ -12,6 +12,7 @@ import pytest
 
 import check_published as cp
 import daily_data_check as ddc
+import release_data_check as ceilings
 import run as site_parser
 import run_lock
 import test_check_published as made
@@ -212,6 +213,13 @@ def quiet(monkeypatch, tmp_path, made_up_key):
     accepted = tmp_path / "accepted.json"
     accepted.write_text('{"accepted": []}', encoding="utf-8")
     monkeypatch.setattr(ddc, "ACCEPTED", accepted)
+    # the written ceilings are for real data and every rule; the made-up totals carry neither version number
+    unjudged = tmp_path / "unjudged.json"
+    unjudged.write_text(json.dumps({"unjudged": [
+        {"rule": "site_totals", "unjudged": why, "rows": 1, "reason": "made-up totals"} for why in (
+            "no givenVersion: the granted wins are not complete",
+            "no sinceVersion: the runs since each card's change were not counted")]}), encoding="utf-8")
+    monkeypatch.setattr(ceilings, "ACCEPTED", unjudged)
     return accepted
 
 
@@ -296,6 +304,7 @@ def test_a_rule_that_checked_nothing_is_never_excused(tmp_path, monkeypatch, qui
     monkeypatch.setattr(cp.Game, "load", classmethod(lambda cls, root=None: GAME))
     monkeypatch.setattr(cp, "_GAME", None)
     monkeypatch.setattr(ddc, "ACCEPTED", quiet)
+    monkeypatch.setattr(ceilings, "ACCEPTED", tmp_path / "unjudged.json")
     monkeypatch.setattr(cp, "KEY", tmp_path / "key.json")
     (tmp_path / "key.json").write_text(json.dumps(key()), encoding="utf-8")
     quiet.write_text(json.dumps({"accepted": [
