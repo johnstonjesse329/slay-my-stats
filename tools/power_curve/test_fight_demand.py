@@ -26,10 +26,10 @@ MONSTERS = {
 }
 
 
-def fight(enc="ENCOUNTER.X", ids=("MONSTER.A",), t=3, taken=0, asc=0, died=False, share=None, act=0, build=fd.SPAWNS_LISTED, gross_taken=None):
+def fight(enc="ENCOUNTER.X", ids=("MONSTER.A",), t=3, taken=0, asc=0, died=False, share=None, act=0, build=fd.SPAWNS_LISTED, gross_taken=None, ending=None):
     return {"enc": enc, "ids": list(ids), "t": t, "taken": taken, "gross_taken": taken if gross_taken is None else gross_taken,
             "each": [taken], "asc": asc, "kind": "monster",
-            "act": act, "died": died, "coop": share is not None, "share": share or 1, "build": build}
+            "act": act, "died": died, "ending": [died if ending is None else ending], "coop": share is not None, "share": share or 1, "build": build}
 
 
 def demand_of(runs, logged=None):
@@ -704,9 +704,12 @@ class ActReadings(unittest.TestCase):
         row = fd.act_readings([fight(t=4)] * 3, ACTS, CUTS)[0]
         self.assertEqual(row["guard"], 46)
 
-    def test_the_fight_that_ended_the_run_is_left_out(self):
-        fights = [fight()] * 3 + [fight(t=50, taken=999, died=True)]
-        self.assertEqual(fd.act_readings(fights, ACTS, CUTS)[0]["fights"], 3)
+    def test_the_fight_that_ended_the_run_counts_only_if_it_lowers_the_guard(self):
+        light = [fight()] * 3 + [fight(t=50, taken=0, died=True)]
+        self.assertEqual(fd.act_readings(light, ACTS, CUTS)[0]["fights"], 3)
+        heavy = [fight()] * 3 + [fight(t=50, taken=999, died=True)]
+        row = fd.act_readings(heavy, ACTS, CUTS)[0]
+        self.assertEqual((row["fights"], row["turns"] - row["winTurns"]), (4, 9 - 12))
 
     def test_too_few_fights_is_no_reading(self):
         self.assertEqual(fd.act_readings([fight()] * (fd.ACT_MIN - 1), ACTS, CUTS), [])

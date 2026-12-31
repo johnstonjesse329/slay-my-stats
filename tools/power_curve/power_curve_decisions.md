@@ -1919,3 +1919,15 @@ the chart's nearest pair is Cards drawn to Energy gained at 33.4. Card cost keep
 with the damage taken line on another chart.
 
 2026-11-29: the rating marks are now strength bars everywhere.
+
+### The ending fight counts when it lowers a rating
+
+Leaving out the last fight of every lost run let a run that died to a boss after easy fights read Hype with the
+boss missing. The ending fight (run lost, fight on the final floor, not survived) now counts in its act, and in
+the run, only where it lowers the damage ratio. Winners' turns stand in for its own, so it earns no speed. No
+reading may be better than with it left out, and an act it alone brings to three fights is never Hype. A fight
+that was survived counts as any other. Survived means a card or relic offer on that floor (abandoning a run sets
+HP to 0 even after the rewards), or HP left with gold or a potion. `died` in `fight_demand.py` still marks a lost
+run's last fight and is how winners are told apart, so the winners' averages and cut points do not change.
+`tools/check_ending_fight.py` holds the page and `fight_demand.py` together over downloaded runs. The mod's C#
+copy of the ruler does not have this rule yet.

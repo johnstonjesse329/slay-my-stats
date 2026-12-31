@@ -675,36 +675,63 @@ def thresholds(win_turns, win_taken, cut):
 
 def reading(f, demand):
     """([per act: act, turns, taken, winners' turns, winners' taken, verdict, the four thresholds],
-    the run's: the same without the act, plus OP, or None)."""
+    the run's: the same without the act, plus OP, or None). The ending fight (a lost run's, on its final
+    floor, not survived) counts in its act and in the run only where it lowers the damage ratio, with
+    winners' turns for its own, and never lifts a verdict or makes an act Hype by filling it up."""
     cuts, encounters = demand["cuts"], demand["encounters"]
-    fights = [n for n in f["nodes"] if n["turns"]]
-    last = None if f["won"] or not fights else fights[-1]
-    tier, acts = int((f["asc"] or 0) >= TOUGH), {}
-    for n in fights:
+    nodes = f["nodes"]
+    last = nodes[-1] if nodes and not f["won"] and nodes[-1]["turns"] and not nodes[-1]["survived"] else None
+    tier, acts, end = int((f["asc"] or 0) >= TOUGH), {}, None
+    for n in nodes:
+        if not n["turns"]:
+            continue
         d = encounters.get(n["fight"] or n["enc"])
         line = d and d["tiers"][tier]
         how = line and (f["mp"] and line.get("coop") or line)
-        if n is last or not how or not how.get("turns"):
+        if not how or not how.get("turns"):
             continue
-        a = acts.get(n["act"])
-        if a is None:
-            a = acts[n["act"]] = [0, 0, 0, 0, 0]
+        taken = max(0, n["dmg"] - n["healed"])
+        if n is last:
+            end = n["act"], [how["turns"], taken, how["turns"], how["taken"]]
+            continue
+        a = acts.setdefault(n["act"], [0, 0, 0, 0, 0])
         a[0] += 1
-        a[1] += n["turns"]
-        a[2] += max(0, n["dmg"] - n["healed"])
-        a[3] += how["turns"]
-        a[4] += how["taken"]
-    rated, total, ahead = [], [0, 0, 0, 0], set()
+        for k, v in enumerate((n["turns"], taken, how["turns"], how["taken"]), 1):
+            a[k] += v
+
+    def add(x, y):
+        return [i + j for i, j in zip(x, y)]
+
+    def lowers(x, y):
+        both = add(x, y)
+        return (both[3] + 1) / (both[1] + 1) < (x[3] + 1) / (x[1] + 1)
+
+    order = ("behind", "meeting", "ahead")
+    rated, pool, without, ahead = [], [0, 0, 0, 0], [0, 0, 0, 0], set()
     for act, (count, *sums) in sorted(acts.items()):
-        if count < ACT_MIN:
-            continue
         cut = cuts["acts"][act - 1] if act - 1 < len(cuts["acts"]) else cuts["run"]
-        word = verdict(*sums, cut)
+        shown_sums = sums if count >= ACT_MIN else None
+        word = verdict(*sums, cut) if shown_sums else None
+        if end and end[0] == act and count + 1 >= ACT_MIN and lowers(sums, end[1]):
+            both = add(sums, end[1])
+            wider = verdict(*both, cut)
+            if order.index(wider) <= order.index(word) if word else wider != "ahead":
+                shown_sums, word = both, wider
+        if not shown_sums:
+            continue
         if word == "ahead":
             ahead.add(act)
-        rated.append([act, *sums, word, *thresholds(sums[2], sums[3], cut)])
-        total = [x + y for x, y in zip(total, sums)]
+        rated.append([act, *shown_sums, word, *thresholds(shown_sums[2], shown_sums[3], cut)])
+        pool = add(pool, sums)
+        if count >= ACT_MIN:
+            without = add(without, sums)
     if not rated:
+        return rated, None
+    total = add(pool, end[1]) if end and lowers(pool, end[1]) else pool
+    if without[0]:
+        if order.index(verdict(*total, cuts["run"])) > order.index(verdict(*without, cuts["run"])):
+            total = without
+    elif verdict(*total, cuts["run"]) == "ahead":
         return rated, None
     return rated, [*total, verdict(*total, cuts["run"]), *thresholds(total[2], total[3], cuts["run"]),
                    OP_ACTS <= ahead]

@@ -105,6 +105,7 @@ slay-my-stats/
 │   ├── build_mod_pack.py    builds the mod's snapshot locally, or publishes gamma's
 │   ├── rebuild_stats.py     recount users/_stats.json.gz and each player's _seeds.json.gz
 │   ├── relic_rolls_replay.py  the multiplayer relic rolls replayed from a run's seed, counted by check_published.py
+│   ├── check_ending_fight.py page and fight_demand.py ratings held together over downloaded runs
 │   ├── compare_data.py      what differs between two copies of the data store (see "Comparing two copies of the data")
 │   ├── check_published.py   published numbers against the run files and event logs (see "Checking published numbers")
 │   ├── number_checks/       more rules for check_published.py (base.py: what a rule is; registry.py: the list and --changed), and registry.json: which rule covers each published number

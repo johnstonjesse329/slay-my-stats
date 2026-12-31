@@ -1627,6 +1627,7 @@ function grab(name) {
 }
 const names = ["KEEP_ACT_MIN", "KEEP_OP_ACTS", "KEEP_WORDS", "keepTier", "keepTaken", "keepWinners", "keepFight",
   "furCoatPickupFloor", "furCoatFight", "keepMark", "keepVerdict", "keepActCut", "measuredStrengthByNode",
+  "keepSurvived", "keepEndingFight", "keepPlus", "keepGuard", "KEEP_RANK",
   "actReadings", "runReading"];
 const input = JSON.parse(fs.readFileSync(0, "utf8"));
 const code = `

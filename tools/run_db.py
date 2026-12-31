@@ -1373,22 +1373,20 @@ def note_rows(news, card_ids):
 # ---------------------------------------------------------------- run ratings
 # The site draws a run's rating (OP / Hype / Mid / Rough) in the browser: js/run-detail.js actReadings and
 # runReading, over fight_demand.json (what winners did on each encounter and the quarters of winning acts).
-# This is that code, line for line, for runs.rating; tools/test_run_db.py runs the site's own functions under
-# node and compares. Keep them together. A run the site leaves unrated (mode dread, or no act with
+# runs.rating comes from the same rules in power_curve/fight_demand.py; tools/test_run_db.py runs the site's own
+# functions under node and compares. A run the site leaves unrated (mode dread, or no act with
 # KEEP_ACT_MIN fights that winners have a line for) has rating NULL.
-KEEP_ACT_MIN = 3
-KEEP_OP_ACTS = (2, 3)
 KEEP_WORDS = {"ahead": "Hype", "meeting": "Mid", "behind": "Rough"}
 FUR_COAT_ID = "RELIC.FUR_COAT"
 
 
-def keep_mark(value, edges):
-    return "behind" if value < edges[0] else "ahead" if value > edges[1] else "meeting"
-
-
-def keep_verdict(pace, guard, cut):
-    held = keep_mark(guard, cut["guard"])
-    return "ahead" if held == "meeting" and pace > cut["pace"][1] and guard >= 1 else held
+def ruler():
+    """power_curve/fight_demand.py, which lives beside this file."""
+    path = str(Path(__file__).resolve().parent / "power_curve")
+    if path not in sys.path:
+        sys.path.insert(0, path)
+    import fight_demand
+    return fight_demand
 
 
 def fur_coat_pickup(added, lost, picked_floor):
@@ -1401,46 +1399,14 @@ def fur_coat_pickup(added, lost, picked_floor):
 
 def rate_run(run, nodes, demand, cuts, pickup=float("inf"), removed_by_floor=None):
     """The site's rating word for one run, or None. run = {won, mp, asc}; nodes = timeline dicts with act,
-    floor, turns, dmg, healed, enc, fight (act counted from 1)."""
-    removed_by_floor = removed_by_floor or {}
-    keep_fight = lambda n: (n.get("fight") or n.get("enc")) if n.get("turns") else ""
-    fights = [i for i, n in enumerate(nodes) if keep_fight(n)]
-    last = fights[-1] if fights else -1
-    acts = {}
-    for i, n in enumerate(nodes):
-        d = demand.get(keep_fight(n))
-        how = None
-        if d:
-            line = d["tiers"][int(run["asc"] >= 8)]
-            how = (run["mp"] and line.get("coop")) or line
-            how = how if how.get("turns") else None
-        if not how or (not run["won"] and i == last):
-            continue
-        rem = removed_by_floor.get(n["floor"] + 1) if math.isfinite(pickup) else None
-        if (n["floor"] + 1 > pickup and n.get("turns") == 1 and (d.get("count") or 0) > 0
-                and rem is not None and rem > 0 and rem <= d["count"]):
-            continue
-        a = acts.setdefault(n["act"], {"act": n["act"], "fights": 0, "turns": 0, "winTurns": 0, "taken": 0, "winTaken": 0})
-        a["fights"] += 1
-        a["turns"] += n["turns"]
-        a["winTurns"] += how["turns"]
-        a["taken"] += max(0, (n.get("dmg") or 0) - (n.get("healed") or 0))
-        a["winTaken"] += how["taken"]
-    rated = []
-    for a in acts.values():
-        if a["fights"] < KEEP_ACT_MIN:
-            continue
-        pace, guard = a["winTurns"] / a["turns"], (a["winTaken"] + 1) / (a["taken"] + 1)
-        cut = cuts["acts"][a["act"] - 1] if 0 <= a["act"] - 1 < len(cuts["acts"]) else cuts["run"]
-        rated.append({**a, "verdict": keep_verdict(pace, guard, cut)})
-    if not rated:
+    floor, turns, dmg, healed, enc, fight (act counted from 1), and on the last one what says whether it was
+    survived (hpAfter, goldGained, the card and relic offers, potionsRewarded)."""
+    fd = ruler()
+    fights = fd.timeline_fights(nodes, demand, run["won"], run["asc"], run["mp"], pickup, removed_by_floor)
+    reading = fd.run_reading(fd.act_readings(fights, demand, cuts), cuts)
+    if not reading:
         return None
-    turns, win_turns = sum(a["turns"] for a in rated), sum(a["winTurns"] for a in rated)
-    taken, win_taken = sum(a["taken"] for a in rated), sum(a["winTaken"] for a in rated)
-    pace, guard = win_turns / turns, (win_taken + 1) / (taken + 1)
-    if all(any(a["act"] == act and a["verdict"] == "ahead" for a in rated) for act in KEEP_OP_ACTS):
-        return "OP"
-    return KEEP_WORDS[keep_verdict(pace, guard, cuts["run"])]
+    return "OP" if reading["op"] else KEEP_WORDS[reading["verdict"]]
 
 
 def rate_runs(con, demand_path, measured_path, only=None):
@@ -1478,11 +1444,19 @@ def rate_runs(con, demand_path, measured_path, only=None):
     runs = {rid: (ts, bool(won), bool(mp), asc or 0, mode) for rid, ts, won, mp, asc, mode in con.execute(
         f"SELECT run_id, ts, won, multiplayer, ascension, mode FROM runs WHERE {mine}").fetchall()}
     nodes_of = collections.defaultdict(list)
-    for rid, act, floor, enc, fight, dmg, healed, turns, picked in con.execute(
-            "SELECT run_id, act, floor, encounter, fight, damage_taken, healed, turns, relic_picked "
-            f"FROM timeline WHERE {mine} ORDER BY run_id, idx").fetchall():
+    for rid, act, floor, enc, fight, dmg, healed, turns, picked, hp_after, gold in con.execute(
+            "SELECT run_id, act, floor, encounter, fight, damage_taken, healed, turns, relic_picked, hp_after, "
+            f"gold_gained FROM timeline WHERE {mine} ORDER BY run_id, idx").fetchall():
         nodes_of[rid].append({"act": act, "floor": floor, "enc": enc, "fight": fight, "dmg": dmg, "healed": healed,
-                              "turns": turns, "relic_picked": picked})
+                              "turns": turns, "relic_picked": picked, "hpAfter": hp_after, "goldGained": gold})
+    offers = {"card_rewarded": "cardsRewarded", "card_skipped": "cardsSkipped", "relic_rewarded": "relicsRewarded",
+              "relic_for_sale": "relicsForSale", "potion_rewarded": "potionsRewarded"}
+    last_of = {(rid, nodes[-1]["floor"]): nodes[-1] for rid, nodes in nodes_of.items()}
+    for rid, floor, kind in con.execute(
+            f"SELECT run_id, floor, kind FROM floor_items WHERE kind IN ({', '.join('?' * len(offers))}) AND {mine}",
+            list(offers)).fetchall():
+        if (rid, floor) in last_of:
+            last_of[rid, floor][offers[kind]] = True
     out = []
     for rid, (ts, won, mp, asc, mode) in runs.items():
         if mode == "dread" or not nodes_of.get(rid):
@@ -2319,7 +2293,7 @@ def _build(args, holder):
     anc_new, anc_old, anc_missing, anc_unchosen = check_ancient_screens(con)
     steps.mark("ancient guard")
     demand_arg, measured_arg = getattr(args, "demand", None), getattr(args, "measured", None)
-    fp = stat_fp(demand_arg, measured_arg) + "|" + derivation_key()
+    fp = stat_fp(demand_arg, measured_arg, ruler().__file__) + "|" + derivation_key()
     if not full_build and "rating" in {r[0] for r in con.execute("DESCRIBE runs").fetchall()} \
             and state_get(con, "ratings_inputs") == fp:
         # same baseline: only the runs just loaded need a rating; nothing loaded means nothing to do
