@@ -4879,11 +4879,13 @@ function fightReadings(run, nodes, measured, partyDamage = null, partySources = 
     const furCoatAffected = furCoatFight(n, sample, d?.count, furCoat, !lost);
     const how = d && !furCoatAffected && keepWinners(run, d);
     const m = run.mp ? null : sample;
-    const pool = !m ? table : lost ? Math.max(table, m.removed) : m.removed;
+    // A fight whose undone turns can't be settled lacks the figures its versions disagree on.
+    const removed = Number.isFinite(m?.removed) ? m.removed : null;
+    const pool = removed === null ? table : lost ? Math.max(table, removed) : removed;
     const row = { pool, lost, turns: n.turns, many: d?.many, count: d?.count, furCoatAffected };
     if (how) { row.winTurns = how.turns; row.winN = how.n; if (pool) row.ask = pool / how.turns; }
-    if (run.mp ? dealt != null : m || !lost) {
-      row.damageDone = run.mp ? dealt : m ? m.removed : pool;
+    if (run.mp ? dealt != null : removed !== null || !lost) {
+      row.damageDone = run.mp ? dealt : removed ?? pool;
       row.doing = row.damageDone / n.turns;
     }
     const incoming = recordedPartyIncoming(run, n, sample, partySources);
@@ -4891,7 +4893,7 @@ function fightReadings(run, nodes, measured, partyDamage = null, partySources = 
     // The log's damage counts enemy hits, while the run file also records
     // self-inflicted HP loss. A smaller log total cannot replace the run
     // file's damage or supply a block breakdown for that same calculation.
-    const damageLog = lost && m && m.taken < recordedDamage ? null : m;
+    const damageLog = !Number.isFinite(m?.taken) || (lost && m.taken < recordedDamage) ? null : m;
     if (n.turns && (recordedDamage != null || !run.mp)) {
       const taken = recordedDamage ?? 0;
       row.grossTaken = taken;
@@ -4909,7 +4911,7 @@ function fightReadings(run, nodes, measured, partyDamage = null, partySources = 
       if (incoming) {
         row.grossBlocked = incoming.blocked;
         row.grossArrived = row.grossBlocked + row.grossTaken;
-      } else if (damageLog) {
+      } else if (Number.isFinite(damageLog?.arrived) && Number.isFinite(damageLog.enemyTurns)) {
         const blocked = damageLog.arrived * damageLog.enemyTurns - damageLog.taken;
         row.grossBlocked = Math.max(0, blocked);
         row.grossArrived = row.grossBlocked + row.grossTaken;
@@ -5007,7 +5009,7 @@ function actReadings(run, nodes, measured, partyCosts = null) {
     a.healed += cost?.healed ?? (n.dmg || 0) - taken;
     a.winTaken += how.taken;
     const m = !run.mp && measured && measured[i];
-    if (!m) return;
+    if (!Number.isFinite(m?.removed)) return;
     a.log = a.log || { turns: 0, removed: 0 };
     a.log.turns += n.turns;
     a.log.removed += m.removed;

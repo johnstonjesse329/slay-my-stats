@@ -78,7 +78,8 @@ const RECORDS_FIGURES = ["cardsInTurn", "damageInTurn", "blockInTurn", "blockTot
 function recordsPartial(run) {
   const r = run.records;
   if (!r || !RECORDS_FIGURES.some(key => r[key] != null)) return false;
-  const floors = new Set((run.measured || []).map(row => row.floor));
+  // A fight left without a row because its undone turns can't be settled is not a fight the log missed.
+  const floors = new Set([...(run.measured || []).map(row => row.floor), ...(run.logUnsettled || [])]);
   return (run.timeline || []).some(n => keepFight(n) && !floors.has(n.floor + 1));
 }
 

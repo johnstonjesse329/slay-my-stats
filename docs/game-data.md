@@ -184,6 +184,22 @@ card scene. The source lives in this repo because the recovery is rebuilt on eve
 (the non-.NET build cannot run the game's C#) and refuses to copy an export that this run didn't write.
 `tools/bake_finished_cards.py` and the hand-ported grammar are kept only as a fallback.
 
+## How the game counts damage taken
+
+Read from game v0.115.0 (commit 5b7e59a8). `CreatureCmd.Damage` adds each hit's unblocked damage to the player's
+`DamageTaken` for the floor, whoever dealt it: self-inflicted damage counts, damage carried past 0 HP does not, and
+it covers the whole floor, so HP lost outside the fight is in it too. This is the run file's `damage_taken`.
+
+The site's per-fight figures differ on purpose: they count what enemies sent (self-inflicted damage is left out, a
+killing blow keeps its overkill). So the run page's arrived-and-blocked breakdown comes from the log, and it is
+published only when the log accounts for the run file's figure (`measured.damage_short`). HP lost before the fight,
+a self-inflicted killing blow and receipts logged outside the fight's turns are not treated as missing.
+`tools/number_checks/mod_log.py` (`log_taken`) checks it.
+
+A solo fight whose undone turns can't be settled (`tools/power_curve/kept.py`) publishes only the figures every
+possible version of it agrees on, and no row when the versions aren't known (the run lists the floor in
+`logUnsettled`).
+
 ## How the game credits damage and debuffs
 
 The reference for anything the site says about who did what in multiplayer. Read from game v0.115.0

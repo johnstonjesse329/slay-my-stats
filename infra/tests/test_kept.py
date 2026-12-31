@@ -196,6 +196,10 @@ class Certainty(unittest.TestCase):
         kept._published(log(turn(), ("hit", {"t": "toad", "card": None}), ("hit", {"t": "toad", "card": "CARD.A"})))
 
 
+def hit_toad(n):
+    return ("hit", {"by": "P", "t": "toad", "enemy": True, "total": n, "unb": n, "ovk": 0, "card": "CARD.A"})
+
+
 class Published(unittest.TestCase):
     UNDONE = (turn(), pay(1, 2), block(5), pay(1, 2), block(7))
     UNSOLVED = (pile("CARD.A", "Draw", "Hand"), turn(), block(5), pile("CARD.B", "Hand", "Discard"))
@@ -215,11 +219,39 @@ class Published(unittest.TestCase):
 
     def test_an_unsettled_fight_has_no_figures_that_could_be_wrong(self):
         hit = toad_hp(-10, 20)
-        (row,) = self.rows(log(*self.UNSOLVED, hit))
-        self.assertEqual(set(row) & set(measured._UNSETTLED), set())
-        self.assertIn("removed", row)
+        floors = []
+        rows = measured.measured({"v": 3, "log": log(*self.UNSOLVED, hit)},
+                                 [{"floor": 1, "turns": 1, "enc": "ENCOUNTER.TOAD"}], build="v0.114.0",
+                                 unsettled_floors=floors)
+        self.assertEqual((rows, floors), ([], [2]))
         (row,) = self.rows(log(*self.UNDONE, hit))
         self.assertEqual(row["spent"], 1)
+
+    def test_an_ambiguous_fight_keeps_only_what_every_version_agrees_on(self):
+        events = log(turn(), hit_toad(8))
+        extra = ("recv", {"by": "toad", "t": "P", "unb": 4, "blk": 0})
+        versions = [events, log(turn(), hit_toad(8), extra)]
+        same, _, _ = measured.agreed_numbers({"v": 3, "log": events}, [], versions, {}, build="v0.114.0",
+                                             junk=frozenset(), seat=None)
+        self.assertEqual(same["enemyTurns"], 0)
+        self.assertNotIn("taken", same)
+        self.assertIn("removed", same)
+        self.assertNotIn("draw", same)
+
+    def test_arrived_is_left_out_when_the_log_misses_damage(self):
+        def row(file_damage, *events):
+            (got,) = measured.measured(
+                {"v": 3, "log": log(turn(), *events)},
+                [{"floor": 1, "turns": 1, "enc": "ENCOUNTER.TOAD", "dmg": file_damage}], build="v0.114.0")
+            return got
+
+        def taken(n, by="toad"):
+            return (("hit", {"by": by, "t": "P", "unb": n, "blk": 0, "ovk": 0}),
+                    ("recv", {"by": by, "t": "P", "unb": n, "blk": 0}))
+
+        self.assertIn("arrived", row(6, *taken(6)))
+        self.assertIn("arrived", row(9, *taken(6), *taken(3, "P")))  # self-inflicted damage is in the file
+        self.assertNotIn("arrived", row(9, *taken(6)))
 
     def records_of(self, events):
         return records.records({"v": 3, "log": events}, 0)

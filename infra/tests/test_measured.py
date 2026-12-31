@@ -1291,7 +1291,9 @@ class DerivationVersionGuard(unittest.TestCase):
     # Parser 38 (turns_taken picks between two finished fights for one floor) has an "all" scope, so the version stays 5.
     # Parser 39 (the HP the player went in with picks between two such fights) has an "all" scope too, so it stays 5.
     # measured(withheld_floors=) only reports which floors were withheld: no row, record or cut reads differently.
-    PINNED_AT = (5, "13b4ddd28a0f3b172d9f49648b77a845579fcab0328577c282db4420812407f1")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
+    # Parser 40 (unsettled fights, "arrived" over a log that misses damage) rebuilds from raw uploads every upload with a
+    # fight log (scope "line_contains telemetry", the only uploads with rows), so the version stays 5.
+    PINNED_AT = (5, "e264ea9b0f10e4298b41b704d98cfeda4480a885b12f2c3a87f078340d8c26e7")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
 
     def digest(self):
         import hashlib
