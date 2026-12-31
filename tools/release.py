@@ -148,6 +148,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 from pathlib import Path
 
 if os.name == "nt":
@@ -491,6 +492,7 @@ def _ready_checks(repo, cfg, data, branch, sha, summary, with_, requeue):
         raise Refused(why)
     check_clean(repo, cfg, data, branch, sha, set(with_))
     check_data_versions(repo, cfg["BASE"], branch, sha)
+    check_mapped(repo, cfg["BASE"], branch, sha)
     if cfg.get("INTENT"):
         slug = _ic().branch_slug(branch)
         for other, oe in data["entries"].items():
@@ -500,9 +502,30 @@ def _ready_checks(repo, cfg, data, branch, sha, summary, with_, requeue):
     return summary, with_
 
 
-# A deploy redoes stored data when a number differs from its marker, which is only written once it finishes: going
-# back after an unfinished one matches the marker, so half-changed data would stay.
+# A deploy redoes stored data when a number differs from the stage's rebuild marker, a lower one too: that would
+# put an older reading over published numbers (and a parser rebuild saves no backup), so it ships as a new number.
 DATA_VERSIONS = (("DERIVATION_VERSION", "infra/lambda/ingest/handler.py"), ("PARSER_VERSION", "run.py"))
+
+
+def domain_map(repo, ref: str):
+    """The check domain map (tools/check_domains.py) as commit `ref` has it, so a release is judged by its own map and
+    not the running checkout's. None when the commit has none: the site repo does, others do not."""
+    if not gout(repo, "ls-tree", "--name-only", ref, "--", "tools/check_domains.py"):
+        return None
+    module = types.ModuleType("check_domains_of_release")
+    exec(compile(git(repo, "show", f"{ref}:tools/check_domains.py").stdout, f"{ref}:tools/check_domains.py", "exec"),
+         module.__dict__)
+    return module
+
+
+def check_mapped(repo, base: str, branch: str, sha: str) -> None:
+    """Refuse a sha that changes a file no check domain owns."""
+    check_domains = domain_map(repo, sha)
+    if not check_domains:
+        return
+    bad = check_domains.unmapped(glines(repo, "diff", "--name-only", "--no-renames", f"origin/{base}...{sha}"))
+    if bad:
+        raise Refused(f"{branch}: {check_domains.unmapped_message(bad)}.")
 
 
 def check_data_versions(repo, base: str, branch: str, sha: str) -> None:

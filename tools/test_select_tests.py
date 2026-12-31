@@ -10,6 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import run_tests  # noqa: E402
 import select_tests as st  # noqa: E402
+import ui_checks  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SCANS = {"rglob", "glob", "iterdir", "walk", "scandir", "listdir"}
@@ -49,6 +50,23 @@ def test_every_tree_scanning_test_is_on_the_always_list():
     missing = sorted(found - set(st.ALWAYS) - set(st.NOT_TREE_SCAN))
     assert missing == [], "add to select_tests.ALWAYS (or NOT_TREE_SCAN with the reason)"
     assert sorted((set(st.ALWAYS) | set(st.NOT_TREE_SCAN)) - set(tests)) == [], "stale entry"
+
+
+def test_page_code_picks_the_page_number_rule_tests():
+    tests = [p.relative_to(ROOT).as_posix() for p in run_tests.discover(ROOT)]
+    want = {"tools/test_number_checks_page%s.py" % n for n in ("", "_partners", "_run", "_tables")}
+    for changed in ("js/render-helpers.js", "site/boot.js"):
+        picked, reason = st.select(ROOT, [changed], tests)
+        assert reason == "" and want <= set(picked), (changed, sorted(want - set(picked)))
+
+
+def test_a_js_glob_in_a_helper_counts(tree):
+    (tree[0] / "tools" / "helper.py").write_text("FILES = 'js/*.js'\n", encoding="utf-8")
+    picked, _ = st.select(tree[0], ["js/a.js"], tree[1])
+    assert "tools/test_imports.py" not in picked
+    (tree[0] / "tools" / "mid.py").write_text("FILES = 'js/*.js'\n", encoding="utf-8")
+    picked, _ = st.select(tree[0], ["js/a.js"], tree[1])
+    assert "tools/test_imports.py" in picked
 
 
 def test_the_detector_sees_a_scan():
@@ -465,13 +483,20 @@ _DEPLOY = "a step only a real deploy runs; the tests stub it"
 _BROWSER = "a browser check; the tests stub the run"
 _REFRESH = "a step of refresh_game_data.py, which the tests stub"
 _PATHS = "release_run.py and intent_check.py name it; the tests never run it"
-UNTESTED = {
+
+
+def browser_checks(checks) -> dict:
+    """The browser checks, read from ui_checks' own table: each check's script, and the tools those import."""
+    local = {p.stem for p in (ROOT / "tools").glob("*.py")}
+    scripts = {c.own for c in checks}
+    for script in list(scripts):
+        imports, _ = st.scan((ROOT / script).read_text(encoding="utf-8"))
+        scripts |= {f"tools/{n}.py" for n in imports & local}
+    return {f: _BROWSER for f in scripts if f not in st.WORKFLOW}
+
+
+UNTESTED_BY_HAND = {
     **{f"tools/{n}.py": _DEPLOY for n in ("art_manifest", "build_known_ids", "rebuild_stats", "smoke_site")},
-    **{f"tools/{n}.py": _BROWSER for n in (
-        "check_bundle_smoke", "check_charts", "check_cls", "check_daily_only", "check_keyboard", "check_layout_shift",
-        "check_nav_overlap", "check_numbers", "check_overflow", "check_partners_sections", "check_phone_tables", "check_polish",
-        "check_popups", "check_portraits", "check_run_link", "check_sibling_pages", "check_table_clip", "partners_pages",
-        "preview_server")},
     **{f"tools/{n}.py": _REFRESH for n in (
         "bake_card_chrome", "bake_char_icons", "bake_thumbs", "downscale_art", "downscale_portraits",
         "export_game_data", "extract_card_data", "import_game_data")},
@@ -479,6 +504,7 @@ UNTESTED = {
         "build_measured_cards", "preview", "serve_site", "synergy_precision")},
     "tools/build_card_versions.py": "auto_queue.py runs it; its test stubs the run",
 }
+UNTESTED = {**browser_checks((*ui_checks.CHECKS, ui_checks.CLS_FULL)), **UNTESTED_BY_HAND}
 
 
 def reached_tools(untested) -> dict:
@@ -516,10 +542,25 @@ def unlisted(workflow, untested) -> list:
 
 def test_every_tool_a_workflow_test_reaches_is_listed():
     assert unlisted(st.WORKFLOW, UNTESTED) == [], "add to select_tests.WORKFLOW (or UNTESTED with the reason)"
-    assert sorted(set(UNTESTED) - set(reached_tools(UNTESTED))) == [], "stale exception"
+    assert sorted(set(UNTESTED_BY_HAND) - set(reached_tools(UNTESTED))) == [], "stale exception"
     assert sorted(set(UNTESTED) & set(st.WORKFLOW)) == []
     assert [f for f in (*st.WORKFLOW, *st.TOOL_TESTS) if not (ROOT / f).is_file()] == []
     assert run_tests.TOOL_TESTS == st.TOOL_TESTS
+
+
+def test_browser_checks_come_from_the_check_table():
+    """Planted mistake: without its row in ui_checks, a check script is unlisted again; with it, nothing to add."""
+    rows = (*ui_checks.CHECKS, ui_checks.CLS_FULL)
+    without = {**browser_checks([c for c in rows if c.own != "tools/check_popups.py"]), **UNTESTED_BY_HAND}
+    assert any(x.startswith("tools/check_popups.py ") for x in unlisted(st.WORKFLOW, without))
+    assert browser_checks(rows)["tools/check_popups.py"] == _BROWSER
+
+
+def test_a_touched_tool_picks_the_tool_list_guard():
+    tests = [p.relative_to(ROOT).as_posix() for p in run_tests.discover(ROOT)]
+    for changed in ("tools/brand_new_check.py", "tools/check_popups.py"):
+        assert set(st.GUARDS) <= set(st.select(ROOT, [changed], tests)[0]), changed
+    assert "checks the lists of tools" not in st.select(ROOT, ["docs/site-tour.md"], tests)[0].values()
 
 
 @pytest.mark.parametrize("gone", ["tools/release.py", "tools/worktree_setup.py", "tools/cpu_affinity.py"])
@@ -532,3 +573,13 @@ def test_the_guard_sees_a_missing_entry(gone):
 def test_a_change_to_a_release_input_picks_its_checks(real, changed):
     picked, _ = st.select(ROOT, [changed], real[0])
     assert "tools/test_release_inputs.py" in picked
+
+
+@pytest.mark.parametrize("changed, name", [("js/a.js", "a.js"), ("dashboard.css", "dashboard.css")])
+def test_a_web_file_picks_tests_of_a_module_that_names_it(tree, changed, name):
+    root = tree[0]
+    (root / "tools" / "reader.py").write_text(f"SRC = '{name}'\n", encoding="utf-8")
+    (root / "tools" / "test_reader.py").write_text("import reader\n", encoding="utf-8")
+    (root / "tools" / "test_other.py").write_text("import os\n", encoding="utf-8")
+    picked, reason = st.select(root, [changed], ["tools/test_reader.py", "tools/test_other.py"])
+    assert reason == "" and picked == {"tools/test_reader.py": f"reaches tools/reader.py, which names {name}"}

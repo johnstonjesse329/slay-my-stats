@@ -13,7 +13,8 @@ What it can classify:
   reaches it through imports or through a string naming it (load by path, subprocess, import_module),
   transitively, plus any test whose source names the file.
 - A web file (WEB), whatever else changed with it: a test is picked only if it can see it. Its own source names the
-  file or one of its folders, or it uses page rendering (page_names: build_site, and every name in run.py/build_site.py
+  file or one of its folders, it imports or loads a module with a string naming the file (one hop), or it uses page
+  rendering (page_names: build_site, and every name in run.py/build_site.py
   that reaches a web file). Importing run.py to parse runs is not enough. Not site/pages/: the CDK stack lists
   those, so a change there is picked like a doc or image.
 - A .mjs file in tools/ (SCRIPTS: a helper a hand-run browser tool starts): picked like the .py files with a
@@ -49,6 +50,7 @@ import subprocess
 from pathlib import Path
 
 ALWAYS = (
+    "tools/test_check_domains.py",              # git ls-files: every tracked file has a check domain
     "infra/tests/test_check_styles.py",         # check_styles over every stylesheet and writer
     "infra/tests/test_deploy.py",               # git ls-files: every UI file is in a ui_checks list
     "infra/tests/test_dread_icon_labels.py",    # every js/*.js
@@ -66,7 +68,13 @@ ALWAYS = (
     "tools/test_number_checks_base.py",         # imports of every tools/number_checks/*.py
     "tools/test_versioned_game_data.py",        # every tools/**/*.py
 )
+# Tests of the hand-kept lists about tools/. Any change to a tool picks them, and `release.py ready` runs them
+# (tools/export_check.py).
+GUARDS = ("tools/test_select_tests.py",)
 WEB = ("js/*.js", "site/*", "dashboard.css")
+# The page number rules run this page code; their tests reach it by glob, several imports deep.
+PAGE_CODE = ("js/*.js", "site/boot.js")
+PAGE_CODE_TESTS = "tools/test_number_checks_page*.py"
 INTENT_CHECKS = "intent-checks/*.json"
 # Each PowerShell script the selector knows -> the tests of what it registers.
 INSTALLERS = {
@@ -142,6 +150,7 @@ WORKFLOW = (
         "auto_snapshot",
         "build_showcase",
         "build_watch",
+        "check_domains",
         "check_owner_quotes",
         "check_published",
         "check_pushed_history",
@@ -446,6 +455,16 @@ def _reach(graph: "Graph", path: str) -> tuple[set, set]:
     return reached, graph.dependents(seeds)      # a conftest still counts however far it is
 
 
+def _naming_helpers(graph: "Graph", path: str) -> list[str]:
+    """The non-test modules with a string naming the file `path`, or a .js glob that matches it: a test can read it through one. PAGE_SOURCES are
+    left to the page rendering rule, and this selector names web files only to classify them."""
+    name = Path(path).name
+    return [f for f, strings in graph.strings.items()
+            if not Path(f).name.startswith("test_") and f not in (*PAGE_SOURCES, "tools/select_tests.py")
+            and any(s.split("/")[-1] == name or (s.endswith(".js") and "/" in s and "*" in s.split("/")[-1]
+                                                  and fnmatch.fnmatchcase(path, s)) for s in strings)]
+
+
 def _conftest(files) -> str | None:
     return next((f for f in sorted(files) if Path(f).name == "conftest.py"), None)
 
@@ -496,6 +515,8 @@ def select(root: Path, changed, tests: list[str], base: str | None = None) -> tu
         return set(NOT_WEB) if _match(path, WEB + (INTENT_CHECKS,)) else set()
     skip = set.intersection(*(allows(p) for p in changed)) if changed else set()
     picked = {t: "always (scans the tree)" for t in ALWAYS if t in tests and t not in skip}
+    if any(p.startswith("tools/") and p.count("/") == 1 and p.endswith(".py") for p in changed):
+        picked.update((t, "checks the lists of tools") for t in GUARDS if t in tests)
     renders = None
     if by_sight or edited is not None:
         names = page_names(root) | (_through(root, edited) if edited is not None else set())
@@ -503,6 +524,11 @@ def select(root: Path, changed, tests: list[str], base: str | None = None) -> tu
     if by_sight:    # worked out once, however many web files changed
         renderers = {t for t in tests if renders.search(graph.text.get(t, ""))}
         folders = {t: {part for s in graph.strings.get(t, ()) for part in s.split("/")} for t in tests}
+        helped = {}    # test -> (helper it imports or loads, web file the helper names)
+        for path in sorted(by_sight):
+            for helper in _naming_helpers(graph, path):
+                for t in graph.users.get(Path(helper).stem, ()):
+                    helped.setdefault((t, path), helper)
     if edited is not None:
         def reads(f):
             return bool(_READS_RUN.search(graph.text.get(f, ""))
@@ -567,6 +593,8 @@ def select(root: Path, changed, tests: list[str], base: str | None = None) -> tu
                     why = f"names a folder of {path}"
                 elif t in renderers:
                     why = "uses page rendering"
+                elif (t, path) in helped:
+                    why = f"reaches {helped[t, path]}, which names {name}"
                 else:
                     continue
             elif t in reached:
@@ -577,4 +605,8 @@ def select(root: Path, changed, tests: list[str], base: str | None = None) -> tu
                 continue
             if t not in picked or picked[t].startswith("always"):
                 picked[t] = why
+        if _match(path, PAGE_CODE):
+            for t in tests:
+                if _match(t, (PAGE_CODE_TESTS,)) and picked.get(t, "always").startswith("always"):
+                    picked[t] = f"page number rules run {name}"
     return without_tools(picked), ""

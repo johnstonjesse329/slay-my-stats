@@ -109,7 +109,8 @@ selection and the reason for each file without running anything. `tools/select_t
 - A Python module selects the tests that reach it by import or by a path naming it, plus tests whose source names it.
 - A web file (`js/`, `site/`, `dashboard.css`), whatever else changed with it, selects the tests whose source names
   the file or one of its folders, or that use page building (`build_site`, or a name in `run.py`/`build_site.py` that
-  reaches a web file). `site/pages/` is the exception (the CDK stack lists those pages) and is treated like the next
+  reaches a web file). A `js/*.js` or `site/boot.js` change also selects every
+  `tools/test_number_checks_page*.py`. `site/pages/` is the exception (the CDK stack lists those pages) and is treated like the next
   line.
 - Docs, images and `intent-checks/` select the code naming the file or its folder, the tests that import or load that
   code directly, and tests whose source names the file.
@@ -579,7 +580,7 @@ subset is a new release. The queue lives in the git common dir (`release-queue.j
 #### The release command
 
 `python tools/release.py run <branch>...` does a whole release with one stop: merge, intent check locally, ship
-gamma with the full test suite running alongside it,
+gamma with the tests (below) running alongside it,
 upload check (only when the upload path changed; a change to `infra/tests/` alone does not count), the published
 numbers check (below), then it writes
 `output/releases/<release id>.md` (members,
@@ -607,8 +608,16 @@ readied again with new commits is merged into a new release. If prod's health ca
 that crashes or SKIPs counts), nothing
 ships to prod. If `main` already has the tip and there is no saved before-report, the prod comparison is unchecked.
 
-The full suite runs once per release, on the final merged commit, after any test run already going (it passes `--base`
-with the `origin/main` commit, and `--all` too when game data changed), with its output in
+Tests run once per release, on the final merged commit, after any test run already going. Every file belongs to a
+check domain (`tools/check_domains.py`, by folder): `styling`, `page` and `docs` are light, the rest is `full`, and
+full wins, and the upload path's site files are `full`. `ready` and `run` read the map of the commit being released.
+A release whose changed files are all light, with no game data change, and whose main checkout's ignored game data
+(run logs included) is what the last full suite passed on, runs `--release --changed` with the
+`origin/main` commit, so only the tests its changes pick run; the selector's own reasons to run everything still
+apply, and so does the full suite when deciding fails. Any other release runs the full suite (`--base` with that
+commit, and `--all` too when game data changed). The approval file says which ran (`scoped: ...` or `full suite`).
+A file no domain owns is refused by `ready` and stops `run`: the coordinator maps it in that file. A branch that
+changes a tool also runs the tool list guards (`GUARDS` in `tools/select_tests.py`) at `ready`. Output is in
 `output/releases/<release id>.tests-<pid>.log`. The release worktree must have no uncommitted files when it starts, and one that gained any while
 it ran leaves the result unchecked. If `run` is killed, or stops on the upload check, while the suite runs on, the next
 `run` waits for it, or takes it as it is if it has finished, and reads the verdict from the log's last line
@@ -621,7 +630,7 @@ prod serves the tip without a pass, the `ship.py prod --redeploy` command first)
 While a release waits for the go-ahead, `python tools/release.py waiting "<what>"` records what it waits for and
 `release.py waiting --clear` removes it. A new release, a new tip or going to prod drops it by itself.
 
-`ship.py prod` is refused without the approval file, a passing full suite and,
+`ship.py prod` is refused without the approval file, a passing test run (below) and,
 when the upload path changed, a passing upload check for
 that tip, and the published numbers check where it applies. `release.py waive <upload|published|aws|prod> --reason "..."` accepts a check that could not run. The one failure it
 accepts is a prod comparison whose new problems are all one-off events with every check read. It is for a person, not an agent. Nothing rolls prod back by itself: a new prod problem prints the two ways back.
@@ -947,6 +956,17 @@ python. Use the release's own folder and the current tools. You don't need a wor
 - All the file, art, game-data and build checks run before anything live changes, so such a refusal leaves the
   stage as it was.
 - Browser and intent checks don't run on a rollback.
+- A forward deploy (including one that ships a revert) marks the stage's rebuild marker unfinished before it
+  switches anything, whenever the parser, known IDs, log reading or stats layout differ from the last finished
+  rebuild, and writes the clean marker only after every pass succeeded. If it can't write the mark, it is
+  refused. The next deploy of an unfinished stage (also one declined or failed before the rebuild) rebuilds
+  what was owed: every profile for a parser or known-ID change, every stored log for a log reading change, the
+  stats for a layout change (only the stats if the passes finished and the recount failed). That deploy fails if it can't finish. The forced re-read can also change runs
+  the failed release never touched (it takes what the current reader says); the log pass saves replaced files
+  in `local_data/rebuild-backups`, the parser rebuild saves none. Numbers stay half new until that deploy
+  finishes. Before rehearsing this on gamma, copy its profiles and marker and write down how to restore them.
+- If a profile keeps failing `--strict`, the ways out are a `--rollback`, or `tools/rebuild_profiles.py` with
+  `--bucket`, `--steam-id` and `--allow-drop <start times>` (removes those published runs), then redeploy.
 - Stored runs are not put back. A rollback restores code and never rebuilds profiles. Restoring stored runs is a
   separate step, from the backup or with a rebuild.
 - The site-wide stats are recounted only when what the rebuild reads differs from the stage's last rebuild, or the
@@ -966,9 +986,9 @@ python. Use the release's own folder and the current tools. You don't need a wor
    (`aws lambda get-function-configuration`), the site pages return 200, a signed-out `/auth/upload` returns
    401, and the alarms are OK.
 5. To go forward again, redeploy the branch tip the same way (gamma, then prod), without `--rollback`. Only a
-   deploy of the tip re-reads the runs uploaded during the rollback, and it rebuilds every profile once. If the way
-   forward crosses a `DERIVATION_VERSION` change, it also re-reads every log, so compare the numbers before and
-   after.
+   deploy of the tip re-reads the runs uploaded during the rollback, and it rebuilds every profile once. If the
+   rollback crossed a `DERIVATION_VERSION` change, the next forward deploy (the tip or a revert) also re-reads
+   every log, so compare the numbers before and after.
 
 This was tested on gamma (b2ab140 to 07d5d38 and back); the same two-step order applies to prod.
 
