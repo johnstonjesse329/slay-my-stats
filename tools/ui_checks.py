@@ -25,7 +25,7 @@ Any other file that looks like site UI (a stylesheet, a page, a js/ or site/ scr
 lists is a gap: it runs everything and prints "unmapped: <file> (add it to tools/ui_checks.py)". A test
 (infra/tests/test_deploy.py) fails while any tracked such file is in no list. A changed js/ or site/ script
 also runs the bundle smoke check (tools/check_bundle_smoke.py: every page, no script error), a 20 second
-safety net under the narrower checks. A change to the checks' own files (check_domains.PAGE_CHECKS) runs every
+safety net under the narrower checks. A change to the checks' own files (CHECK_FILES) runs every
 check. A change to any other tools module a check script imports, directly or through other tools modules (derived
 from the import lines, see importers_of()), runs the checks that import it, whole.
 
@@ -60,8 +60,6 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-
-import check_domains
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -168,6 +166,9 @@ CHECKS = (
           usual_s=22),
     Check("bundle_smoke", "check_bundle_smoke.py", pages=PAGES, usual_s=19),
 )
+# The checks' own files (check_domains.PAGE_CHECKS lists the same ones; tools/test_page_checks.py holds them equal). Not
+# imported from there: check_domains names "*.py", which deploy.py would read as every script being loadable.
+CHECK_FILES = frozenset(f for c in CHECKS for f in (c.own, *c.own_files))
 # The full Overview-to-runs layout-shift run; only the nightly sweep (--all --full-cls) takes it.
 CLS_FULL = Check("cls_full", "check_cls.py", usual_s=400)
 
@@ -306,7 +307,7 @@ def select(changed, table=CHECKS) -> Selection:
         path = path.replace("\\", "/")
         if matches(path, SMOKE_TRIGGERS):
             run_whole(smoke, path)        # any script gets the smoke check, mapped or not
-        if matches(path, SHARED) or path in check_domains.PAGE_CHECKS:   # a changed check: run every one
+        if matches(path, SHARED) or path in CHECK_FILES:   # a changed check: run every one
             run_whole([c.name for c in table], path)
             continue
         if matches(path, UNMAPPED_ON_PURPOSE):
