@@ -513,8 +513,10 @@ in the main checkout: stage, commit, whether it came from a "commit export", a "
 the failed step and each step's seconds. The cdk synthesis time (which includes bundling the Lambda layers) is
 listed under the cdk step that ran it. The rebuild gate says why a profile rebuild did or didn't run. A problem
 writing the log only warns. A profile rebuild (`rebuild_profiles.py`) names any profile that still failed by
-slug, never by Steam ID; a player with no profile and nothing to build one from (every raw upload read, none
-giving a run) is skipped and counted, while one with an unreadable upload and no profile fails. S3 clients retry InternalError and SlowDown with backoff (eight attempts) first.
+slug, never by Steam ID. A player who never had a profile (no `ids/` record, no run accepted) never fails a
+rebuild, broken uploads included: they are skipped and counted, with the runs and uploads left out counted by
+reason (`refused` by rule, `broken <exception class>`, `unreadable`), also under `--dry-run`. A player who should
+have a profile (an `ids/` record, an existing profile or accepted runs) and gets none still fails. S3 clients retry InternalError and SlowDown with backoff (eight attempts) first.
 
 Production only deploys a commit that gamma has already deployed and passed: a successful gamma deploy of a
 commit records it inside the git directory, and a prod deploy of any other commit stops and says to push to

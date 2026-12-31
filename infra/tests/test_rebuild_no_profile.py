@@ -1,5 +1,5 @@
-"""A player with raw uploads that give no profile is skipped by both rebuild paths; one whose uploads
-can't be read is a failure. No AWS: the store is in memory."""
+"""A player who never had a profile is skipped by both rebuild paths, broken uploads or not, and counted
+by reason; one who should have a profile and gets none is a failure. No AWS: the store is in memory."""
 import io
 import sys
 import unittest
@@ -93,15 +93,53 @@ class NoProfile(Uploads, unittest.TestCase):
         self.assertEqual(code, 0, text)
         self.assertIn("1 player(s) skipped", text)
 
-    def test_a_run_the_parser_raises_on_fails(self):
+    def assertSkipped(self, reasons):
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run), redirect_stdout(io.StringIO()):
+                out = handler.rebuild_profile(self.store, OTHER_ID, dry_run=dry_run, strict=True)
+                self.assertEqual((out.get("noProfile"), out.get("skipReasons")), (True, reasons))
+        self.assertIsNone(self.store.get(handler.id_key(OTHER_ID)))
+
+    def test_a_run_the_parser_raises_on_is_skipped(self):
         self.add_raw(body_of(minimal_run(1700000002)))
         with patch.object(handler.run, "parse_run_data", side_effect=KeyError("boom")):
-            self.assertBuildFails()
+            self.assertSkipped({"broken KeyError": 1})
 
-    def test_a_listed_upload_that_reads_as_nothing_fails(self):
+    def test_a_crash_outside_the_per_run_catch_is_skipped(self):
+        self.add_raw(body_of(minimal_run(1700000002)))
+        with patch.object(handler.run, "parse_run_data", side_effect=ZeroDivisionError("boom")):
+            self.assertSkipped({"broken ZeroDivisionError": 1})
+
+    def test_a_missing_or_unreadable_raw_object_is_skipped(self):
         self.add_raw(body_of(minimal_run(1700000002)))
         real = self.store.get
-        with patch.object(self.store, "get", lambda k: None if k.startswith(f"raw/{OTHER_ID}/") else real(k)):
+
+        def get(k, fail):
+            if not k.startswith(f"raw/{OTHER_ID}/"):
+                return real(k)
+            if fail:
+                raise OSError("boom")
+            return None
+        for fail in (False, True):
+            with self.subTest(fail=fail), patch.object(self.store, "get", lambda k: get(k, fail)):
+                self.assertSkipped({"unreadable": 1})
+
+    def test_accepted_runs_with_no_profile_built_fail(self):
+        self.add_raw(body_of(minimal_run(1700000002)))
+        with redirect_stdout(io.StringIO()), self.assertRaises(handler.IngestError) as cm:
+            handler.rebuild_profile(self.store, OTHER_ID, lookup_name=lambda s: None)
+        self.assertEqual(cm.exception.code, "build_failed")
+
+    def test_an_unread_upload_beside_accepted_runs_fails(self):
+        self.add_raw(body_of(minimal_run(1700000002)))
+        self.store.put(handler.raw_key(OTHER_ID, "B" * 16, NOW), body_of(minimal_run(1700000003)), {}, None)
+        real = self.store.get
+
+        def get(k):
+            if k.startswith(f"raw/{OTHER_ID}/") and "B" * 16 in k:
+                raise OSError("boom")
+            return real(k)
+        with patch.object(self.store, "get", get):
             self.assertBuildFails()
 
     def test_an_id_record_with_no_profile_and_nothing_to_build_fails(self):
@@ -135,16 +173,33 @@ class NoProfile(Uploads, unittest.TestCase):
         self.assertTrue(any("(no slug): 1 runs" in line for line in lines), lines)
         self.assertFalse(any(OTHER_ID in line for line in lines), lines)
 
-    def test_script_fails_when_the_uploads_cannot_be_read(self):
+    def test_script_skips_and_counts_by_reason_when_the_uploads_cannot_be_read(self):
         self.add_raw(b"not gzip")
         code, out = self.script()
-        self.assertEqual(code, "1 profile(s) could not be rebuilt.", out)
-        self.assertNotIn("skipped: nothing", out)
+        self.assertEqual(code, 0, out)
+        self.assertIn("Left out of those, by reason: unreadable 1.", out)
+        self.assertNotIn(OTHER_ID, out)
 
-    def test_lambda_fails_when_the_uploads_cannot_be_read(self):
+    def test_script_dry_run_shows_the_counts(self):
+        self.add_raw(b"not gzip")
+        out = io.StringIO()
+        with patch.object(rebuild_profiles, "_dir_store", lambda d: self.store), \
+                patch.object(handler, "known_ids", return_value=handler.known_ids() or frozenset()), \
+                patch.object(sys, "argv", ["rebuild_profiles.py", "--all", "--dry-run", "--workers", "1"]), \
+                redirect_stdout(out):
+            rebuild_profiles.main()
+        self.assertIn("1 player(s) skipped", out.getvalue())
+        self.assertIn("by reason: unreadable 1.", out.getvalue())
+
+    def test_lambda_skips_and_counts_by_reason_when_the_uploads_cannot_be_read(self):
+        import rebuild
         self.add_raw(b"not gzip")
         first = self.coordinator()[0]
-        self.assertEqual(first["errors"], {"build_failed": 1})
+        self.assertEqual((first["failed"], first["noProfile"], first.get("skipReasons")), ([], 1, {"unreadable": 1}))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rebuild.show({"passes": [first]})
+        self.assertIn("by reason: unreadable 1", out.getvalue())
 
     def test_a_profile_gone_by_the_links_pass_fails(self):
         with patch.object(handler, "_worker_client"), \

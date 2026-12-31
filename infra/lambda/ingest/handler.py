@@ -2444,10 +2444,13 @@ def new_registry(store, now: float | None = None) -> "game_builds.Registry":
 
 
 def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
-                   snap_runs: list | None = None, crashed: list | None = None) -> dict:
+                   snap_runs: list | None = None, crashed: list | None = None,
+                   accepted: list | None = None) -> dict:
     """Merge one upload into the player's profile. A `snap_runs` list, when given, gets
     (ended, mod version, snapshot record) of each run this upload added that the mod reported
-    on, for snapshots.upload_note; nothing of it goes into the result or the profile."""
+    on, for snapshots.upload_note; nothing of it goes into the result or the profile.
+    An `accepted` list, when given, gets the count of runs taken from the upload before
+    anything of them is saved, so a later failure is known to be a failed build."""
     with Spool() as spool:
         held, why = {}, []
         versions = new_registry(store, now)
@@ -2481,6 +2484,8 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
             print(json.dumps({"held": held["runs"], "steamId": steam_id, "ids": result["heldIds"]}))
         if not good:
             return result
+        if accepted is not None:
+            accepted.append(good)
 
         # A player's name is only asked once there's something to save, so
         # junk uploads never reach Steam. A returning player keeps their old
@@ -2683,9 +2688,11 @@ def process_upload(key: str, store, now: float | None = None, lookup_name=None) 
     return result
 
 
-def _raw_uploads(store, steam_id: str):
+def _raw_uploads(store, steam_id: str, failed: list | None = None):
     """A player's raw uploads as sent, oldest first. They are fetched IO_THREADS at a
-    time, but handed over in key order, so later copies still win."""
+    time, but handed over in key order, so later copies still win. A read that raises
+    stops the lot, unless a `failed` list is given: it gets the exception's class name
+    and that upload is left out."""
     keys = [k for k in sorted(store.list(f"raw/{steam_id}/")) if RAW_KEY_RE.match(k)]
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=max(1, min(IO_THREADS, len(keys)))) as pool:
@@ -2693,7 +2700,13 @@ def _raw_uploads(store, steam_id: str):
         window = IO_THREADS * 2
         pending = [pool.submit(store.get, k) for k in keys[:window]]
         for i, key in enumerate(keys):
-            got = pending[i].result()
+            try:
+                got = pending[i].result()
+            except Exception as e:  # noqa: BLE001
+                if failed is None:
+                    raise
+                failed.append(type(e).__name__)
+                got = None
             pending[i] = None
             if i + window < len(keys):
                 pending.append(pool.submit(store.get, keys[i + window]))
@@ -2704,29 +2717,61 @@ def _raw_uploads(store, steam_id: str):
 def _replay_raw(store, steam_id: str, now: float, dry_run: bool, lookup_name, strict: bool = False) -> dict:
     """rebuild_profile for someone with raw uploads but no profile: every run
     they sent was held (or unreadable). Each upload goes through again as if
-    just sent, which makes the profile and counts the runs in the site stats."""
+    just sent, which makes the profile and counts the runs in the site stats.
+
+    A player with no ids/ record from whom nothing is accepted never had a profile, so
+    nothing about their uploads fails a rebuild: the result says "noProfile", with
+    "skipReasons" counting the runs and uploads left out ("refused" by rule, "broken
+    <exception class>", "unreadable"). With an ids/ record, or with runs accepted, a
+    profile should exist, and not getting one is a failure."""
     added, held, unreadable, merged, slug, rejected, read = 0, 0, 0, 0, None, 0, 0
-    dry_held, crashed = {}, []
+    dry_held, crashed, accepted, reasons, failed_reads = {}, [], [], {}, []
+    # Asked before the replay, which claims a slug for the runs it accepts.
+    lost = store.get(id_key(steam_id)) is not None
+
+    def skip(reason, n=1):
+        if n > 0:
+            reasons[reason] = reasons.get(reason, 0) + n
+
     listed = sum(1 for k in store.list(f"raw/{steam_id}/") if RAW_KEY_RE.match(k))
-    for key, body in _raw_uploads(store, steam_id):
+    for key, body in _raw_uploads(store, steam_id, None if lost else failed_reads):
         read += 1
+        raised = len(crashed)
         try:
             if dry_run:
                 with Spool() as spool:
-                    spool_upload(body, steam_id, spool, dry_held, keep_telemetry=False)
+                    refused = spool_upload(body, steam_id, spool, dry_held, keep_telemetry=False, crashed=crashed)[1]
                     added = added + len(spool.ts)
                     held = dry_held.get("runs", 0)
-                continue
-            res = _merge_upload(store, steam_id, body, now, lookup_name or lookup_steam_name, crashed=crashed)
+            else:
+                res = _merge_upload(store, steam_id, body, now, lookup_name or lookup_steam_name,
+                                    crashed=crashed, accepted=accepted)
+                refused = res.get("rejected", 0)
         except IngestError as exc:
             if strict and (exc.status >= 500 or exc.status == 409):
                 raise
             unreadable += 1
+            if exc.code == "bad_body":
+                skip("unreadable")
+            elif len(crashed) == raised:
+                skip("refused")
             continue
-        added, held, slug = added + res["added"], held + res.get("held", 0), res["slug"] or slug
-        rejected += res.get("rejected", 0)
-        merged += 1
-    unreadable += max(0, listed - read)  # listed, but the get gave nothing
+        except Exception as exc:  # noqa: BLE001 -- only someone who never had a profile is let through
+            if lost or accepted or store.get(id_key(steam_id)) is not None:
+                raise
+            unreadable += 1
+            skip(f"broken {type(exc).__name__}")
+            continue
+        skip("refused", refused - (len(crashed) - raised))
+        rejected += refused
+        if not dry_run:
+            added, held, slug = added + res["added"], held + res.get("held", 0), res["slug"] or slug
+            merged += 1
+    missing = max(0, listed - read)  # listed, but the get gave nothing
+    unreadable += missing
+    skip("unreadable", missing)
+    for name in crashed:
+        skip(f"broken {name}")
     # An ids/ record alone names a slug: only a saved summary is a profile.
     saved = not dry_run and _read_profile(store, steam_id)[2] is not None
     if not saved:
@@ -2736,16 +2781,16 @@ def _replay_raw(store, steam_id: str, now: float, dry_run: bool, lookup_name, st
     # slug None: nothing was saved (or a dry run), so no profile is claimed and no Steam ID stands in.
     out = {"slug": slug, "runs": added, "fromRaw": added, "noRaw": 0, "dropped": 0,
            "unreadableUploads": unreadable, "held": held, "rejected": rejected, "new": bool(slug or (dry_run and added))}
-    if not saved and not dry_run:
-        # Nothing to build one from only when every run was held, or left out or refused on purpose. An unread
-        # upload or a run the parser raised on unexpectedly can't be told apart from a failed build, and an ids/ record with no
-        # profile is a profile that was lost.
-        lost = store.get(id_key(steam_id)) is not None
-        if unreadable or crashed or lost:
+    if failed_reads and accepted:  # what was saved lacks an upload; the next rebuild reads them all again
+        raise IngestError(422, "build_failed", f"{len(failed_reads)} upload(s) could not be read: the profile is incomplete.")
+    if not saved:
+        if not dry_run and (lost or accepted):
             raise IngestError(422, "build_failed",
                               f"No profile was built: {unreadable} upload(s) unreadable, {len(crashed)} run(s) raised"
                               + (", and the player's profile is missing." if lost else "."))
-        out["noProfile"] = True
+        if not (lost or (dry_run and added)):
+            out["noProfile"] = True
+            out["skipReasons"] = reasons
     return out
 
 
@@ -3729,6 +3774,9 @@ def _rebuild_pass(targets: list[str], dry_run: bool, parallel: int, links: bool 
         if r.get("noProfile") or (r.get("error") == "no_profile" and not links):
             out["noProfile"] = out.get("noProfile", 0) + 1
             out["held"] += r.get("held", 0)
+            for why, n in r.get("skipReasons", {}).items():
+                reasons = out.setdefault("skipReasons", {})
+                reasons[why] = reasons.get(why, 0) + n
             if no_profile is not None:
                 no_profile.add(sid)
             continue

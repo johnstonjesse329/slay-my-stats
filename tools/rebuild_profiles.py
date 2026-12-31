@@ -534,6 +534,7 @@ def main():
     rebuilt = failed = no_profile = 0
     failed_slugs = []
     rebuilt_ids = []
+    reasons = {}  # why runs and uploads of players with no profile were left out
     print(f"{len(targets)} candidate(s), {workers} at a time.", flush=True)
     # Players are independent and the re-parse is CPU-bound Python, so one process each, a few at
     # once (threads would not overlap it); map keeps the report in order.
@@ -553,6 +554,8 @@ def main():
             continue
         if s.get("noProfile"):  # raw uploads that give no profile; no links to refresh
             no_profile += 1
+            for why, n in s.get("skipReasons", {}).items():
+                reasons[why] = reasons.get(why, 0) + n
             continue
         rebuilt += 1
         rebuilt_ids.append(steam_id)
@@ -588,6 +591,8 @@ def main():
 
     if no_profile:
         print(f"{no_profile} player(s) skipped: nothing to build a profile from.")
+    if reasons:
+        print("Left out of those, by reason: " + ", ".join(f"{why} {n}" for why, n in sorted(reasons.items())) + ".")
     if scoped and not dry_run and not failed:
         # Every profile now carries the current table: the next deploy compares against it.
         rebuild_scope.write_sidecar(store, handler.known_ids_digest(), handler.known_ids())
