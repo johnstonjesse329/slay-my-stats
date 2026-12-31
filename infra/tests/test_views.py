@@ -140,6 +140,7 @@ class DigestEmail(unittest.TestCase):
         with patch.dict(os.environ, env), patch.object(handler, "_get_store", return_value=MemStore()), \
              patch.object(handler, "views_section", views_section), \
              patch.object(handler, "workshop_report", return_value={"items": [], "failed": [], "found": {}, "state": None}), \
+             patch.object(handler.spirenet, "rows", return_value=[]), \
              patch.object(handler, "feedback_sections", lambda now, tally=None, data=None: []), \
              patch.object(handler, "_alert", lambda s, b: sent.append((s, b))):
             handler.digest_handler({}, None)

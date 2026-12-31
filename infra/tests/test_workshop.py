@@ -253,6 +253,7 @@ class HandlerTests(unittest.TestCase):
                 patch.object(handler, "feedback_sections", return_value=[("Feedback " * 8, "f")]), \
                 patch.object(handler, "_send_digest", handler._send_digest if real_send else deliver), \
                 patch.object(workshop, "Fetcher", lambda: steam(**pages)), \
+                patch.object(handler.spirenet, "rows", return_value=[]), \
                 patch.dict(os.environ, {}, clear=False), contextlib.redirect_stdout(io.StringIO()) as out:
             os.environ.pop("ACCESS_LOG_BUCKET", None)
             os.environ.pop("ADOPTION_TABLE", None)
