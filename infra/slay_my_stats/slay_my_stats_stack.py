@@ -421,10 +421,11 @@ PROD_THROTTLES_METRIC = "ProdThrottles"
 THROTTLE_WATCH_PARAM_NAME = "/slay-my-stats/throttle-watch/watermark"
 GAMMA_FUNCTION_PREFIX = "SlayMyStatsGammaStack-"  # what CloudFormation names gamma's functions
 
-# Monthly runaway guard on Lambda + CloudWatch + S3 spend. S3 request bursts pushed a month near
-# $1 while normal months run well under $1, so the cap is $3 (the live budgets are already $3;
-# this keeps a deploy from putting them back to $1).
-KILL_SWITCH_BUDGET_USD = 3
+# Monthly runaway guard on Lambda + CloudWatch + S3 spend, per stage. Both budgets read the same
+# account-wide figure. S3 request bursts and data rebuilds took a month near $3 while normal months
+# run well under $1, so prod's cap is $5 and the test site's stays $3.
+KILL_SWITCH_BUDGET_USD = 5
+GAMMA_KILL_SWITCH_BUDGET_USD = 3
 # The data bucket alarm: past its size (1.2 GB on 2026-12-22, about half of it old versions), under 5 GB.
 DATA_BUCKET_ALARM_BYTES = 3 * 2**30
 # Standing reserved-concurrency caps: the most copies of each function that run at once, and
@@ -1626,7 +1627,7 @@ class SlayMyStatsStack(Stack):
                 budget_type="COST",
                 time_unit="MONTHLY",
                 budget_limit=budgets.CfnBudget.SpendProperty(
-                    amount=KILL_SWITCH_BUDGET_USD, unit="USD",
+                    amount=GAMMA_KILL_SWITCH_BUDGET_USD if gamma else KILL_SWITCH_BUDGET_USD, unit="USD",
                 ),
                 cost_filters={"Service": KILL_SWITCH_SERVICES},
             ),
