@@ -3255,6 +3255,20 @@ def test_shop_bought_judges_a_logged_multiplayer_visit(monkeypatch):
     assert bought_run({"relicsBought": ["RELIC.U"]}, players=2)[1]
 
 
+def test_a_blank_floor_record_is_not_judged_and_not_a_refusal(monkeypatch):
+    entry = {"seat": 0, "floor": 1}
+    monkeypatch.setattr(cp, "_log_visit", lambda e: {"opening": {}, "arrived": 2099, "end": 2099, "gains": 0,
+                                                     "bought": [], "left": Counter(), "affordable": Counter()})
+    for max_hp, unjudged, refused in ((0, [cp.BLANK_FLOOR], 0), (80, [], 1)):  # planted: a filled record still refuses
+        doc = {"players": [{}], "map_point_history": [[node("shop", 0, max_hp=max_hp, gold_gained=0)]],
+               "slay_my_stats_mod": {"shops": [entry]}}
+        run = cp.Run({"timeline": [{}], "shopLog": {"used": 0, "fallback": 1}}, doc, 0, None, RELIC_GAME, parser=39)
+        assert cp.rule_shop_log(run)[2] == unjudged
+        assert run.tally[cp.SHOPLOG, "not used"] == refused
+        assert bool(cp.shop_log_findings(run.tally)) is bool(refused)
+        assert ("shop_log" in cp.unchecked({"shop_log"}, run.tally)) is bool(refused)
+
+
 def test_too_many_refused_log_entries_fail_with_the_reasons():
     tally = Counter({(cp.SHOPLOG, "used"): 10, (cp.SHOPLOG, "not used"): 5,
                      (cp.SHOPLOG, "refused", "the gold does not add up"): 5})

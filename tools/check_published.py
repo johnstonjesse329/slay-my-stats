@@ -4640,6 +4640,7 @@ FLOOR_CARD_EXCEPTIONS = (
 # Read here from the mod's docs/shop-log.md and the run file, apart from shop_balance.py. A shelf slot is the
 # shop's own number: 0 to 6 the cards, 7 to 9 the relics, 10 to 12 the potions, 13 the card removal.
 
+BLANK_FLOOR = "the run file's record of the floor is blank"
 SHOPLOG = "shop log"  # key of the counts of rule_shop_log: (SHOPLOG, what)
 SHOP_LOG_PARSER = 39  # the first parser that reads the log
 SHOPLOG_REFUSED_MOST = 0.05  # of the logged visits; any refusal counts when none is used
@@ -4824,6 +4825,8 @@ def _log_entries(run):
             why = visit if isinstance(visit, str) else _log_agrees(run, n, visit)
         except (TypeError, ValueError, KeyError, AttributeError):
             why = "the run file's record of the floor cannot be read"
+        if why and not isinstance(visit, str) and run.stats[n].get("max_hp") == 0:
+            why = BLANK_FLOOR  # a floor the game never closed (a scripted run jumping rooms): nothing to compare with
         if why:
             refused.append((n, why))
         else:
@@ -4890,7 +4893,7 @@ def rule_shop_log(run):
             return 1, [("shopLog", run.pub["shopLog"], None)]
         return 0, []
     run.tally[SHOPLOG, "runs"] += 1
-    bad, checked, unjudged = [], 0, []
+    bad, checked, unjudged, blank, real = [], 0, [], 0, 0
     for seat in range(len(run.doc.get("players") or [])):
         who = run if seat == run.seat else Run(run.pub, run.doc, seat, None, run.game, name=run.name,
                                                parser=run.parser)
@@ -4898,8 +4901,13 @@ def rule_shop_log(run):
         used, refused = _logged(who)
         checked += len(used)
         run.tally[SHOPLOG, "used"] += len(used)
-        run.tally[SHOPLOG, "not used"] += len(refused)
         for _, why in refused:
+            if why == BLANK_FLOOR:  # not a refusal: the file says nothing about the floor either way
+                unjudged.append(why)
+                blank += 1
+                continue
+            real += 1
+            run.tally[SHOPLOG, "not used"] += 1
             run.tally[SHOPLOG, "refused", why] += 1
         replays = {shop["n"]: shop for shop in _card_nodes(who)}
         removals, before = 0, {}
@@ -4918,6 +4926,8 @@ def rule_shop_log(run):
                 run.tally[SHOPLOG, "prices compared"] += 1
                 if replayed != price:
                     bad.append((f"floor {n} seat {seat} slot {slot} {item} price: logged, replayed", price, replayed))
+    if blank and not checked and not real:
+        run.tally[SHOPLOG, "all blank"] += 1
     if type(run.parser) is not int or run.parser < SHOP_LOG_PARSER:
         unjudged.append(f"parsed before v{SHOP_LOG_PARSER}: the shop log is not read")
         return int(checked > 0), bad, unjudged
@@ -5914,7 +5924,8 @@ def unchecked(rule_names, checked, check_least=False, scale=1):
     check of the full data) those that checked fewer items than their `least` times `scale`. A skipped rule that
     checked nothing is excused, and one that raised or ran out of time is reported as that instead. relic_rolls is excused while no
     run has a chest log, or while every run that has one was quit before the game saved the chest;
-    damage_owner while no multiplayer run publishes a fight's damage by seat; shop_log while no run has a shop log; card_table without card_shop.json."""
+    damage_owner while no multiplayer run publishes a fight's damage by seat; shop_log while no run has a shop log
+    with a visit on a floor the run file filled in; card_table without card_shop.json."""
     skipped = {k[1] for k in checked if isinstance(k, tuple) and k[0] == SKIPPED}
     broken = {k[1] for k in checked if isinstance(k, tuple) and k[0] in (CRASHED, UNFINISHED)}
     empty = [r.name for r in RULES if r.name in rule_names and r.name not in broken
@@ -5924,7 +5935,7 @@ def unchecked(rule_names, checked, check_least=False, scale=1):
         empty.remove("relic_rolls")
     if "damage_owner" in empty and not checked[OWNER, "runs with shares"]:
         empty.remove("damage_owner")
-    if "shop_log" in empty and not checked[SHOPLOG, "runs"]:
+    if "shop_log" in empty and checked[SHOPLOG, "runs"] == checked[SHOPLOG, "all blank"]:
         empty.remove("shop_log")
     if "card_table" in empty and not CARD_SHOP.is_file():
         empty.remove("card_table")
