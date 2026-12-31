@@ -17,7 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -29,8 +29,25 @@ UNJUDGED = "the local number check could not judge"   # a person may waive this 
 PREFIXES = ("users/", "ids/", "raw/", "telemetry/", "mod/", "analytics/deploy/")
 
 
+# Release and test tooling: the page rules list it only because the site build imports some of it, and it makes no figure.
+ORCHESTRATION = frozenset(f"tools/{n}.py" for n in (
+    "areas", "auto_queue", "auto_snapshot", "build_watch", "carry", "check_domains", "cpu_affinity", "daily_tests",
+    "detach", "export_check", "intent_check", "progress", "release", "release_run", "run_lock", "run_tests",
+    "select_tests", "ship", "ui_checks", "ui_closure", "upload_check"))
+
+
+def makes_numbers(path: str, rules) -> bool:
+    """A tracked file that can change a published figure or its check: one a rule lists in `needs`, or the checks."""
+    from number_checks import registry
+    if registry.irrelevant(path) or path in ORCHESTRATION:
+        return False
+    if registry.checks_changed(path) or path in ("tools/number_check.py", "tools/release_data_check.py"):
+        return True
+    return any(PurePosixPath(path).full_match(n) for rule in rules for n in rule.needs)
+
+
 def digest(repo, ref: str, inputs: dict, folder=None) -> str:
-    """Every tracked file of `ref` that can change a figure (docs and tests cannot), the rebuild inputs
+    """The tracked files of `ref` that make or check numbers (makes_numbers), the rebuild inputs
     (parser, stats layout, log reading, known game IDs) and the ignored game data the rules read in `folder`
     (`repo` when not given)."""
     for path in (ROOT, ROOT / "tools", ROOT / "tools" / "power_curve", ROOT / "infra" / "lambda" / "ingest"):
@@ -38,8 +55,9 @@ def digest(repo, ref: str, inputs: dict, folder=None) -> str:
             sys.path.append(str(path))
     from number_checks import registry
     tree = release.glines(repo, "ls-tree", "-r", "--full-tree", ref)
-    code = sorted(line for line in tree if not registry.irrelevant(line.split("\t", 1)[1]))
-    ignored = registry.ignored_hashes(folder or repo, registry.all_rules())
+    rules = registry.all_rules()
+    code = sorted(line for line in tree if makes_numbers(line.split("\t", 1)[1], rules))
+    ignored = registry.ignored_hashes(folder or repo, rules)
     return hashlib.sha256(json.dumps([code, inputs, ignored], sort_keys=True).encode()).hexdigest()
 
 

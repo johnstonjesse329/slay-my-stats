@@ -9,7 +9,7 @@ import datetime
 import json
 import os
 import subprocess
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import ship
 
@@ -55,9 +55,21 @@ def stage_cost() -> tuple[float, float]:
     return ((BACKUP_GETS + REBUILD_GETS) * USD_PER_1000_GETS / 1000, (BACKUP_GB + REBUILD_GB) * USD_PER_GB)
 
 
-def check(say, log: Path, spend_ok: str = "", warn_only: bool = False) -> bool:
+# What can make a deploy rebuild every stored run: deploy.profile_rebuild_inputs() reads these (and the known game IDs,
+# which change with the data files and their builder).
+REBUILD_FROM = ("run.py", "infra/lambda/ingest/*", "tools/power_curve/derive_telemetry.py", "tools/build_known_ids.py",
+                "tools/deploy.py", "tools/rebuild_*", "[!/]*.json", "tools/game_builds_policy.json")
+
+
+def may_rebuild(changed) -> bool:
+    """Whether a release changing these files can rebuild runs. None (unknown) counts as yes."""
+    return changed is None or any(PurePosixPath(f).full_match(p) for f in changed for p in REBUILD_FROM)
+
+
+def check(say, log: Path, spend_ok: str = "", warn_only: bool = False, changed=None) -> bool:
     """Prints the spend lines. False when the release must stop. `log` gets a line each time `spend_ok` overrides."""
-    requests, transfer = stage_cost()
+    rebuild = may_rebuild(changed)
+    requests, transfer = stage_cost() if rebuild else (0.0, 0.0)
     expected = (requests + transfer) * len(STAGES)
     try:
         actual, why = read_spend(), ""
@@ -65,7 +77,9 @@ def check(say, log: Path, spend_ok: str = "", warn_only: bool = False) -> bool:
         actual, why = None, str(e)
     say(f"spend: this month (budget {BUDGET}): " + (f"${actual:.2f}" if actual is not None else f"UNREADABLE ({why})"))
     say(f"spend: limit ${LIMIT:.2f}, a release stops above ${STOP_AT:.2f} (70%)")
-    for stage in STAGES:
+    if not rebuild:
+        say("spend: nothing in this release can rebuild runs, so no rebuild or backup is counted")
+    for stage in STAGES if rebuild else ():
         say(f"spend: ESTIMATE {stage}: {BACKUP_GETS:,} backup + {REBUILD_GETS:,} rebuild GETs ${requests:.4f}, "
             f"{BACKUP_GB} GB backup + {REBUILD_GB} GB rebuild transfer ${transfer:.3f}")
     say(f"spend: ESTIMATE this release: ${expected:.2f}")

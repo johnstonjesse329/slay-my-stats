@@ -143,6 +143,7 @@ TOOL_TESTS = (
     "tools/test_whats_at.py",
     "tools/test_work_status.py",
     "tools/test_areas.py",
+    "tools/test_carry.py",
     "tools/test_worktree_remove.py",
 )
 # What TOOL_TESTS test. tools/test_select_tests.py fails when one of them reaches a tool that is neither here nor in
@@ -164,6 +165,7 @@ WORKFLOW = (
         "cpu_affinity",
         "daily_data_check",
         "areas",
+        "carry",
         "daily_tests",
         "data_only_snapshot",
         "deploy",
