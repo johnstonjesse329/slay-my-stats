@@ -794,14 +794,14 @@ def off_map(doc):
     return False
 
 
-ENC, FLOOR, IDS, TURNS, TAKEN, GROSS, EACH, ACT, COAT = range(9)
+ENC, FLOOR, IDS, TURNS, TAKEN, GROSS, EACH, ACT, COAT, ENDING = range(10)
 
 
 def fights_of(f):
     """The fights of one run that the averages and ratings read, or [] for a run they leave out whole:
     abandoned, auto-played, or with a sign of a debug console command. One fight is (encounter, floor,
     monsters, turns, mean taken less healed, mean taken, each seat's taken less healed, act, could be a
-    Fur Coat fight)."""
+    Fur Coat fight, and for a lost run's fight on its final floor which seats did not survive it, else ())."""
     cached = f.get("_fights")
     if cached is not None:
         return cached
@@ -830,7 +830,12 @@ def fights_of(f):
                 gross = [s.get("damage_taken") or 0 for s in stats]
                 out.append((room["model_id"], floor, tuple(m for m in room["monster_ids"] if m not in PETS),
                             room["turns_taken"], statistics.mean(each), statistics.mean(gross), each, act,
-                            floor > coat and room["turns_taken"] == 1))
+                            floor > coat and room["turns_taken"] == 1, ()))
+    if out and not doc.get("win") and out[-1][FLOOR] == floor:
+        # `stats` is still the final floor's. A seat came through with HP left or a card or relic offer.
+        marks = tuple(not ((s.get("current_hp") or 0) > 0 or s.get("card_choices") or s.get("relic_choices"))
+                      for s in stats)
+        out[-1] = (*out[-1][:ENDING], marks if any(marks) else ())
     return out
 
 
@@ -919,26 +924,36 @@ def line_for(run, x, encounters):
     return how if "turns" in how else None
 
 
-def act_sums(run, encounters, seat=None, fights=None):
-    """One row per act with enough fights to read: each fight against its own winners, the act summed.
-    The fight that ended a lost run is left out. `seat` reads that player's damage, else the mean."""
-    fights = run["fights"] if fights is None else fights
-    last = None if run["won"] or not fights else fights[-1]
-    acts = defaultdict(list)
-    for x in fights:
-        if x is not last and not x[COAT] and (how := line_for(run, x, encounters)):
-            acts[x[ACT]].append((x, how))
-    out = []
-    for act in sorted(acts):
-        part = acts[act]
-        if len(part) < ACT_MIN:
+def ended(x, seat):
+    """Whether this is the ending fight for a seat (None: for every seat)."""
+    marks = x[ENDING]
+    return bool(marks) and (all(marks) if seat is None else seat < len(marks) and marks[seat])
+
+
+def act_parts(run, encounters, seat=None, fights=None):
+    """({act: [fights, turns, winners' turns, taken, winners' taken]} without the ending fight, and what that
+    fight adds as (act, taken, winners' taken), or None). `seat` reads that player's damage, else the mean."""
+    acts, end = {}, None
+    for x in run["fights"] if fights is None else fights:
+        how = line_for(run, x, encounters)
+        if not how:
             continue
-        turns = sum(x[TURNS] for x, _ in part)
-        won_turns = sum(how["turns"] for _, how in part)
-        taken = sum(x[TAKEN] if seat is None else x[EACH][seat] for x, _ in part)
-        won_taken = sum(how["taken"] for _, how in part)
-        out.append((act, turns, won_turns, taken, won_taken))
-    return out
+        taken = x[TAKEN] if seat is None else x[EACH][seat]
+        if ended(x, seat):
+            end = x[ACT], taken, how["taken"]
+        elif not x[COAT]:
+            a = acts.setdefault(x[ACT], [0, 0, 0, 0, 0])
+            a[0] += 1
+            for k, v in enumerate((x[TURNS], how["turns"], taken, how["taken"]), 1):
+                a[k] += v
+    return dict(sorted(acts.items())), end
+
+
+def act_sums(run, encounters, seat=None, fights=None):
+    """One row per act with enough fights to read: each fight against its own winners, the act summed. The
+    ending fight is left out (reading decides whether it counts)."""
+    return [(act, *sums) for act, (count, *sums) in act_parts(run, encounters, seat, fights)[0].items()
+            if count >= ACT_MIN]
 
 
 def ratio(turns, won_turns, taken, won_taken):
@@ -982,14 +997,47 @@ def cuts_of(runs, encounters):
     return {"acts": [quarters(by_act[act]) for act in sorted(by_act)], "run": quarters(totals)}
 
 
+def marks(sums, cut):
+    """[verdict, speed mark, damage mark] of (turns, winners' turns, taken, winners' taken)."""
+    pace, guard = ratio(*sums)
+    return [verdict(pace, guard, cut), band(pace, cut["pace"]), band(guard, cut["guard"])]
+
+
 def reading(run, encounters, cuts, seat=None, fights=None):
-    """"op", "behind", "meeting" or "ahead", or None for a run with no act to read."""
-    rows = act_sums(run, encounters, seat, fights)
-    if not rows:
-        return None
+    """"op", "behind", "meeting" or "ahead", or None for a run with no act to read. The ending fight adds its
+    damage taken, and winners', only where that lowers the damage ratio, and no turns. It never makes an act
+    read ahead by filling it up, nor lifts a mark of the run."""
+    parts, end = act_parts(run, encounters, seat, fights)
+    order = ("behind", "meeting", "ahead")
     cut = lambda act: cuts["acts"][act] if act < len(cuts["acts"]) else cuts["run"]
-    ahead = {row[0] for row in rows if verdict(*ratio(*row[1:]), cut(row[0])) == "ahead"}
-    return "op" if OP_ACTS <= ahead else verdict(*whole_run(rows), cuts["run"])
+    add = lambda x, y: [i + j for i, j in zip(x, y)]
+    extra = end and [0, 0, end[1], end[2]]
+    lowers = lambda x: ratio(*add(x, extra))[1] < ratio(*x)[1]
+    pool, without, ahead, rated = [0] * 4, [0] * 4, set(), 0
+    for act, (count, *sums) in parts.items():
+        shown = sums if count >= ACT_MIN else None
+        if end and end[0] == act and count + 1 >= ACT_MIN and lowers(sums):
+            both = add(sums, extra)
+            if shown or marks(both, cut(act))[0] != "ahead":
+                shown = both
+        if not shown:
+            continue
+        rated += 1
+        if marks(shown, cut(act))[0] == "ahead":
+            ahead.add(act)
+        pool = add(pool, sums)
+        if count >= ACT_MIN:
+            without = add(without, sums)
+    if not rated:
+        return None
+    total = add(pool, extra) if end and lowers(pool) else pool
+    if without[0]:
+        if any(order.index(now) > order.index(was)
+               for now, was in zip(marks(total, cuts["run"]), marks(without, cuts["run"]))):
+            total = without
+    elif marks(total, cuts["run"])[0] == "ahead":
+        return None
+    return "op" if OP_ACTS <= ahead else marks(total, cuts["run"])[0]
 
 
 def is_op(run, encounters, cuts, seat=None, fights=None):
@@ -1039,9 +1087,13 @@ def gone_fights(f):
             gross = row.get("dmg") or 0
             taken = max(0, gross - (row.get("healed") or 0))
             fights.append((enc, row["floor"] + 1, None, row["turns"], taken, gross, (taken,),
-                           row["act"] - 1, False))
+                           row["act"] - 1, False, ()))
+            last = row
     if not fights:
         return None
+    if (not pub.get("won") and last is pub["timeline"][-1] and not (last.get("hpAfter") or 0) > 0
+            and not any(last.get(k) for k in ("cardsRewarded", "cardsSkipped", "relicsRewarded", "relicsForSale"))):
+        fights[-1] = (*fights[-1][:ENDING], (True,))
     return {"fights": fights, "asc": pub.get("asc") or 0, "coop": bool(pub.get("mp")), "won": bool(pub.get("won")),
             "build": tuple(int(n) for n in re.findall(r"\d+", pub.get("build") or "")), "char": pub.get("char")}
 
@@ -1182,7 +1234,7 @@ def rated(found, encounters):
     for x, removed in zip(found["run"]["fights"], found["removed"]):
         if x[COAT]:
             count = (encounters.get(x[ENC]) or {}).get("count") or 0
-            x = (*x[:COAT], bool(count > 0 and removed and 0 < removed <= count))
+            x = (*x[:COAT], bool(count > 0 and removed and 0 < removed <= count), *x[COAT + 1:])
         out.append(x)
     return out
 

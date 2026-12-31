@@ -4838,16 +4838,42 @@ function furCoatNodes(run, nodes, measured) {
   return marked;
 }
 
-// Whether the player came through a fight node. A card or relic offer only follows a won fight (abandoning a
-// run sets HP to 0, offer or not); without one, it takes HP left over and gold or a potion from the floor.
-const keepSurvived = n => ["cardsRewarded", "cardsSkipped", "relicsRewarded", "relicsForSale"].some(k => n[k]?.length) ||
-  n.hpAfter > 0 && (n.goldGained > 0 || !!n.potionsRewarded?.length);
+// What a fight's reward pays in gold, [least, most], by the kind of fight: EncounterModel.MinGoldReward and
+// MaxGoldReward, three quarters of it from Poverty (ascension 3) on.
+const KEEP_REWARD_GOLD = [{ boss: [100, 100], elite: [35, 45], other: [10, 20] }, { boss: [75, 75], elite: [26, 33], other: [7, 15] }];
+// Gold that can arrive on a fight's floor before its reward does: Maw Bank pays 12 on entering the room, Hand of
+// Greed 20 (25 upgraded) for each kill. Amethyst Aubergine adds 15 to a reward.
+const KEEP_MAW_GOLD = 12, KEEP_HAND_GOLD = [20, 25, 40, 45, 50], KEEP_AUBERGINE_GOLD = 15;
+
+// Whether an abandoned run's final floor shows the fight's gold was taken off its reward screen: abandoning
+// there sets HP to 0 and leaves no card offer. False whenever the gold can't be told from what a fight in
+// progress hands out (and for an event's fight, where the event may have paid it).
+// fight_demand.py's reward_taken.
+const keepRewardTaken = (run, n) => {
+  const gold = n.goldGained || 0;
+  if (!run.end?.abandoned || gold <= 0 || n.fight || /^EVENT\./.test(n.enc || "")) return false;
+  const held = new Set([...(run.finalRelics || []), ...(run.finalDeck || [])].map(x => x?.id || x)
+    .concat([...(run.relicsLost || []), ...(run.cardsLost || [])].map(x => x[0])));
+  const maw = held.has("RELIC.MAW_BANK");
+  if (maw && gold === KEEP_MAW_GOLD) return false;
+  let amounts = maw ? [gold, gold - KEEP_MAW_GOLD] : [gold];
+  if (held.has("CARD.HAND_OF_GREED") && amounts.some(a => KEEP_HAND_GOLD.includes(a))) return false;
+  if (held.has("RELIC.AMETHYST_AUBERGINE")) amounts = amounts.concat(amounts.map(a => a - KEEP_AUBERGINE_GOLD));
+  const enc = keepFight(n), kind = /_BOSS$/.test(enc) ? "boss" : /_ELITE$/.test(enc) ? "elite" : "other";
+  const [least, most] = KEEP_REWARD_GOLD[+(run.asc >= 3)][kind];
+  return amounts.some(a => a >= least && a <= most);
+};
+
+// Whether the player came through a fight node: HP left, a card or relic offer (only a won fight makes one,
+// and abandoning a run sets HP to 0, offer or not), or its gold taken off the reward screen.
+const keepSurvived = (run, n) => n.hpAfter > 0 ||
+  ["cardsRewarded", "cardsSkipped", "relicsRewarded", "relicsForSale"].some(k => n[k]?.length) || keepRewardTaken(run, n);
 
 // The timeline index of the ending fight (the run was lost, the fight is on its final floor and the player
-// did not survive it), or -1. fight_demand.py's run_fights marks the same fight.
+// did not survive it), or -1. fight_demand.py marks the same fight.
 const keepEndingFight = (run, nodes) => {
   const i = nodes.length - 1;
-  return !run.won && i >= 0 && keepFight(nodes[i]) && !keepSurvived(nodes[i]) ? i : -1;
+  return !run.won && i >= 0 && keepFight(nodes[i]) && !keepSurvived(run, nodes[i]) ? i : -1;
 };
 
 // Whatever the map called the room: a "?" room or an event can hide a fight of either kind.
@@ -4993,8 +5019,8 @@ const KEEP_RANK = { behind: 0, meeting: 1, ahead: 2 };
 // fight_demand.py's act_readings and lacking: keep them together. Turns and damage taken
 // are the run file's on every run, logged or not, because winners' averages are built
 // from them. A log adds what a run file can't say.
-// The ending fight (keepEndingFight) counts in its act only if it lowers that act's guard, with winners' turns
-// standing in for its own, and never if the act then reads better, or reaches KEEP_ACT_MIN only to read Hype.
+// The ending fight (keepEndingFight) adds its damage taken, and winners', to its act only if that lowers the act's
+// guard, and never to make an act of KEEP_ACT_MIN read Hype. Its turns count on neither side, so pace is unmoved.
 // Each reading keeps `base`, its totals without that fight; the list's `ending` is what the fight adds.
 function actReadings(run, nodes, measured, partyCosts = null) {
   // A fight_demand.json from before the quarters has nothing to read an act against.
@@ -5014,7 +5040,7 @@ function actReadings(run, nodes, measured, partyCosts = null) {
     const own = keepTaken(n);
     const taken = cost?.taken ?? own, healed = cost?.healed ?? (n.dmg || 0) - own;
     if (i === endAt) {
-      ending = { act: n.act, key: keepIconKey(n), turns: how.turns, winTurns: how.turns, taken, healed, winTaken: how.taken };
+      ending = { act: n.act, key: keepIconKey(n), turns: 0, winTurns: 0, taken, healed, winTaken: how.taken };
       return;
     }
     if (furCoatFight(n, evidence?.[i], d.count, furCoat, true)) {
@@ -5075,7 +5101,7 @@ function actReadings(run, nodes, measured, partyCosts = null) {
       const both = { ...a, ...keepPlus(a, ending), fights: a.fights + 1, healed: a.healed + ending.healed };
       if (keepGuard(both) < keepGuard(a)) {
         const wider = read(both);
-        if (row ? KEEP_RANK[wider.verdict] <= KEEP_RANK[row.verdict] : wider.verdict !== "ahead") { row = wider; counted = true; }
+        if (row || wider.verdict !== "ahead") { row = wider; counted = true; }
       }
     }
     if (!row) continue;
@@ -5092,8 +5118,9 @@ function actReadings(run, nodes, measured, partyCosts = null) {
 
 // fight_demand.py's run_reading: keep them together. A run as a whole, its acts' totals
 // through the same verdict against winning runs' quarters, so it follows from the act
-// cards. The ending fight is added only if it lowers the run's guard, and the run never reads better than
-// without it (with no act rated without it, never Hype). OP is both of the late acts reading ahead, and takes no win.
+// cards. The ending fight is added only if it lowers the run's guard. Neither the verdict nor the speed or damage
+// mark is ever better than without it (with no act rated without it, never Hype). OP is both of the late acts
+// reading ahead, and takes no win.
 function runReading(acts) {
   if (!acts.length) return null;
   const total = list => list.reduce((sum, a) => keepPlus(sum, a.base), { turns: 0, winTurns: 0, taken: 0, winTaken: 0 });
@@ -5110,8 +5137,11 @@ function runReading(acts) {
   if (!without.length) {
     if (whole.verdict === "ahead") return null;
   } else {
+    // An act rated only with the ending fight brings its other fights along: they can't lift the run either.
     const base = read(total(without));
-    if (KEEP_RANK[whole.verdict] > KEEP_RANK[base.verdict]) { whole = base; counted = false; }
+    const marks = x => [x.verdict, keepMark(x.pace, cut.pace), keepMark(x.guard, cut.guard)];
+    const was = marks(base);
+    if (marks(whole).some((mark, i) => KEEP_RANK[mark] > KEEP_RANK[was[i]])) { whole = base; counted = false; }
   }
   const op = KEEP_OP_ACTS.every(act => acts.some(a => a.act === act && a.verdict === "ahead"));
   return { ...whole, op, ending: end ? counted ? "counted" : "left" : null };
@@ -5141,10 +5171,10 @@ function keepRule(winTaken, cut) {
 // One measure on a tooltip's meter: Hype, Mid and Rough zones side by side, the figure on a
 // pointer, and the two cut points under the zone edges. aheadEnd is where the Hype zone stops
 // (0 for none) and behindAt where Rough starts, in the measure's own units.
-function keepTipMeter(name, value, vs, aheadEnd, behindAt, cuts, mark = value) {
+function keepTipMeter(name, value, vs, aheadEnd, behindAt, cuts) {
   const top = Math.max(behindAt * 1.3, value * 1.1, 1);
   const pct = v => Math.min(100, Math.max(0, v / top * 100));
-  const aheadW = aheadEnd > 0 ? pct(aheadEnd) : 0, lowAt = pct(behindAt), at = pct(mark);
+  const aheadW = aheadEnd > 0 ? pct(aheadEnd) : 0, lowAt = pct(behindAt), at = pct(value);
   const zone = (tone, w) => `<span class='kt-zone ${tone}' style='flex:${w} 1 0'>${keepBarsHtml(tone, 3, KEEP_WORDS[tone], ` aria-hidden="true"`)}</span>`;
   const cut = (w, text, cls = "") => `<span class='kt-cut ${cls}' style='flex:${w} 1 0'>${text}</span>`;
   return `<div class='kt-row'><div class='kt-head'><span>${name}</span><b>${value}</b><span class='kt-vs'>avg win ${vs}</span></div>` +
@@ -5182,8 +5212,7 @@ function keepReadingMeters(x) {
   return {
     held, speed,
     damage: keepTipMeter("Damage taken", Math.round(x.taken), Math.round(x.winTaken), hype + 1, low, [`≤ ${hype}`, `≥ ${low}`]),
-    turns: keepTipMeter("Fight turns", keepTurnsText(x.turns), +x.winTurns.toFixed(1), fast + 1, slow, [`≤ ${fast}`, `≥ ${slow}`],
-      keepTurnsAt(x.turns, speed, fast, slow)),
+    turns: keepTipMeter("Fight turns", x.turns, +x.winTurns.toFixed(1), fast + 1, slow, [`≤ ${fast}`, `≥ ${slow}`]),
   };
 }
 
@@ -5204,12 +5233,6 @@ const KEEP_ENDING_TEXT = {
 // no winners' line to be read against.
 const keepEndingNote = (run, r) => keepEndingFight(run, run.timeline || []) < 0 ? "" :
   KEEP_ENDING_TEXT[r.ending] || "Not counting the fight that ended it.";
-
-// Fight turns can carry winners' turns for the ending fight, so they aren't always whole. keepTurnsAt is where
-// they sit on a meter: inside the zone of the speed they read as.
-const keepTurnsText = turns => +turns.toFixed(1);
-const keepTurnsAt = (turns, speed, fast, slow) => speed === "ahead" ? Math.min(turns, fast) :
-  speed === "behind" ? Math.max(turns, slow) : Math.min(Math.max(turns, fast + 1), slow - 0.01);
 
 // A run's reading in the header or rating card, or just its mark in the run list. `reading`
 // is another reading of the same run to show instead of the run's own: the party's.
@@ -5337,14 +5360,14 @@ function renderKeepActs(run, nodes, measured) {
   // and (when it has room) its word, the act's own figure on a pointer, and the two cut points under the zone edges they belong to. The meter runs a
   // little past Rough.
   // aheadEnd is where the Hype zone stops (0 for none), low where Rough starts.
-  const meter = (taken, aheadEnd, low, label, hover = true, mark = taken) => {
+  const meter = (taken, aheadEnd, low, label, hover = true) => {
     const top = Math.max(low * 1.3, taken * 1.1, 1);
     const pct = v => Math.min(100, Math.max(0, v / top * 100));
     const hype = aheadEnd - 1;
     const hypeW = aheadEnd > 0 ? pct(aheadEnd) : 0, lowAt = pct(low);
     const zone = (tone, w, text) => `<span class="ks-zone ${tone}" style="flex:${w} 1 0"><b aria-hidden="true">${keepBarsHtml(tone, 3, KEEP_WORDS[tone], ` aria-hidden="true"`)}</b><span class="ks-word">${text}</span></span>`;
     const cut = (cls, w, text) => `<span class="ks-cut ${cls}" style="flex:${w} 1 0">${text}</span>`;
-    const at = pct(mark);
+    const at = pct(taken);
     return `<div class="keep-meter" role="img" aria-label="${label}"${hover ? ` title="${label}"` : ""}>` +
       `<div class="ks-bar">` +
       (hypeW ? zone("ahead", hypeW, KEEP_WORDS.ahead) : "") + zone("meeting", lowAt - hypeW, KEEP_WORDS.meeting) + zone("behind", 100 - lowAt, KEEP_WORDS.behind) +
@@ -5390,10 +5413,8 @@ function renderKeepActs(run, nodes, measured) {
     const cuts = keepCuts(x.winTaken, x.cut.guard), { fast, slow } = keepTurnCuts(x);
     const held = keepMark((x.winTaken + 1) / (x.taken + 1), x.cut.guard), speed = keepMark(x.winTurns / x.turns, x.cut.pace);
     const taken = Math.round(x.taken);
-    const turns = keepTurnsText(x.turns);
-    return [row(keepIcon("turns", KEEP_DEMAND_COLOR), "Fight turns", turns, { vs: vs(x.winTurns, "turns") }) +
-      meter(turns, fast >= 1 ? fast + 1 : 0, slow, `Fight turns ${turns}: ${KEEP_WORDS[speed]}. Hype at ${fast} or fewer, Rough at ${slow} or more.`, false,
-        keepTurnsAt(x.turns, speed, fast, slow)),
+    return [row(keepIcon("turns", KEEP_DEMAND_COLOR), "Fight turns", x.turns, { vs: vs(x.winTurns, "turns") }) +
+      meter(x.turns, fast >= 1 ? fast + 1 : 0, slow, `Fight turns ${x.turns}: ${KEEP_WORDS[speed]}. Hype at ${fast} or fewer, Rough at ${slow} or more.`, false),
       row(keepIcon("taken", KEEP_LINES.taken.color), "Damage taken", taken, { vs: vs(x.winTaken, "damage") }) +
       meter(taken, cuts.hype >= 0 ? cuts.hype + 1 : 0, cuts.low, `Damage taken ${taken}: ${KEEP_WORDS[held]}. ${keepRule(x.winTaken, x.cut)}`)];
   };

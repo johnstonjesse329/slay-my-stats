@@ -2,7 +2,8 @@
 
 For every run of every profile under --site (the public users/ files, downloaded) it checks that
   - js/run-detail.js and fight_demand.py give the same acts and the same run reading,
-  - no lost run or act reads better than the same reading with its ending fight left out,
+  - in no lost run or act is the verdict, speed mark or damage mark better than with its ending fight left out,
+  - the ending fight adds nothing to fight turns,
   - the displayed totals give the displayed verdict,
 and counts the runs whose rating differs from --base (the code at that git revision). It also checks that
 the winners' table and cut points built from those runs are byte-identical to --base's. Exit 1 on any failure.
@@ -42,7 +43,7 @@ function grab(name) {
 }
 const names = ["KEEP_ACT_MIN", "KEEP_OP_ACTS", "keepTier", "keepTaken", "keepWinners", "keepFight",
   "furCoatPickupFloor", "furCoatFight", "keepMark", "keepVerdict", "keepActCut", "measuredStrengthByNode",
-  "keepSurvived", "keepEndingFight", "keepPlus", "keepGuard", "KEEP_RANK", "actReadings", "runReading"];
+  "KEEP_REWARD_GOLD", "KEEP_MAW_GOLD", "keepRewardTaken", "keepSurvived", "keepEndingFight", "keepPlus", "keepGuard", "KEEP_RANK", "actReadings", "runReading"];
 const input = JSON.parse(fs.readFileSync(0, "utf8"));
 const code = `
 const DATA = { fightDemand: input.demand, measuredRuns: {} };
@@ -62,7 +63,8 @@ def page_readings(root, demand, runs, tmp):
     """What root's js/run-detail.js reads from each run."""
     harness = Path(tmp) / "harness.js"
     harness.write_text(NODE, encoding="utf-8")
-    keys = ("won", "asc", "mp", "ts", "timeline", "relicsAdded", "relicsLost", "finalRelics")
+    keys = ("won", "asc", "mp", "ts", "timeline", "relicsAdded", "relicsLost", "finalRelics", "finalDeck",
+            "cardsLost", "end")
     payload = {"demand": demand, "runs": [{k: r[k] for k in keys if k in r} for r in runs]}
     out = subprocess.run(["node", "--max-old-space-size=4096", str(harness), str(Path(root) / "js" / "run-detail.js")],
                          input=json.dumps(payload), capture_output=True, text=True, encoding="utf-8", timeout=600)
@@ -87,7 +89,7 @@ def pickup_of(run):
 def python_reading(run, demand):
     """What fight_demand.py reads from one stored run, in the shape page_readings returns."""
     fights = fd.timeline_fights(run.get("timeline") or [], demand["encounters"], run["won"], run.get("asc") or 0,
-                                run.get("mp", False), pickup_of(run))
+                                run.get("mp", False), pickup_of(run), held=fd.held_if_abandoned(run))
     acts = fd.act_readings(fights, demand["encounters"], demand["cuts"])
     r = fd.run_reading(acts, demand["cuts"])
 
@@ -106,6 +108,34 @@ def load(path):
 def word(reading):
     r = reading["run"]
     return "Unrated" if not r else "OP" if r["op"] else {"ahead": "Hype", "meeting": "Mid", "behind": "Rough"}[r["verdict"]]
+
+
+def better_than(got, bare, cuts):
+    """What a lost run's reading gets better from its ending fight, against `bare`, the same run read with that
+    fight left out: every mark per act and for the run."""
+    out = set()
+    before = {a["act"]: a for a in bare["acts"]}
+    pairs = [(a, before.get(a["act"]), fd.act_cut(cuts, a["act"]), "an act") for a in got["acts"]]
+    if got["run"]:
+        pairs.append((got["run"], bare["run"], cuts["run"], "a run"))
+    for now, was, cut, what in pairs:
+        if was is None:
+            if now["verdict"] == "ahead":
+                out.add(f"{what} rated only through the ending fight reads Hype")
+            continue
+        for name, a, b in zip(("verdict", "speed mark", "damage mark"), marks_of(now, cut), marks_of(was, cut)):
+            if RANK[a] > RANK[b]:
+                out.add(f"{what}'s {name} is better than with the ending fight left out")
+        if what == "an act" and (now["turns"], now["winTurns"]) != (was["turns"], was["winTurns"]):
+            out.add("the ending fight added fight turns")
+    if got["run"] and bare["run"] and got["run"]["op"] > bare["run"]["op"]:
+        out.add("a run reads OP only through the ending fight")
+    return out
+
+
+def marks_of(x, cut):
+    return (x["verdict"], fd.mark(x["winTurns"] / x["turns"], cut["pace"]),
+            fd.mark((x["winTaken"] + 1) / (x["taken"] + 1), cut["guard"]))
 
 
 def base_code(rev, tmp):
@@ -164,6 +194,7 @@ def main():
         before = page_readings(old_root, demand, runs, tmp)
         same_winners = winners_bytes(old, runs, demand["encounters"]) == winners_bytes(fd, runs, demand["encounters"])
     moved, counts, ending, movers = (collections.Counter() for _ in range(4))
+    raised = []
     for run, got, bare, was in zip(runs, page, left_out, before):
         who = run.get("ts")
         if got != python_reading(run, demand):
@@ -178,6 +209,8 @@ def main():
                 failures["a won run's rating changed"].append(who)
             elif why == "ending fight" and word(was) != "Unrated" and order.index(word(got)) > order.index(word(was)):
                 failures["an ending fight raised a rating"].append(who)
+            if order.index(word(got)) > order.index(word(was)) and word(was) != "Unrated":
+                raised.append(f"{word(was)} -> {word(got)} {why} {who}")
         counts["won" if run["won"] else "lost"] += 1
         for x in [*got["acts"], *([got["run"]] if got["run"] else [])]:
             pace, guard = x["winTurns"] / x["turns"], (x["winTaken"] + 1) / (x["taken"] + 1)
@@ -187,15 +220,9 @@ def main():
         if run["won"] or not ending_at(run):
             continue
         ending[(got["run"] or {}).get("ending")] += 1
-        if got["run"] and bare["run"] and (RANK[got["run"]["verdict"]] > RANK[bare["run"]["verdict"]]
-                                           or got["run"]["op"] > bare["run"]["op"]):
-            failures["lost run reads higher than with the ending fight left out"].append(who)
-        if got["run"] and not bare["run"] and got["run"]["verdict"] == "ahead":
-            failures["a run rated only through the ending fight reads Hype"].append(who)
-        unrated = {a["act"]: a for a in bare["acts"]}
-        for a in got["acts"]:
-            if RANK[a["verdict"]] > (RANK[unrated[a["act"]]["verdict"]] if a["act"] in unrated else RANK["meeting"]):
-                failures["act of a lost run reads higher than with the ending fight left out"].append(who)
+        broken = better_than(got, bare, demand["cuts"])
+        for what in broken:
+            failures[what].append(who)
     print(f"runs read: {len(runs)} ({counts['won']} won, {counts['lost']} lost) against {args.base}")
     print(f"lost runs with an ending fight: {sum(ending.values())} "
           f"(counted {ending['counted']}, left out {ending['left']}, no run reading {ending[None]})")
@@ -203,6 +230,8 @@ def main():
     for change, n in sorted(moved.items(), key=lambda kv: -kv[1]):
         print(f"  {change}: {n}")
     print(f"  by cause: {dict(movers)}")
+    print(f"ratings that go up (from a rated one): {len(raised)} "
+          f"{dict(collections.Counter(r.rsplit(' ', 1)[0] for r in raised))}")
     print(f"winners' lines and cut points byte-identical to {args.base}: {same_winners}")
     if not same_winners:
         failures["winners' lines or cut points changed"].append("all")
@@ -216,7 +245,8 @@ def main():
 def ending_at(run):
     """Whether the run's last node is its ending fight."""
     tl = run.get("timeline") or []
-    return bool(not run["won"] and tl and tl[-1].get("turns") and not fd.node_survived(tl[-1]))
+    return bool(not run["won"] and tl and tl[-1].get("turns")
+                and not fd.node_survived(tl[-1], run.get("asc") or 0, fd.held_if_abandoned(run)))
 
 
 if __name__ == "__main__":

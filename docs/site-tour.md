@@ -51,8 +51,8 @@ the character in the list, the start time in place of the date for attempts on t
 the run's header with links to the others.
 
 A run and each of its acts are rated Hype, Mid or Rough against the average win on the same fights. In a lost
-run, the fight you did not survive on the final floor counts only if it lowers the rating: its damage counts, and
-its turns are read as the winners' own, so it earns nothing for speed. Dying never raises a rating. The act card
+run, the fight you did not survive on the final floor counts only if it lowers the rating: its damage counts and
+its turns don't, so it earns nothing for speed. Dying never raises a rating. The act card
 shows that fight's icon with a red cross, and hovering or tapping it says whether it counted. A fight you got
 through counts like any other, even if an event killed you later or you abandoned after taking the rewards.
 

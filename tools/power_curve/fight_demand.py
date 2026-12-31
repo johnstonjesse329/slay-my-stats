@@ -188,24 +188,60 @@ def _assisted(raw) -> bool:
     return run_module.is_assisted_upload(raw)
 
 
-def survived(hp, offered, paid):
-    """Whether a player came through a fight floor. A card or relic offer only follows a won fight (abandoning
-    a run sets HP to 0, offer or not); without one, it takes HP left over and gold or a potion from the floor.
-    `keepSurvived` on the page."""
-    return bool(offered or (hp and hp > 0 and paid))
+# What a fight's reward pays in gold, (least, most), by the kind of fight: EncounterModel.MinGoldReward and
+# MaxGoldReward, three quarters of it from Poverty (ascension 3) on.
+REWARD_GOLD = ({"boss": (100, 100), "elite": (35, 45), "other": (10, 20)},
+               {"boss": (75, 75), "elite": (26, 33), "other": (7, 15)})
+# Gold that can arrive on a fight's floor before its reward does: Maw Bank pays 12 on entering the room, Hand of
+# Greed 20 (25 upgraded) for each kill. Amethyst Aubergine adds 15 to a reward.
+MAW_GOLD, HAND_GOLD, AUBERGINE_GOLD = 12, (20, 25, 40, 45, 50), 15
+OFFERS = ("cardsRewarded", "cardsSkipped", "relicsRewarded", "relicsForSale")
+
+
+def reward_taken(node, asc, held):
+    """Whether an abandoned run's final floor shows the fight's gold was taken off its reward screen:
+    abandoning there sets HP to 0 and leaves no card offer. held is the ids of the relics and cards the run
+    had, or None for a run that was not abandoned. False whenever the gold can't be told from what a fight in
+    progress hands out (and for an event's fight, where the event may have paid it). `keepRewardTaken` on the
+    page."""
+    gold = node.get("goldGained") or 0
+    enc = node.get("enc") or ""
+    if held is None or gold <= 0 or node.get("fight") or enc.startswith("EVENT."):
+        return False
+    maw = "RELIC.MAW_BANK" in held
+    if maw and gold == MAW_GOLD:
+        return False
+    amounts = [gold, gold - MAW_GOLD] if maw else [gold]
+    if "CARD.HAND_OF_GREED" in held and any(a in HAND_GOLD for a in amounts):
+        return False
+    if "RELIC.AMETHYST_AUBERGINE" in held:
+        amounts += [a - AUBERGINE_GOLD for a in amounts]
+    kind = "boss" if enc.endswith("_BOSS") else "elite" if enc.endswith("_ELITE") else "other"
+    least, most = REWARD_GOLD[asc >= 3][kind]
+    return any(least <= a <= most for a in amounts)
+
+
+def held_if_abandoned(run):
+    """reward_taken's held, from a stored site run."""
+    if not (run.get("end") or {}).get("abandoned"):
+        return None
+    ids = {x.get("id") if isinstance(x, dict) else x
+           for x in [*(run.get("finalRelics") or []), *(run.get("finalDeck") or [])]}
+    return ids | {x[0] for x in [*(run.get("relicsLost") or []), *(run.get("cardsLost") or [])]}
 
 
 def stats_survived(stats):
-    """survived, from one player's `player_stats` entry of a run file."""
-    return survived(stats.get("current_hp"), stats.get("card_choices") or stats.get("relic_choices"),
-                    stats.get("gold_gained") or any(p.get("was_picked") for p in stats.get("potion_choices") or ()))
+    """Whether a player came through a fight floor, from their `player_stats` entry of a run file: HP left, or a
+    card or relic offer. The reward screen's gold (reward_taken) is for abandoned runs, which run_fights never
+    reads."""
+    hp = stats.get("current_hp")
+    return bool(hp and hp > 0 or stats.get("card_choices") or stats.get("relic_choices"))
 
 
-def node_survived(node):
-    """survived, from a site timeline node."""
-    return survived(node.get("hpAfter"),
-                    any(node.get(k) for k in ("cardsRewarded", "cardsSkipped", "relicsRewarded", "relicsForSale")),
-                    node.get("goldGained") or node.get("potionsRewarded"))
+def node_survived(node, asc=0, held=None):
+    """The same from a site timeline node, `keepSurvived` on the page."""
+    hp = node.get("hpAfter")
+    return bool(hp and hp > 0 or any(node.get(k) for k in OFFERS) or reward_taken(node, asc, held))
 
 
 def ended(f, seat=None):
@@ -298,10 +334,10 @@ def run_fights(runs, any_mode=False):
     return out
 
 
-def timeline_fights(nodes, demand, won, asc, mp, pickup=math.inf, removed_by_floor=None):
+def timeline_fights(nodes, demand, won, asc, mp, pickup=math.inf, removed_by_floor=None, held=None):
     """One run's fights as the run page reads them: from its stored timeline (act counted from 1, floor
     from 0), for the player whose timeline it is. Unlike run_fights it keeps only fights demand knows, and
-    marks Fur Coat fights the page's way, from the log's removed HP by floor number."""
+    marks Fur Coat fights the page's way, from the log's removed HP by floor number. held: reward_taken's."""
     removed_by_floor = removed_by_floor or {}
     fights = []
     for i, n in enumerate(nodes):
@@ -309,7 +345,7 @@ def timeline_fights(nodes, demand, won, asc, mp, pickup=math.inf, removed_by_flo
         d = demand.get(enc)
         if not d:
             continue
-        ending = not won and i == len(nodes) - 1 and not node_survived(n)
+        ending = not won and i == len(nodes) - 1 and not node_survived(n, asc, held)
         rem = removed_by_floor.get(n["floor"] + 1) if math.isfinite(pickup) else None
         fights.append({"enc": enc, "act": n["act"] - 1, "t": n["turns"], "asc": asc, "coop": mp,
                        "taken": max(0, (n.get("dmg") or 0) - (n.get("healed") or 0)),
@@ -491,7 +527,7 @@ RANK = {"behind": 0, "meeting": 1, "ahead": 2}
 
 class Acts(list):
     """A run's act rows. `ending` is what the ending fight adds, or None: {act, turns, winTurns, taken,
-    winTaken}, winners' turns standing in for its own."""
+    winTaken}, its turns 0 on both sides."""
     ending = None
 
 
@@ -517,7 +553,7 @@ def split_acts(fights, demand, taken, seat=None):
         if f["enc"] not in demand or not (how := winners_of(f, demand[f["enc"]])):
             continue
         if ended(f, seat):
-            ending = {"act": f["act"], "turns": how["turns"], "winTurns": how["turns"], "taken": taken(f),
+            ending = {"act": f["act"], "turns": 0, "winTurns": 0, "taken": taken(f),
                       "winTaken": how["taken"]}
         elif not f.get("possible_fur_coat"):
             a = acts.setdefault(f["act"], {"fights": 0, "turns": 0, "winTurns": 0, "taken": 0, "winTaken": 0})
@@ -548,8 +584,8 @@ def act_totals(fights, demand, taken=lambda f: f["taken"], seat=None):
 def act_readings(fights, demand, cuts, taken=lambda f: f["taken"], seat=None):
     """act_totals, each act read against its own act's quarters of winning acts. pace and
     guard make the verdict and each has its own mark, speed and held; each says why.
-    The ending fight counts in its act only if it lowers that act's guard, and never if the act
-    then reads better, or reaches ACT_MIN only to read ahead. Each row keeps `base`, its totals
+    The ending fight adds its damage taken, and winners', to its act only if that lowers the act's guard, and
+    never to make an act of ACT_MIN read ahead. Its turns count on neither side. Each row keeps `base`, its totals
     without that fight, and `ending`: whether it counted, None in other acts. The page's
     actReadings is this function; keep them together."""
     acts, ending = split_acts(fights, demand, taken, seat)
@@ -570,7 +606,7 @@ def act_readings(fights, demand, cuts, taken=lambda f: f["taken"], seat=None):
             both = plus(a, ending)
             if guard_of(both) < guard_of(a):
                 wider = read(act, a["fights"] + 1, both)
-                if RANK[wider["verdict"]] <= RANK[row["verdict"]] if row else wider["verdict"] != "ahead":
+                if row or wider["verdict"] != "ahead":
                     row, counted = wider, True
         if row:
             out.append({**row, "base": {key: a[key] for key in SUMS}, "baseFights": a["fights"],
@@ -588,12 +624,17 @@ def run_totals(acts):
             "pace": win_turns / turns, "guard": (win_got + 1) / (got + 1)}
 
 
+def marks(row, cut):
+    """A reading's verdict, speed mark and damage mark."""
+    return row["verdict"], mark(row["pace"], cut["pace"]), mark(row["guard"], cut["guard"])
+
+
 def run_reading(acts, cuts):
     """A run as a whole, from its act_readings: their totals through the same verdict,
     against the quarters of winning runs, so it follows from the acts it sits above. None
     with no act to read. op is both OP_ACTS reading ahead, whichever way they got there,
-    and takes no win. The ending fight is added only if it lowers the run's guard, and the run
-    never reads better than without it (with no act rated without it, never ahead). The page's
+    and takes no win. The ending fight is added only if it lowers the run's guard. Neither the verdict nor the
+    speed or damage mark is ever better than without it (with no act rated without it, never ahead). The page's
     runReading is this function; keep them together."""
     if not acts:
         return None
@@ -612,8 +653,9 @@ def run_reading(acts, cuts):
         if whole["verdict"] == "ahead":
             return None
     else:
+        # An act rated only with the ending fight brings its other fights along: they can't lift the run either.
         base = read(total(without))
-        if RANK[whole["verdict"]] > RANK[base["verdict"]]:
+        if any(RANK[now] > RANK[was] for now, was in zip(marks(whole, cuts["run"]), marks(base, cuts["run"]))):
             whole, counted = base, False
     ahead = {a["act"] for a in acts if a["verdict"] == "ahead"}
     return {**whole, "op": OP_ACTS <= ahead, "ending": ("counted" if counted else "left") if end else None}

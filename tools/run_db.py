@@ -1400,9 +1400,9 @@ def fur_coat_pickup(added, lost, picked_floor):
 def rate_run(run, nodes, demand, cuts, pickup=float("inf"), removed_by_floor=None):
     """The site's rating word for one run, or None. run = {won, mp, asc}; nodes = timeline dicts with act,
     floor, turns, dmg, healed, enc, fight (act counted from 1), and on the last one what says whether it was
-    survived (hpAfter, goldGained, the card and relic offers, potionsRewarded)."""
+    survived (hpAfter, goldGained, the card and relic offers). run["held"] is reward_taken's, for an abandoned run."""
     fd = ruler()
-    fights = fd.timeline_fights(nodes, demand, run["won"], run["asc"], run["mp"], pickup, removed_by_floor)
+    fights = fd.timeline_fights(nodes, demand, run["won"], run["asc"], run["mp"], pickup, removed_by_floor, run.get("held"))
     reading = fd.run_reading(fd.act_readings(fights, demand, cuts), cuts)
     if not reading:
         return None
@@ -1450,13 +1450,20 @@ def rate_runs(con, demand_path, measured_path, only=None):
         nodes_of[rid].append({"act": act, "floor": floor, "enc": enc, "fight": fight, "dmg": dmg, "healed": healed,
                               "turns": turns, "relic_picked": picked, "hpAfter": hp_after, "goldGained": gold})
     offers = {"card_rewarded": "cardsRewarded", "card_skipped": "cardsSkipped", "relic_rewarded": "relicsRewarded",
-              "relic_for_sale": "relicsForSale", "potion_rewarded": "potionsRewarded"}
-    last_of = {(rid, nodes[-1]["floor"]): nodes[-1] for rid, nodes in nodes_of.items()}
-    for rid, floor, kind in con.execute(
-            f"SELECT run_id, floor, kind FROM floor_items WHERE kind IN ({', '.join('?' * len(offers))}) AND {mine}",
-            list(offers)).fetchall():
-        if (rid, floor) in last_of:
-            last_of[rid, floor][offers[kind]] = True
+              "relic_for_sale": "relicsForSale"}
+    # Only the final floor of a lost run can hold an ending fight.
+    for rid, kind in con.execute(
+            f"""SELECT f.run_id, f.kind FROM floor_items f
+                JOIN (SELECT t.run_id, max(t.floor) AS floor FROM timeline t JOIN runs r USING (run_id)
+                      WHERE NOT r.won AND r.{mine} GROUP BY t.run_id) l USING (run_id, floor)
+                WHERE f.kind IN ({', '.join('?' * len(offers))})""", list(offers)).fetchall():
+        nodes_of[rid][-1][offers[kind]] = True
+    held = collections.defaultdict(set)  # of lost runs that were abandoned: reward_taken's relics and cards
+    quit_runs = f"SELECT run_id FROM runs WHERE abandoned AND NOT won AND {mine}"
+    for table, column in (("relics", "relic"), ("final_deck", "card"), ("cards_lost", "card")):
+        for rid, item in con.execute(f"SELECT run_id, {column} FROM {table} WHERE run_id IN ({quit_runs})").fetchall():
+            held[rid].add(item)
+    quit_ids = {r[0] for r in con.execute(quit_runs).fetchall()}
     out = []
     for rid, (ts, won, mp, asc, mode) in runs.items():
         if mode == "dread" or not nodes_of.get(rid):
@@ -1467,7 +1474,8 @@ def rate_runs(con, demand_path, measured_path, only=None):
         rem = removed.get(rid)
         if rem is None and math.isfinite(pickup):  # the site's DATA.measuredRuns, keyed by ts
             rem = {m["floor"]: m.get("removed") for m in side.get(str(ts), []) if m.get("removed") is not None}
-        word = rate_run({"won": won, "mp": mp, "asc": asc}, nodes, demand, cuts, pickup, rem)
+        word = rate_run({"won": won, "mp": mp, "asc": asc, "held": held[rid] if rid in quit_ids else None},
+                        nodes, demand, cuts, pickup, rem)
         if word:
             out.append((word, rid))
     if out:

@@ -1922,12 +1922,17 @@ with the damage taken line on another chart.
 
 ### The ending fight counts when it lowers a rating
 
+This replaces the earlier statements in this file that the last or fatal fight of a lost run is left out of act
+and run totals, and that an abandoned run's last fight is read as the one that ended it.
+
 Leaving out the last fight of every lost run let a run that died to a boss after easy fights read Hype with the
-boss missing. The ending fight (run lost, fight on the final floor, not survived) now counts in its act, and in
-the run, only where it lowers the damage ratio. Winners' turns stand in for its own, so it earns no speed. No
-reading may be better than with it left out, and an act it alone brings to three fights is never Hype. A fight
-that was survived counts as any other. Survived means a card or relic offer on that floor (abandoning a run sets
-HP to 0 even after the rewards), or HP left with gold or a potion. `died` in `fight_demand.py` still marks a lost
-run's last fight and is how winners are told apart, so the winners' averages and cut points do not change.
-`tools/check_ending_fight.py` holds the page and `fight_demand.py` together over downloaded runs. The mod's C#
-copy of the ruler does not have this rule yet.
+boss missing. The ending fight (run lost, fight on the final floor, not survived) now adds its damage taken, and
+winners', to its act and to the run, only where that lowers the damage ratio. It adds no turns to either side, so
+it cannot move pace. No verdict, speed mark or damage mark may be better than with it left out, and an act it
+alone brings to three fights is never Hype. A fight that was survived counts as any other. Survived means HP left,
+or a card or relic offer on that floor (abandoning a run sets HP to 0 even after the rewards), or, for an
+abandoned run, gold that can only be the fight's own reward. Maw Bank's 12 on entering a room and Hand of Greed's
+kill gold do not show that, and where the gold can't be told apart the fight is the ending one. `died` in
+`fight_demand.py` still marks a lost run's last fight and is how winners are told apart, so the winners' averages
+and cut points do not change. `tools/check_ending_fight.py` holds the page and `fight_demand.py` together over
+downloaded runs. The mod's C# copy of the ruler does not have this rule yet.
