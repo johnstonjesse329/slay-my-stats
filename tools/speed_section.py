@@ -4,8 +4,8 @@ The digest's Page speed section, built by hand from downloaded access logs.
     aws s3 sync s3://<prefix>-access-logs/site/ logs/
     python tools/speed_section.py logs/ 2026-11-16 2026-11-17 --out speed.html
 
-Prints the text form and writes the HTML form to --out, through the same code as the
-Lambda (speed.py, digest_html.py). The week shown ends on the latest day given, and
+Prints the full tables (the digest only logs them) and writes the email's short HTML
+section to --out, through the same code as the Lambda (speed.py, digest_html.py). The week shown ends on the latest day given, and
 the week before it is compared only for the days given. The Lambda's read limits on
 log size, files and time don't apply here; its report limits do.
 """
@@ -22,7 +22,7 @@ import views  # noqa: E402
 
 
 def build(folder: pathlib.Path, days: list[str]) -> tuple[str, str]:
-    """(text, HTML) of the section for those days' rows in the logs under `folder`."""
+    """(full text, email HTML) of the section for those days' rows in the logs under `folder`."""
     collectors = {day: speed.Collector(day) for day in days}
     for f in sorted(folder.rglob("*.gz")):
         with gzip.open(f, "rt", encoding="utf-8", errors="replace") as lines:

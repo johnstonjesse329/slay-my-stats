@@ -305,7 +305,7 @@ class Tables(unittest.TestCase):
                                      report(p="cards", **hidden))], DAY)
         self.assertEqual(got["hidden"], [("Run", 2, 1), ("Cards", 1, 0)])
         self.assertEqual(got["main"], [])
-        self.assertIn("Opened in the background, not timed", digest_html.speed_section(got))
+        self.assertIn("Opened in the background, not timed", speed.format_text(got))
 
     def test_a_marked_visit_changes_no_other_table(self):
         plain = [report(**RUN), report(TAPS), report(ERR)]
@@ -507,16 +507,16 @@ class Summary(unittest.TestCase):
         for piece in ("Run from a link", "max 0.9 s", "too few (1)", "Left before it was drawn", "Failed to load",
                       "app.js:1", "Reports received: 31, dropped by limit: 0, sent twice: 0. Automated browsers are left out."):
             self.assertIn(piece, text)
+        self.assertIn("Median of each view's slowest tap", text)
+        self.assertRegex(text, r"Modded pop-ups closed by themselves +1 of 2 taps")
+        self.assertNotIn("Modded taps", text)
         html = digest_html.speed_section(self.got)
         self.assertIn("Page speed", html)
-        self.assertIn("Run from a link", html)
-        self.assertIn("Median of each view&#x27;s slowest tap", html)
-        self.assertRegex(text, r"Modded pop-ups closed by themselves +1 of 2 taps")
-        self.assertIn("1 of 2 taps", html)
-        self.assertNotIn("Modded taps", text + html)
+        self.assertIn("3-act run, from a link", html)
+        self.assertNotIn("slowest tap", html)
 
     def test_the_html_escapes_what_it_is_given(self):
-        self.got["errors"] = [("<script>", "a&b:1", 1)]
+        self.got["partial"] = ["<script>"]
         html = digest_html.speed_section(self.got)
         self.assertNotIn("<script>", html)
         self.assertIn("&lt;script&gt;", html)
@@ -640,7 +640,7 @@ class Section(unittest.TestCase):
         self.log(0, [ping("/")])
         _, text, counted, _ = self.run_section()
         page_views, page_speed = text.split("Page speed")
-        html = digest_html._views(counted[0], counted[1], "slay.test")
+        html = digest_html._views(counted[0], counted[1])
         for part in (page_views, html):
             self.assertIn("2026-11-15 partial: stopped at 60 s", part)
             self.assertNotIn("2026-11-06", part)  # past Page views' 7 days
@@ -718,7 +718,96 @@ class ByHand(unittest.TestCase):
                 speed_section.main([str(folder), "2026-11-09", DAY, "--out", str(out)])
             self.assertIn("Run from a link", printed.getvalue())
             self.assertIn("Reports received: 1,", printed.getvalue())
-            self.assertIn("Run from a link", out.read_text(encoding="utf-8"))
+            html = out.read_text(encoding="utf-8")
+            self.assertIn("Page speed", html)
+            self.assertIn("search page_speed_full", html)
+
+
+def figures(groups=(), failed=(), errors=0, dropped=0, partial=()):
+    return {"received": 1, "partial": list(partial), "dropped": dropped, "groups": list(groups),
+            "error_reports": errors, "failed": list(failed)}
+
+
+def group(page="Overview, first load", device="phone", n=5, ms=1000, before_n=5, before_ms=1000):
+    return page, device, n, ms, before_n, before_ms
+
+
+FULL = ("Full tables: digest function log, search page_speed_full.", "muted")
+STEADY = ("Nothing clearly slower than the week before.", "")
+NO_WEEK = ("Too few visits to compare with the week before.", "")
+
+
+class ShortLines(unittest.TestCase):
+    def test_the_table_shows_every_figure_with_its_visits_and_a_dash_for_none(self):
+        got = speed.short_table(figures([
+            group("3-act run, from a link", ms=4000, n=1), group("Cards, moving to it", n=13, ms=200),
+            group("Cards, first load", n=1, ms=1700), group("Overview, first load", "desktop", n=4, ms=2300),
+            group("Home, first load", n=50, ms=1400)]))
+        self.assertEqual(got[:4], [
+            ("3-act run, from a link", "4.0 s (1)", "\u2013"), ("3-act run, switching", "\u2013", "\u2013"),
+            ("Overview (first load)", "\u2013", "2.3 s (4)"), ("Cards (moving to it)", "0.2 s (13)", "\u2013")])
+        self.assertEqual([r[0] for r in got[4:]], ["Relics", "Events", "Hall of Fame", "OP runs"])
+
+    def test_only_won_three_act_runs_count_in_the_run_rows(self):
+        docs = [day_doc(DAY, report(p="run", ms="4000", fa="1"), report(p="run", ms="100", b="00000001"),
+                        report(p="run", k="move", ms="900", fa="1"), report(p="run", k="move", ms="50", fa="1", a="1"))]
+        got = speed.short_table(speed.summary(docs, DAY))
+        self.assertEqual(got[:2], [("3-act run, from a link", "4.0 s (1)", "\u2013"),
+                                   ("3-act run, switching", "0.9 s (1)", "\u2013")])
+
+    def test_slower_needs_both_a_quarter_and_half_a_second_and_five_visits_both_weeks(self):
+        def line_for(**kw):
+            return speed.short_lines(figures([group(**kw)]))[2]
+        slower = ("Slower than the week before: Overview on phones, 1.6 s to 2.4 s", "warn")
+        self.assertEqual(line_for(ms=2400, before_ms=1600), slower)
+        self.assertEqual(line_for(ms=2000, before_ms=1500)[1], "warn")   # 500 ms and 33%
+        self.assertEqual(line_for(ms=2500, before_ms=2000)[1], "warn")   # exactly 25% and 500 ms
+        self.assertEqual(line_for(ms=1499, before_ms=1000), STEADY)      # 49%, 499 ms
+        self.assertEqual(line_for(ms=2400, before_ms=2000), STEADY)      # 400 ms, 20%
+        self.assertEqual(line_for(ms=2499, before_ms=2000), STEADY)      # under 25%
+        self.assertEqual(line_for(ms=2400, before_ms=1000, before_n=4), NO_WEEK)
+        self.assertEqual(line_for(ms=2400, before_ms=1000, n=4), NO_WEEK)
+        moved = line_for(page="Switching runs", device="desktop", ms=1500, before_ms=500)
+        self.assertEqual(moved[0], "Slower than the week before: Switching runs on computers, 0.5 s to 1.5 s")
+
+    def test_a_part_comparison_does_not_claim_everything_is_fine(self):
+        got = speed.short_lines(figures([group(), group("Cards, first load", "desktop", before_n=4)]))
+        self.assertIn(("Nothing clearly slower on pages with enough visits.", ""), got)
+        self.assertNotIn(STEADY, got)
+        # A page with too few visits this week is not shown, so it does not count.
+        self.assertIn(STEADY, speed.short_lines(figures([group(), group("Cards, first load", n=4, before_n=0)])))
+
+    def test_slow_pages_errors_partial_reads_and_dropped_reports_are_warnings(self):
+        got = speed.short_lines(figures(
+            [group(ms=3100, before_ms=3100), group("Cards, first load", "desktop", ms=2500, before_ms=2500),
+             group("Tips, first load", "desktop", n=4, ms=9000)],
+            failed=[("Run", 2), ("Cards", 1)], errors=1, dropped=7, partial=["2026-11-15 partial"]))
+        self.assertEqual([line for line in got if line[1] == "warn"], [
+            ("Slow: Overview on phones 3.1 s (over 2.5 s)", "warn"),
+            ("1 error report, 3 failed loads.", "warn"),
+            ("2026-11-15 partial", "warn"), ("Reports dropped by limit: 7.", "warn")])
+
+    def test_the_figures_behind_the_lines_come_from_both_weeks_of_reports(self):
+        docs = [day_doc(DAY, *(report(p="overview", ms=str(3000 + i)) for i in range(5)), report(ERR)),
+                day_doc("2026-11-10", *(report(p="overview", ms=str(1000 + i)) for i in range(5)))]
+        got = speed.format_short(speed.summary(docs, DAY)).split("\n")
+        self.assertIn("Overview (first load)   3.0 s (5)  \u2013", got)
+        self.assertEqual(got[-4:], ["Slower than the week before: Overview on phones, 1.0 s to 3.0 s",
+                                    "Slow: Overview on phones 3.0 s (over 2.5 s)", "1 error report.", FULL[0]])
+
+    def test_the_email_carries_the_short_lines_and_the_log_the_full_tables(self):
+        store, logs = MemStore(), MemStore()
+        logs.objects[f"site/EDIST.{DAY}-12.abc.gz"] = (log_file([perf()]), 0.0, "e", {})
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            _, text = handler.views_section(store, DAY, logs, "site/EDIST.")
+        section = text.split("Page speed\n----------\n")[1]
+        self.assertRegex(text, r"^Visitors: \d+\. Page loads: \d+\.")
+        self.assertIn("search page_speed_full.", section)
+        self.assertNotIn("Reports received", section)
+        event = next(line for line in out.getvalue().split("\n") if line.startswith("page_speed_full\r"))
+        logged = event.split("page_speed_full\r")[1].replace("\r", "\n")
+        self.assertTrue(logged.startswith("Last 7 days. Reports received: 1,"), logged)
+        self.assertRegex(logged, r"\n  Run from a link +")
 
 
 if __name__ == "__main__":

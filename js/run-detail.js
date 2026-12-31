@@ -1012,6 +1012,9 @@ const bindRunCopyLinks = owner =>
 // (startRunQueue). `done` is called once everything is drawn.
 function showRunCopy(run, owner, note = "", players = null, done = () => {}) {
   const inPlace = owner.ts === detailDrawnTs;
+  // A won run through all three acts: page speed reports count these apart (site/speed.js).
+  const full = !!run.won && new Set((run.timeline || []).map(node => node.act)).size === 3;
+  document.getElementById("detail-content").toggleAttribute("data-full-run", full);
   let steps;
   try {
     steps = fillRunCopy(run, owner, note, players);
@@ -1021,7 +1024,7 @@ function showRunCopy(run, owner, note = "", players = null, done = () => {}) {
   const content = document.getElementById("detail-content"), height = content.style.minHeight;
   releaseRunArea();
   content.style.minHeight = height;   // the former run's, until the last section is in
-  window.SmsSpeed?.summary();
+  window.SmsSpeed?.summary(full);
   startRunQueue(steps, done);
 }
 

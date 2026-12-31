@@ -4203,12 +4203,17 @@ def views_section(store, day: str, logs=None, log_prefix: str | None = None,
                 raise
             speed_ok = False  # only page speed reads this far back
             speed_failed(type(e).__name__)
-    headline, text = views.format_views(today, earlier, SITE_DOMAIN)
+    headline, _ = views.format_views(today, earlier, SITE_DOMAIN)
+    text = "\n".join([f"Visitors: {today['visitors']:,}. Page loads: {today['loads']:,}."]
+                     + views.partial_notes([today] + earlier))  # per-page counts stay in the day files
     figures = None
     if speed_ok:
         try:
             figures = speed.summary([today] + earlier + older, day)
-            text += f"\n\nPage speed\n----------\n{speed.format_text(figures)}"
+            short = speed.format_short(figures)
+            # CloudWatch makes one event per "\n"; "\r" keeps the tables in one, findable by name.
+            print(("page_speed_full\n" + speed.format_text(figures)).replace("\n", "\r"))
+            text += f"\n\nPage speed\n----------\n{short}"
         except Exception as e:  # noqa: BLE001
             figures = None
             speed_failed(type(e).__name__)
@@ -4478,6 +4483,7 @@ def digest_handler(event, context):
     snap = None
     try:  # owner-only: which snapshot the mod rated yesterday's runs on (snapshots.py)
         snap = snapshots.report_data(store, now)
+        snapshots.mark_published(snap)  # only the newest published mod version raises the alert
     except Exception as e:  # noqa: BLE001
         print(json.dumps({"snapshot_report_failed": type(e).__name__, "detail": str(e)[:200]}))
     snap_text = snapshots.section(snap, SITE_DOMAIN)

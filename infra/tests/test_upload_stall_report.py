@@ -213,7 +213,7 @@ class DigestRow(unittest.TestCase):
     def test_none(self):
         logs = FakeLogs([[]])
         self.assertEqual(health.upload_stall_rows(logs, GROUPS, NOW),
-                         [{"label": "Upload stalls", "text": "none in the last 24 hours", "flag": False}])
+                         [{"label": "Upload stalls", "text": "none in the last 24 hours", "flag": False, "warn": False}])
         self.assertEqual(logs.calls[0]["logGroupName"], "/ingest")
         self.assertEqual(logs.calls[0]["filterPattern"], "{ $.upload_stall = * }")
         self.assertEqual(len(logs.calls), 1)
