@@ -487,8 +487,10 @@ class RebuildPreview(unittest.TestCase):
     def test_the_first_deploy_after_a_rollback_says_all(self):
         d = self.checkout(22)
         self.assertEqual(self.line(d, self.marker(d, rolled_back=True)), "  rebuild: all (first deploy after a rollback)")
-        self.assertEqual(self.line(d, self.marker(d, rolled_back=True, reason="unfinished rebuild")),
-                         "  rebuild: all (unfinished rebuild)")
+        warn, verdict = self.line(d, self.marker(d, rolled_back=True, reason="unfinished rebuild")).split("\n")
+        self.assertIn("UNFINISHED REBUILD", warn)
+        self.assertIn("a full rebuild of every profile", warn)
+        self.assertEqual(verdict, "  rebuild: all (unfinished rebuild)")
 
     def test_an_owed_log_re_read_is_named(self):
         d = self.checkout(22)
@@ -627,6 +629,28 @@ class InstallGuard(Base):
         self.assertEqual(p.returncode, 0)
 
 
+class StrictMarker(unittest.TestCase):
+    READ = staticmethod(ship.read_rebuild_marker)   # taken before setUpModule replaces it
+
+    def read(self, code, out="", err=""):
+        done = subprocess.CompletedProcess([], code, out, err)
+        with mock.patch.object(ship.subprocess, "run", return_value=done):
+            return self.READ("gamma", strict=True)
+
+    def test_only_a_confirmed_absence_reads_as_none(self):
+        self.assertIsNone(self.read(1, err="An error occurred (404) when calling the HeadObject operation"))
+        for code, out, err in ((255, "", "Unable to locate credentials"), (1, "", "(403) Forbidden"), (0, "{", "")):
+            with self.subTest(err=err, out=out), self.assertRaises(ship.MarkerUnreadable):
+                self.read(code, out, err)
+
+
+def setUpModule():
+    """No test reads a stage's real marker: run_ship without read_marker finds none."""
+    patcher = mock.patch.object(ship, "read_rebuild_marker", lambda stage, env=None, strict=False: None)
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
+
+
 class Confirm(Base):
     def run_ship(self, r, stage, confirm=None, **kw):
         out = io.StringIO()
@@ -642,6 +666,32 @@ class Confirm(Base):
         r = self.repos()
         r.marker(r.gamma_ahead())
         return r
+
+    def test_an_unfinished_rebuild_refuses_before_anything_is_pushed(self):
+        r, ran = self.ready_prod(), []
+        owed = {"rolled_back": True, "reason": "unfinished rebuild"}
+        before = r.remote("main")
+        rc, out = self.run_ship(r, "prod", r.remote("gamma")[:7], read_marker=lambda s: owed,
+                                build_cmd=lambda p: ran.append(p) or py("pass"))
+        self.assertEqual((rc, ran, r.remote("main")), (ship.UNFINISHED_REFUSED, [], before), out)
+        self.assertIn("a full rebuild of every profile", out)
+        self.assertIn(ship.ALLOW_UNFINISHED, out)
+
+    def test_accepting_an_unfinished_rebuild_passes_the_flag_to_the_deploy(self):
+        r, plans = self.ready_prod(), []
+        owed = {"rolled_back": True, "reason": "unfinished rebuild"}
+        rc, out = self.run_ship(r, "prod", r.remote("gamma")[:7], read_marker=lambda s: owed, allow_unfinished=True,
+                                deploy_cmd=lambda p: plans.append(p) or py("pass"))
+        self.assertEqual(rc, 0, out)
+        self.assertIn(ship.ALLOW_UNFINISHED, plans[0].deploy_command())
+
+    def test_a_marker_that_cannot_be_read_refuses_before_anything_is_pushed(self):
+        r, ran = self.ready_prod(), []
+        before = r.remote("main")
+        rc, out = self.run_ship(r, "prod", r.remote("gamma")[:7], read_marker=lambda s: 1 / 0,
+                                build_cmd=lambda p: ran.append(p) or py("pass"))
+        self.assertEqual((rc, ran, r.remote("main")), (ship.UNFINISHED_REFUSED, [], before), out)
+        self.assertIn("could not be read", out)
 
     def test_prod_without_confirm_prints_the_plan_and_exits_2(self):
         r = self.ready_prod()

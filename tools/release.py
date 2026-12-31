@@ -8,7 +8,7 @@
     python tools/release.py run [<branch>...] [--also <sha>] [--continue <sha7>] [--dry-run]   # site only: the whole
                                   release with one approval stop; exit 0 done, 1 failed, 2 unchecked, 3 approval
                                   (tools/release_run.py)
-    python tools/release.py waive <upload|published|aws|prod> --reason "..."   # a person only, never an agent on its own
+    python tools/release.py waive <upload|number|published|aws|prod> --reason "..."   # a person only, never an agent on its own
     python tools/release.py merge <branch>... [--also <sha>] [--worktree <path>] [--wait-quiet <min> [--wait-max <min>]]
                                                        # the shipper only
     python tools/release.py undo <branch>... [--merge <sha7>]... [--all] [--keep <branch>] [--also <sha>] [--data-ok "<reason>"]
@@ -1721,31 +1721,34 @@ def stored_data_files(repo, merge: str) -> list[str]:
     return [n for n in names if n in STORED_DATA_FILES or n.startswith(STORED_DATA_DIRS)]
 
 
-def cmd_undo(repo, branches, keep=(), data_ok="", worktree=None, also=(), say=print, merges=(), every=False) -> int:
+def cmd_undo(repo, branches, keep=(), data_ok="", worktree=None, also=(), say=print, merges=(), every=False,
+             allow_unfinished=False) -> int:
     cfg = settings(repo)
     if not cfg.get("UNDO"):
         raise Refused("undo is for the site repo. For the mod, revert the merge on a new branch and release that.")
     repo = Path(repo)
     with shipper_lock(repo):
         return _undo(repo, cfg, list(dict.fromkeys(branches)), list(dict.fromkeys(keep)), data_ok.strip(),
-                     worktree, also, say, list(dict.fromkeys(merges)), every)
+                     worktree, also, say, list(dict.fromkeys(merges)), every, allow_unfinished)
 
 
-def next_step(repo, cfg, wt: Path, base: str, tip: str) -> str:
+def next_step(repo, cfg, wt: Path, base: str, tip: str, allow_unfinished: bool = False) -> str:
     """What to run after `merge` or `undo` built a release."""
+    flag = " --allow-unfinished-rebuild" if allow_unfinished else ""
     if tip != base or not cfg.get("INTENT"):
-        return cfg["NEXT"].format(worktree=wt)
+        return cfg["NEXT"].format(worktree=wt) + flag
     # Nothing to push: the release is on gamma already, and `ship.py gamma` would refuse.
     py = "infra\\.venv\\Scripts\\python.exe"
     steps = [f"cd {wt}"]
     ok = common_dir(repo) / GAMMA_OK_FILE
     if not ok.is_file() or ok.read_text(encoding="utf-8").strip() != tip:   # ship.py prod needs gamma's pass
-        steps.append(f"{py} tools/ship.py gamma --redeploy {tip[:7]}")
-    steps += [f"{py} tools/release.py intent run gamma", f"{py} tools/ship.py prod --confirm-prod {tip[:7]}"]
+        steps.append(f"{py} tools/ship.py gamma --redeploy {tip[:7]}{flag}")
+    steps += [f"{py} tools/release.py intent run gamma", f"{py} tools/ship.py prod --confirm-prod {tip[:7]}{flag}"]
     return "; ".join(steps)
 
 
-def _undo(repo, cfg, branches: list, keep: list, data_ok: str, worktree, also, say, picked=(), every=False) -> int:
+def _undo(repo, cfg, branches: list, keep: list, data_ok: str, worktree, also, say, picked=(), every=False,
+          allow_unfinished=False) -> int:
     fetch_all(repo)
     base = rev(repo, f"origin/{cfg['GAMMA']}")
     main = rev(repo, f"origin/{cfg['BASE']}")
@@ -1825,7 +1828,7 @@ def _undo(repo, cfg, branches: list, keep: list, data_ok: str, worktree, also, s
     if record["state"] != "active":
         say(f"release: release {cid} is INVALID: {record['invalid_reason']}. Run release.py undo again.")
         return 1
-    say("Next: " + next_step(repo, cfg, wt, base, tip))
+    say("Next: " + next_step(repo, cfg, wt, base, tip, allow_unfinished))
     return 0
 
 
@@ -1965,6 +1968,7 @@ def main(argv=None) -> int:
     p.add_argument("--also", action="append", default=[], metavar="SHA")
     p.add_argument("--continue", dest="confirm", metavar="SHA7")
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--allow-unfinished-rebuild", action="store_true")
     p = sub.add_parser("waive")
     p.add_argument("check")
     p.add_argument("--reason", required=True)
@@ -1982,6 +1986,7 @@ def main(argv=None) -> int:
     p.add_argument("--also", action="append", default=[], metavar="SHA")
     p.add_argument("--data-ok", default="", metavar="REASON")
     p.add_argument("--worktree")
+    p.add_argument("--allow-unfinished-rebuild", action="store_true")
     p = sub.add_parser("check-ship")
     p.add_argument("stage", choices=["gamma", "prod"])
     p.add_argument("sha")
@@ -2020,13 +2025,15 @@ def main(argv=None) -> int:
                 args = list(sys.argv[1:] if argv is None else argv)
                 return detach.run(repo, "release-run", [sys.executable, str(Path(__file__).resolve()), *args], args,
                                   bare=args == ["run"])
-            return runner.cmd_run(repo, a.branches, a.also, a.confirm, a.dry_run)
+            return runner.cmd_run(repo, a.branches, a.also, a.confirm, a.dry_run,
+                                  allow_unfinished=a.allow_unfinished_rebuild)
         if a.cmd == "waive":
             return _run().cmd_waive(repo, a.check, a.reason)
         if a.cmd == "merge":
             return cmd_merge(repo, a.worktree, quiet=a.wait_quiet, wait_max=a.wait_max, branches=a.branches, also=a.also)
         if a.cmd == "undo":
-            return cmd_undo(repo, a.branches, a.keep, a.data_ok, a.worktree, a.also, merges=a.merge, every=a.every)
+            return cmd_undo(repo, a.branches, a.keep, a.data_ok, a.worktree, a.also, merges=a.merge, every=a.every,
+                            allow_unfinished=a.allow_unfinished_rebuild)
         if a.cmd == "check-ship":
             ok, msg = check_ship(repo, a.stage, a.sha, a.confirm)
             print(("release: ok, " if ok else "release: refused, ") + msg)

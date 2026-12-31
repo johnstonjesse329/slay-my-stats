@@ -168,6 +168,7 @@ WORKFLOW = (
         "game_data_resolver",
         "install_shared_hooks",
         "intent_check",
+        "number_check",
         "pck_root",
         "prod_check",
         "progress",

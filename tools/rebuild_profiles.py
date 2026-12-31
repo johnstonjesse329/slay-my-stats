@@ -61,6 +61,7 @@ Usage:
                          and write nothing.
     --strict             Fail if a profile could not be rebuilt.
     --verbose            With --scoped, list the profiles rebuilt and why.
+    --data-dir <folder>  Rebuild this folder instead of local_data/.
     --workers <n>        Players rebuilt at once, each in its own process (default: the CPU count
                          less 2, at most 10). The re-parse is CPU-bound Python, so threads would
                          not overlap it. --workers 1 runs serially in this process, no pool.
@@ -75,6 +76,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
@@ -191,6 +193,12 @@ def _measured_one(dry_run, item, backup_dir=None):
         return slug, None, failure_text(e, steam_id)
 
 
+def _timed(fn, item):
+    """(fn(item), seconds it took); timed where it runs, so a pool profile's time is its own."""
+    began = time.perf_counter()
+    return fn(item), time.perf_counter() - began
+
+
 def _relink_one(steam_id):
     try:
         return steam_id, handler.refresh_profile_links(_STORE, steam_id), None
@@ -244,45 +252,10 @@ def _raw_logs(store, steam_id: str, wanted: set) -> dict:
     return best
 
 
-def _missing_floors(cleaned: dict, r: dict, rows: list) -> tuple[list, list]:
-    """(missing, abandoned): the published floors the new rows lack, split. A floor is abandoned, and
-    goes, only when its last attempt in the log is one derive_telemetry calls abandoned. That reading is
-    not believed for a finished fight followed by another encounter with no `restart` between them: a log
-    with its abandoned attempts cut out reads that way. Every other lost floor is missing, and stays."""
-    lost = {row.get("floor") for row in r.get("measured") or []} - {row.get("floor") for row in rows}
-    if not lost:
-        return [], []
-    dt = handler.measured.dt
-    fights = dt.derive(cleaned, {})["fights"]
-    seen = []  # per fight0, in log order as derive() counts them: has a fight1, has a restart after it
-    for e in sorted(cleaned.get("log") or [], key=lambda e: e.get("q", 0)):
-        kind = e.get("k")
-        if kind == "fight0":
-            seen.append(set())
-        elif kind in ("fight1", "restart") and seen:
-            seen[-1].add(kind)
-    last, misread = [], set()
-    for i, (f, after) in enumerate(zip(fights, fights[1:] + [None])):
-        # One fight per visit to a floor: an abandoned fight followed directly by the same encounter is an
-        # earlier attempt. No attempt numbers needed: older logs have none.
-        if f["abandoned"] and after and after["enc"] == f["enc"]:
-            continue
-        if after and after["enc"] != f["enc"] and i < len(seen) and seen[i] == {"fight1"}:
-            misread.add(id(f))
-        last.append(f)
-    gone = {node["floor"] + 1 for f, node in dt.align_fights(last, r.get("timeline") or [])
-            if f["abandoned"] and id(f) not in misread}
-    return sorted(lost - gone), sorted(lost & gone)
+_missing_floors = handler.missing_floors
 
 
-def _read_log(cleaned: dict, r: dict):
-    """(rows, records, logCut) that this log gives the run."""
-    cut = {}
-    final = handler._final_log(cleaned, r)
-    rows = handler._measured_rows(cleaned, r, strict=True, cut=cut, final=final)
-    return rows, handler._slot_records(cleaned, r.get("partySlot") or 0, strict=True, timeline=r.get("timeline"),
-                                        log_health=r.get("logHealth"), final=final,
-                                        build=r.get("build")), cut
+_read_log = handler.log_figures  # (rows, records, logCut) that a log gives a run
 
 
 def rederive_measured(store, steam_id: str, slug: str, dry_run: bool = False, redo: bool = False) -> dict:
@@ -455,6 +428,9 @@ def main():
         return args[args.index(name) + 1] if name in args else None
 
     bucket = arg("--bucket")
+    global _DATA_DIR
+    if arg("--data-dir"):
+        _DATA_DIR = Path(arg("--data-dir")).resolve()
     store = handler.S3Store(bucket, config=handler.s3_client_config()) if bucket else _dir_store(_DATA_DIR)
     dry_run = "--dry-run" in args
     strict = "--strict" in args
@@ -555,27 +531,35 @@ def main():
 
     opts = {"stale": "--stale" in args, "dry_run": dry_run, "strict": strict, "allow_drop": sorted(allow_drop)}
 
-    rebuilt = failed = 0
+    rebuilt = failed = no_profile = 0
     failed_slugs = []
     rebuilt_ids = []
+    reasons = {}  # why runs and uploads of players with no profile were left out
     print(f"{len(targets)} candidate(s), {workers} at a time.", flush=True)
     # Players are independent and the re-parse is CPU-bound Python, so one process each, a few at
     # once (threads would not overlap it); map keeps the report in order.
-    for done, (steam_id, s, err) in enumerate(
-            _map(functools.partial(_rebuild_one, opts), [(t, players.get(t)) for t in targets],
-                 workers, bucket, store), 1):
+    for done, ((steam_id, s, err), seconds) in enumerate(
+            _map(functools.partial(_timed, functools.partial(_rebuild_one, opts)),
+                 [(t, players.get(t)) for t in targets], workers, bucket, store), 1):
         slug = players.get(steam_id)
         if err:
-            print(f"  [{done}/{len(targets)}] {slug or '(no slug)'}: {err[1]}", flush=True)
-            if err[0] != "no_profile":
-                failed += 1
-                failed_slugs.append(slug or "(no slug)")
+            if err[0] == "no_profile":  # no profile and no raw upload: nothing to build
+                no_profile += 1
+                continue
+            print(f"  [{done}/{len(targets)}] {slug or '(no slug)'}: {err[1]} [{seconds:.1f}s]", flush=True)
+            failed += 1
+            failed_slugs.append(slug or "(no slug)")
             continue
         if s is None:
             continue
+        if s.get("noProfile"):  # raw uploads that give no profile; no links to refresh
+            no_profile += 1
+            for why, n in s.get("skipReasons", {}).items():
+                reasons[why] = reasons.get(why, 0) + n
+            continue
         rebuilt += 1
         rebuilt_ids.append(steam_id)
-        line = f"  [{done}/{len(targets)}] {s['slug']}: {s['runs']} runs ({s['fromRaw']} re-parsed, {s['noRaw']} without a raw copy)"
+        line = f"  [{done}/{len(targets)}] {s['slug'] or '(no slug)'}: {s['runs']} runs ({s['fromRaw']} re-parsed, {s['noRaw']} without a raw copy)"
         if s["dropped"]:
             line += f", {s['dropped']} dropped (no longer parse, or now held)"
         if s.get("new"):
@@ -589,13 +573,13 @@ def main():
                      + ", ".join(str(t) for t in s["proposedDrops"]))
         if s["unreadableUploads"]:
             line += f", {s['unreadableUploads']} unreadable uploads"
-        print(line, flush=True)
+        print(f"{line} [{seconds:.1f}s]", flush=True)
 
     if rebuilt_ids and not dry_run:
         # Second pass, as in the rebuild Lambda: the months and summaries are final, but
         # multiplayer links of ambiguous games use the clock gaps the first pass linked,
         # so only each player's links are refreshed (nothing is re-parsed).
-        linked = 0
+        linked, began = 0, time.perf_counter()
         for steam_id, s, err in _map(_relink_one, rebuilt_ids, workers, bucket, store):
             if err:
                 print(f"  links {players.get(steam_id) or '(no slug)'}: {err}", flush=True)
@@ -603,8 +587,12 @@ def main():
                 failed_slugs.append(players.get(steam_id) or "(no slug)")
             else:
                 linked += 1
-        print(f"{linked} profile(s) had their multiplayer links refreshed.")
+        print(f"{linked} profile(s) had their multiplayer links refreshed in {time.perf_counter() - began:.1f}s.")
 
+    if no_profile:
+        print(f"{no_profile} player(s) skipped: nothing to build a profile from.")
+    if reasons:
+        print("Left out of those, by reason: " + ", ".join(f"{why} {n}" for why, n in sorted(reasons.items())) + ".")
     if scoped and not dry_run and not failed:
         # Every profile now carries the current table: the next deploy compares against it.
         rebuild_scope.write_sidecar(store, handler.known_ids_digest(), handler.known_ids())

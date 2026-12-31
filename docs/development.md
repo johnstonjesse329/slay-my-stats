@@ -513,7 +513,10 @@ in the main checkout: stage, commit, whether it came from a "commit export", a "
 the failed step and each step's seconds. The cdk synthesis time (which includes bundling the Lambda layers) is
 listed under the cdk step that ran it. The rebuild gate says why a profile rebuild did or didn't run. A problem
 writing the log only warns. A profile rebuild (`rebuild_profiles.py`) names any profile that still failed by
-slug, never by Steam ID; S3 clients retry InternalError and SlowDown with backoff (eight attempts) first.
+slug, never by Steam ID. A player who never had a profile (no `ids/` record, no run accepted) never fails a
+rebuild, broken uploads included: they are skipped and counted, with the runs and uploads left out counted by
+reason (`refused` by rule, `broken <exception class>`, `unreadable`), also under `--dry-run`. A player who should
+have a profile (an `ids/` record, an existing profile or accepted runs) and gets none still fails. S3 clients retry InternalError and SlowDown with backoff (eight attempts) first.
 
 Production only deploys a commit that gamma has already deployed and passed: a successful gamma deploy of a
 commit records it inside the git directory, and a prod deploy of any other commit stops and says to push to
@@ -578,6 +581,20 @@ whose gamma base moved (merge again); for prod the owner approves that exact sha
 subset is a new release. The queue lives in the git common dir (`release-queue.json`), never in a commit.
 `python tools/release.py --help` has the whole workflow; `SHIP_ALLOW_ADHOC=1` skips the check for humans only.
 
+A release that changes numbers (parser, log reading, stats layout or a page rule's code) needs the local number
+check before it goes to gamma. From the release worktree:
+
+```sh
+python tools/number_check.py
+```
+
+It copies gamma's stored data (read only), rebuilds the copy with the checkout's code, runs
+`release_data_check.py` on it and records the verdict with a digest of the tracked code and the rebuild inputs.
+`release.py run` refuses such a release when there is no record, the check failed, or the digest differs from the
+tip's. When `release_data_check.py` could not judge or ran out of time (exit 2 or 3), the record says unchecked,
+and a person may accept it with `release.py waive number --reason "..."`. `--data <folder>` checks a copy already
+downloaded.
+
 #### The release command
 
 `python tools/release.py run <branch>...` does a whole release with one stop: merge, intent check locally, ship
@@ -633,7 +650,7 @@ While a release waits for the go-ahead, `python tools/release.py waiting "<what>
 
 `ship.py prod` is refused without the approval file, a passing test run (below) and,
 when the upload path changed, a passing upload check for
-that tip, and the published numbers check where it applies. `release.py waive <upload|published|aws|prod> --reason "..."` accepts a check that could not run. The one failure it
+that tip, and the published numbers check where it applies. `release.py waive <upload|number|published|aws|prod> --reason "..."` accepts a check that could not run. The one failure it
 accepts is a prod comparison whose new problems are all one-off events with every check read. It is for a person, not an agent. Nothing rolls prod back by itself: a new prod problem prints the two ways back.
 
 #### Reporting progress
@@ -963,10 +980,21 @@ python. Use the release's own folder and the current tools. You don't need a wor
   rebuild, and writes the clean marker only after every pass succeeded. If it can't write the mark, it is
   refused. The next deploy of an unfinished stage (also one declined or failed before the rebuild) rebuilds
   what was owed: every profile for a parser or known-ID change, every stored log for a log reading change, the
-  stats for a layout change (only the stats if the passes finished and the recount failed). That deploy fails if it can't finish. The forced re-read can also change runs
+  stats for a layout change (only the stats if the passes finished and the recount failed). The forced re-read can also change runs
   the failed release never touched (it takes what the current reader says); the log pass saves replaced files
   in `local_data/rebuild-backups`, the parser rebuild saves none. Numbers stay half new until that deploy
   finishes. Before rehearsing this on gamma, copy its profiles and marker and write down how to restore them.
+- A forward deploy whose rebuild does not finish fails (non-zero, no deploy pass recorded), the first time too.
+  While the marker says `unfinished rebuild`, `ship.py`'s plan says so and what would run, and `ship.py` and
+  `deploy.py` refuse the stage. To accept the rebuild, pass `--allow-unfinished-rebuild` to
+  `python tools/release.py run` (with `--continue <sha7>` for prod), `tools/ship.py` or `tools/deploy.py`. The
+  flag is per command, and gamma and prod each have their own marker. `release.py undo` takes it too and adds
+  it to the `ship.py` commands it prints. `ship.py` also refuses without it when the marker can't be read.
+  The release that first brings the flag in must be run by its own runner, because an older one rejects the
+  flag: build it with `python tools/release.py merge <branch>`, then from the release worktree it makes, run
+  `python tools/release.py run --allow-unfinished-rebuild`. The same holds for `undo`: use the release
+  worktree's `tools/release.py`. A rebuild that finishes writes the clean
+  marker, which clears it. A `--rollback` needs no flag.
 - If a profile keeps failing `--strict`, the ways out are a `--rollback`, or `tools/rebuild_profiles.py` with
   `--bucket`, `--steam-id` and `--allow-drop <start times>` (removes those published runs), then redeploy.
 - Stored runs are not put back. A rollback restores code and never rebuilds profiles. Restoring stored runs is a
@@ -1040,6 +1068,9 @@ To deploy without pushing, run the same tool directly. It deploys the working tr
 infra\.venv\Scripts\python.exe tools/deploy.py --stage gamma    # gamma
 infra\.venv\Scripts\python.exe tools/deploy.py                  # production
 ```
+
+By hand (an undo, for one), run `tools/rebuild_profiles.py --all --strict` once. One run rebuilds every
+profile and then refreshes the multiplayer links, and prints the seconds each profile and the links pass took.
 
 ### Where the build watch runs from
 

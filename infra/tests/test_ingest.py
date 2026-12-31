@@ -2088,6 +2088,106 @@ class SpoolTelemetryTests(unittest.TestCase):
                 self.assertEqual([ts for ts, _ in spool.telemetry()], want)
 
 
+class ShorterCopyTests(Uploads, unittest.TestCase):
+    """A later copy of a run with a shorter log, or none, must not cost the run its figures."""
+
+    TS = 1700000001
+
+    def copy(self, events=None):
+        fight = {"map_point_type": "monster",
+                 "rooms": [{"room_type": "monster", "model_id": "ENCOUNTER.TOAD", "turns_taken": 1}]}
+        run = minimal_run(self.TS, build_id="v0.114.0", map_point_history=[[fight, {}, {}]])
+        if events:
+            run["telemetry"] = {"v": 3, "log": [{"q": q, "f": 0, "t": 1, "k": k, "a": a}
+                                                for q, (k, a) in enumerate(events, 1)]}
+        return run
+
+    LOG = [("fight0", {"enc": "ENCOUNTER.TOAD", "hp": 80}), ("turn0", {}),
+           ("hp", {"c": "enemy", "enemy": True, "d": -30}),
+           ("hit", {"by": "P", "t": "enemy", "enemy": True, "unb": 30}), ("fight1", {})]
+
+    def figures(self):
+        (run,) = self.store.runs()
+        return {k: run.get(k) for k in ("measured", "records", "logCut")}
+
+    def test_a_rebuild_keeps_the_figures_of_the_fuller_log(self):
+        for later in (self.LOG[:2], None):
+            with self.subTest(later=later and len(later)):
+                self.store = MemStore()
+                self.ingest(body_of(self.copy(self.LOG)))
+                full = self.figures()
+                self.assertTrue(full["measured"] and full["records"])
+                self.ingest(body_of(self.copy(later)), now=NOW + 120)
+                key = handler.telemetry_key(STEAM_ID, self.TS)
+                stored = self.store.get(key)
+                for dry_run in (True, False):
+                    handler.rebuild_profile(self.store, STEAM_ID, dry_run=dry_run)
+                self.assertEqual(self.figures(), full)
+                self.assertEqual(self.store.get(key), stored)  # not even rewritten
+
+    def test_the_stored_log_is_read_with_the_log_health_of_its_own_copy(self):
+        bad = {"v": 1, "incompleteFights": [0]}
+        for full_health, later_health in ((bad, None), (None, bad)):
+            with self.subTest(full=full_health):
+                self.store = MemStore()
+                for n, (events, health) in enumerate(((self.LOG, full_health), (None, later_health))):
+                    run = self.copy(events)
+                    if health:
+                        run["slay_my_stats_mod"] = {"logHealth": health}
+                    self.ingest(body_of(run), now=NOW + 120 * n)
+                handler.rebuild_profile(self.store, STEAM_ID)
+                (got,) = self.store.runs()
+                self.assertEqual(got.get("logHealth"), full_health)
+                self.assertEqual(bool(got.get("measured")), not full_health)
+
+    def rebuilt_after(self, full):
+        self.ingest(body_of(full))
+        fuller = self.figures()
+        self.ingest(body_of(self.copy(self.LOG[:4])), now=NOW + 120)
+        newest = self.figures()
+        self.assertTrue(newest["measured"] and newest["records"])
+        handler.rebuild_profile(self.store, STEAM_ID)
+        return fuller, newest, self.figures()
+
+    def test_a_figure_only_the_later_copy_gives_is_kept(self):
+        _, newest, got = self.rebuilt_after(self.copy([("turn0", {})] * 6))  # a fuller log without the fight
+        self.assertEqual(got["measured"], newest["measured"])
+        self.assertLessEqual(set(newest["records"]), set(got["records"] or {}))
+
+    def test_a_fight_the_fuller_log_calls_incomplete_is_not_published(self):
+        full = self.copy(self.LOG)
+        full["slay_my_stats_mod"] = {"logHealth": {"v": 1, "incompleteFights": [0]}}
+        fuller, _, got = self.rebuilt_after(full)
+        self.assertEqual(got, fuller)  # no row, and the fuller log's records alone
+        self.assertIsNone(got["measured"])
+
+    def test_an_abandoned_attempt_is_not_published(self):
+        fuller, _, got = self.rebuilt_after(self.copy(self.LOG[:4] + [("restart", {})]))
+        self.assertEqual(got, fuller)
+        self.assertIsNone(got["measured"])
+
+    def test_a_floor_two_finished_attempts_claim_is_not_published(self):
+        fuller, _, got = self.rebuilt_after(self.copy(self.LOG + self.LOG))
+        self.assertEqual(got, fuller)
+        self.assertIsNone(got["measured"])
+
+    def test_a_replay_of_a_missing_profile_keeps_the_fuller_log(self):
+        self.ingest(body_of(self.copy(self.LOG)))
+        full = self.figures()
+        self.ingest(body_of(self.copy(self.LOG[:2])), now=NOW + 120)
+        for key in [k for k in self.store.objects if k.startswith(("u/", "users/")) and "_uploads" not in k]:
+            del self.store.objects[key]
+        self.assertTrue(handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 240, lookup_name=named("Mr. Bean!"))["new"])
+        self.assertEqual(self.figures(), full)
+
+    @unittest.expectedFailure  # open gap: an upload replaces the run with its own parse; a rebuild brings them back
+    def test_an_upload_without_the_log_keeps_the_published_figures(self):
+        self.ingest(body_of(self.copy(self.LOG)))
+        full = self.figures()
+        self.ingest(body_of(self.copy()), now=NOW + 120)
+        self.assertEqual(self.figures(), full)
+
+
 class RebuildTests(Uploads, unittest.TestCase):
     def test_rebuild_reparses_raw_and_keeps_legacy_runs(self):
         legacy = handler.run.parse_run_data(minimal_run(1600000000), steam_id=STEAM_ID)

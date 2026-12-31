@@ -39,6 +39,7 @@ from pathlib import Path
 
 import export_check
 import local_game_data
+import number_check
 import progress
 import release
 import ship
@@ -50,7 +51,7 @@ DONE, FAILED, UNCHECKED, APPROVAL = 0, 1, 2, 3
 CMD = "python tools/release.py run"
 STACK = "SlayMyStatsStack"
 RETRY_AFTER_S = 65   # the upload check's account has a 60 s cooldown, which the gamma smoke test also starts
-CHECKS = ("upload", "published", "aws", "prod")
+CHECKS = ("upload", "number", "published", "aws", "prod")
 PUBLISHED_OUT_OF_TIME = 3   # release_data_check.py's exit code (not imported: the page rules' needs follow imports)
 PUBLISHED_WORKERS = 5   # the suite beside it uses 6
 PUBLISHED_BUDGET_S = {"all": 600, "some": 180}
@@ -659,8 +660,9 @@ def healthy(before: dict) -> list[str]:
 # ---- the run ----
 
 class Run:
-    def __init__(self, repo, say=print, runner=None, sleep=time.sleep):
+    def __init__(self, repo, say=print, runner=None, sleep=time.sleep, allow_unfinished: bool = False):
         self.repo, self.say, self.sleep = Path(repo), say, sleep
+        self.allow_unfinished = allow_unfinished
         self.runner = runner or Runner()
         self.cfg = release.settings(repo)
         self.main_dir = release.common_dir(repo).parent
@@ -933,7 +935,7 @@ class Run:
         if seen != tip:
             raise Stop(FAILED, f"prod serves {seen[:7]}, not the release tip {tip[:7]}: prod was rolled back or "
                                "redeployed by hand. Nothing was deployed.", undo)
-        redeploy = f"python tools/ship.py prod --redeploy {tip} --confirm-prod {tip[:7]}"
+        redeploy = f"python tools/ship.py prod --redeploy {tip} --confirm-prod {tip[:7]} {ship.ALLOW_UNFINISHED}"
         raise Stop(FAILED, f"prod serves {tip[:7]} without a recorded deploy pass: a deploy of it did not finish. "
                            "Nothing was deployed.", f"{redeploy} (or take the change out: {undo})")
 
@@ -976,8 +978,15 @@ class Run:
         if not live:
             self.job.step(stage)
             args = [stage, *(["--redeploy", tip] if pushed else []), *extra]
+            if self.allow_unfinished:
+                args.append(ship.ALLOW_UNFINISHED)
             rc, _ = self.tool(c, "ship.py", *args)
             release.fetch_all(self.repo)
+            if rc == ship.UNFINISHED_REFUSED:
+                again = f" --continue {tip[:7]}" if confirm else ""
+                raise Stop(FAILED, f"{stage} has an unfinished rebuild (or its marker could not be read), so this "
+                                   f"deploy was refused; nothing was {'' if pushed else 'pushed or '}deployed.",
+                           f"{CMD}{again} {ship.ALLOW_UNFINISHED}")
             if self.origin(branch) != tip:
                 raise Stop(FAILED, f"ship.py {stage} did not push {tip[:7]} (exit {rc}).")
             seen = self.served(stage)
@@ -1030,6 +1039,30 @@ class Run:
             copy_game_data(self.main_dir, wt)
         return wt
 
+    def number_gate(self, c: dict) -> None:
+        """Before gamma: a number release needs tools/number_check.py passed on this tip's code and data inputs."""
+        if c.get("kind") == "undo" or self.origin("GAMMA") == c["tip"]:
+            return
+        wt = self.game_data(c)
+        try:
+            why = number_check.refusal(self.repo, c["tip"], rebuild_inputs(wt), wt)
+        except Exception as e:  # noqa: BLE001
+            why = f"the local number check cannot be compared ({type(e).__name__})"
+        unjudged = why.startswith(number_check.UNJUDGED)
+        if not why or unjudged and settled(c, "number"):
+            return
+        try:
+            needed = published_needed(self.repo, c, wt)
+        except Stop:   # unknown is not "no"
+            needed = ("unknown", [])
+        if needed and unjudged:
+            record(self.repo, c, "number", "unchecked", why)
+            raise Stop(UNCHECKED, f"release {c['id']} changes numbers and {why}. Nothing went to gamma. A person may "
+                                  'accept that with `release.py waive number --reason "..."`.', CMD)
+        if needed:
+            raise Stop(FAILED, f"release {c['id']} changes numbers and {why}. Nothing went to gamma.",
+                       f"cd {wt} && python tools/number_check.py, then {CMD}")
+
     def published_answer(self, c: dict) -> dict:
         """published_needed for this tip, decided once and kept in the release record."""
         saved = c.get("published") or {}
@@ -1069,11 +1102,11 @@ class Run:
                 return False
             self.job.step("published")
             wt = self.game_data(c)
-            # the marker matches only after a finished rebuild; a first failed one is just a warning in the deploy
+            # the marker matches only after a finished rebuild
             if need["gate"] == "all" and ship.read_rebuild_marker("gamma") != rebuild_inputs(wt):
                 raise Stop(UNCHECKED, "gamma's runs were not rebuilt by this release (its rebuild marker cannot be read "
                                       "or does not match). Deploy gamma again from the release worktree: python "
-                                      f"tools/ship.py gamma --redeploy {c['tip']}.")
+                                      f"tools/ship.py gamma --redeploy {c['tip']} {ship.ALLOW_UNFINISHED}.")
         except Stop as e:
             record(self.repo, c, "published", "unchecked", e.why)
             raise Stop(e.code, e.why + waive, e.nxt) from e
@@ -1399,6 +1432,7 @@ class Run:
         self.intent("local")
         tests = self.start_tests()
         try:
+            self.number_gate(c)
             self.deploy("gamma")
         except IntentStop as e:
             if e.code != FAILED:
@@ -1480,13 +1514,13 @@ class Run:
 
 
 def cmd_run(repo, names=(), also=(), confirm: str | None = None, dry_run: bool = False, say=print, runner=None,
-            sleep=time.sleep) -> int:
+            sleep=time.sleep, allow_unfinished: bool = False) -> int:
     if not release.settings(repo).get("PROOF"):
         raise release.Refused("run is for the site repo.")
     names, also = list(dict.fromkeys(names)), list(also)
     if (confirm is not None and names) or (also and not names):
         raise release.Refused("--continue takes no branch names, and --also needs them.")
-    r = Run(repo, say, runner, sleep)
+    r = Run(repo, say, runner, sleep, allow_unfinished)
     if warning := r.daily_warning():
         say(warning)
     try:

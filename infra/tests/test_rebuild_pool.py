@@ -7,6 +7,7 @@ temp DirStore, and each run gets its own copy of the same tree.
 """
 import contextlib
 import io
+import re
 import shutil
 import sys
 import tempfile
@@ -68,7 +69,7 @@ class PoolTests(Uploads, unittest.TestCase):
         self.assertIsNone(c1)
         self.assertIsNone(c3)
         self.assertIn("4 profile(s) rebuilt", serial)
-        strip = lambda text: [line for line in text.splitlines() if not line.endswith("at a time.")]  # noqa: E731
+        strip = lambda text: [re.sub(r"[0-9]+[.][0-9]s", "Ns", line) for line in text.splitlines() if not line.endswith("at a time.")]  # noqa: E731
         self.assertEqual(strip(serial), strip(pooled))
         a, b = self.files(t1), self.files(t3)
         self.assertEqual(sorted(a), sorted(b))
