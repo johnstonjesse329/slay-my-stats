@@ -651,14 +651,15 @@ def withheld_fights(raw_events, fights, log_health, last_is_final):
     return out
 
 
-def measured(log, timeline, *, run=None, build=None, log_health=None, cut=None, final=None) -> list[dict]:
+def measured(log, timeline, *, run=None, build=None, log_health=None, cut=None, final=None,
+             withheld_floors=None) -> list[dict]:
     """One row per fight the log and the run's timeline both have, with a turn to read.
     Empty for a log in an older shape, or one nothing could be read from. Card costs and junk come from the
     run's own game build (`build`, else the run's, else the log's); for a build with no game data the rows
     leave out what needs them (listPrice, junk, ...) and carry "unknownBuild": true.
     A fight whose log was cut off gets no row (withheld_fights), and neither does one whose floor cannot be
     told from another attempt's (dt.unproven_fights). `log_health` is the mod's logHealth for the run
-    (default: the run's own); when `cut` is a dict and a fight was withheld it gets {"floor", "reason"} of the
+    (default: the run's own); a `withheld_floors` set receives every floor withheld that way; when `cut` is a dict and a fight was withheld it gets {"floor", "reason"} of the
     first (lowest-floor) one. `final` is read_final's result for this log, when the caller has it."""
     if not isinstance(log, dict) or log.get("v") != 3 or not log.get("log"):
         return []
@@ -718,6 +719,8 @@ def measured(log, timeline, *, run=None, build=None, log_health=None, cut=None, 
         f["recorderError"] = fe[0].get("q") in incomplete or any(e.get("k") == "err" for e in fe)
     unproven = dt.unproven_fights(dt.eligible_fights(derived["fights"]), aligned, timeline or [])
     for fight, node in aligned:
+        if withheld_floors is not None and (by_fight.get(id(fight)) or id(fight) in unproven):
+            withheld_floors.add(node["floor"] + 1)
         if not fight["turns"]:
             continue
         why = by_fight.get(id(fight)) or ("unproven" if id(fight) in unproven else None)

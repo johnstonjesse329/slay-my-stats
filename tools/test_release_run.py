@@ -297,6 +297,10 @@ class World(Env):
                 if self.export_breaks:
                     raise OSError("stuck")
 
+        self.number_patch = mock.patch.object(release_run.number_check, "refusal", lambda *a: "")
+        self.number_patch.start()
+        self.addCleanup(self.number_patch.stop)
+
         p = mock.patch.object(release_run.Run, "export", export)
         p.start()
         self.addCleanup(p.stop)
@@ -326,6 +330,20 @@ class World(Env):
 
 HAPPY = ["merge", "intent local", "tests start", "ship gamma", "tests wait"]
 AFTER = ["before", "ship prod", "compare"]
+
+
+class UnfinishedRebuild(World):
+    def test_a_refused_deploy_stops_the_run_naming_the_flag_which_then_reaches_ship(self):
+        self.add()
+        self.fake.fail["ship gamma"] = release_run.ship.UNFINISHED_REFUSED
+        self.assertEqual(self.go("a"), 1, self.out())
+        self.assertIn("has an unfinished rebuild", self.out())
+        self.assertIn(release_run.ship.ALLOW_UNFINISHED, self.out().splitlines()[-1])
+        self.fake.fail.clear()
+        seen, real = [], self.fake.ship
+        self.fake.ship = lambda args: seen.append(list(args)) or real(args)
+        self.go(allow_unfinished=True)
+        self.assertIn(release_run.ship.ALLOW_UNFINISHED, seen[0], self.out())
 
 
 class Happy(World):
@@ -1711,6 +1729,59 @@ class Published(World):
         self.assertEqual(self.go(dry_run=True), 0)
         self.assertIn("published numbers check: done", self.out())
         self.assertEqual((self.state(), self.fake.calls), (before, calls))
+
+
+class NumberGate(World):
+    """A number release does not reach gamma without tools/number_check.py passed on its code and data inputs."""
+
+    def setUp(self):
+        super().setUp()
+        self.number_patch.stop()
+        self.inputs = {"parser_version": 2}   # prod's marker says 1: a rebuild
+
+    def record(self, verdict="passed", tip=None):
+        check = release_run.number_check
+        check.record_path(self.work).write_text(json.dumps(
+            {"digest": check.digest(self.work, tip or self.rel()["tip"], self.inputs), "verdict": verdict}),
+            encoding="utf-8")
+
+    def refused(self, why):
+        self.assertNotEqual(self.go(), 3, self.out())
+        self.assertIn(why, self.out())
+        self.assertNotIn("ship gamma", self.fake.calls)
+
+    def test_missing_failed_and_stale_records_are_refused_and_a_pass_ships(self):
+        self.add()
+        self.assertNotEqual(self.go("a"), 3, self.out())
+        self.assertIn("no local number check is recorded", self.out())
+        self.assertNotIn("ship gamma", self.fake.calls)
+        self.record("failed")
+        self.refused("number check FAILED")
+        self.record(tip=sh(self.work, "git", "rev-parse", "origin/main"))   # other code
+        self.refused("stale")
+        self.record()
+        self.inputs = {"parser_version": 3}   # other data inputs
+        self.refused("stale")
+        self.record()
+        self.markers["gamma"] = self.inputs
+        self.assertEqual(self.go(), 3, self.out())
+        self.assertIn("ship gamma", self.fake.calls)
+
+    def test_a_check_that_could_not_judge_stops_unchecked_until_a_person_waives_it(self):
+        self.add()
+        self.assertNotEqual(self.go("a"), 3, self.out())
+        self.record("unchecked")
+        self.markers["gamma"] = self.inputs
+        self.assertEqual(self.go(), 2, self.out())
+        self.assertNotIn("ship gamma", self.fake.calls)
+        release_run.cmd_waive(self.work, "number", "read the output", say=self.sayfn)
+        self.assertEqual(self.go(), 3, self.out())
+        self.assertIn("ship gamma", self.fake.calls)
+
+    def test_a_release_that_changes_no_numbers_needs_no_record(self):
+        self.inputs = {"parser_version": 1}
+        self.add()
+        self.assertEqual(self.go("a"), 3, self.out())
 
 
 class Upload(World):

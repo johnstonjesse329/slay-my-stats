@@ -142,6 +142,7 @@ class Plan:
     dropped: list[str] = field(default_factory=list)   # commits only on the remote tip that a rewrite would drop
     redeploy: bool = False
     rollback: bool = False
+    allow_unfinished: bool = False   # deploy onto a stage whose last rebuild did not finish
 
     @property
     def sha7(self) -> str:
@@ -159,6 +160,8 @@ class Plan:
                "--ref", self.target]
         if self.rollback:
             cmd.append("--rollback")
+        if self.allow_unfinished:
+            cmd.append(ALLOW_UNFINISHED)
         return cmd if self.redeploy else [*cmd, "--shipped"]
 
     def command(self) -> list[str]:
@@ -366,9 +369,14 @@ def landed(plan: Plan, g: Git) -> str:
     return g.out("ls-remote", "origin", f"refs/heads/{plan.branch}").split("	")[0].strip()
 
 
-def read_rebuild_marker(stage: str, env=None) -> dict | None:
+class MarkerUnreadable(Exception):
+    """The marker may be there, but could not be read."""
+
+
+def read_rebuild_marker(stage: str, env=None, strict: bool = False) -> dict | None:
     """The stage's deploy marker (analytics/deploy/profile-rebuild.json): one S3 GET through the aws CLI
-    with the deploy profile. None when it is absent or unreadable."""
+    with the deploy profile. None when it is absent or unreadable; with `strict`, None only when S3 says it
+    is absent, and MarkerUnreadable otherwise."""
     sys.path.insert(0, str(REPO / "tools"))
     try:
         import deploy
@@ -376,12 +384,24 @@ def read_rebuild_marker(stage: str, env=None) -> dict | None:
         cenv.setdefault("AWS_PROFILE", DEPLOY_PROFILE)
         res = subprocess.run(["aws", "s3", "cp", f"s3://{deploy.DATA_BUCKETS[stage]}/{deploy.PROFILE_REBUILD_KEY}", "-"],
                              capture_output=True, text=True, timeout=20, env=cenv)
+        if strict and res.returncode != 0 and not re.search(r"\(404\)|NoSuchKey", res.stderr or ""):
+            raise MarkerUnreadable(f"aws exit {res.returncode}")
         doc = json.loads(res.stdout) if res.returncode == 0 else None
+        if strict and res.returncode == 0 and not isinstance(doc, dict):
+            raise MarkerUnreadable("not a marker")
         return doc if isinstance(doc, dict) else None
-    except Exception:  # noqa: BLE001 -- the preview never blocks a ship
+    except Exception as e:  # noqa: BLE001 -- the preview never blocks a ship
+        if strict:
+            raise MarkerUnreadable(type(e).__name__) from e
         return None
     finally:
         sys.path.remove(str(REPO / "tools"))
+
+
+# deploy.ALLOW_UNFINISHED (deploy.py is imported only where it is needed), and run_ship's exit code when
+# it refuses for want of it: release.py run reads that.
+ALLOW_UNFINISHED = "--allow-unfinished-rebuild"
+UNFINISHED_REFUSED = 4
 
 
 def rebuild_preview(stage: str, repo: Path, read_marker=None, scopes=None, rollback: bool = False) -> str:
@@ -389,11 +409,19 @@ def rebuild_preview(stage: str, repo: Path, read_marker=None, scopes=None, rollb
     Never raises: anything unreadable prints as unknown."""
     if rollback:
         return "  rebuild: none (rollback: profiles are not rebuilt)"
+    warn = ""
     try:
         for p in (REPO / "tools", REPO / "infra" / "lambda" / "ingest", REPO):  # the handler imports run.py at the root
             if str(p) not in sys.path:
                 sys.path.insert(0, str(p))
         import deploy
+        try:  # said even when the checkout's inputs cannot be read
+            marker = (read_marker or read_rebuild_marker)(stage)
+        except Exception:  # noqa: BLE001
+            marker = None
+        warn = ""
+        if isinstance(marker, dict) and marker.get("reason") == deploy.UNFINISHED:
+            warn = f"  UNFINISHED REBUILD: {deploy.unfinished_notice(stage, marker)}\n"
         import rebuild_scope
         scopes = rebuild_scope.PARSER_SCOPES if scopes is None else scopes
         old_src = deploy.SRC
@@ -403,16 +431,12 @@ def rebuild_preview(stage: str, repo: Path, read_marker=None, scopes=None, rollb
         finally:
             deploy.SRC = old_src
     except Exception as e:  # noqa: BLE001
-        return f"  rebuild: unknown (inputs unreadable: {type(e).__name__}: {str(e)[:120]})"
-    try:
-        marker = (read_marker or read_rebuild_marker)(stage)
-    except Exception:  # noqa: BLE001
-        marker = None
+        return f"{warn}  rebuild: unknown (inputs unreadable: {type(e).__name__}: {str(e)[:120]})"
     if not isinstance(marker, dict):
         return "  rebuild: unknown (marker unreadable)"
     owed = "; log re-read owed" if marker.get("derivation") == 0 else ""
     if marker.get("rolled_back"):
-        return f"  rebuild: all ({marker.get('reason') or 'first deploy after a rollback'}{owed})"
+        return f"{warn}  rebuild: all ({marker.get('reason') or 'first deploy after a rollback'}{owed})"
     new_p, old_p = inputs["parser_version"], marker.get("parser_version")
     known_changed = marker.get("known_ids_sha256") != inputs["known_ids_sha256"]
     facts = [f"parser {old_p} -> {new_p}" if old_p != new_p else f"parser {new_p} (unchanged)",
@@ -440,7 +464,7 @@ def rebuild_preview(stage: str, repo: Path, read_marker=None, scopes=None, rollb
             verdict = "rebuild: none (profiles; stats recount only)"
     if changed != ["derivation"]:
         verdict += owed
-    return "  " + verdict + f"   [{'; '.join(facts)}]"
+    return warn + "  " + verdict + f"   [{'; '.join(facts)}]"
 
 
 def release_module():
@@ -505,7 +529,7 @@ def run_intent_check(stage: str, plan: Plan, repo: Path, out, log: Path, cmd=Non
 
 def run_ship(stage: str, confirm: str | None = None, *, redeploy: str | None = None, rollback: bool = False, repo: Path = REPO, dry_run: bool = False,
              allow_rewrite: bool = False, data_dir: Path | None = None, heartbeat: float = HEARTBEAT_S, out=None, env=None, build_cmd=None, deploy_cmd=None,
-             clock=time.monotonic, tick: float = 0.05, read_marker=None, intent_cmd=None) -> int:
+             clock=time.monotonic, tick: float = 0.05, read_marker=None, intent_cmd=None, allow_unfinished: bool = False) -> int:
     out = sys.stdout if out is None else out
     g = Git(repo)
     try:
@@ -513,8 +537,24 @@ def run_ship(stage: str, confirm: str | None = None, *, redeploy: str | None = N
     except ShipError as e:
         print(f"ship: refused. {e}", file=out)
         return 1
+    plan.allow_unfinished = allow_unfinished
     print(plan.text(), file=out)
-    print(rebuild_preview(stage, repo, read_marker, rollback=plan.rollback), file=out)
+    # Read once, apart from the preview (which stops early on unreadable inputs): both judge the same marker.
+    # One that can't be read refuses like an unfinished one, as it may be one.
+    marker, unread = None, False
+    if not plan.rollback:
+        try:
+            marker = read_marker(stage) if read_marker else read_rebuild_marker(stage, strict=True)
+        except Exception:  # noqa: BLE001
+            unread = True
+    print(rebuild_preview(stage, repo, lambda s: marker, rollback=plan.rollback), file=out)
+    unfinished = isinstance(marker, dict) and marker.get("reason") == "unfinished rebuild"
+    if (unfinished or unread) and not allow_unfinished:
+        why = "has an unfinished rebuild" if unfinished else "has a rebuild marker that could not be read"
+        print(f"ship: {'WOULD REFUSE' if dry_run else 'refused'}: {stage} {why}. "
+              f"Pass {ALLOW_UNFINISHED} to accept the rebuild.{'' if dry_run else ' Nothing was pushed.'}", file=out)
+        if not dry_run:
+            return UNFINISHED_REFUSED
     if dry_run:
         if not plan.redeploy:
             release_gate(stage, plan, plan.sha7, repo, env, out, dry_run=True)
@@ -522,7 +562,8 @@ def run_ship(stage: str, confirm: str | None = None, *, redeploy: str | None = N
     if stage == "prod":
         if not confirm:
             print(f"ship: prod needs the owner's approval of {plan.sha7}. Once approved, run:\n"
-                  f"  python tools/ship.py prod --confirm-prod {plan.sha7}", file=out)
+                  f"  python tools/ship.py prod --confirm-prod {plan.sha7}"
+                  + (f" {ALLOW_UNFINISHED}" if allow_unfinished else ""), file=out)
             return 2
         if confirm != plan.sha7:
             print(f"ship: refused. --confirm-prod {confirm} does not match the planned commit {plan.sha7} "
@@ -679,6 +720,8 @@ def main(argv=None) -> int:
     ap.add_argument("--install-guard", action="store_true",
                     help="copy the push guard to ~/.claude/hooks and merge its hook and env into the parent folder's .claude/settings.json")
     ap.add_argument("--dry-run", action="store_true", help="print the plan and stop")
+    ap.add_argument(ALLOW_UNFINISHED, action="store_true",
+                    help="deploy although the stage's last rebuild did not finish: this deploy runs it again")
     a = ap.parse_args(argv)
     if a.install_guard:
         print(install_guard())
@@ -697,7 +740,7 @@ def main(argv=None) -> int:
     if default_aws_profile(os.environ):
         print(f"ship: AWS_PROFILE not set; using {DEPLOY_PROFILE}.")
     return run_ship(a.stage, a.confirm_prod, redeploy=a.redeploy, rollback=a.rollback, dry_run=a.dry_run,
-                    allow_rewrite=a.allow_rewrite)
+                    allow_rewrite=a.allow_rewrite, allow_unfinished=a.allow_unfinished_rebuild)
 
 
 if __name__ == "__main__":

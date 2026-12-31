@@ -76,7 +76,7 @@ class Deploys(unittest.TestCase):
         self.data = {stage: {run: {"parser": 37, "derivation": 4} for run in ("raw_a", "raw_b", "noraw")}
                      for stage in deploy.DATA_BUCKETS}
 
-    def switch(self, inputs, stage="gamma", rollback=False, fail=None, tip=None):
+    def switch(self, inputs, stage="gamma", rollback=False, fail=None, tip=None, accept=True):
         """One live deploy of a commit with `inputs`. fail: "reparse" or "measured" stops that pass after one
         run; "stats" fails the recount. Returns (exit code, the passes run)."""
         self.tip = tip or inputs
@@ -105,6 +105,7 @@ class Deploys(unittest.TestCase):
                     raise deploy.DeployError(script + " failed half way")
             return mock.Mock(stdout="[~] changed")
         argv = ["--stage", stage, "--ref", self.SHA, "--shipped"] + (["--rollback"] if rollback else [])
+        argv += [deploy.ALLOW_UNFINISHED] if accept else []
         with mock.patch.object(deploy, "use_stage", return_value=stage), mock.patch.object(deploy, "run", run), \
                 mock.patch.object(deploy, "require_gamma_ok"):
             code = self.main(argv, {"SHIP_ORCHESTRATED": "1", "DEPLOY_YES": "prod" if stage == "prod" else "1"})
@@ -131,7 +132,7 @@ class Deploys(unittest.TestCase):
 
     def test_safe_plain_undo_after_half_a_parser_rebuild(self):
         code, _ = self.switch(PARSER, fail="reparse")
-        self.assertEqual(code, 0)   # only a warning
+        self.assertEqual(code, 1)
         self.assertEqual(self.left("parser", 38), ["raw_a"])
         code, ran = self.switch(OLD)
         self.assertEqual(code, 0)
@@ -232,6 +233,22 @@ class Deploys(unittest.TestCase):
         self.assertEqual(self.switch(OLD), (0, ["--all", "stats"]))
         self.assertEqual(self.marker(), OLD)
 
+    def test_the_first_rebuild_that_fails_fails_the_deploy(self):
+        code, _ = self.switch(PARSER, fail="reparse")
+        self.assertEqual(code, 1)
+        self.assertIn("profile rebuild did not complete", self.err.getvalue())
+        self.calls.record_gamma_ok.assert_not_called()
+        self.assertEqual(self.marker()["reason"], deploy.UNFINISHED)
+
+    def test_an_unfinished_marker_refuses_a_deploy_that_does_not_accept_it(self):
+        self.switch(PARSER, fail="reparse")
+        before = self.marker()
+        self.assertEqual(self.switch(OLD, accept=False), (1, []))
+        self.assertIn("would run a full rebuild of every profile", self.err.getvalue())
+        self.assertIn(deploy.ALLOW_UNFINISHED, self.err.getvalue())
+        self.calls.upload_changed_dist.assert_not_called()
+        self.assertEqual(self.marker(), before)
+
     def conflicts(self, times):
         """The clean marker's write loses `times` times."""
         store = self.s3.buckets[deploy.DATA_BUCKETS["gamma"]]
@@ -251,7 +268,7 @@ class Deploys(unittest.TestCase):
 
     def test_a_final_write_that_keeps_losing_leaves_the_mark_then_fails_the_next_deploy(self):
         self.conflicts(4)
-        self.assertEqual(self.switch(PARSER)[0], 0)   # first time: a warning
+        self.assertEqual(self.switch(PARSER)[0], 1)
         self.assertEqual(self.marker()["reason"], deploy.UNFINISHED)
         self.assertEqual(self.switch(PARSER)[0], 1)
 

@@ -53,7 +53,8 @@ def show(summary: dict) -> None:
             print(f"Pass {i} (links only): {p['rebuilt']} refreshed, {len(p['failed'])} failed")
         else:
             print(f"Pass {i}: {p['rebuilt']} rebuilt, {len(p['failed'])} failed, "
-                  f"{p['held']} held ({p.get('heldKept', 0)} already published, kept), {p['dropped']} dropped")
+                  f"{p['held']} held ({p.get('heldKept', 0)} already published, kept), {p['dropped']} dropped"
+                  + (f", {p['noProfile']} with nothing to build a profile from" if p.get("noProfile") else ""))
         for slug, ts in (p.get("proposedDrops") or {}).items():
             print(f"  {slug}: would remove published run(s) {', '.join(str(t) for t in ts)}")
         for f in p["failed"]:

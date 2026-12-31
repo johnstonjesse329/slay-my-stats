@@ -1286,11 +1286,12 @@ class ProfileRebuildGuard(unittest.TestCase):
         stamped.assert_not_called()
         self.assertOnlyMarkedUnfinished()
 
-    def test_a_failed_raw_reparse_with_no_log_pass_pending_still_only_warns(self):
+    def test_a_failed_raw_reparse_with_no_log_pass_pending_fails_the_deploy(self):
         self.marker({**self.inputs, "parser_version": 6})
         deploy.run.side_effect = deploy.DeployError("strict reparse failed")
         code, stamped = self.main_with_rebuild()
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)
+        stamped.assert_not_called()
         self.assertOnlyMarkedUnfinished()
 
     def test_a_backfill_that_was_required_but_could_not_be_worked_out_fails_the_deploy(self):
@@ -1311,7 +1312,8 @@ class ProfileRebuildGuard(unittest.TestCase):
     def test_failed_rebuild_saves_no_marker(self):
         self.marker({**self.inputs, "parser_version": 6})
         deploy.run.side_effect = [None, deploy.DeployError("stats recount failed")]
-        deploy.rebuild_held_runs("gamma")
+        with self.assertRaises(deploy.BackfillFailed):
+            deploy.rebuild_held_runs("gamma")
         self.assertOnlyMarkedUnfinished()   # the profile pass finished: only the recount is owed
 
 
@@ -1642,7 +1644,7 @@ class PushThenDeploy(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def switch(self, inputs, rollback=False, fail=None):
+    def switch(self, inputs, rollback=False, fail=None, accept=False):
         """One live gamma deploy of a commit with `inputs`: (exit code, the rebuild scripts it ran)."""
         self.calls.reset_mock()
         self.calls.profile_rebuild_inputs.return_value = inputs
@@ -1661,6 +1663,7 @@ class PushThenDeploy(unittest.TestCase):
                     raise deploy.DeployError(name + " failed")
             return mock.Mock(stdout="[~] changed")
         argv = ["--rollback"] if rollback else []
+        argv += [deploy.ALLOW_UNFINISHED] if accept else []
         with mock.patch.object(deploy, "use_stage", return_value="gamma"), mock.patch.object(deploy, "run", run):
             code = self.main(["--stage", "gamma", "--ref", self.SHA, "--shipped", *argv],
                              {"SHIP_ORCHESTRATED": "1", "DEPLOY_YES": "1"})
@@ -1693,7 +1696,8 @@ class PushThenDeploy(unittest.TestCase):
         self.assertEqual(self.s3.marker, owed)
         self.assertEqual(self.switch(self.OLD, rollback=True), (0, ["rebuild_stats.py"]))
         self.assertEqual(self.s3.marker, {**self.OLD, "rolled_back": True, "reason": deploy.UNFINISHED})
-        self.assertEqual(self.switch(newer_parser), (0, ["--all", "rebuild_stats.py"]))
+        self.assertEqual(self.switch(newer_parser), (1, []))   # refused until it is accepted
+        self.assertEqual(self.switch(newer_parser, accept=True), (0, ["--all", "rebuild_stats.py"]))
 
     def test_an_unreadable_tip_flags(self):
         for tip in ({}, {"parser_version": 7}):

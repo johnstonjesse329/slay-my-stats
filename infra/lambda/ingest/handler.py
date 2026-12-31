@@ -510,11 +510,25 @@ class Spool:
         self._dir = tempfile.TemporaryDirectory()
         self._files = {}
         self.ts = set()
+        self._events = {}     # ts -> (log events of the latest copy, most of any copy)
+        self._health = {}     # ts -> {log events: logHealth of the latest copy with that many}
         self._telemetry = {}  # ts -> path of that run's gzip JSON file in _dir
         self._coop = {}       # ts -> co-op entry (see coop_entry), later copies winning
         self._coop_drop = {}  # ts -> seed of a co-op run whose partners aren't shared
         self.snap = {}        # ts -> (mod version, snapshot record) the mod reported (snapshots.py)
         self.health = {}      # ts -> (mod version, health.run_flags) of a mod run: its log's health, for the digest
+
+    def count_events(self, ts: int, events: int, log_health: dict | None = None) -> None:
+        self._health.setdefault(ts, {})[events] = log_health
+        self._events[ts] = (events, max(events, self._events.get(ts, (0, 0))[1]))
+
+    def short_logs(self) -> dict[int, int]:
+        """{ts: events of the latest copy} for runs where an earlier copy's log had more."""
+        return {ts: last for ts, (last, most) in self._events.items() if last < most}
+
+    def health_of(self, ts: int, events: int, otherwise: dict | None) -> dict | None:
+        """The logHealth sent with the copy whose log has `events` events, `otherwise` if no copy does."""
+        return self._health.get(ts, {}).get(events, otherwise)
 
     def add_coop(self, ts: int, seed, entry: dict | None) -> None:
         """A co-op run's entry for the private co-op index, or None when the
@@ -630,6 +644,86 @@ def _slot_records(cleaned: dict, slot: int, *, strict: bool = False, timeline: l
         if strict:
             raise
         return None
+
+
+def log_figures(cleaned: dict, r: dict) -> tuple[list[dict], dict | None, dict]:
+    """(measured rows, records, logCut) that this log gives an already parsed run. Raises on a log
+    that can't be read, so a caller never takes that for "nothing to read"."""
+    cut = {}
+    final = _final_log(cleaned, r)
+    rows = _measured_rows(cleaned, r, strict=True, cut=cut, final=final)
+    return rows, _slot_records(cleaned, r.get("partySlot") or 0, strict=True, timeline=r.get("timeline"),
+                               log_health=r.get("logHealth"), final=final, build=r.get("build")), cut
+
+
+def missing_floors(cleaned: dict, r: dict, rows: list) -> tuple[list, list]:
+    """(missing, abandoned): the published floors the new rows lack, split. A floor is abandoned, and
+    goes, only when its last attempt in the log is one derive_telemetry calls abandoned. That reading is
+    not believed for a finished fight followed by another encounter with no `restart` between them: a log
+    with its abandoned attempts cut out reads that way. Every other lost floor is missing, and stays."""
+    lost = {row.get("floor") for row in r.get("measured") or []} - {row.get("floor") for row in rows}
+    if not lost:
+        return [], []
+    dt = measured.dt
+    fights = dt.derive(cleaned, {})["fights"]
+    seen = []  # per fight0, in log order as derive() counts them: has a fight1, has a restart after it
+    for e in sorted(cleaned.get("log") or [], key=lambda e: e.get("q", 0)):
+        kind = e.get("k")
+        if kind == "fight0":
+            seen.append(set())
+        elif kind in ("fight1", "restart") and seen:
+            seen[-1].add(kind)
+    last, misread = [], set()
+    for i, (f, after) in enumerate(zip(fights, fights[1:] + [None])):
+        # One fight per visit to a floor: an abandoned fight followed directly by the same encounter is an
+        # earlier attempt. No attempt numbers needed: older logs have none.
+        if f["abandoned"] and after and after["enc"] == f["enc"]:
+            continue
+        if after and after["enc"] != f["enc"] and i < len(seen) and seen[i] == {"fight1"}:
+            misread.add(id(f))
+        last.append(f)
+    gone = {node["floor"] + 1 for f, node in dt.align_fights(last, r.get("timeline") or [])
+            if f["abandoned"] and id(f) not in misread}
+    return sorted(lost - gone), sorted(lost & gone)
+
+
+def _use_stored_log(store, steam_id: str, r: dict, events: int, health_of) -> None:
+    """Give a run whose raw copy has only `events` log events the figures of its stored log, when that
+    log is fuller. It is read with health_of(its events), the logHealth of the copy it came from, which
+    stays on the run so a later re-read agrees. The log is only read."""
+    got = store.get(telemetry_key(steam_id, r["ts"]))
+    if got is None:
+        return
+    try:
+        cleaned = _unpack(got[0])
+        count = len(cleaned.get("log") or [])
+        if cleaned.get("v") != 3 or count <= events:
+            return
+        read = {**r, "logHealth": health_of(count)}
+        figures = log_figures(cleaned, read)
+        withheld = set()
+        measured.measured(cleaned, read.get("timeline"), run=read, withheld_floors=withheld)
+    except Exception as e:  # noqa: BLE001 -- an unreadable log leaves the raw copy's own figures
+        print(json.dumps({"warning": "stored_log_unreadable", "ts": r["ts"], "error": type(e).__name__}))
+        return
+    if read["logHealth"]:
+        r["logHealth"] = read["logHealth"]
+    else:
+        r.pop("logHealth", None)
+    rows, found, cut = figures
+    # A floor the copy's own log gave and this one lacks keeps its row, unless this log says its last attempt
+    # was abandoned or withholds the fight (incomplete or cut off): then neither it nor the copy's records stay.
+    missing, abandoned = missing_floors(cleaned, r, rows)
+    if set(abandoned) | (withheld & set(missing)):
+        missing = [floor for floor in missing if floor not in withheld]
+    else:
+        found = {**(r.get("records") or {}), **(found or {})}
+    rows = sorted(rows + [row for row in r.get("measured") or [] if row.get("floor") in missing],
+                  key=lambda row: row.get("floor"))
+    for name, value in (("measured", rows), ("records", found), ("logCut", cut)):
+        r.pop(name, None)
+        if value:
+            r[name] = value
 
 
 def _run_badges(data: dict, steam_id: str) -> list | None:
@@ -751,7 +845,8 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
                  keep_telemetry: bool = True,
                  rejected_why: list | None = None,
                  guarded: set | None = None,
-                 versions=None) -> tuple[int, int, int, int]:
+                 versions=None,
+                 crashed: list | None = None) -> tuple[int, int, int, int]:
     """Parse every run in the upload into the spool; returns (count good,
     count rejected, count that looked like .run files at all -- rejected ones
     included, since a run the parser can't handle yet may be the parser's
@@ -764,7 +859,8 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
     for its measured rows and records, but doesn't store it. A run the parser refuses
     on purpose (no integer `ascension`) is rejected and logged by start time and
     reason; a `guarded` set, when given, gets its start time so a rebuild can keep the
-    run's existing record. A run is never held for its game version: a `versions` registry
+    run's existing record. A `crashed` list, when given, gets an entry per rejected line that raised
+    unexpectedly, as against one refused on purpose (RunRejected, check_safe). A run is never held for its game version: a `versions` registry
     (game_builds.Registry), when given, tags each run confirmed or unverified."""
     good, rejected, run_shaped, skipped_early = 0, 0, 0, 0
     if versions is not None:
@@ -814,8 +910,10 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
             print(json.dumps({"run_rejected": start, "reason": e.reason}))
             if guarded is not None and start is not None:
                 guarded.add(start)
-        except (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError):
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError) as e:
             ok = False
+            if crashed is not None:
+                crashed.append(type(e).__name__)
         if ok and _ends_before_floor_three(parsed):
             skipped_early += 1
             continue
@@ -843,6 +941,7 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
                     parsed["versionStatus"] = "unverified"  # beta-info-ok: a label; the run is kept either way
                     versions.note_unverified(parsed.get("build"))
             cleaned = clean_telemetry(telemetry)
+            spool.count_events(parsed["ts"], len((cleaned or {}).get("log") or []), parsed.get("logHealth"))
             if cleaned:
                 if keep_telemetry:
                     spool.add_telemetry(ts, cleaned)
@@ -2345,7 +2444,7 @@ def new_registry(store, now: float | None = None) -> "game_builds.Registry":
 
 
 def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
-                   snap_runs: list | None = None) -> dict:
+                   snap_runs: list | None = None, crashed: list | None = None) -> dict:
     """Merge one upload into the player's profile. A `snap_runs` list, when given, gets
     (ended, mod version, snapshot record) of each run this upload added that the mod reported
     on, for snapshots.upload_note; nothing of it goes into the result or the profile."""
@@ -2353,7 +2452,8 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
         held, why = {}, []
         versions = new_registry(store, now)
         good, rejected, run_shaped, skipped_early = spool_upload(body, steam_id, spool, held,
-                                                                 rejected_why=why, versions=versions)
+                                                                 rejected_why=why, versions=versions,
+                                                                 crashed=crashed)
         versions.save()
         if not run_shaped:
             raise IngestError(400, "no_runs", "None of those files could be read as runs.")
@@ -2605,9 +2705,11 @@ def _replay_raw(store, steam_id: str, now: float, dry_run: bool, lookup_name, st
     """rebuild_profile for someone with raw uploads but no profile: every run
     they sent was held (or unreadable). Each upload goes through again as if
     just sent, which makes the profile and counts the runs in the site stats."""
-    added, held, unreadable, slug = 0, 0, 0, None
-    dry_held = {}
+    added, held, unreadable, merged, slug, rejected, read = 0, 0, 0, 0, None, 0, 0
+    dry_held, crashed = {}, []
+    listed = sum(1 for k in store.list(f"raw/{steam_id}/") if RAW_KEY_RE.match(k))
     for key, body in _raw_uploads(store, steam_id):
+        read += 1
         try:
             if dry_run:
                 with Spool() as spool:
@@ -2615,15 +2717,36 @@ def _replay_raw(store, steam_id: str, now: float, dry_run: bool, lookup_name, st
                     added = added + len(spool.ts)
                     held = dry_held.get("runs", 0)
                 continue
-            res = _merge_upload(store, steam_id, body, now, lookup_name or lookup_steam_name)
+            res = _merge_upload(store, steam_id, body, now, lookup_name or lookup_steam_name, crashed=crashed)
         except IngestError as exc:
             if strict and (exc.status >= 500 or exc.status == 409):
                 raise
             unreadable += 1
             continue
         added, held, slug = added + res["added"], held + res.get("held", 0), res["slug"] or slug
-    return {"slug": slug or steam_id, "runs": added, "fromRaw": added, "noRaw": 0, "dropped": 0,
-            "unreadableUploads": unreadable, "held": held, "new": True}
+        rejected += res.get("rejected", 0)
+        merged += 1
+    unreadable += max(0, listed - read)  # listed, but the get gave nothing
+    # An ids/ record alone names a slug: only a saved summary is a profile.
+    saved = not dry_run and _read_profile(store, steam_id)[2] is not None
+    if not saved:
+        slug = None
+    if slug and merged > 1:  # each upload replaced the runs of the ones before: a rebuild picks the fuller logs
+        rebuild_profile(store, steam_id, now, lookup_name=lookup_name, strict=strict)
+    # slug None: nothing was saved (or a dry run), so no profile is claimed and no Steam ID stands in.
+    out = {"slug": slug, "runs": added, "fromRaw": added, "noRaw": 0, "dropped": 0,
+           "unreadableUploads": unreadable, "held": held, "rejected": rejected, "new": bool(slug or (dry_run and added))}
+    if not saved and not dry_run:
+        # Nothing to build one from only when every run was held, or left out or refused on purpose. An unread
+        # upload or a run the parser raised on unexpectedly can't be told apart from a failed build, and an ids/ record with no
+        # profile is a profile that was lost.
+        lost = store.get(id_key(steam_id)) is not None
+        if unreadable or crashed or lost:
+            raise IngestError(422, "build_failed",
+                              f"No profile was built: {unreadable} upload(s) unreadable, {len(crashed)} run(s) raised"
+                              + (", and the player's profile is missing." if lost else "."))
+        out["noProfile"] = True
+    return out
 
 
 def _timed(items, timings: dict | None, step: str):
@@ -2702,6 +2825,8 @@ def _rebuild_profile_once(store, steam_id: str, now: float | None = None, dry_ru
         slug, etag, doc = _read_profile(store, steam_id)
     if doc is None:
         if not store.list(f"raw/{steam_id}/"):
+            if slug:  # an ids/ record and nothing to build the profile from
+                raise IngestError(422, "build_failed", "The player's profile is missing and there are no uploads.")
             raise IngestError(404, "no_profile", f"No profile for {steam_id}.")
         return _replay_raw(store, steam_id, time.time() if now is None else now, dry_run, lookup_name, strict)
     unreadable, held, guarded = 0, {}, set()
@@ -2724,6 +2849,16 @@ def _rebuild_profile_once(store, steam_id: str, now: float | None = None, dry_ru
         # profile still counts the run as raw-backed.
         keep = no_raw | ((guarded | held_ts) - spool.ts)
         fresh_months = set(spool.months())
+        short = spool.short_logs()  # their latest copy wins, but its figures would be from part of the log
+
+        def month_runs(m, old):
+            runs = spool.runs(m)
+            published = {r["ts"]: r.get("logHealth") for r in old}  # for a log no raw copy matches
+            for ts, r in {r["ts"]: r for r in runs}.items():  # the latest copy of each, which wins
+                if ts in short:
+                    _use_stored_log(store, steam_id, r, short[ts],
+                                    lambda n: spool.health_of(ts, n, published.get(ts)))
+            return runs
 
         def every_month(etags=None):
             fresh = set(fresh_months)
@@ -2743,7 +2878,7 @@ def _rebuild_profile_once(store, steam_id: str, now: float | None = None, dry_ru
             early = [r for r in old if _ends_before_floor_three(r)]
             no_raw.difference_update(r["ts"] for r in early)
             keep.difference_update(r["ts"] for r in early)
-            runs = merge_runs([r for r in old if r["ts"] in keep or r["ts"] in no_raw], spool.runs(m))[0]
+            runs = merge_runs([r for r in old if r["ts"] in keep or r["ts"] in no_raw], month_runs(m, old))[0]
             retained = {r["ts"] for r in runs}
             early_coop.extend(_coop_runs(r for r in early if r["ts"] not in retained))
             gone = {r["ts"] for r in old} - retained
@@ -2778,7 +2913,7 @@ def _rebuild_profile_once(store, steam_id: str, now: float | None = None, dry_ru
         # between moves the month, and the whole rebuild runs again (_MonthMoved).
         reread = {}
         for m, old in every_month(reread):
-            runs = merge_runs([r for r in old if r["ts"] in keep or r["ts"] in no_raw], spool.runs(m))[0]
+            runs = merge_runs([r for r in old if r["ts"] in keep or r["ts"] in no_raw], month_runs(m, old))[0]
             if reread.get(m) != snap.get(m):
                 raise _MonthMoved()
             with _Clock(timings, "write_months"):
@@ -3474,7 +3609,7 @@ def _rebuild_parallel() -> int:
 def rebuild_worker_handler(event, context):
     """One player's profile rebuilt from their raw uploads (rebuild_profile), invoked
     by rebuild_handler. Never raises for an IngestError: it comes back as
-    {"steamId", "error": code, "message"} ("no_profile" is not a failure). A rebuild's result
+    {"steamId", "error": code, "message"} ("no_profile" is not a failure of a rebuild). A rebuild's result
     carries "timings": seconds per step (see rebuild_profile), plus "total".
     {"steamId", "links": true} only refreshes that player's multiplayer links
     (refresh_profile_links; timings: read_summary, read_months, links, total)."""
@@ -3568,10 +3703,12 @@ def _rebuild_targets(store, event: dict) -> list[str]:
 
 
 def _rebuild_pass(targets: list[str], dry_run: bool, parallel: int, links: bool = False,
-                  allow_drop: list | None = None) -> dict:
+                  allow_drop: list | None = None, no_profile: set | None = None) -> dict:
     """Every target through the worker, `parallel` at a time; a `busy` result (an upload
     landed mid-rebuild) is tried once more when the rest are done. With `links` it is
-    the links-only pass (the worker refreshes multiplayer links, parses nothing)."""
+    the links-only pass (the worker refreshes multiplayer links, parses nothing).
+    A player with nothing to build a profile from is counted in "noProfile" and added to
+    `no_profile`, so the later passes leave them out; a profile gone by the links pass is a failure."""
     from concurrent.futures import ThreadPoolExecutor
     client = _worker_client(parallel)
 
@@ -3589,11 +3726,16 @@ def _rebuild_pass(targets: list[str], dry_run: bool, parallel: int, links: bool 
     timed = []
     for sid, r in results.items():
         print(json.dumps({"steamId": sid, **{k: v for k, v in r.items() if k != "steamId"}}))
+        if r.get("noProfile") or (r.get("error") == "no_profile" and not links):
+            out["noProfile"] = out.get("noProfile", 0) + 1
+            out["held"] += r.get("held", 0)
+            if no_profile is not None:
+                no_profile.add(sid)
+            continue
         if r.get("error"):
-            if r["error"] != "no_profile":
-                out["failed"].append({"slug": r.get("slug") or sid, "message": r.get("message", r["error"])})
-                errors = out.setdefault("errors", {})  # error code -> players, for the digest
-                errors[str(r["error"])] = errors.get(str(r["error"]), 0) + 1
+            out["failed"].append({"slug": r.get("slug") or sid, "message": r.get("message", r["error"])})
+            errors = out.setdefault("errors", {})  # error code -> players, for the digest
+            errors[str(r["error"])] = errors.get(str(r["error"]), 0) + 1
             continue
         out["rebuilt"] += 1
         out["held"] += r.get("held", 0)
@@ -3632,11 +3774,13 @@ def rebuild_handler(event, context):
         if not (event.get("all") or event.get("steamIds")):
             raise ValueError('Say which players: {"all": true} or {"steamIds": [...]}.')
         targets = _rebuild_targets(store, event)
+        nothing = set()  # players with nothing to build a profile from
         for n in range(int(event.get("passes", 2))):
             if n and dry_run:
                 break
-            summary["passes"].append(_rebuild_pass(targets, dry_run, parallel, links=bool(n),
-                                                   allow_drop=event.get("allowDrop")))
+            summary["passes"].append(_rebuild_pass([t for t in targets if t not in nothing], dry_run, parallel,
+                                                   links=bool(n), allow_drop=event.get("allowDrop"),
+                                                   no_profile=nothing))
     if event.get("stats", True) and not dry_run:
         client = _worker_client(parallel)
         try:

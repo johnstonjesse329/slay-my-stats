@@ -310,9 +310,9 @@ class CoordinatorTests(Uploads, unittest.TestCase):
 
     def test_two_passes_in_order_with_capped_parallelism(self):
         out = handler.rebuild_handler({"all": True, "stats": False}, None)
-        self.assertEqual(len(self.calls), 10)
+        self.assertEqual(len(self.calls), 9)  # the player with no profile is left out of the links pass
         self.assertEqual(len(set(s for s, _ in self.calls[:5])), 5)  # pass 1 finished before pass 2 began
-        self.assertEqual(set(s for s, _ in self.calls[:5]), set(s for s, _ in self.calls[5:]))
+        self.assertEqual({s for s, _ in self.calls[:5] if not s.endswith("22")}, {s for s, _ in self.calls[5:]})
         self.assertLessEqual(self.peak, 3)
         self.assertGreater(self.peak, 1)
         first = out["passes"][0]

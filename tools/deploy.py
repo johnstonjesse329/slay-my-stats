@@ -1420,7 +1420,18 @@ def write_rebuild_marker(s3, bucket: str, value: dict, etag: str | None) -> str 
                          ContentType="application/json", **condition).get("ETag")
 
 
-def mark_unfinished(stage: str, inputs: dict | None = None) -> tuple[dict | None, str | None]:
+# Accepts a deploy onto a stage whose last rebuild did not finish (ship.py and release.py pass it on).
+ALLOW_UNFINISHED = "--allow-unfinished-rebuild"
+
+
+def unfinished_notice(stage: str, marker: dict) -> str:
+    what = ("a full rebuild of every profile" if marker.get("rolled_back")
+            else "the unfinished part of that rebuild")
+    return f"{stage}'s last rebuild did not finish (marker: {UNFINISHED}), so this deploy would run {what}."
+
+
+def mark_unfinished(stage: str, inputs: dict | None = None,
+                    allow_unfinished: bool = False) -> tuple[dict | None, str | None]:
     """Before a forward deploy switches anything: when `inputs` differ from the stage's rebuild marker, write
     a marker saying what is owed until a rebuild finishes, so that a release taken back after a rebuild that
     stopped half way (or before it ran) is rebuilt. Uploads already carry the new numbers once the code is
@@ -1429,7 +1440,8 @@ def mark_unfinished(stage: str, inputs: dict | None = None) -> tuple[dict | None
     log reading changed: derivation 0; only the stats layout changed: the previous marker with a stats
     layout no commit has. Returns the marker as it was, the ETag now stored and the value now stored, for
     rebuild_held_runs.
-    A marker that can't be read or written refuses the deploy."""
+    A marker that can't be read or written refuses the deploy, and so does one already marked unfinished
+    unless `allow_unfinished`."""
     import boto3
     from botocore.exceptions import BotoCoreError, ClientError
 
@@ -1443,6 +1455,9 @@ def mark_unfinished(stage: str, inputs: dict | None = None) -> tuple[dict | None
             if previous == inputs:
                 return previous, etag, previous
             old = previous if isinstance(previous, dict) else {}
+            if old.get("reason") == UNFINISHED and not allow_unfinished:
+                raise DeployError(f"deploy refused, nothing was switched: {unfinished_notice(stage, old)} "
+                                  f"Pass {ALLOW_UNFINISHED} to accept it.")
             changed = [key for key in inputs if old.get(key) != inputs[key]]
             flagged = dict(inputs)
             if not old or old.get("rolled_back") or {"parser_version", "known_ids_sha256"} & set(changed):
@@ -1466,12 +1481,11 @@ def rebuild_held_runs(stage: str, inputs: dict | None = None, marked: tuple | No
     would pass them over. A --rollback deploy does not come here (recount_after_rollback).
     `marked` is what mark_unfinished returned; None reads the marker here. The clean marker is written only
     after every pass succeeded; once the profile and log passes have, the mark is narrowed to the stats recount.
-    A marker another writer changed meanwhile is left alone and fails the deploy. When the deploy began with a marker already marked unfinished, any failure
-    here fails the deploy."""
+    A marker another writer changed meanwhile is left alone and fails the deploy, as does any other failure here."""
     import boto3
     from botocore.exceptions import BotoCoreError, ClientError
 
-    # The exceptions the warning below carries on past; the timings call only these "warned".
+    # The exceptions a rebuild can fail with; the timings call these "warned", and each fails the deploy.
     carried = (BotoCoreError, ClientError, DeployError, OSError, ValueError)
     bucket = DATA_BUCKETS[stage]
     python = _venv_bin() / ("python.exe" if os.name == "nt" else "python")
@@ -1575,8 +1589,8 @@ def rebuild_held_runs(stage: str, inputs: dict | None = None, marked: tuple | No
             # backfill is pending or unknowable, so nothing is certified.
             raise BackfillFailed(f"{stage} log-reading backfill could not be shown to complete ({exc}); "
                                  "the deploy is not certified. Fix it and deploy again.") from exc
-        print(f"Warning: {stage} profile rebuild did not complete ({exc}). The next deploy will retry.",
-              file=sys.stderr)
+        raise BackfillFailed(f"{stage} profile rebuild did not complete ({exc}); the rebuild marker is left "
+                             "unfinished and the deploy is not certified. Fix it and deploy again.") from exc
 
 
 def tip_has_versions(stage: str, inputs: dict) -> bool:
@@ -3045,7 +3059,8 @@ def main() -> int:
                     rollback = "--rollback" in sys.argv
                     # both write the rebuild marker before anything is switched
                     flagged = rollback and mark_rollback(stage, rebuild_inputs)
-                    marked = None if rollback else mark_unfinished(stage, rebuild_inputs)
+                    marked = None if rollback else mark_unfinished(
+                        stage, rebuild_inputs, ALLOW_UNFINISHED in sys.argv)
                     clear_stage_ok(stage)   # after the gates that write nothing: a refusal keeps the old pass
                     deploy_infra()
                     with TIMINGS.step("ingest smoke"):
