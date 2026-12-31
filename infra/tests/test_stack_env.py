@@ -140,11 +140,11 @@ class BenchmarkSelfInvoke(unittest.TestCase):
 
 
 class BenchmarkMemory(unittest.TestCase):
-    def test_the_benchmark_has_3008_mb(self):
+    def test_the_benchmark_has_2048_mb(self):
         from test_secrets_not_in_lambda_env import synth_templates
         [fn] = [r["Properties"] for r in synth_templates()["prod"]["Resources"].values()
                 if r["Type"] == "AWS::Lambda::Function" and r["Properties"].get("Handler") == "benchmark.refresh"]
-        self.assertEqual(fn["MemorySize"], 3008)
+        self.assertEqual(fn["MemorySize"], 2048)
 
 
 def digest_policy(resources, digest):
