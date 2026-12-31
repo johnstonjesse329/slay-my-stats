@@ -314,7 +314,8 @@ class DigestGammaLine(unittest.TestCase):
                               ("Throttles", "SlayMyStatsStack-a"): 50, ("Errors", g + "a"): 4,
                               ("Errors", "SlayMyStatsStack-a"): 60})
         self.assertEqual(health.gamma_rows(client, g, NOW), [health.row(
-            "Test site (gamma)", "3 throttled calls, 4 function errors in the last 24 hours")])
+            "Test site (gamma)", "3 throttled calls, 4 function errors in the last 24 hours",
+            warn=True)])  # any error on the test site is shown in the warning colour, never flagged
 
     def test_a_failure_is_its_own_row(self):
         class Broken:

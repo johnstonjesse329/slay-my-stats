@@ -102,7 +102,8 @@ class ViewsSection(unittest.TestCase):
         self.logs.objects[key] = (log_file(lines), 0.0, "e", {})
 
     def test_counts_the_day_keeps_it_and_adds_the_week(self):
-        self.log("site/EDIST.2026-11-17-12.abc.gz", [ping("/u/jesse", "cards"), ping("/")])
+        self.log("site/EDIST.2026-11-17-12.abc.gz", [ping("/u/jesse", "cards"), ping("/"),
+                                                line("/"), line("/about")])
         self.log("site/EDIST.2026-11-17-13.def.gz", [ping("/u/jesse", "detail", "1731000000")])
         self.log("site/EDIST.2026-11-16-23.ghi.gz", [ping("/")])  # the day before: not listed
         self.log("site/OTHER.2026-11-17-12.x.gz", [ping("/")])  # another distribution
@@ -112,8 +113,9 @@ class ViewsSection(unittest.TestCase):
         self.assertEqual(headline, "Page views: 3 yesterday, 13 in 2 days")
         kept = self.store.json("analytics/views/2026-11-17.json.gz")
         self.assertEqual(kept["pages"], {"/u/<player>": 2, "/": 1})
-        self.assertIn("https://slay-my-stats.com/u/jesse#detail/1731000000", text)
-        self.assertRegex(text, r"/\s+1\s+11")  # yesterday 1, two days 11
+        # the email keeps the totals only: per-page counts stay in the day files
+        self.assertTrue(text.startswith("Visitors: 1. Page loads: 2."), text)
+        self.assertNotIn("/u/jesse", text)
 
     def test_running_twice_overwrites_the_day(self):
         self.log("site/EDIST.2026-11-17-12.abc.gz", [ping("/")])
