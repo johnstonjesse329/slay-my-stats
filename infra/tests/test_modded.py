@@ -9,6 +9,7 @@ import contextlib
 import copy
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -19,12 +20,14 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(REPO), str(REPO / "infra" / "lambda" / "ingest"), str(REPO / "tools"), str(REPO / "tools" / "power_curve")]
 
 import benchmark  # noqa: E402
+import deploy  # noqa: E402
 import handler  # noqa: E402
 import health  # noqa: E402
 import modded  # noqa: E402
+import rebuild_profiles  # noqa: E402
 import run  # noqa: E402
 from number_checks import base, site_files  # noqa: E402
-from test_ingest import NOW, PAL_ID, STEAM_ID, Uploads, body_of, minimal_run, named  # noqa: E402
+from test_ingest import NOW, PAL_ID, STEAM_ID, MemStore, Uploads, body_of, minimal_run, named  # noqa: E402
 
 RUN_IDS = modded.run_ids  # the real loader, before Tables replaces it
 T = 1700000001
@@ -247,6 +250,65 @@ class Upload(Tables, Uploads, unittest.TestCase):
         self.assertEqual(self.stored()[0]["offgame"], [made])
         self.assertEqual(handler.recount_stats(self.store, 1)["allRuns"], 0)
 
+    def totals(self):
+        """The public totals and per-act picks, rows left empty aside, and records: a record can't be
+        subtracted, so it stays empty until a recount (checked on its own)."""
+        def bare(v):
+            if isinstance(v, dict):
+                return {k: b for k, x in v.items() if k != "records" and (b := bare(x)) not in ({}, [])}
+            return v
+        return [bare(self.store.json(k)) for k in (handler.STATS_KEY, handler.ACTS_KEY)
+                if k in self.store.objects]
+
+    def seeded(self):
+        return sorted(s["t"] for s in self.store.json(handler.seeds_key("mrbean"))["runs"])
+
+    def assert_totals_and_seeds_match_a_recount(self, runs):
+        self.assertEqual(self.counted(), runs)
+        had, seeds = self.totals(), self.seeded()
+        best = self.store.json(handler.STATS_KEY)["multi"]["records"].get("fastestWin")
+        self.assertIn(best and best["ts"], [None, *seeds])  # never a run that stopped counting
+        handler.recount_stats(self.store, 1)
+        self.assertEqual((had, seeds), (self.totals(), self.seeded()))
+
+    def test_a_flag_set_or_cleared_by_a_reupload_or_replay_moves_the_totals(self):
+        bad, made, _ = planted("potion")
+        allowed = mock.patch.object(modded, "run_ids", return_value=EXTRA | {made})
+        with allowed:
+            self.send(bad, clean_run(T + 1))
+        handler.recount_stats(self.store, 1)  # gives the per-act file
+        self.send(bad, now=NOW + 600)  # sent again: now flagged
+        self.assertEqual(self.seeded(), [T + 1])
+        self.assert_totals_and_seeds_match_a_recount(1)
+        with allowed:
+            self.send(bad, now=NOW + 1200)  # and cleared
+            self.assertEqual(self.seeded(), [T, T + 1])
+            self.assert_totals_and_seeds_match_a_recount(2)
+        handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 1800)  # a replay flags it
+        self.assert_totals_and_seeds_match_a_recount(1)
+        with allowed:
+            handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 2400)
+            self.assert_totals_and_seeds_match_a_recount(2)
+
+    def plan(self, extra):
+        with mock.patch.object(modded, "run_ids", return_value=extra):
+            return rebuild_profiles.plan_scoped(self.store, {STEAM_ID: "mrbean"}, [STEAM_ID], 1, True, False)
+
+    def test_a_scoped_rebuild_takes_the_profiles_whose_flagged_id_became_real(self):
+        bad, made, _ = planted("potion")
+        self.send(clean_run(T + 1))
+        handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 60)
+        self.assertEqual(self.plan(EXTRA), [])
+        self.send(bad, now=NOW + 600)
+        self.assertEqual(self.store.profile()["built"]["offgame"], [made])  # by the upload
+        self.assertEqual((self.plan(EXTRA), self.plan(EXTRA | {made})), ([], [STEAM_ID]))
+        handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 900)
+        self.assertEqual(self.store.profile()["built"]["offgame"], [made])  # by the rebuild
+        with mock.patch.object(modded, "run_ids", return_value=EXTRA | {made}):
+            handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 1200)
+        self.assertNotIn("offgame", self.store.profile()["built"])
+        self.assertEqual(self.plan(EXTRA | {made}), [])
+
     def publish_then(self, policy):
         """A run published while the tables allowed it, its ID no longer allowed."""
         bad, made, _ = planted("potion")
@@ -257,6 +319,7 @@ class Upload(Tables, Uploads, unittest.TestCase):
 
     def test_hold_flags_an_already_published_run_sent_again(self):
         bad, made = self.publish_then("hold")
+        handler.recount_stats(self.store, 1)  # gives the per-act file
         with mock.patch.object(handler, "MODDED_POLICY", "hold"):
             result = self.send(bad, now=NOW + 600)
         self.assertEqual(result["held"], 1)
@@ -264,7 +327,7 @@ class Upload(Tables, Uploads, unittest.TestCase):
         self.assertEqual((stored[T]["offgame"], "offgame" in stored[T + 1]), ([made], False))
         self.assertEqual(self.store.index()[0]["runs"], 1)
         self.assertEqual(self.store.profile()["tally"]["2023-11"]["n"], 1)
-        self.assertEqual(handler.recount_stats(self.store, 1)["allRuns"], 1)
+        self.assert_totals_and_seeds_match_a_recount(1)
 
     def test_a_hold_rebuild_keeps_and_flags_a_published_run(self):
         _, made = self.publish_then("hold")
@@ -285,6 +348,55 @@ class NightlyFiles(Tables, unittest.TestCase):
         bad, _, _ = planted("potion", T + 1, players=[clean_run()["players"][0]])
         got = self.parse(bad)
         self.assertEqual(got[T + 1], {"fights": [], "streak": None})
+
+
+    def test_a_published_record_that_is_excluded_stays_out_of_the_nightly_files(self):
+        store = MemStore()
+        runs = [{"ts": T}, {"ts": T + 1, "offgame": ["CARD.X"]}]
+        for key, doc in ((handler.id_key(STEAM_ID), {"slug": "ann"}),
+                         (handler.blob_key("ann"), {"v": 2, "name": "Ann", "months": {"2023-11": [T, T + 1]},
+                                                    "tally": {"2023-11": handler.month_tally(runs)}}),
+                         (handler.month_key("ann", "2023-11"), {"v": 2, "runs": runs})):
+            store.put(key, handler._pack(doc), {}, None)
+        self.assertEqual(benchmark.published_starts(store, STEAM_ID), {T})
+
+
+class Deploy(unittest.TestCase):
+    def folder(self):
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        return Path(folder.name)
+
+    def write(self, root, files):
+        for name, text in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text, encoding="utf-8")
+
+    def test_a_change_to_the_run_id_table_alone_changes_the_rebuild_inputs(self):
+        root = self.folder()
+        constants = "".join(f"{n} = 1\n" for n in ("PICK_SLOTS", "ASC_PICK_VERSION", "ACT_PICK_VERSION", "EVENTS_VERSION",
+                            "OFFERS_VERSION", "SINCE_VERSION", "SHOP_VERSION", "DERIVATION_VERSION"))
+        self.write(root, {"run.py": "PARSER_VERSION = 1\n", "infra/lambda/ingest/handler.py": constants,
+                          "game_ids.json": '["CARD.A"]',
+                          "tools/build_run_ids.py": "import json\nfrom pathlib import Path\ndef load():\n"
+                          "    return json.loads((Path(__file__).parents[1] / 'game_ids.json').read_text())\n"})
+        with mock.patch.object(deploy, "SRC", root):
+            before = deploy.profile_rebuild_inputs()
+            (root / "game_ids.json").write_text('["CARD.A", "CARD.B"]', encoding="utf-8")
+            after = deploy.profile_rebuild_inputs()
+        self.assertEqual([k for k in after if before[k] != after[k]], ["run_ids_sha256"])
+
+    def test_the_export_borrows_game_ids_the_main_checkout_does_not_ignore(self):
+        main = self.folder()
+        self.write(main, {"tools/build_run_ids.py": ""})
+        for args in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]):
+            subprocess.run(["git", *args], cwd=main, check=True, capture_output=True)
+        self.write(main, {"game_ids.json": "{}"})
+        with mock.patch.object(deploy, "LOCAL", main), mock.patch.object(deploy, "_HERE", main), \
+                mock.patch.object(deploy, "check_export_inputs"), mock.patch.object(deploy, "check_top_level"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            out = deploy.export_commit("HEAD")
+        self.assertTrue((out / "game_ids.json").is_file())
 
 
 class DailyCheck(Tables, unittest.TestCase):

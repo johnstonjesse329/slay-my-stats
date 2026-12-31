@@ -87,6 +87,7 @@ sys.path.insert(0, str(_REPO_ROOT / "infra" / "lambda" / "ingest"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import blob_cache
 import handler
+import modded
 import rebuild_scope
 import run
 from shared_dir_store import SharedDirStore
@@ -409,7 +410,8 @@ def plan_scoped(store, players: dict, targets: list, workers: int, dry_run: bool
     every profile that can be skipped (not on a dry run). A skip whose summary changed since it was read
     is rebuilt instead, so it is never marked current over an upload that arrived after the scan."""
     old_hash, old_ids = rebuild_scope.read_sidecar(store)
-    ctx = rebuild_scope.Context(run.PARSER_VERSION, handler.known_ids_digest(), handler.known_ids(), old_hash, old_ids)
+    ctx = rebuild_scope.Context(run.PARSER_VERSION, handler.known_ids_digest(), handler.known_ids(), old_hash, old_ids,
+                                run_ids=modded.run_ids() or frozenset())
 
     def decide(steam_id):
         try:

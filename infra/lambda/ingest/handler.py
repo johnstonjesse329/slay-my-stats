@@ -2079,17 +2079,116 @@ def merge_stats(total: dict, delta: dict) -> dict:
     return total
 
 
-def _update_stats(store, delta: dict) -> None:
+def _negated(value):
+    """A tally with every count's sign turned, so merging it takes its runs away."""
+    if isinstance(value, dict):
+        return {k: _negated(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_negated(v) for v in value]
+    return -value if isinstance(value, (int, float)) else value
+
+
+def _is_zero(value) -> bool:
+    if isinstance(value, dict):
+        return all(map(_is_zero, value.values()))
+    if isinstance(value, list):
+        return all(map(_is_zero, value))
+    return value == 0
+
+
+def _drop_zeros(by_id: dict) -> None:
+    for key in [k for k, v in by_id.items() if _is_zero(v)]:
+        del by_id[key]
+
+
+def _prune_picks(picks: dict) -> None:
+    for kinds in picks.values():
+        for by_id in kinds.values():
+            _drop_zeros(by_id)
+
+
+def _prune(total: dict) -> None:
+    """Take out the rows a subtraction left at nothing, as a recount would not list them. Works on
+    the totals and on the per-act document."""
+    for mode in MODES:
+        m = total.get(mode, {})
+        for key in ("chars", "cards", "relics", "killers"):
+            _drop_zeros(m.get(key, {}))
+        _prune_picks(m.get("picks", {}))
+        for grouped in m.get("ascPicks", {}).values():
+            _drop_zeros(grouped["chars"])
+            _prune_picks(grouped["picks"])
+        for grouped in m.get("actPicks", {}).values():
+            _prune_picks(grouped["picks"])
+            for picks in grouped["asc"].values():
+                _prune_picks(picks)
+
+
+def _follow_flags(store, slug: str, old_runs: list[dict], new_runs: list[dict], counted: set) -> None:
+    """After a month was rewritten: a run already counted (its ts in `counted`) whose "offgame" flag
+    was set or cleared leaves or joins the site totals and the player's seed file."""
+    before = {r["ts"]: r for r in old_runs}
+    changed = [(before[r["ts"]], r) for r in new_runs
+               if r["ts"] in counted and r["ts"] in before
+               and bool(before[r["ts"]].get("offgame")) != bool(r.get("offgame"))]
+    gone = [old for old, new in changed if not run.run_excluded(old) and run.run_excluded(new)]
+    back = [new for old, new in changed if run.run_excluded(old) and not run.run_excluded(new)]
+    if gone:
+        delta = tally(gone, slug)
+        if delta["allRuns"]:
+            for mode in MODES:
+                delta[mode]["records"] = {}  # a record can't be subtracted: it is dropped below
+            delta["allRuns"] = -delta["allRuns"]
+            for mode in MODES:
+                delta[mode] = _negated(delta[mode])
+            _update_stats(store, delta, forget={(slug, r["ts"]) for r in gone})
+        _drop_seeds(store, slug, {r["ts"] for r in gone})
+    if back:
+        delta = tally(back, slug)
+        if delta["allRuns"]:
+            _update_stats(store, delta)
+        _update_seeds(store, slug, seed_entries(back))
+
+
+def _drop_seeds(store, slug: str, stamps: set) -> None:
+    for _ in range(INDEX_RETRIES):
+        got = store.get(seeds_key(slug))
+        if got is None:
+            return
+        entries = _unpack(got[0])["runs"]
+        left = [e for e in entries if e.get("t") not in stamps]
+        if len(left) == len(entries):
+            return
+        try:
+            store.put(seeds_key(slug), _pack({"v": 1, "runs": left}), {}, got[2])
+            return
+        except StoreConflict:
+            continue
+    print(json.dumps({"warning": "seeds_update_failed", "slug": slug, "runs": len(stamps)}))
+
+
+def _update_stats(store, delta: dict, forget: set | None = None) -> None:
     """Add an upload's tally onto the public totals. Best effort, like the
     index: the profile is already saved, and a missed tally only leaves the
-    totals a little short until the next rebuild."""
+    totals a little short until the next rebuild. `forget` ({(slug, ts)}) marks
+    a negated delta: emptied rows go, as does a record one of those runs holds."""
     acts = split_acts(delta)
     for _ in range(INDEX_RETRIES):
         got = store.get(STATS_KEY)
+        if got is None and forget is not None:
+            return  # nothing counted yet
         total = _unpack(got[0]) if got else empty_stats()
         split_acts(total)  # a total from before the split may still hold them
+        merge_stats(total, delta)
+        if forget is not None:
+            _prune(total)
+            for mode in MODES:
+                records = total[mode].get("records", {})
+                best = records.get("fastestWin")
+                if best and (best.get("slug"), best.get("ts")) in forget:
+                    del records["fastestWin"]
         try:
-            store.put(STATS_KEY, _pack(merge_stats(total, delta)), {}, got[2] if got else None)
+            store.put(STATS_KEY, _pack(total), {}, got[2] if got else None)
             break
         except StoreConflict:
             continue
@@ -2104,8 +2203,11 @@ def _update_stats(store, delta: dict) -> None:
         got = store.get(ACTS_KEY)
         if got is None:
             return
+        total = merge_acts(_unpack(got[0]), acts)
+        if forget is not None:
+            _prune(total)
         try:
-            store.put(ACTS_KEY, _pack(merge_acts(_unpack(got[0]), acts)), {}, got[2])
+            store.put(ACTS_KEY, _pack(total), {}, got[2])
             return
         except StoreConflict:
             continue
@@ -2319,25 +2421,33 @@ def known_ids_digest() -> str | None:
     return hashlib.sha256(json.dumps(sorted(known), separators=(",", ":")).encode()).hexdigest() if known else None
 
 
-def build_stamp(held_ids, capped: bool = False) -> dict | None:
+def build_stamp(held_ids, capped: bool = False, offgame=()) -> dict | None:
     """What a profile was last built against, written into its summary as "built" together with
     "parser" (tools/rebuild_scope.py reads it to rebuild only the profiles a change can touch):
     the known-ID table's digest and every ID or "BUILD.x" a run was held for. `capped` when the
-    held tally hit MAX_HELD_IDS, so the list may be short. None without a table."""
+    held tally hit MAX_HELD_IDS, so the list may be short. `offgame` lists the IDs stored runs are
+    flagged for (modded.py): one turning up in a table gets the profile rebuilt. None without a table."""
     digest = known_ids_digest()
     if digest is None:
         return None
-    return {"known": digest, "held": sorted(held_ids), "capped": bool(capped)}
+    out = {"known": digest, "held": sorted(held_ids), "capped": bool(capped)}
+    if offgame:
+        out["offgame"] = sorted(offgame)
+    return out
 
 
-def _merge_built(built: dict | None, held: dict) -> dict | None:
-    """An upload's held IDs added to a summary's "built" stamp; a profile with no stamp stays
-    without one (its next rebuild makes it)."""
-    if not isinstance(built, dict) or not held.get("ids"):
+def _merge_built(built: dict | None, held: dict, flagged: dict | None = None) -> dict | None:
+    """An upload's held IDs, and the IDs its runs are flagged off-game for ({ts: [ids]}), added to
+    a summary's "built" stamp; a profile with no stamp stays without one (its next rebuild makes it)."""
+    offgame = {i for found in (flagged or {}).values() for i in found}
+    if not isinstance(built, dict) or not (held.get("ids") or offgame):
         return built
-    ids = held["ids"]
-    return {**built, "held": sorted(set(built.get("held", ())) | set(ids)),
-            "capped": bool(built.get("capped")) or len(ids) >= MAX_HELD_IDS}
+    ids = held.get("ids", {})
+    out = {**built, "held": sorted(set(built.get("held", ())) | set(ids)),
+           "capped": bool(built.get("capped")) or len(ids) >= MAX_HELD_IDS}
+    if offgame:
+        out["offgame"] = sorted(set(built.get("offgame", ())) | offgame)
+    return out
 
 
 def _summary(name: str, months: dict, no_raw, parser: int, tally: dict | None = None,
@@ -2408,6 +2518,7 @@ def _merge_month(store, slug: str, month: str, new_runs: list[dict]) -> tuple[li
         ts = [r["ts"] for r in merged]
         _merge_month.tally = month_tally(merged)
         _merge_month.merged = merged
+        _merge_month.old = old
         if merged == old:
             return ts, added, already, False
         try:
@@ -2553,6 +2664,8 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
             ts, added, already, wrote = _merge_month(store, slug, m, spool.runs(m))
             months[m] = ts
             tallied[m] = _merge_month.tally
+            if wrote:
+                _follow_flags(store, slug, _merge_month.old, _merge_month.merged, set(listed.get(m, ())))
             result["added"] += len(added)
             result["duplicates"] += already
             changed |= wrote
@@ -2614,7 +2727,7 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
             # only a profile from before tallies reads them (once).
             month_tallies = _tallies_for(store, slug, merged, {**cur.get("tally", {}), **tallied})
             new = _summary(name, merged, _no_raw(cur) - spool.ts, cur.get("parser", run.PARSER_VERSION), month_tallies,
-                           _merge_built(cur.get("built"), held))
+                           _merge_built(cur.get("built"), held, spool.flagged))
             try:
                 store.put(blob_key(slug), _pack(new), {}, got[2])
                 break
@@ -2640,7 +2753,7 @@ def _with_offgame(runs: list[dict], blocked: dict) -> list[dict]:
 def _flag_published(store, slug: str, blocked: dict, now: float) -> None:
     """MODDED_POLICY "hold": runs already published that are now held keep their record, marked
     "offgame" so it stops counting, with the month tallies, roster figures and co-op entries redone.
-    The site totals follow at their next recount, as they do for an auto-play flag."""
+    The site totals and seed file follow (_follow_flags)."""
     tallies, off = {}, []
     for _ in range(MERGE_RETRIES):
         got = store.get(blob_key(slug))
@@ -2658,11 +2771,14 @@ def _flag_published(store, slug: str, blocked: dict, now: float) -> None:
                     store.put(month_key(slug, month), _pack({"v": 2, "runs": runs}), {}, stored[2])
                 except StoreConflict:
                     raise IngestError(503, "busy", "Your profile is busy. Try again shortly.")
+                _follow_flags(store, slug, old, runs, set(stamps))
             tallies[month] = month_tally(runs)
             off += _coop_runs(r for r in runs if r["ts"] in blocked)
         if not tallies:
             return
         new = {**doc, "tally": dict(sorted({**doc.get("tally", {}), **tallies}.items()))}
+        if built := _merge_built(doc.get("built"), {}, blocked):
+            new["built"] = built
         try:
             store.put(blob_key(slug), _pack(new), {}, got[2])
             break
@@ -3023,7 +3139,7 @@ def _rebuild_profile_once(store, steam_id: str, now: float | None = None, dry_ru
         # Second pass: write. no_raw and keep already have the early runs taken out.
         # Every write is conditional on the file the first pass read: an upload that landed in
         # between moves the month, and the whole rebuild runs again (_MonthMoved).
-        reread = {}
+        reread, offgame = {}, set()
         for m, old in every_month(reread):
             runs = merge_runs(_with_offgame([r for r in old if r["ts"] in keep or r["ts"] in no_raw], blocked),
                               month_runs(m, old))[0]
@@ -3037,13 +3153,18 @@ def _rebuild_profile_once(store, steam_id: str, now: float | None = None, dry_ru
                         store.delete(month_key(slug, m), snap[m])
                 except StoreConflict:
                     raise _MonthMoved() from None
+            _follow_flags(store, slug, old, runs, set(doc.get("months", {}).get(m, ())))
+            # only what a rebuild can work out again: a run with no raw copy keeps its flag whatever
+            offgame.update(i for r in runs if r["ts"] in spool.ts or r["ts"] in blocked
+                           for i in r.get("offgame") or ())
         with _Clock(timings, "coop"):
             coop, coop_drop = _withhold_assisted(*spool.coop(), kept_runs)
             _update_coop(store, slug, coop, [*coop_drop, *early_coop])
     with _Clock(timings, "put_summary"):
         try:
             store.put(blob_key(slug), _pack(_summary(doc["name"], months, no_raw, run.PARSER_VERSION, tally,
-                                                     build_stamp(held.get("ids", ()), len(held.get("ids", ())) >= MAX_HELD_IDS))),
+                                                     build_stamp(held.get("ids", ()), len(held.get("ids", ())) >= MAX_HELD_IDS,
+                                                                 offgame))),
                       {}, etag)
         except StoreConflict:
             raise IngestError(503, "busy", "The profile changed during the rebuild; run it again.")

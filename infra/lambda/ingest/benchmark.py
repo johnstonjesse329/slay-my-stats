@@ -65,7 +65,7 @@ import handler as handler_module
 import run as run_module
 from run import local_player_index
 from handler import (ACTS_KEY, RAW_KEY_RE, STATS_KEY, IngestError, StoreConflict, _get_store, _norm_steam_id,
-                     _final_log, _measured_rows, _pack, _run_records, _unpack, blob_key, clean_telemetry, id_key, iter_upload_lines,
+                     _final_log, _measured_rows, _pack, _run_records, _unpack, blob_key, clean_telemetry, id_key, iter_upload_lines, month_key,
                      telemetry_key)
 import measured
 import mod_pack
@@ -162,8 +162,9 @@ def pick_cards(build=None):
 
 
 def published_starts(store, steam_id, names=None):
-    """The start times of a player's published runs. `names`, when given, gets the player's
-    (slug, display name), which the same two objects hold (see profile_name)."""
+    """The start times of a player's published runs that count (run.run_excluded on the published
+    record leaves the others out, whatever their raw copies say). `names`, when given, gets the
+    player's (slug, display name), which the same two objects hold (see profile_name)."""
     player = store.get(id_key(steam_id))
     if player is None:
         return set()
@@ -173,9 +174,17 @@ def published_starts(store, steam_id, names=None):
     doc = _unpack(profile[0])
     if names is not None:
         names[steam_id] = (_unpack(player[0])["slug"], doc.get("name") or "")
-    if "months" in doc:
-        return {ts for month in doc["months"].values() for ts in month}
-    return {run["ts"] for run in doc.get("runs", [])}
+    if "months" not in doc:
+        return {r["ts"] for r in doc.get("runs", []) if not run_module.run_excluded(r)}
+    slug, out = _unpack(player[0])["slug"], set()
+    for month, stamps in doc["months"].items():
+        out.update(stamps)
+        # a month's tally counts only the runs that count, so only a short one is read
+        if doc.get("tally", {}).get(month, {}).get("n") != len(stamps):
+            stored = store.get(month_key(slug, month))
+            if stored is not None:
+                out.difference_update(r["ts"] for r in _unpack(stored[0])["runs"] if run_module.run_excluded(r))
+    return out
 
 
 def profile_name(store, steam_id):

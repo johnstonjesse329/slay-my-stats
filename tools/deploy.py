@@ -922,12 +922,17 @@ def remove_export(out: Path) -> None:
     shutil.rmtree(out)
 
 
-def _borrowed_candidates(local: Path):
+def _reads_game_ids(out: Path) -> bool:
+    """Whether the exported revision cuts run_ids.json, and so needs game_ids.json."""
+    return (out / "tools" / "build_run_ids.py").is_file()
+
+
+def _borrowed_candidates(local: Path, needed: tuple = ()):
     """The top-level names of the main checkout's ignored inputs an export borrows (art folders, the game
     data JSONs, game_builds, infra/cdk.context.json); the export links or copies those that exist."""
     listed = git("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", cwd=local)
     # An older main checkout may lack the commit's ignore rule for a new art folder.
-    for entry in (*listed.split("\0"), *BAKED_ART_DIRS, *GAME_DATA_DIRS):
+    for entry in (*listed.split("\0"), *BAKED_ART_DIRS, *GAME_DATA_DIRS, *needed):
         if not entry:
             continue
         name = entry.rstrip("/")
@@ -954,7 +959,7 @@ def export_commit(commit: str) -> Path:
         t.extractall(out, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
 
     borrowed = []
-    for name in _borrowed_candidates(LOCAL):
+    for name in _borrowed_candidates(LOCAL, ("game_ids.json",) if _reads_game_ids(out) else ()):
         src, dst = LOCAL / name, out / name
         if dst.exists() or not src.exists():
             continue
@@ -973,7 +978,8 @@ def export_commit(commit: str) -> Path:
 
 def check_export_inputs(out: Path) -> None:
     """Fail loudly, naming each one, when an ignored input the build reads is missing from the export."""
-    missing = [f"{name} (read by {who})" for name, who in REQUIRED_INPUTS if not (out / name).exists()]
+    missing = [f"{name} (read by {who})" for name, who in REQUIRED_INPUTS if not (out / name).exists()
+               and (name != "game_ids.json" or _reads_game_ids(out))]
     games = out / "game_builds"
     if games.is_dir() and not any(games.glob("*.json")):
         missing.append("game_builds/*.json (no snapshots; read by IngestFunction bundling)")
@@ -1317,12 +1323,20 @@ def profile_rebuild_inputs() -> dict:
         known = hashlib.sha256(json.dumps(mod.load(), separators=(",", ":")).encode()).hexdigest()
         # a commit from before known_builds (a rollback) lists none
         builds = sorted(getattr(mod, "known_builds", list)())
+    # The second table of real content: a change to it alone can lift a run's off-game flag, so it
+    # gets the scoped rebuild too. A commit from before the table (a rollback) has none.
+    extra = {}
+    if (SRC / "tools" / "build_run_ids.py").is_file() and (SRC / "game_ids.json").is_file():
+        spec = importlib.util.spec_from_file_location("deploy_run_ids", SRC / "tools" / "build_run_ids.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        extra = {"run_ids_sha256": hashlib.sha256(json.dumps(mod.load()).encode()).hexdigest()}
     return {"parser_version": int(version[1]), "stats_layout": ".".join(m[1] if m else "-" for m in layout)
             # which cards the since-last-change tallies cover follows card_versions.json
             + "." + hashlib.sha256((SRC / "card_versions.json").read_bytes() if (SRC / "card_versions.json").is_file() else b"").hexdigest()[:12]
             # and which builds' runs they count follows the builds with game data: a new one recounts
             + "." + hashlib.sha256(json.dumps(builds).encode()).hexdigest()[:12],
-            "derivation": int(derivation[1]), "known_ids_sha256": known}
+            "derivation": int(derivation[1]), "known_ids_sha256": known, **extra}
 
 
 def _build_registry_module():
@@ -1514,7 +1528,7 @@ def rebuild_held_runs(stage: str, inputs: dict | None = None, marked: tuple | No
                 previous, etag, mark = marked   # mark: the value the stored marker should still hold
             unfinished = isinstance(previous, dict) and previous.get("reason") == UNFINISHED
             labels = {"parser_version": "parser version", "stats_layout": "stats layout",
-                      "derivation": "log reading", "known_ids_sha256": "known IDs"}
+                      "derivation": "log reading", "known_ids_sha256": "known IDs", "run_ids_sha256": "run IDs"}
             changed_keys = [key for key in inputs if not isinstance(previous, dict) or previous.get(key) != inputs[key]]
             changed = ", ".join(labels[key] for key in changed_keys)
             backfill_pending = "derivation" in changed_keys
