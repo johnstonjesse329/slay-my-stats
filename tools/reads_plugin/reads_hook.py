@@ -3,7 +3,8 @@
 run_tests.py puts this folder on every child's PYTHONPATH, so the pytest process and each Python it starts record. It
 only writes a record: nothing decides on it yet. A process that cannot record (not Python, Python run with -I, -S or
 -E, an environment without these variables, git working on this repo, or one that never finished) marks the record
-"spawned", meaning incomplete.
+"spawned", meaning incomplete. Existence checks (exists, stat) raise no event, so whatever uses these records must
+treat an added, removed or renamed file as affecting every test.
 
     python tools/reads_plugin/reads_hook.py      # how much has been recorded so far
 
@@ -29,7 +30,7 @@ def child_env(root: Path, out: Path, pythonpath: str) -> dict:
             "PYTHONPATH": here + (os.pathsep + pythonpath if pythonpath else "")}
 
 
-def unseen(executable, argv, cwd, env, root: str) -> bool:
+def unseen(executable, argv, cwd, env, root: str, out: str) -> bool:
     """True when a started process may read this repo without recording it."""
     if isinstance(argv, (list, tuple)):
         argv = [os.fsdecode(a) for a in argv]
@@ -43,7 +44,9 @@ def unseen(executable, argv, cwd, env, root: str) -> bool:
                 break
             options.append(a)
         env = os.environ if env is None else env
-        return any(set(o[1:]) & set("ISE") for o in options) or not env.get(OUT_VAR) \
+        same = all(os.path.normcase(os.path.abspath(env.get(var) or os.devnull)) + os.sep ==
+                   os.path.normcase(os.path.abspath(want)) + os.sep for var, want in ((ROOT_VAR, root), (OUT_VAR, out)))
+        return any(set(o[1:]) & set("ISE") for o in options) or not same \
             or str(Path(__file__).resolve().parent) not in env.get("PYTHONPATH", "")
     if name == "git":
         low = os.path.normcase(root)
@@ -70,13 +73,20 @@ def _start() -> None:
     def note(event, args):
         if event == "open":
             mode = args[1]
-            if not (isinstance(mode, str) and set(mode) & set("wax+")) and (got := inside(args[0])):
+            written = isinstance(mode, str) and set(mode) & set("wax") or isinstance(mode, str) and "+" in mode and "r" not in mode
+            if not written and (got := inside(args[0])):
+                files.add(got)
+        elif event in ("shutil.copyfile", "shutil.copy2", "sqlite3.connect", "_winapi.CopyFile2"):
+            if got := inside(args[0]):
+                files.add(got)
+        elif event == "exec":   # a module served from the .pyc cache, loaded by path, opens no source
+            if got := inside(getattr(args[0], "co_filename", None)):
                 files.add(got)
         elif event in ("os.listdir", "os.scandir"):
             if got := inside(args[0] if args[0] is not None else "."):
                 folders.add(got)
         elif event == "subprocess.Popen":
-            if unseen(*args[:4], root=prefix):
+            if unseen(*args[:4], root=root, out=out):
                 spawned[0] = True
         elif event in ("os.system", "os.spawn", "os.startfile"):
             spawned[0] = True
@@ -91,7 +101,8 @@ def _start() -> None:
         for module in list(sys.modules.values()):   # an import served from the .pyc cache opens no source
             if got := inside(getattr(module, "__file__", None)):
                 files.add(got)
-        doc = {"files": sorted(files), "folders": sorted(folders), "spawned": spawned[0]}
+        native = "duckdb" in sys.modules   # it opens files without telling Python
+        doc = {"files": sorted(files), "folders": sorted(folders), "spawned": spawned[0] or native}
         Path(out, f"reads-{ident}.json").write_text(json.dumps(doc), encoding="utf-8")
 
     ident = uuid.uuid4().hex

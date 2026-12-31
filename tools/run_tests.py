@@ -475,14 +475,27 @@ def reads_dir(tmp: Path, rel: str) -> Path:
     return tmp / "reads" / rel.replace("/", "~")
 
 
-def keep_reads(root: Path, tmp: Path, results: list) -> None:
+def clean_head(root: Path) -> str:
+    """HEAD, or "" when the tree differs from it: a record made from other code must not carry its name."""
+    try:
+        git = lambda *a: subprocess.run(["git", "-C", str(root), *a], capture_output=True, text=True,  # noqa: E731
+                                        check=True).stdout.strip()
+        return "" if git("status", "--porcelain") else git("rev-parse", "HEAD")
+    except (OSError, subprocess.CalledProcessError):
+        return ""
+
+
+def keep_reads(root: Path, tmp: Path, results: list, head: str) -> None:
     """Add this run's records to the shared store (tools/reads_plugin/reads_hook.py). Never fails a run."""
+    if not head or head != clean_head(root):
+        return
     try:
         records = {r["file"]: reads_hook.collected(reads_dir(tmp, r["file"])) for r in results}
         git = lambda *a: subprocess.run(["git", "-C", str(root), *a], capture_output=True, text=True,  # noqa: E731
                                         check=True).stdout.strip()
         store = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir"), reads_hook.STORE)
-        reads_hook.save(store, git("rev-parse", "HEAD"), records, {r["file"] for r in results if r["status"] == "OK"})
+        # a skipped test reads nothing, so a file with one would record less than it needs
+        reads_hook.save(store, head, records, {r["file"] for r in results if r["status"] == "OK" and not r["skipped"]})
     except Exception as e:  # noqa: BLE001
         print(f"reads: nothing recorded ({type(e).__name__}: {e})")
 
@@ -1527,6 +1540,7 @@ def _main(argv: list[str] | None, held: list, on_turn, jobs: list) -> int:
         return 2
     before_top = top_level(root)
     started_wall = time.time()
+    head = clean_head(root)
     before_pyc = bytecode_dirs(root)
     t0 = time.monotonic()
     turn.deadline_at = t0 + a.deadline
@@ -1617,7 +1631,7 @@ def _main(argv: list[str] | None, held: list, on_turn, jobs: list) -> int:
             parts = by_file[f]
             parts_all += parts
             results.append(parts[0] if len(parts) == 1 else merge_shards(rel_of[f], parts))
-        keep_reads(root, tmp, results)
+        keep_reads(root, tmp, results, head)
         if a.collect_check:
             with turn.step() as go:
                 if go:

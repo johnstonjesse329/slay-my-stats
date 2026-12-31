@@ -28,6 +28,8 @@ def run(tmp_path, extra=""):
     (repo / "helper.py").write_text("from pathlib import Path\ndef load(n):\n"
                                     "    return (Path(__file__).parent / (n + '.json')).read_text()\n", encoding="utf-8")
     (repo / "rates.json").write_text("{}", encoding="utf-8")
+    for name in ("sub/a.txt", "b.txt", "bypath.py"):
+        (repo / name).write_text("", encoding="utf-8")
     (repo / "test_x.py").write_text(TEST + extra, encoding="utf-8")
     out = tmp_path / "out"
     out.mkdir()
@@ -45,6 +47,14 @@ def test_a_name_built_by_a_helper_is_recorded(tmp_path):
 
 
 CHILD = "\ndef test_child():\n    subprocess.run([sys.executable, {}'-c', {!r}], check=True)\n"
+
+
+def test_copies_and_modules_loaded_by_path_are_recorded(tmp_path):
+    repo, out = run(tmp_path, "\ndef test_copy(tmp_path):\n    import importlib.util, shutil\n"
+                    "    shutil.copy2(ROOT / 'sub' / 'a.txt', tmp_path / 'a')\n    open(ROOT / 'b.txt', 'r+').read()\n"
+                    "    spec = importlib.util.spec_from_file_location('byp', ROOT / 'bypath.py')\n"
+                    "    spec.loader.exec_module(importlib.util.module_from_spec(spec))\n")
+    assert {"sub/a.txt", "b.txt", "bypath.py"} <= set(reads_hook.collected(out)["files"])
 
 
 def test_a_python_child_records_its_reads(tmp_path):
