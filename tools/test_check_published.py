@@ -3613,3 +3613,15 @@ def test_card_verdict_accepts_price_unknown_only_where_neither_verdict_can_be_pr
         monkeypatch.setattr(cp, "_judge_afford", lambda *args: ("unproved", "planted"))
         monkeypatch.setattr(cp, "_settle_visit", stuck)
     assert bool(cp.rule_card_verdict(card_run(floors, pub))[1]) is proves
+
+
+def test_a_copy_naming_any_id_the_game_lacks_is_held():
+    game = cp.Game({}, frozenset({"CARD.A"}), frozenset({"v0.1.0"}), every_id=frozenset({"CARD.A", "POTION.REAL"}))
+    doc = lambda potion, **more: {"build_id": "v0.1.0", "players": [{"potions": [{"id": potion}]}], **more}
+    assert not game.holds(doc("POTION.REAL"))
+    assert game.holds(doc("POTION.MADE_UP"))
+    assert not game.holds(doc("POTION.MADE_UP", build_id="v0.2.0"))  # no snapshot, no gameplay mod
+    assert game.holds(doc("POTION.MADE_UP", build_id="v0.2.0",
+                          slay_my_stats_mod={"mods": [{"affects_gameplay": True}]}))
+    assert not game.holds(doc("POTION.REAL", telemetry={"log": ["POTION.MADE_UP"]}))
+    assert any(i.startswith("POTION.") for i in cp.Game.load().every_id)

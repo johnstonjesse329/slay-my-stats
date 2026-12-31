@@ -388,6 +388,7 @@ class Game:
     builds: frozenset = frozenset()  # versions with a snapshot or an approved mapping to one
     card_info: dict = field(default_factory=dict)  # card: (rarity, pool)
     relic_rarity: dict = field(default_factory=dict)  # relic: rarity, from relic_data.json
+    every_id: frozenset = frozenset()  # the known-ID and run-ID tables: any ID a run may name
 
     @classmethod
     def load(cls, root=ROOT):
@@ -409,14 +410,24 @@ class Game:
         builds |= {b for b, target in snapshots.policy["mappings"].items() if target in snapshots.builds}
         prices = root / "relic_data.json"  # without it every shop price is "not judged", never a pass
         rarity = {k: v.get("rarity") for k, v in read(prices).items()} if prices.is_file() else {}
+        every_id = frozenset()
+        if Path(root) == ROOT:  # the two tables are built from this checkout only
+            from number_checks import site_files  # late: the rules import this module
+            listed, run_table = site_files._real_content()
+            every_id = listed | run_table
         return cls({k: v.get("type") for k, v in cards.items()}, frozenset(known), frozenset(builds),
-                   {k: (v.get("rarity"), v.get("pool")) for k, v in cards.items()}, rarity)
+                   {k: (v.get("rarity"), v.get("pool")) for k, v in cards.items()}, rarity, every_id)
 
     def unknown_in(self, doc):
         """Content IDs of a run that the game data does not have."""
         found = set(GAME_ID.findall(json.dumps(doc.get("players") or [])))
         if any(k.startswith("EVENT.") for k in self.known):
             found |= set(EVENT_ID.findall(json.dumps(doc.get("map_point_history") or [])))
+        if self.every_id:  # the site also holds a run for any other ID the game lacks, anywhere in it
+            from number_checks import site_files
+            named = set()
+            site_files._named(doc, named)
+            found |= named - self.every_id
         return found - self.known
 
     def holds(self, doc):
