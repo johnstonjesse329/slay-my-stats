@@ -339,6 +339,43 @@ class Ratings(unittest.TestCase):
             finally:
                 page_tables.node_ask = real
 
+    def test_a_run_exactly_on_a_cut_reads_the_same_on_the_page_and_in_python(self):
+        """Winners' 0.1, 0.2 and 2.1 add up to 2.4000000000000004 one at a time and to 2.4 in Python's sum, so
+        with no damage taken guard is a hair over or exactly on the 3.4 that Hype starts above."""
+        demand = copy.deepcopy(DEMAND)
+        for k, taken in enumerate((0.1, 0.2, 2.1)):
+            demand["encounters"][f"ENCOUNTER.C{k}"] = {**DEMAND["encounters"]["ENCOUNTER.M"],
+                                                       "tiers": [{"turns": 4.0, "taken": taken, "n": 20}, {}]}
+        demand["cuts"] = {"acts": [{"guard": [0.7, 3.4], "pace": [0.9, 1.1]}],
+                          "run": {"guard": [0.7, 3.4], "pace": [0.9, 1.1]}}
+        doc, pub = fought(1_700_000_000, True)
+        for k, (node, at) in enumerate(zip(doc["map_point_history"][0][1:], pub["timeline"][1:])):
+            node["rooms"][0]["model_id"] = at["enc"] = f"ENCOUNTER.C{k}"
+            node["player_stats"][0]["damage_taken"] = at["dmg"] = 0
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "users").mkdir()
+            with gzip.open(Path(tmp) / "users" / "_fight-demand.json.gz", "wt", encoding="utf-8") as f:
+                json.dump(demand, f)
+            player = Player("p", None, "P", Path(tmp), pubs={pub["ts"]: pub}, docs={pub["ts"]: doc},
+                            seats={pub["ts"]: 0})
+            real, replies = page_tables.node_ask, []
+            page_tables.node_ask = lambda q: replies.append(real(q)) or replies[-1]
+            def planted(q):
+                reply = copy.deepcopy(replies[0])
+                reply["runs"]["1700000000"]["acts"][0][5] = "ahead"
+                return reply
+
+            try:
+                _, bad, _ = page_tables.ratings_partial(player)
+                page_tables.node_ask = planted
+                _, caught, _ = page_tables.ratings_partial(player)
+            finally:
+                page_tables.node_ask = real
+        got = replies[0]["runs"]["1700000000"]
+        self.assertEqual([got["acts"][0][5], got["total"][4]], ["meeting", "meeting"])
+        self.assertEqual([b for b in bad if "per rating" not in b[0]], [])
+        self.assertTrue([b for b in caught if "act and run words" in b[0]])
+
 
 if __name__ == "__main__":
     unittest.main()

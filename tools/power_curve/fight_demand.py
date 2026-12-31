@@ -558,8 +558,17 @@ def act_cut(cuts, act):
     return cuts["acts"][act] if act < len(cuts["acts"]) else cuts["run"]
 
 
+CUT_SCALE = 1e9
+
+
+def at_cut(value):
+    """A pace or guard as it is compared with a cut, to 9 decimals: atCut in js/run-detail.js."""
+    return math.floor(value * CUT_SCALE + 0.5) / CUT_SCALE
+
+
 def mark(value, edges):
     """Where a number over 1 is better sits between two edges. `keepMark` on the page."""
+    value = at_cut(value)
     return "behind" if value < edges[0] else "ahead" if value > edges[1] else "meeting"
 
 
@@ -568,7 +577,7 @@ def verdict(pace, guard, cut):
     in 4 of them without taking more than the average win. Speed only ever lifts a
     reading. `keepVerdict` on the page."""
     held = mark(guard, cut["guard"])
-    return "ahead" if held == "meeting" and pace > cut["pace"][1] and guard >= 1 else held
+    return "ahead" if held == "meeting" and at_cut(pace) > cut["pace"][1] and at_cut(guard) >= 1 else held
 
 
 def lacking(pace, each):

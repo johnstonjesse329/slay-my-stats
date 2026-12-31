@@ -149,6 +149,14 @@ class Validate(unittest.TestCase):
             self.has(add(bad), "hall_stub is the users/_hall.json.gz document")
         self.has(add({"feats": {}, "feat": {}}), "unknown key 'feat'")
 
+    def test_fight_demand_stub_schema(self):
+        def add(v):
+            return lambda o: o["checks"][0].update(fight_demand_stub=v)
+        good_stub = {"encounters": {"E": {}}, "cuts": {"run": {}}}
+        self.assertEqual(self.problems(add(good_stub)), [])
+        for bad in ("x", {}, {"encounters": {"E": {}}}, {**good_stub, "cuts": {}}, {**good_stub, "ratings": {"a": 1}}):
+            self.has(add(bad), "fight_demand_stub is the fight figures")
+
     def test_slug(self):
         self.assertEqual(ic.branch_slug("Feat/Both_View--2"), "feat-both-view-2")
         self.assertEqual(ic.spec_path("feat/both-view"), "intent-checks/feat-both-view.json")
@@ -591,6 +599,61 @@ class HallStubBrowser(unittest.TestCase):
         res = self.run_it("/silent")  # its expectation would pass: only the missing request fails it
         self.assertTrue(res.inconclusive)
         self.assertTrue(any("never requested" in f for f in res.failures), res.failures)
+
+
+# As site/boot.js: the catalog's fight figures, replaced by the live file's when it loads.
+DEMAND_HTML = """<!doctype html><html><body><script>
+(async () => {
+  let demand = "none";
+  if (location.pathname !== "/silent") demand = (await (await fetch("/catalog.0a1b2c.json")).json()).fightDemand.from;
+  let live = "none";
+  if (location.pathname === "/live") live = (await (await fetch("/users/_fight-demand.json.gz")).json()).from || "?";
+  document.body.insertAdjacentHTML("beforeend", "<p id=r>catalog " + demand + ", live " + live + "</p>");
+})();
+</script></body></html>"""
+
+
+class DemandPage(Quiet):
+    def do_GET(self):
+        if self.path.endswith((".json", ".json.gz")):
+            kind, body = "application/json", json.dumps({"fightDemand": {"from": "bundle"}, "from": "server"}).encode()
+        else:
+            kind, body = "text/html", DEMAND_HTML.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+@unittest.skipUnless(HAVE_PW, "Playwright is not installed here (use infra\\.venv\\Scripts\\python.exe)")
+class DemandStubBrowser(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), DemandPage)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.url = f"http://127.0.0.1:{cls.srv.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def run_it(self, path, text):
+        c = {"name": "t", "path": path, "ready_when": "#r",
+             "fight_demand_stub": {"encounters": {"E": {}}, "cuts": {"run": {}}, "from": "stub"},
+             "expect": [{"selector": "#r", "text": text}]}
+        spec = {"branch": "feat/x", "summary": "s", "acceptance": ["a"], "checks": [c]}
+        with mock.patch.object(ic, "EXPECT_TIMEOUT_MS", 400):
+            return ic.run_spec([spec], self.url)
+
+    def test_neither_the_bundles_figures_nor_the_live_ones_reach_the_page(self):
+        self.assertEqual(self.run_it("/live", "catalog stub, live stub").failures, [])
+        self.assertEqual(self.run_it("/local", "catalog stub, live none").failures, [])
+
+    def test_a_page_whose_catalog_was_not_replaced_fails(self):
+        res = self.run_it("/silent", "catalog none")  # its expectation would pass: only the missing catalog fails it
+        self.assertTrue(res.inconclusive)
+        self.assertTrue(any("catalog.json was not replaced" in f for f in res.failures), res.failures)
 
 
 class Engines(unittest.TestCase):

@@ -43,7 +43,7 @@ function grab(name) {
   return src.slice(i, j);
 }
 const names = ["KEEP_ACT_MIN", "KEEP_OP_ACTS", "keepTier", "keepTaken", "keepWinners", "keepFight",
-  "furCoatPickupFloor", "furCoatFight", "keepMark", "keepVerdict", "keepActCut", "measuredStrengthByNode",
+  "furCoatPickupFloor", "furCoatFight", "CUT_SCALE", "atCut", "keepMark", "keepVerdict", "keepActCut", "measuredStrengthByNode",
   "keepEndingFight", "actReadings", "runReading"];
 const input = JSON.parse(fs.readFileSync(0, "utf8"));
 const code = `

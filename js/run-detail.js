@@ -4955,7 +4955,12 @@ function keepFightRanges(run, nodes, rows) {
   return { done, taken };
 }
 
-const keepMark = (value, [low, high]) => value < low ? "behind" : value > high ? "ahead" : "meeting";
+// A pace or guard is rounded to 9 decimals before it is compared with a cut: sums of winners' averages
+// differ in the last bit between here and the Python copies, which would put a run exactly on a cut on
+// both sides of it. at_cut in fight_demand.py and the other copies is the same expression.
+const CUT_SCALE = 1e9;
+const atCut = value => Math.floor(value * CUT_SCALE + 0.5) / CUT_SCALE;
+const keepMark = (value, [low, high]) => atCut(value) < low ? "behind" : atCut(value) > high ? "ahead" : "meeting";
 
 // Where the worst and best quarter of winning acts start, on guard and pace, for an act
 // counted from 1, or of winning runs: fight_demand.py's act_cut and cuts_of.
@@ -4980,12 +4985,18 @@ const keepCuts = (winTaken, edges) => {
   return { hype, low };
 };
 // Turns that lift a Mid on damage to Hype: winners' turns over yours past the best quarter.
-const keepFastTurns = (winTurns, edges) => Math.ceil(winTurns / edges[1]) - 1;
+const keepFastTurns = (winTurns, edges) => {
+  let fast = Math.ceil(winTurns / edges[1]) - 1;
+  // As in keepCuts: settled on keepMark's own comparison.
+  while (fast > 0 && keepMark(winTurns / fast, edges) !== "ahead") fast--;
+  while (keepMark(winTurns / (fast + 1), edges) === "ahead") fast++;
+  return fast;
+};
 
 // fight_demand.py's verdict.
 const keepVerdict = (pace, guard, cut) => {
   const held = keepMark(guard, cut.guard);
-  return held === "meeting" && pace > cut.pace[1] && guard >= 1 ? "ahead" : held;
+  return held === "meeting" && atCut(pace) > cut.pace[1] && atCut(guard) >= 1 ? "ahead" : held;
 };
 
 // fight_demand.py's act_readings and lacking: keep them together. Turns and damage taken
