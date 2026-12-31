@@ -1956,7 +1956,9 @@ def game_data_newer(common: Path) -> bool:
     if not stamp.is_file():
         return True
     since = stamp.stat().st_mtime
-    return any(f.is_file() and f.stat().st_mtime > since for f in _run().game_data_files(common.parent))
+    # ctime too: a restored file keeps its old modification time, not its creation time
+    return any(f.is_file() and max(f.stat().st_mtime, f.stat().st_ctime) > since
+               for f in _run().game_data_files(common.parent))
 
 
 def release_changes(repo, names) -> list | None:

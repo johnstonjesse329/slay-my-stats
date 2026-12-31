@@ -96,7 +96,10 @@ def test_newer_game_data_counts_as_a_rebuild(tmp_path):
     (tmp_path / "card_data.json").write_text("{}")
     os.utime(common / "slay-my-stats-prod-ok", (1, 1))
     assert release.game_data_newer(common)
-    os.utime(tmp_path / "card_data.json", (0, 0))
+    os.utime(tmp_path / "card_data.json", (0, 0))   # restored with an old time: still new here
+    assert release.game_data_newer(common)
+    os.utime(common / "slay-my-stats-prod-ok")
+    os.utime(common / "slay-my-stats-prod-ok", (2e9, 2e9))
     assert not release.game_data_newer(common)
 
 
@@ -105,5 +108,6 @@ def test_the_spend_estimate_counts_a_rebuild_only_when_one_can_happen(tmp_path, 
     said: list = []
     assert spend_check.check(said.append, tmp_path / "log", changed=["dashboard.css", "tools/areas.py"])
     assert not spend_check.check(said.append, tmp_path / "log", changed=["card_versions.json"])
+    assert not spend_check.check(said.append, tmp_path / "log", changed=["tools/retired_ids.json"])
     assert not spend_check.check(said.append, tmp_path / "log", changed=["infra/lambda/ingest/handler.py"])
     assert not spend_check.check(said.append, tmp_path / "log", changed=None)
