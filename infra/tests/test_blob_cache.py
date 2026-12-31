@@ -1,5 +1,8 @@
 """tools/blob_cache.py: what may be served without a GET, on a fake S3 behind the real S3Store."""
+import collections
+import contextlib
 import hashlib
+import io
 import os
 import sys
 import tempfile
@@ -14,6 +17,8 @@ for _p in (_ROOT, _ROOT / "infra" / "lambda" / "ingest", _ROOT / "tools"):
 import blob_cache  # noqa: E402
 import handler  # noqa: E402
 import rebuild_profiles  # noqa: E402
+import rebuild_stats  # noqa: E402
+import test_ingest  # noqa: E402  (the module, so its tests are not collected twice)
 
 
 class _ClientError(Exception):
@@ -42,7 +47,8 @@ class FakeS3:
     def __init__(self):
         self.objects = {}  # key -> (body, metadata, modified seconds)
         self.clock = 1_700_000_000
-        self.gets = self.bytes = 0
+        self.gets = self.bytes = self.lists = 0
+        self.fetched = []
         self.cut = 0
 
     def set(self, key, body, metadata=None):
@@ -54,6 +60,7 @@ class FakeS3:
 
     def get_object(self, Bucket, Key):
         self.gets += 1
+        self.fetched.append(Key)
         if Key not in self.objects:
             raise _NoSuchKey("NoSuchKey")
         body, meta, when = self.objects[Key]
@@ -67,7 +74,14 @@ class FakeS3:
             raise _ClientError("PreconditionFailed")
         self.set(Key, Body, Metadata)
 
+    def head_object(self, Bucket, Key):
+        if Key not in self.objects:
+            raise _ClientError("404")
+        return {"ETag": self.etag(Key)}
+
     def delete_object(self, Bucket, Key, IfMatch=None):
+        if IfMatch and (Key not in self.objects or self.etag(Key) != IfMatch):
+            raise _ClientError("PreconditionFailed")
         self.objects.pop(Key, None)
 
     def get_paginator(self, name):
@@ -79,6 +93,7 @@ class FakeS3:
                           "LastModified": datetime.fromtimestamp(v[2], timezone.utc)}
                          for k, v in sorted(fake.objects.items())
                          if k.startswith(Prefix) and not (Delimiter and Delimiter in k[len(Prefix):])]
+                fake.lists += max(1, -(-len(found) // 1000))
                 return [{"Contents": found}]
         return Pages()
 
@@ -105,6 +120,61 @@ class Base(unittest.TestCase):
 
     def cached(self):
         return blob_cache.attach(self.live(), blob_cache.BlobCache(self.root))
+
+
+class SecondRunTests(unittest.TestCase):
+    """The whole offline rebuild (profiles, links pass, recount) twice over a fake bucket."""
+
+    def test_second_rebuild_gets_only_what_changed(self):
+        world = test_ingest.CoopLinkTests("test_rebuild_relinks")
+        world.setUp()
+        self.addCleanup(world.doCleanups)
+        world._ambiguous_games()
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        s3 = FakeS3()
+        for key in world.store.list(""):
+            got = world.store.get(key)
+            s3.set(key, got[0], got[3])
+        live = handler.S3Store.__new__(handler.S3Store)
+        live._s3, live._bucket = s3, "b"
+        fetched = {}  # key -> the version a GET last brought
+        real_get = s3.get_object
+
+        def get_object(Bucket, Key):
+            listed = any(g.match(Key) for g in blob_cache._GROUPS)
+            if Key not in s3.objects:
+                kinds["absent"] += 1
+            else:
+                unchanged = fetched.get(Key) == (s3.etag(Key), s3.objects[Key][2])
+                kinds["live" if not listed else "unchanged" if unchanged else "changed"] += 1
+                fetched[Key] = (s3.etag(Key), s3.objects[Key][2])
+            return real_get(Bucket=Bucket, Key=Key)
+
+        s3.get_object = get_object
+        self.addCleanup(setattr, rebuild_profiles, "_STORE", rebuild_profiles._STORE)
+        counts = []
+        for run in range(2):
+            kinds = collections.Counter()
+            s3.gets = s3.lists = 0
+            with unittest.mock.patch.object(handler, "S3Store", lambda *a, **k: _fresh(live)), \
+                    unittest.mock.patch.object(handler, "known_ids", return_value=frozenset()), \
+                    unittest.mock.patch.dict(os.environ, {blob_cache.ENV_ROOT: tmp.name}), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                for tool, args in ((rebuild_profiles, ["--all", "--strict", "--workers", "1"]),
+                                   (rebuild_stats, ["--workers", "1"])):
+                    with unittest.mock.patch.object(sys, "argv", [tool.__name__, "--bucket", "b", *args]):
+                        tool.main()
+            counts.append((s3.gets, s3.lists))
+        print(f"\n(GETs, LISTs) per run: {counts}; second run GETs: {dict(kinds)}")
+        self.assertEqual(kinds["unchanged"], 0, "the second run fetched objects that had not changed")
+        self.assertLess(counts[1][0], counts[0][0])
+
+
+def _fresh(live):
+    store = object.__new__(type(live))  # handler.S3Store itself is patched here
+    store._s3, store._bucket = live._s3, live._bucket
+    return store
 
 
 class BlobCacheTests(Base):
@@ -188,8 +258,39 @@ class BlobCacheTests(Base):
         store.delete(MONTH)
         self.assertIsNone(store.get(MONTH))
 
-    def test_shared_files_are_always_live(self):
-        for key in ("coop/S.json.gz", "users/bob.json.gz", "users/bob/_coop.json.gz", "users/_stats.json.gz"):
+    def test_coop_is_listed_again_after_a_links_read(self):
+        coop, links = "coop/S.json.gz", "users/bob/_coop.json.gz"
+        self.s3.set(coop, b"old")
+        self.s3.set(links, b"links")
+        store = self.cached()
+        store.get(coop)
+        self.s3.set(coop, b"new")  # another writer
+        store.get(links)
+        self.assertEqual(store.get(coop)[0], b"new")
+
+    def test_emptying_a_coop_file_keeps_an_entry_added_since(self):
+        self.s3.set("coop/S.json.gz", b"mine")
+        store = self.cached()
+        store.get("coop/S.json.gz")
+        self.s3.set("coop/S.json.gz", b"mine and theirs")
+        with self.assertRaises(handler.StoreConflict):
+            store.delete("coop/S.json.gz")
+        self.assertEqual(store.get("coop/S.json.gz")[0], b"mine and theirs")
+
+    def test_summaries_coop_and_ids_are_served_from_listings(self):
+        keys = ("coop/S.json.gz", "ids/1.json.gz", "users/bob.json.gz", "users/bob/_coop.json.gz",
+                "users/bob/_seeds.json.gz")
+        for key in keys:
+            self.s3.set(key, b"x")
+            self.cached().get(key)
+        self.s3.gets = 0
+        store = self.cached()
+        for key in keys:
+            store.get(key)
+        self.assertEqual(self.s3.gets, 0)
+
+    def test_player_list_and_stats_are_always_live(self):
+        for key in ("users/_index.json.gz", "users/_stats.json.gz"):
             self.s3.set(key, b"x")
             self.cached().get(key)
             gets = self.s3.gets
