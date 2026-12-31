@@ -53,8 +53,8 @@ def scope(files, mapped=True):
 def test_what_a_release_runs():
     assert scope(["dashboard.css"]) == ["styling"]
     assert scope(["js/a.js", "docs/a.md"]) == ["docs", "page"]
-    assert scope(["js/a.js", "infra/lambda/ingest/handler.py"]) is None     # a page file with a parser file: full
-    assert scope(["card_versions.json"]) is None
+    assert scope(["js/a.js", "infra/lambda/ingest/handler.py"]) == ["full", "page"]   # picked from the changes too
+    assert scope(["card_versions.json"]) == ["full"]
     assert scope(["new_folder/a"], mapped=False) is None
     with pytest.raises(release_run.Stop, match="new_folder/a.*coordinator"):
         scope(["js/a.js", "new_folder/a"])
@@ -82,9 +82,9 @@ def test_the_map_is_read_from_the_commit_being_released(tmp_path):
     assert release_run.suite_scope(tmp_path, "HEAD", "HEAD", ["new_folder/a"]) == ["styling"]
 
 
-def test_an_error_deciding_is_the_full_suite():
-    with mock.patch.object(cd, "light_only", side_effect=RuntimeError):
-        assert scope(["js/a.js"]) is None
+def test_an_error_deciding_is_never_the_full_suite():
+    with mock.patch.object(cd, "domain_of", side_effect=RuntimeError):
+        assert scope(["js/a.js"]) == ["areas unknown"]
 
 
 def test_a_changed_page_file_keeps_the_test_naming_it():

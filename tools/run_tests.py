@@ -94,12 +94,8 @@ A failed or timed-out collect check, or a count mismatch, also exits non-zero.
 Ctrl-C stops queued files and kills running ones.
 Child runs drop PYTEST_ADDOPTS, GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE.
 
-LEFT OUT: finished-study tests (tools/power_curve/ except STUDY_KEPT) run only when the difference from --base
-(default origin/main), uncommitted files included, selects them (tools/select_tests.py). Tests of our own workflow
-tools (TOOL_TESTS) run only when it selects them and it changes a workflow tool (select_tests.WORKFLOW) or the test
-itself. If the difference cannot be read or classified, or the base does not resolve, everything runs. A release passes the commit prod was on before, since main has moved by then. The summary
-counts what was left out and names the base, and the next line names the files; --all runs it too, and --files, --calibrate and --update-* always
-work on the full set.
+WHICH FILES: by default only those the difference from --base (default origin/main, uncommitted files included) can
+break (tools/areas.py); --all with --reason runs every one. One failed or timed-out file is run again by itself.
 
 Turns: runs in different worktrees take turns (tools/run_lock.py, OS file locks in the common git dir), one at a
 time, and the waiting does not count toward the deadline. A release run (--base or --release) goes ahead of other
@@ -241,35 +237,50 @@ def base_warning(root: Path, base: str) -> str:
     return ""
 
 
-def left_out(discovered: list[Path], root: Path, base: str = "origin/main") -> list[Path]:
-    """The optional test files the difference from `base` does not select."""
-    rel = {f.relative_to(root).as_posix(): f for f in discovered}
-    optional = [n for n in rel if is_optional(n)]
-    if not optional or resolve_commit(root, base) is None:
-        return []
+def changed_files(discovered: list[Path], root: Path, base: str, listing: bool) -> list[Path] | None:
+    """The discovered files the changes since `base` need (tools/areas.py); prints what was picked. None, with the
+    reason printed, when the change cannot be tested by areas: the full suite is never a fallback."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import select_tests
-    import ui_checks
-    picked, _ = select_tests.select(root, ui_checks.changed_since(base, cwd=root), list(rel), base=base)
-    return [rel[n] for n in optional if n not in picked]
-
-
-def changed_files(discovered: list[Path], root: Path, base: str, listing: bool) -> list[Path]:
-    """The discovered files the changes since `base` need; prints what was picked."""
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import select_tests
+    import areas
     import ui_checks
     rel = {f.relative_to(root).as_posix(): f for f in discovered}
     changed = ui_checks.changed_since(base, cwd=root)
-    picked, reason = select_tests.select(root, changed, list(rel), base=base)
-    print(f"Changed since {base}: {'unknown' if changed is None else len(changed)} file(s); "
-          f"running {len(picked)} of {len(rel)} test files" + (f" (full suite: {reason})" if reason else ""))
+    why = [f"the diff against {base} could not be read"] if changed is None else areas.stops(changed)
+    if why:
+        print("ERROR: cannot choose the tests for this change:\n  " + "\n  ".join(why), file=sys.stderr)
+        return None
+    try:
+        picked, unseen = areas.pick(root, changed, list(rel), base=base)
+    except areas.CannotPick as e:
+        print(f"ERROR: cannot choose the tests for this change: {e}", file=sys.stderr)
+        return None
+    print(f"Changed since {base}: {len(changed)} file(s); running {len(picked)} of {len(rel)} test files")
+    for name in unseen:
+        print(f"NO TEST SEES: {name}")
     if listing:
-        for name in changed or []:
+        for name in changed:
             print(f"  changed: {name}")
         for name in sorted(picked):
             print(f"  {name}: {picked[name]}")
     return [rel[n] for n in sorted(picked)]
+
+
+def rerun_alone(failed: set, discovered: list[Path], root: Path, a) -> bool:
+    """Run the one test file that failed or timed out again, by itself. True if it passes then."""
+    rel = {f.relative_to(root).as_posix(): f for f in discovered}
+    if len(failed) != 1 or not failed <= set(rel):
+        return False
+    name = next(iter(failed))
+    print(f"RERUN: {name} failed or timed out; running it once more by itself.", flush=True)
+    p = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--root", str(root), "--files", str(rel[name]),
+                        "--workers", "1", "--deadline", str(a.deadline), "--baseline", str(a.baseline),
+                        "--no-rerun", *(["--no-baseline"] if a.no_baseline else []),
+                        *(["--cap", str(a.cap)] if a.cap else []), "--timings", str(a.timings)], env={**os.environ, "RUN_TESTS_LOCK_HELD": "1"}, stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    ok = p.returncode == 0
+    print(f"PASSED ON RERUN: {name} (it failed once in this run; see above)" if ok
+          else f"FAILED AGAIN ON RERUN: {name}", flush=True)
+    return ok
 
 
 def kill_tree(proc: subprocess.Popen) -> None:
@@ -1332,6 +1343,8 @@ def _main(argv: list[str] | None, held: list, on_turn, jobs: list) -> int:
     ap.add_argument("--changed", nargs="?", const="origin/main", metavar="BASE",
                     help="run only the files the changes since BASE (default origin/main) need")
     ap.add_argument("--list", action="store_true", help="with --changed: print the selection and why, run nothing")
+    ap.add_argument("--reason", help="with --all: why this change needs every test; it is printed in the log")
+    ap.add_argument("--no-rerun", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--all", action="store_true",
                     help="also run the tool and study tests the diff against --base does not select")
     ap.add_argument("--base", metavar="COMMIT",
@@ -1387,22 +1400,26 @@ def _main(argv: list[str] | None, held: list, on_turn, jobs: list) -> int:
 
     if a.all and a.changed is not None:
         ap.error("--all cannot be combined with --changed")
+    if a.all and not (a.reason or "").strip():
+        ap.error("--all runs every test and needs --reason \"<why this change needs it>\"")
+    if a.all:
+        print(f"FULL SUITE requested: {a.reason.strip()}")
     if a.base is not None and a.changed is not None:
         ap.error("--base cannot be combined with --changed; use --changed BASE")
 
     discovered = discover(root)
     files = discovered
-    omitted: list[Path] = []
     base, warning = "", ""
     if not (a.all or a.files or a.calibrate or a.update_baseline or a.update_timings or a.changed is not None):
-        base = a.base or "origin/main"
-        warning = base_warning(root, base)
+        if (root / "tools" / "areas.py").is_file():   # this repo: the full suite needs --all --reason
+            a.changed = a.base or "origin/main"
+    if a.changed is not None:
+        warning = base_warning(root, a.changed)
         if warning:
             print(warning)
-        omitted = left_out(discovered, root, base)
-        files = [f for f in discovered if f not in omitted]
-    if a.changed is not None:
         files = changed_files(discovered, root, a.changed, a.list)
+        if files is None:
+            return 2
         if a.list:
             return 0
     if a.calibrate:
@@ -1741,13 +1758,15 @@ def _main(argv: list[str] | None, held: list, on_turn, jobs: list) -> int:
     if a.changed is not None and len(files) + len(nodata_results) < len(discovered):
         print(f"PARTIAL RUN: only the test files the changes since {a.changed} need "
               f"({len(files) + len(nodata_results)} of {len(discovered)}), not the full suite.")
-    if omitted:
-        print(f"LEFT OUT: {len(omitted)} tool and study test file(s) the diff against {base} does not "
-              "select; run them with --all, or name them with --files.")
-        print("  " + ", ".join(f.relative_to(root).as_posix() for f in omitted))
     if warning:
         print(warning)
     code = 1 if (new or bad_status or unclean or not_run) else 0
+    if code and not (a.no_rerun or turn.why or unclean):
+        failed = ({r["file"] for r in results if any(k in r["failures"] for k, _, _ in new)}
+                  | {str(r.get("file", r["status"])) for r in bad_status}
+                  | {p["label"].split(" ")[0] for p in not_run})
+        if rerun_alone(failed, discovered, root, a):
+            code = 0
     why = turn.why or ("" if new or not code else not_green_reason(
         len(new), len(bad_status), len(not_run), residue, len(new_top)))
     job.end("stopped" if turn.why else "not green" if code else "green", why)

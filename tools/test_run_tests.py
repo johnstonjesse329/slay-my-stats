@@ -63,7 +63,7 @@ def as_this_repo(tree, tmp_path, monkeypatch):
     monkeypatch.delenv("RUN_TESTS_LOCK_HELD", raising=False)
     monkeypatch.delenv("GIT_CEILING_DIRECTORIES", raising=False)
     monkeypatch.setattr(rt, "REPO", tree.resolve())
-    return folder, ["--root", str(tree), "--baseline", str(tree / "baseline.json"), "--workers", "2", "--all"]
+    return folder, ["--root", str(tree), "--baseline", str(tree / "baseline.json"), "--workers", "2", "--all", "--reason", "test"]
 
 
 def test_progress_counts_new_failures_only(tree, tmp_path, monkeypatch):
@@ -128,7 +128,7 @@ def add(root, name, body):
 def run(root, *args, baseline=None, env=None):
     bl = baseline or (root / "baseline.json")
     cmd = [sys.executable, str(RUNNER), "--root", str(root), "--baseline", str(bl),
-           "--workers", "4", *args]
+           "--workers", "4", "--no-rerun", *args]
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=60,
                        env=_clean_env(env))
     return r.returncode, r.stdout + r.stderr
@@ -914,78 +914,9 @@ def test_a_partial_run_says_so_again_in_the_summary(tree):
     assert rc == 0 and "PARTIAL RUN" in out.split("TOTAL ")[1], out
 
 
-def test_tool_and_study_tests_run_only_when_the_diff_selects_them(tmp_path):
-    for rel, text in {
-        "tools/release.py": "X = 1\n",
-        "tools/test_release.py": "import release\ndef test_a():\n    pass\n",
-        "tools/power_curve/study.py": "Y = 1\n",
-        "tools/power_curve/test_study.py": "import study\ndef test_a():\n    pass\n",
-        "tools/power_curve/test_real_runs.py": "def test_a():\n    pass\n",
-        "infra/tests/test_upload_check.py": "def test_a():\n    pass\n",
-    }.items():
-        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / rel).write_text(text, encoding="utf-8")
-    (tmp_path / ".gitignore").write_text("local_data/\n__pycache__/\n", encoding="utf-8")
-    found = rt.discover(tmp_path)
-    names = lambda files: sorted(f.name for f in files)
-    assert names(rt.left_out(found, tmp_path)) == []                  # no repository: the diff cannot be read
-    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false"]
-    for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "base"],
-                 ["update-ref", "refs/remotes/origin/main", "HEAD"]):
-        subprocess.run([*git, *args], cwd=tmp_path, check=True)
-    assert names(rt.left_out(found, tmp_path)) == ["test_release.py", "test_study.py"]
-    (tmp_path / "tools" / "release.py").write_text("X = 2\n", encoding="utf-8")     # uncommitted
-    assert names(rt.left_out(found, tmp_path)) == ["test_study.py"]
-    (tmp_path / "tools" / "power_curve" / "weights.json").write_text("{}", encoding="utf-8")
-    assert rt.left_out(found, tmp_path) == []                         # a file it cannot classify
-
-
-def test_a_plain_run_says_what_it_left_out_and_all_runs_it(tree, monkeypatch, capsys):
-    monkeypatch.setattr(rt, "left_out", lambda found, root, base: found[:1])
-    add(tree, "test_a.py", PASS)
-    add(tree, "test_b.py", PASS)
-    args = ["--root", str(tree), "--no-baseline", "--timings", str(tree / "timings.json")]
-    n = len(rt.discover(tree))
-    rt.main(args)
-    out = capsys.readouterr().out
-    assert "LEFT OUT: 1 " in out and f"Discovered {n - 1} files" in out
-    gone = rt.discover(tree)[0].relative_to(tree).as_posix()
-    assert f"--files.\n  {gone}\n" in out
-    for extra in (["--all"], ["--files", str(rt.discover(tree)[0])]):
-        rt.main(args + extra)
-        assert "LEFT OUT" not in capsys.readouterr().out
-
-
-def test_the_base_of_the_left_out_diff_can_be_given(tree, capsys):
-    (tree / "tools" / "release.py").write_text("X = 1\n", encoding="utf-8")
-    (tree / "tools" / "test_release.py").write_text("def test_a():\n    pass\n# release.py\nN = 'release.py'\n",
-                                                   encoding="utf-8")
-    add(tree, "test_a.py", PASS)
-    (tree / ".gitignore").write_text("local_data/\n__pycache__/\ntimings.json\n", encoding="utf-8")
-
-    def git(*args):
-        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=tree, check=True,
-                       capture_output=True, env=_clean_env())
-
-    git("add", "-A")
-    git("commit", "-qm", "before")
-    git("tag", "before")
-    (tree / "tools" / "release.py").write_text("X = 2\n", encoding="utf-8")
-    git("commit", "-qam", "release")
-    git("update-ref", "refs/remotes/origin/main", "HEAD")    # prod has moved main to the release
-    args = ["--root", str(tree), "--no-baseline", "--timings", str(tree / "timings.json")]
-    out = lambda *extra: (rt.main(args + list(extra)), capsys.readouterr().out)[1]
-    got = out()
-    assert "LEFT OUT: 1 " in got and "against origin/main " in got and got.count("pass --base COMMIT or --all") == 2
-    got = out("--base", "before")
-    assert "Discovered 2 files" in got and "LEFT OUT" not in got and "WARNING: HEAD" not in got
-    got = out("--base", "nowhere")
-    assert "Discovered 2 files" in got and "base nowhere does not resolve" in got and "LEFT OUT" not in got
-    (tree / "tools" / "new.py").write_text("", encoding="utf-8")      # uncommitted: no warning
-    got = out()
-    assert "against origin/main " in got and "WARNING: HEAD" not in got
+def test_base_and_changed_cannot_be_combined(tree):
     with pytest.raises(SystemExit):
-        rt.main(args + ["--base", "before", "--changed"])
+        rt.main(["--root", str(tree), "--base", "before", "--changed"])
 
 
 @pytest.mark.parametrize("entry, explicit, want", [
@@ -1067,5 +998,6 @@ def test_a_slow_file_warns_and_still_passes(tree, monkeypatch, capsys):
 def test_a_stuck_test_times_out_on_the_default_cap(tree, monkeypatch, capsys):
     add(tree, "test_t.py", "import time\ndef test_hang():\n    time.sleep(120)\n")
     monkeypatch.setattr(rt, "CAP_FLOOR_S", 2)
-    rc = rt.main(["--root", str(tree), "--baseline", str(tree / "b.json"), "--timings", str(tree / "t.json")])
+    rc = rt.main(["--root", str(tree), "--baseline", str(tree / "b.json"), "--timings", str(tree / "t.json"),
+                  "--no-rerun"])
     assert rc == 1 and "TIMEOUT: infra/tests/test_t.py" in capsys.readouterr().out

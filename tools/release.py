@@ -1965,6 +1965,8 @@ def main(argv=None) -> int:
         sub.add_parser(n).add_argument("branch")
     p = sub.add_parser("run")
     p.add_argument("branches", nargs="*")
+    p.add_argument("--all-tests", default="", metavar="REASON",
+                   help="run every test, with why this release needs it; otherwise only what its changes need")
     p.add_argument("--also", action="append", default=[], metavar="SHA")
     p.add_argument("--continue", dest="confirm", metavar="SHA7")
     p.add_argument("--dry-run", action="store_true")
@@ -2026,7 +2028,7 @@ def main(argv=None) -> int:
                 return detach.run(repo, "release-run", [sys.executable, str(Path(__file__).resolve()), *args], args,
                                   bare=args == ["run"])
             return runner.cmd_run(repo, a.branches, a.also, a.confirm, a.dry_run,
-                                  allow_unfinished=a.allow_unfinished_rebuild)
+                                  allow_unfinished=a.allow_unfinished_rebuild, all_tests=a.all_tests)
         if a.cmd == "waive":
             return _run().cmd_waive(repo, a.check, a.reason)
         if a.cmd == "merge":
