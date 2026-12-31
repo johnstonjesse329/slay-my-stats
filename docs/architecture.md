@@ -397,8 +397,8 @@ publishes the run. A record already published stays published, as with any held 
 `modded_content` rule, in the daily data check, fails on a counted run with an ID in neither table. `python
 tools/modded_ids_dry_run.py <site copy> --out <folder>` lists those runs (`patch-list.json`).
 
-Release step, once: after the first ship, take the published runs on that list down with the separate patch tool. A
-rebuild then keeps them held. The daily data check stays red until then.
+Release step, once: after the first ship, take the published runs on that list down with the separate patch tool
+(a rebuild then keeps them held). The daily data check stays red until then.
 
 ### Held runs
 
