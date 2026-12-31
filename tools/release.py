@@ -2039,8 +2039,10 @@ def main(argv=None) -> int:
                 args = list(sys.argv[1:] if argv is None else argv)
                 return detach.run(repo, "release-run", [sys.executable, str(Path(__file__).resolve()), *args], args,
                                   bare=args == ["run"])
-            undoing = not a.branches and (read_state(repo).get("release") or {}).get("kind") == "undo"
-            spend_gate(repo, a.spend_ok, warn_only=a.dry_run or a.confirm is not None or undoing)
+            current = {} if a.branches else read_state(repo).get("release") or {}
+            # A release already under way may be on gamma or prod: stopping it could leave prod unchecked.
+            under_way = current.get("state") in ("active", "deployed") or current.get("kind") == "undo"
+            spend_gate(repo, a.spend_ok, warn_only=a.dry_run or a.confirm is not None or under_way)
             return runner.cmd_run(repo, a.branches, a.also, a.confirm, a.dry_run,
                                   allow_unfinished=a.allow_unfinished_rebuild)
         if a.cmd == "waive":

@@ -2,12 +2,13 @@
 
 Unwatched bulk reads (release backups, rebuilds, an analysis script re-reading every upload) are
 what the bucket's bill is made of. The syntax tree of each tool is searched for get_object,
-download_*, S3Store, a boto3 S3 resource and `aws s3 sync/cp`, by name, so an alias or a method
+download_*, S3Store, a boto3 S3 resource, `aws s3 sync/cp`, list_objects* and a store's .list,
+.list_modified or .list_sizes (on any object, since a helper can be handed a store under any name), by name, so an alias or a method
 held in a variable is found too. A new one fails until it goes through tools/blob_cache.py or
 tools/s3_cache.py, or is added to ALLOWED with why it is not a bulk read.
 
 Not seen: a method name built at run time, non-Python files, code outside tools/, another read
-added inside a function already listed, and callers of a listed helper that returns a store.
+added inside a function already listed, a store's list method held in a variable, and callers of a listed helper that returns a store.
 """
 import ast
 import re
@@ -33,6 +34,12 @@ def _found(node):
             yield "S3Store"
         if "resource" in names and node.module == "boto3":
             yield "resource"
+    if name and name.startswith("list_objects"):
+        yield "list_objects"
+    # calls only: `args.list` is a flag, not a store
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr in ("list", "list_modified", "list_sizes")):
+        yield "list"
     if name == "get_object":
         yield "get_object"
     if name and re.fullmatch(r"download_(file|fileobj)", name):
@@ -135,6 +142,46 @@ ALLOWED = {
         "one gamma test player",
     ("validate_parser.py", "from_bucket", "S3Store"):
         "BULK, uncached: hand-run parser check over every raw upload",
+    ("apply_agent_readonly.py", "check", "list_objects"):
+        "one key per bucket, a permission check",
+    ("blob_cache.py", "_Reads", "list_objects"):
+        "the cache's own listing",
+    ("build_showcase.py", "_ToLocal", "list"):
+        "passes the listing on to the refresh; lists names, reads nothing",
+    ("daily_data_check.py", "etags", "list_objects"):
+        "names and ETags only",
+    ("data_backup.py", "_listing", "list_objects"):
+        "names only; decides what the cache already holds",
+    ("deploy.py", "read_art_manifest", "list_objects"):
+        "names and ETags only, to seed the art manifest",
+    ("feedback_migrate.py", "s3_notes", "list_objects"):
+        "one-off migration of the gamma feedback notes",
+    ("find_unknown_ids.py", "main", "list"):
+        "BULK, uncached: hand-run one-off scan of every raw upload",
+    ("measured_diff.py", "_keys", "list"):
+        "BULK, uncached: hand-run comparison of two buckets",
+    ("rebuild_profiles.py", "_players", "list"):
+        "bulk, its store is read through tools/blob_cache.py",
+    ("rebuild_profiles.py", "main", "list"):
+        "names only, from the cached store",
+    ("rebuild_profiles.py", "rederive_measured", "list"):
+        "names only, from the cached store",
+    ("rebuild_scope.py", "raw_matches", "list"):
+        "bulk, reads the store its caller passes: the rebuild's cached one",
+    ("s3_burst_report.py", "list_files", "list_objects"):
+        "lists the access logs; the report samples what it reads",
+    ("s3_cache.py", "CachedStore", "list"):
+        "the other cache",
+    ("s3_cache.py", "ObjectCache", "list_objects"):
+        "the other cache's listing",
+    ("shared_dir_store.py", "SharedDirStore", "list"):
+        "passes listings on; reads nothing",
+    ("upload_check.py", "cleanup_plan", "list"):
+        "one gamma test player",
+    ("upload_check.py", "upload_ids", "list"):
+        "one gamma test player",
+    ("validate_parser.py", "from_bucket", "list"):
+        "BULK, uncached: hand-run parser check over every raw upload",
 }
 
 
@@ -154,6 +201,10 @@ class S3ReadsGuard(unittest.TestCase):
                 ("from handler import S3Store as Store\ndef f():\n    return Store('b')\n", "S3Store"),
                 ("def f(h):\n    make = h.S3Store\n    return make('b')\n", "S3Store"),
                 ("def f(c):\n    get = c.download_fileobj\n", "download"),
+                ("def f(store):\n    return [store.get(k) for k in store.list('raw/')]\n", "list"),
+                ("def f(s):\n    return s.list_modified('users/')\n", "list"),
+                ("def f(c):\n    for p in c.get_paginator('list_objects_v2').paginate():\n        pass\n",
+                 "list_objects"),
                 ("import boto3 as b\ndef f():\n    return b.resource('s3')\n", "resource"),
                 ("from boto3 import resource as r\n", "resource"),
                 ("def f():\n    run(['aws', 's3', 'sync', a, b])\n", "aws s3"),

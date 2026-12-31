@@ -14,11 +14,13 @@ An object is read from tools/blob_cache.py's cache, with no request, when the li
 same ETag, size and LastModified; anything else is one GET. So a second take downloads only what
 changed. Headers and metadata come from the GET that filled the cache.
 
-The snapshot is built in <name>.partial, re-hashed, then renamed. A take that stops leaves no
-finished snapshot; run it again and what it had already downloaded comes from the cache. Nothing
-is written to S3, and nothing is deleted except an earlier .partial of the same name.
+The snapshot is built in a new <name>.partial-* folder of the run's own, re-hashed, then renamed to
+a name not in use. A take that stops leaves no finished snapshot and removes only its own folder; run
+it again and what it had already downloaded comes from the cache. Names containing ".partial" are
+refused. Nothing is written to S3.
 
-The copy is best effort: the bucket can change while it is taken.
+The bucket is listed again after reading. Keys that changed, appeared, vanished or could not be read
+are read again, up to 3 passes; a bucket still changing after that fails the take.
 """
 import argparse
 import hashlib
@@ -26,6 +28,7 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -37,6 +40,7 @@ BUCKETS = {"gamma": "slay-my-stats-gamma-data", "prod": "slay-my-stats-data"}
 DEFAULT_ROOT = Path(r"D:\SlayMyStats\backups")
 SPARE_BYTES = 1_000_000_000  # left free on a disk after a take
 WORKERS = 32
+RETRY_PASSES = 3
 _HEADERS = (("ct", "ContentType"), ("ce", "ContentEncoding"), ("cc", "CacheControl"))
 _DEVICES = {"con", "prn", "aux", "nul", *(f"{d}{n}" for d in ("com", "lpt") for n in range(1, 10))}
 
@@ -131,13 +135,13 @@ def verify(folder):
 
 
 def _new_folder(final):
-    """The empty <final>.partial to build in. Refuses a name already taken."""
+    """An empty staging folder beside `final`, owned by this run. Refuses a name already taken."""
+    if ".partial" in final.name.casefold():
+        raise BackupError(f"a name cannot contain .partial: {final.name!r}")
     if final.exists():
         raise BackupError(f"{final} already exists")
-    partial = final.with_name(final.name + ".partial")
-    if partial.exists():
-        shutil.rmtree(partial)
-    return partial
+    final.parent.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix=final.name + ".partial-", dir=final.parent))
 
 
 def _write(folder, key, body):
@@ -152,34 +156,62 @@ def _finish(partial, final, manifest):
     bad = verify(partial)
     if bad:
         raise BackupError(f"{len(bad)} files in {partial} do not match the manifest, first {bad[0]!r}")
+    if final.exists():
+        raise BackupError(f"{final} already exists")
     os.rename(partial, final)
+
+
+def _version(listed):
+    return None if listed is None else (listed["ETag"], listed["Size"], listed["LastModified"])
+
+
+def _read(s3, cache, bucket, partial, listed, free):
+    """Write every retained object under `partial`. (manifest objects, downloads) once a listing
+    taken after the reads matches the one before them."""
+    objects, downloaded = {}, 0
+    todo = [k for k in listed if _retained(k)]
+
+    def one(key):
+        got = _fetch(s3, cache, bucket, key, listed[key])
+        if got is None:
+            return key, 0
+        body, objects[key], fetched = got
+        _write(partial, key, body)
+        return None, int(fetched)
+
+    for _ in range(RETRY_PASSES + 1):
+        _check_names([k for k in listed if _retained(k)])
+        _check_disk(partial, cache.root, sum(listed[k]["Size"] for k in todo), free)
+        with ThreadPoolExecutor(WORKERS) as pool:
+            done = list(pool.map(one, todo))
+        downloaded += sum(n for _, n in done)
+        again = _listing(s3, bucket)
+        changed = {k for k in listed.keys() | again.keys() if _version(listed.get(k)) != _version(again.get(k))}
+        changed |= {k for k, _ in done if k is not None}
+        listed = again
+        if not changed:
+            objects.update({k: {"e": o["ETag"].strip('"'), "s": o["Size"], "m": o["LastModified"].isoformat()}
+                            for k, o in listed.items() if not _retained(k)})
+            return objects, downloaded
+        for key in changed:   # all removed before the next writes: a key may differ only in case
+            if objects.pop(key, None) is not None:
+                (partial / "data" / key).unlink()
+        todo = sorted(k for k in changed if _retained(k) and k in listed)
+    raise BackupError(f"the bucket was still changing after {RETRY_PASSES} retry passes: "
+                      f"{len(changed)} keys, first {min(changed)!r}")
 
 
 def take(stage, folder, s3=None, cache=None, free=_free):
     """Snapshot the stage's bucket into `folder`, which must not exist."""
     final, bucket = Path(folder), BUCKETS[stage]
     partial = _new_folder(final)
-    s3, cache = s3 or _client(), cache or blob_cache.BlobCache()
-    listed = _listing(s3, bucket)
-    want = [k for k in listed if _retained(k)]
-    _check_names(want)
-    _check_disk(final, cache.root, sum(listed[k]["Size"] for k in want), free)
-    partial.mkdir(parents=True)
-    objects = {k: {"e": o["ETag"].strip('"'), "s": o["Size"], "m": o["LastModified"].isoformat()}
-               for k, o in listed.items() if not _retained(k)}
-
-    def one(key):
-        got = _fetch(s3, cache, bucket, key, listed[key])
-        if got is None:
-            return 0
-        body, objects[key], downloaded = got
-        _write(partial, key, body)
-        return int(downloaded)
-
-    with ThreadPoolExecutor(WORKERS) as pool:
-        downloaded = sum(pool.map(one, want))
-    _finish(partial, final, {"bucket": bucket, "taken": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                             "objects": objects})
+    try:
+        s3, cache = s3 or _client(), cache or blob_cache.BlobCache()
+        objects, downloaded = _read(s3, cache, bucket, partial, _listing(s3, bucket), free)
+        _finish(partial, final, {"bucket": bucket, "taken": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                                 "objects": objects})
+    finally:
+        shutil.rmtree(partial, ignore_errors=True)   # gone already when it was published
     return {"listed": len(objects), "downloaded": downloaded,
             "raw": sum(not _retained(k) for k in objects)}
 
@@ -190,12 +222,15 @@ def export(snapshot, to):
     bad = verify(snapshot)
     if bad:
         raise BackupError(f"{len(bad)} files in {snapshot} do not match its manifest, first {bad[0]!r}")
-    partial = _new_folder(final)
     manifest = json.loads((snapshot / "manifest.json").read_text())
-    for key in manifest["objects"]:
-        if _retained(key):
-            _write(partial, key, (snapshot / "data" / key).read_bytes())
-    _finish(partial, final, manifest)
+    partial = _new_folder(final)
+    try:
+        for key in manifest["objects"]:
+            if _retained(key):
+                _write(partial, key, (snapshot / "data" / key).read_bytes())
+        _finish(partial, final, manifest)
+    finally:
+        shutil.rmtree(partial, ignore_errors=True)
 
 
 def main(argv=None):

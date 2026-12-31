@@ -76,6 +76,21 @@ def test_run_wiring(fake, argv, undo, stops):
     assert (rc, ran) == ((1, []) if stops else (0, ["run"]))
 
 
+@pytest.mark.parametrize("release_state", [
+    {"state": "active", "gamma_deployed_at": "2026-01-01T00:00:00Z"}, {"state": "deployed"},
+])
+def test_rerun_of_a_release_under_way_only_warns(fake, release_state):
+    import detach
+    ran = []
+    runner = mock.Mock(cmd_run=lambda *a, **kw: ran.append("run") or 0)
+    with mock.patch.object(release, "_run", lambda: runner), mock.patch.object(detach, "inside", lambda: True), \
+            mock.patch.object(release, "read_state", lambda repo: {"release": release_state}):
+        rc, _, out = fake(2.57, "run")
+        assert (rc, ran) == (0, ["run"]) and "WARNING" in out
+        rc, _, _ = fake(2.57, "run", "a")   # naming branches builds a new release
+        assert (rc, ran) == (1, ["run"])
+
+
 def test_read_spend_asks_only_sts_and_the_budget():
     calls = []
 

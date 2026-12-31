@@ -1,6 +1,7 @@
 """This month's AWS spend against the kill-switch budget, read before a release builds or ships anything.
 
-release.py calls `check` at the start of `run` and `merge` (`undo` and `run --continue` only warn). The spend is the
+release.py calls `check` at the start of `run` and `merge` (`undo`, `run --continue` and `run` with no branches on an
+active or deployed release only warn). The spend is the
 `slay-my-stats-kill-switch` budget's actual spend (budgets DescribeBudget, free; never Cost Explorer). The release's
 cost is an estimate, per stage, as if the free 100 GB of transfer were used up.
 """

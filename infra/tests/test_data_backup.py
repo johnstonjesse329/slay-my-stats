@@ -120,12 +120,86 @@ class DataBackupTests(unittest.TestCase):
         with self.assertRaisesRegex(data_backup.BackupError, "cut short"):
             self.take("first")
         self.assertFalse((self.tmp / "first").exists())
-        self.assertTrue((self.tmp / "first.partial").exists())
-        self.assertFalse((self.tmp / "first.partial" / "manifest.json").exists())
+        self.assertEqual(list(self.tmp.glob("first.partial*")), [])
         self.s3.get_object, self.s3.cut, self.s3.gets = get, 0, 0
         self.assertEqual(held(self.take("first")), full_copy(self.s3))
         self.assertEqual(self.s3.gets, 1)
-        self.assertFalse((self.tmp / "first.partial").exists())
+        self.assertEqual(list(self.tmp.glob("first.partial*")), [])
+
+    def test_another_folder_named_partial_is_never_deleted(self):
+        other = self.tmp / "prod.partial"
+        other.mkdir()
+        (other / "manifest.json").write_text("{}")
+        self.take("prod")
+        self.assertTrue((other / "manifest.json").exists())
+        with self.assertRaisesRegex(data_backup.BackupError, "cannot contain"):
+            self.take("prod.partial")
+        self.assertTrue((other / "manifest.json").exists())
+
+    def test_a_name_taken_during_the_take_is_not_replaced(self):
+        get = self.s3.get_object
+
+        def racing(Bucket, Key):
+            (self.tmp / "first").mkdir(exist_ok=True)
+            return get(Bucket, Key)
+
+        self.s3.get_object = racing
+        with self.assertRaisesRegex(data_backup.BackupError, "already exists"):
+            self.take("first")
+        self.assertEqual(list((self.tmp / "first").iterdir()), [])
+        self.assertEqual(list(self.tmp.glob("first.partial*")), [])
+
+    def after_first_get(self, change):
+        """Run `change` once, after an object has been read."""
+        real, data_backup.WORKERS = data_backup.WORKERS, 1
+        self.addCleanup(setattr, data_backup, "WORKERS", real)
+        get, done = self.s3.get_object, []
+
+        def wrapped(Bucket, Key):
+            got = get(Bucket, Key)
+            if not done:
+                done.append(1)
+                change()
+            return got
+
+        self.s3.get_object = wrapped
+
+    def test_uploads_landing_mid_take_are_read_again(self):
+        def upload():
+            self.s3.put("users/bob/2026-01.json.gz", b"month-2")   # already read
+            self.s3.put("users/bob/2026-02.json.gz", b"new-month")
+            self.s3.put("raw/1/b.ndjson.gz", b"raw-two")
+            del self.s3.objects["ids/1"]
+
+        self.after_first_get(upload)
+        snapshot = self.take("first")
+        self.assertEqual(held(snapshot), full_copy(self.s3))
+        self.assertIn("raw/1/b.ndjson.gz", json.loads((snapshot / "manifest.json").read_text())["objects"])
+
+    def test_a_missing_get_of_a_listed_key_is_retried(self):
+        get, missed = self.s3.get_object, []
+
+        def flaky(Bucket, Key):
+            if Key == "ids/1" and not missed:
+                missed.append(1)
+                raise self.s3.exceptions.NoSuchKey("NoSuchKey")
+            return get(Bucket, Key)
+
+        self.s3.get_object = flaky
+        self.assertEqual(held(self.take("first")), full_copy(self.s3))
+
+    def test_a_bucket_that_keeps_changing_leaves_no_snapshot(self):
+        get, n = self.s3.get_object, []
+
+        def busy(Bucket, Key):
+            n.append(1)
+            self.s3.put(f"ids/new-{len(n)}", b"x")
+            return get(Bucket, Key)
+
+        self.s3.get_object = busy
+        with self.assertRaisesRegex(data_backup.BackupError, "still changing"):
+            self.take("first")
+        self.assertEqual(list(self.tmp.glob("first*")), [])
 
     def test_files_are_copies_not_links(self):
         snapshot = self.take("first")
