@@ -564,6 +564,29 @@ def test_a_breakdown_published_over_a_log_that_misses_damage_fails():
     assert bad() == []
 
 
+def test_what_was_lost_outside_the_fight_excuses_only_that_much():
+    def short(taken, before=0, closed=True, after=(), blow=False, file_damage=0):
+        events = [("fight0", {"enc": ENC, "hp": 50}),
+                  ("snap", {"creatures": [{"you": True, "hp": 50}]}),
+                  ("recv", {"by": "Nibbit", "t": "P", "unb": taken, "blk": 0})]
+        if blow:
+            events += [("hit", {"by": "P", "t": "P", "unb": 4, "ovk": 2}), ("die", {"c": "P"})]
+        events = numbered([(0, k, a) for k, a in [*events, *([("fight1", {})] if closed else []), *after]])
+        end = next((i + 1 for i, e in enumerate(events) if e["k"] == "fight1"), len(events))
+        fight = mod_log.Fight(events[:end], events[end:])
+        source = doc(1)
+        source["map_point_history"][0].insert(0, {"player_stats": [{"current_hp": 50 + before, "max_hp": 80}]})
+        source["map_point_history"][0][1]["player_stats"][0]["damage_taken"] = file_damage
+        run = cp.Run(solo_page(), source, 0, cp.facts_of(events, 0, source, source), None, raw_log=events)
+        return mod_log.breakdown_short(run, fight, 2, taken)
+
+    assert not short(6, before=5, closed=False, file_damage=11)
+    assert short(6, before=1, file_damage=16)
+    assert not short(6, after=[("hp", {"c": "P", "d": -4, "hp": 40})], file_damage=10)
+    assert not short(6, closed=False, blow=True, file_damage=10)
+    assert short(6, closed=False, blow=True, file_damage=19)
+
+
 def test_a_power_played_again_without_returning_to_hand_was_taken_back():
     play = (0, "play1", {"card": "CARD.P", "instance": 3, "auto": False, "playIndex": 0})
     pile = lambda a, b: (0, "pile", {"card": "CARD.P", "from": a, "to": b})

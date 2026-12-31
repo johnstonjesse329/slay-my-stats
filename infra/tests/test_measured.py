@@ -1293,7 +1293,7 @@ class DerivationVersionGuard(unittest.TestCase):
     # measured(withheld_floors=) only reports which floors were withheld: no row, record or cut reads differently.
     # Parser 40 (unsettled fights, "arrived" over a log that misses damage) rebuilds from raw uploads every upload with a
     # fight log (scope "line_contains telemetry", the only uploads with rows), so the version stays 5.
-    PINNED_AT = (5, "e264ea9b0f10e4298b41b704d98cfeda4480a885b12f2c3a87f078340d8c26e7")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
+    PINNED_AT = (5, "09074f09692f68ced4623ad0c14fdcfdc0962d3985f69ed443b00747978a322c")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
 
     def digest(self):
         import hashlib

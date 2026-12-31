@@ -667,16 +667,20 @@ def damage_short(fight, events, node):
     received = sum(a.get("unb") or 0 for k, a in args if k == "recv" and a.get("t") == "P")
     if want in (received, received - fight["overkill"]):  # every receipt, some outside the fight's turns
         return False
+    # HP lost on the floor before the fight began
+    if fight["hp0"] is not None and node.get("hpBefore") is not None:
+        base -= max(node["hpBefore"] - fight["hp0"], 0)
+    # HP drops logged after the fight closed
+    closed = next((i for i, (k, _) in enumerate(args) if k == "fight1"), len(args))
+    base += sum(min(a.get("d") or 0, 0) for k, a in args[closed:] if k == "hp" and a.get("c") == "P")
+    # A self-inflicted killing blow has no receipt, so it is in neither sum: the HP it removed is held.
     death = next((i for i, (k, a) in enumerate(args) if k == "die" and a.get("c") == "P"), None)
     if death is not None:
-        blows = [a for k, a in args[:death] if k == "hit" and a.get("t") == "P"]
-        if blows and blows[-1].get("by") == "P":  # a self-inflicted killing blow is in neither sum
-            return False
-    if not any(k == "fight1" for k, _ in args):
-        return True
-    # HP lost on the floor before the fight began
-    before = None if fight["hp0"] is None or node.get("hpBefore") is None else node["hpBefore"] - fight["hp0"]
-    return not (before and before > 0 and base >= before)
+        blow = next((i for i in reversed(range(death)) if args[i][0] == "hit" and args[i][1].get("t") == "P"), None)
+        if blow is not None and args[blow][1].get("by") == "P" \
+                and not any(k == "recv" and a.get("t") == "P" for k, a in args[blow:]):
+            base -= args[blow][1].get("unb") or 0
+    return base > 0
 
 
 # What a fight's row may still show when its undone turns could not be settled: a figure every version of the
@@ -685,18 +689,18 @@ _PROVABLE = ("taken", "arrived", "enemyTurns", "removed", "overkillDealt", "over
 
 
 def agreed_numbers(projected, before, versions, costs, **derive_args):
-    """(figures, fight, events): the _PROVABLE figures that are the same in every version an ambiguous fight
-    could be, with one version's fight and events. No figure when a version has no turn to read."""
-    found, first = [], None
+    """(figures, read): the _PROVABLE figures that are the same in every version an ambiguous fight could be,
+    and each version's (fight, events). No figure when a version has no turn to read."""
+    found, read = [], []
     for version in versions:
         fight = dt.derive({**projected, "log": before + version}, {}, **derive_args)["fights"][-1]
         if not fight["turns"]:
-            return {}, fight, version
-        first = first or (fight, version)
+            return {}, read
+        read.append((fight, version))
         numbers = floor_numbers(fight, costs)
         found.append({k: round(v, 2) if isinstance(v, float) else v for k, v in numbers.items() if k in _PROVABLE})
     same = {k: v for k, v in found[0].items() if all(k in other and other[k] == v for other in found)}
-    return same, *first
+    return same, read
 
 
 def measured(log, timeline, *, run=None, build=None, log_health=None, cut=None, final=None,
@@ -712,7 +716,7 @@ def measured(log, timeline, *, run=None, build=None, log_health=None, cut=None, 
     result for this log, when the caller has it.
     A fight whose undone turns could not be settled publishes only what every version of it agrees on
     (agreed_numbers), and nothing where the versions aren't known; `unsettled_floors`, a list, receives the floors
-    left without a row that way."""
+    left without a row that way, and those whose fight can't be told from another attempt's."""
     if not isinstance(log, dict) or log.get("v") != 3 or not log.get("log"):
         return []
     build = build or (run or {}).get("build") or log.get("build")
@@ -782,6 +786,8 @@ def measured(log, timeline, *, run=None, build=None, log_health=None, cut=None, 
             # "unproven" is one floor without a row: later floors have theirs, so the run is not cut there
             if cut is not None and "floor" not in cut and why != "unproven":
                 cut.update(floor=node["floor"] + 1, reason=why)
+            if why == "unproven" and unsettled_floors is not None:
+                unsettled_floors.append(node["floor"] + 1)  # dropped on purpose: not where the log stops
             continue
         row = {"floor": node["floor"] + 1}
         if id(fight) in unsure:
@@ -793,11 +799,15 @@ def measured(log, timeline, *, run=None, build=None, log_health=None, cut=None, 
                 continue
             logged = _segments(events)
             before = logged[0] + [e for f in logged[1][:i] for e in f]
-            same, one, version = agreed_numbers(projected, before, versions, costs, build=build, junk=junk,
+            same, read = agreed_numbers(projected, before, versions, costs, build=build, junk=junk,
                                                 seat=(run or {}).get("partySlot"))
+            if "arrived" in same and any(damage_short(one, version, node) for one, version in read):
+                same.pop("arrived")
+            if not same:
+                if unsettled_floors is not None:
+                    unsettled_floors.append(row["floor"])
+                continue
             row.update(same)
-            if "arrived" in row and damage_short(one, version, node):
-                row.pop("arrived")
             rows.append(row if table else {**row, "unknownBuild": True})
             continue
         row.update({k: round(v, 2) if isinstance(v, float) else v

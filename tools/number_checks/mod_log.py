@@ -439,32 +439,42 @@ def entry_trim(run, fight, floor, seat, at):
 def breakdown_short(run, fight, floor, taken, shown=()):
     """Whether a solo row's arrived-and-blocked breakdown, built on `taken`, misses damage the run file counts
     for the floor: the game adds self-inflicted HP loss to damage_taken and leaves overkill out. Damage every
-    receipt of the log adds up to, a self-inflicted killing blow and HP lost before the fight are not misses.
+    receipt of the log adds up to is not a miss; nor is the HP a self-inflicted killing blow removed, HP lost
+    before the fight or HP drops logged after it, but anything left over is.
     `shown` holds the floor's figure as the log's HP changes account for it (lost around the fight)."""
     stats = run.nodes[floor - 1].get("player_stats") or []
     want = stats[run.seat].get("damage_taken") if run.seat < len(stats) else None
     if type(want) is not int or type(taken) is not int or want in shown:
         return False
-    own = received = overkill = 0
+    own = sum(whole(e["a"].get("unb")) for e in fight.events
+              if e.get("k") == "recv" and e["a"].get("t") == "P" and e["a"].get("by") == "P")
+    received = overkill = 0
     last = None  # the last hit on the player so far, and the one the player died to
     killer = None
+    unanswered = False  # no receipt since that last hit
     for e in (*fight.events, *fight.after):
         k, a = e.get("k"), e.get("a") or {}
         if k == "recv" and a.get("t") == "P":
             received += whole(a.get("unb"))
-            own += whole(a.get("unb")) if a.get("by") == "P" else 0
+            unanswered = False
         elif k == "hit" and a.get("t") == "P":
-            last = a
+            last, unanswered = a, True
         elif k == "die" and a.get("c") == "P" and killer is None and last is not None:
             killer = last
             overkill += whole(a.get("ovk") if "ovk" in a else last.get("ovk")) if last.get("by") != "P" else 0
     base = want - (taken - overkill + own)
-    if base <= 0 or want in (received, received - overkill) or (killer is not None and killer.get("by") == "P"):
+    if base <= 0 or want in (received, received - overkill):
         return False
-    if not fight.closed:
-        return True
     entering, opened = _file_hp_entering(run, floor), _fight_hp_entering(fight, run.seat)
-    return not (entering is not None and opened is not None and 0 < entering - opened <= base)
+    if entering is not None and type(opened) is int:  # HP lost on the floor before the fight began
+        base -= max(entering - opened, 0)
+    # HP drops logged after the fight closed
+    base += sum(min(whole(e["a"].get("d")), 0) for e in fight.after
+                if e.get("k") == "hp" and e["a"].get("c") == "P")
+    # A self-inflicted killing blow with no receipt is in neither sum: the HP it removed is held.
+    if killer is not None and killer.get("by") == "P" and unanswered:
+        base -= whole(killer.get("unb"))
+    return base > 0
 
 
 def rule_taken(run):

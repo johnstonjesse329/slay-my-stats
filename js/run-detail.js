@@ -4884,7 +4884,8 @@ function fightReadings(run, nodes, measured, partyDamage = null, partySources = 
     const pool = removed === null ? table : lost ? Math.max(table, removed) : removed;
     const row = { pool, lost, turns: n.turns, many: d?.many, count: d?.count, furCoatAffected };
     if (how) { row.winTurns = how.turns; row.winN = how.n; if (pool) row.ask = pool / how.turns; }
-    if (run.mp ? dealt != null : removed !== null || !lost) {
+    // A row without `removed` leaves the damage done unknown: the table's figure is not what was observed.
+    if (run.mp ? dealt != null : removed !== null || (!lost && !m)) {
       row.damageDone = run.mp ? dealt : removed ?? pool;
       row.doing = row.damageDone / n.turns;
     }
