@@ -4209,7 +4209,8 @@ def views_section(store, day: str, logs=None, log_prefix: str | None = None,
         try:
             figures = speed.summary([today] + earlier + older, day)
             short = speed.format_short(figures)
-            print("page_speed_full\n" + speed.format_text(figures))
+            # CloudWatch makes one event per "\n"; "\r" keeps the tables in one, findable by name.
+            print(("page_speed_full\n" + speed.format_text(figures)).replace("\n", "\r"))
             text += f"\n\nPage speed\n----------\n{short}"
         except Exception as e:  # noqa: BLE001
             figures = None

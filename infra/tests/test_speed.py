@@ -797,7 +797,8 @@ class ShortLines(unittest.TestCase):
         section = text.split("Page speed\n----------\n")[1]
         self.assertIn("search page_speed_full.", section)
         self.assertNotIn("Reports received", section)
-        logged = out.getvalue().split("page_speed_full\n")[1]
+        event = next(line for line in out.getvalue().split("\n") if line.startswith("page_speed_full\r"))
+        logged = event.split("page_speed_full\r")[1].replace("\r", "\n")
         self.assertTrue(logged.startswith("Last 7 days. Reports received: 1,"), logged)
         self.assertRegex(logged, r"\n  Run from a link +")
 
