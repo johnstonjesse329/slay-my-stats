@@ -211,6 +211,21 @@ class BlobCacheTests(Base):
         self.s3.set(RAW, b"raw-one", {"a": "2"})
         self.assertEqual(self.cached().get(RAW)[3], {"a": "2"})
 
+    def test_a_listing_mismatch_is_not_settled_by_a_304(self):
+        self.cached().get(RAW)
+        self.s3.set(RAW, b"raw-one", {"a": "2"})
+        real_get = self.s3.get_object
+
+        def bare_304(**asked):  # a 304 with no Last-Modified to tell the rewrite by
+            try:
+                return real_get(**asked)
+            except _ClientError as e:
+                e.response["ResponseMetadata"] = {}
+                raise
+
+        self.s3.get_object = bare_304
+        self.assertEqual(self.cached().get(RAW)[3], {"a": "2"})
+
     def test_deleted_object_is_not_served(self):
         self.cached().get(RAW)
         del self.s3.objects[RAW]

@@ -11,7 +11,8 @@ LastModified: such a row is trusted when a listing or response shows its ETag (a
 listing), and takes that LastModified then. A failed put and a delete drop the row.
 
 The bulk per-player objects (raw uploads, logs, month files, co-op files) are served with no request
-when a listing taken in this scope shows the same ETag, size and LastModified (to the second).
+when a listing taken in this scope shows the same ETag, size and LastModified (to the second), and
+fetched whole when it shows another.
 Everything else (summaries, indexes, stats, seeds, links, ids, and a key the listing lacks or that
 this process has just written) is a GET conditional on the cached ETag, which brings no body when
 unchanged: a listing costs about 12 GETs, more than it would save on those. A metadata-only rewrite
@@ -218,6 +219,8 @@ class _Reads:
                 held = self.cache.load(self.bucket, key, listed)
                 if held is not None:
                     return held
+                # A 304 only vouches for the bytes, and the listing says the copy is out of date.
+                return self._get(key, None)
         return self._get(key, self.cache.row(self.bucket, key))
 
     def _get(self, key, held):
