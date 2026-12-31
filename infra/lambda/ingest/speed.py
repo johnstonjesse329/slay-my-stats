@@ -511,10 +511,12 @@ def short_lines(report: dict) -> list[tuple[str, str]]:
               for page, device, ms, old in compared if ms - old >= SLOWER_MS and 4 * ms >= 5 * old]
     if slower:
         lines += slower
-    elif compared:
-        lines.append(("Nothing clearly slower than the week before.", ""))
+    elif not compared:
+        lines.append(("Too few visits to compare with the week before.", ""))
+    elif len(compared) < len(typical):
+        lines.append(("Nothing clearly slower on pages with enough visits.", ""))
     else:
-        lines.append(("Too few visits the week before to compare.", ""))
+        lines.append(("Nothing clearly slower than the week before.", ""))
     lines += [(f"Slow: {where(page, device)} {seconds(ms)} (over {seconds(SLOW_MS)})", "warn")
               for (page, device), ms in typical.items() if ms > SLOW_MS]
     counts = [f"{n:,} {word}{'' if n == 1 else 's'}" for n, word in

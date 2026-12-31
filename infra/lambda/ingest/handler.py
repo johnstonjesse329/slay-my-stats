@@ -4209,7 +4209,7 @@ def views_section(store, day: str, logs=None, log_prefix: str | None = None,
         try:
             figures = speed.summary([today] + earlier + older, day)
             short = speed.format_short(figures)
-            print(json.dumps({"page_speed_full": speed.format_text(figures)}))
+            print("page_speed_full\n" + speed.format_text(figures))
             text += f"\n\nPage speed\n----------\n{short}"
         except Exception as e:  # noqa: BLE001
             figures = None

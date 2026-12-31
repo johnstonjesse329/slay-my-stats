@@ -735,7 +735,7 @@ def group(page="Overview, first load", device="phone", n=5, ms=1000, before_n=5,
 
 FULL = ("Full tables: digest function log, search page_speed_full.", "muted")
 STEADY = ("Nothing clearly slower than the week before.", "")
-NO_WEEK = ("Too few visits the week before to compare.", "")
+NO_WEEK = ("Too few visits to compare with the week before.", "")
 
 
 class ShortLines(unittest.TestCase):
@@ -764,6 +764,13 @@ class ShortLines(unittest.TestCase):
         moved = line_for(page="Switching runs", device="desktop", ms=1500, before_ms=500)
         self.assertEqual(moved[0], "Slower than the week before: Switching runs on computers, 0.5 s to 1.5 s")
 
+    def test_a_part_comparison_does_not_claim_everything_is_fine(self):
+        got = speed.short_lines(figures([group(), group("Cards, first load", "desktop", before_n=4)]))
+        self.assertIn(("Nothing clearly slower on pages with enough visits.", ""), got)
+        self.assertNotIn(STEADY, got)
+        # A page with too few visits this week is not shown, so it does not count.
+        self.assertIn(STEADY, speed.short_lines(figures([group(), group("Cards, first load", n=4, before_n=0)])))
+
     def test_slow_pages_errors_partial_reads_and_dropped_reports_are_warnings(self):
         got = speed.short_lines(figures(
             [group(ms=3100, before_ms=3100), group("Cards, first load", "desktop", ms=2500, before_ms=2500),
@@ -790,9 +797,9 @@ class ShortLines(unittest.TestCase):
         section = text.split("Page speed\n----------\n")[1]
         self.assertIn("search page_speed_full.", section)
         self.assertNotIn("Reports received", section)
-        [logged] = [json.loads(x) for x in out.getvalue().splitlines() if "page_speed_full" in x]
-        self.assertIn("Reports received: 1,", logged["page_speed_full"])
-        self.assertIn("Run from a link", logged["page_speed_full"])
+        logged = out.getvalue().split("page_speed_full\n")[1]
+        self.assertTrue(logged.startswith("Last 7 days. Reports received: 1,"), logged)
+        self.assertRegex(logged, r"\n  Run from a link +")
 
 
 if __name__ == "__main__":

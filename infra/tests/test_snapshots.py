@@ -326,12 +326,32 @@ class PublishedVersionTests(unittest.TestCase):
         data = self.judged(published("v0.0.23"), **{"0.0.23": {"stale": 1}})
         self.assertIn("1 stale run(s) on mod v0.0.23", snapshots.alert_line(data))
 
+    def test_the_alerting_versions_cases_are_listed_before_the_cut(self):
+        store = MemStore()
+        store.clock = NOW
+        for key, version, runs in (("a", "v0.0.21", range(100, 125)), ("z", "v0.0.22", range(900, 902))):
+            store.put(f"{snapshots.NOTE_PREFIX}{key}.json.gz", gzip.compress(json.dumps(
+                {"slug": key, "versions": {version: {"stale": len(runs)}},
+                 "cases": [{"class": "stale", "run": run, "v": version} for run in runs]}).encode()), {}, None)
+        data = snapshots.report_data(store, NOW + 3600)
+        snapshots.mark_published(data, published("v0.0.22"))
+        text = snapshots.section(data, "slay.test")[1]
+        html = digest_html._snapshots(data, "slay.test")
+        for run in (900, 901):
+            self.assertIn(f"run {run}", text)
+            self.assertIn(f"run {run}", html)
+        for part in (text, html):
+            self.assertEqual(part.count("stale") - part.count(": 25 stale") - part.count(": 2 stale")
+                             - part.count(">stale</th>"), snapshots.MAX_CASES_REPORTED)
+            self.assertIn("... and 7 more", part)
+
     def test_an_unreadable_newest_version_alerts_on_everything(self):
         for urlopen in (manifest(OSError()), manifest(TimeoutError()), manifest(b"<html>"), manifest(b"{}"),
                         published("latest"), published(None)):
             data = self.judged(urlopen)
             self.assertEqual(snapshots.alert_line(data), "MOD SNAPSHOT MISMATCH: 3 stale run(s) rated on a "
-                                                         "snapshot that is not the current one.")
+                             "snapshot that is not the current one (newest mod version could not be read, "
+                             "so all versions are counted).")
             self.assertIn("published_mod_version_failed", self.printed)
 
     def test_nothing_is_fetched_when_there_is_no_trouble(self):

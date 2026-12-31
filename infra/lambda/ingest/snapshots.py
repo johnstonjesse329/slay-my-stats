@@ -170,8 +170,7 @@ def report_data(store, now: float, window: float = 86400) -> dict | None:
                     cases[-1]["v"] = case["v"][:24]
     if not versions:
         return None
-    return {"versions": versions, "trouble": trouble, "cases": cases[:MAX_CASES_REPORTED],
-            "casesTotal": len(cases)}
+    return {"versions": versions, "trouble": trouble, "cases": cases, "casesTotal": len(cases)}
 
 
 def _version_key(v: str):
@@ -229,7 +228,16 @@ def alert_line(data: dict | None) -> str | None:
     if not any(trouble.values()):
         return None
     parts = ", ".join(f"{n} {c}" for c, n in trouble.items() if n)
-    return f"MOD SNAPSHOT MISMATCH: {parts} run(s){named} rated on a snapshot that is not the current one."
+    # "published" is there but empty when mark_published asked and could not read it.
+    unread = (" (newest mod version could not be read, so all versions are counted)"
+              if "published" in data and not data["published"] else "")
+    return f"MOD SNAPSHOT MISMATCH: {parts} run(s){named} rated on a snapshot that is not the current one{unread}."
+
+
+def shown_cases(data: dict) -> list[dict]:
+    """The cases the digest lists: those of an alerting version first, so older versions' cases
+    can't push them past MAX_CASES_REPORTED."""
+    return sorted(data["cases"], key=lambda c: not version_alerts(data, c.get("v")))[:MAX_CASES_REPORTED]
 
 
 def ordered_versions(data: dict) -> list[tuple[str, dict]]:
@@ -245,9 +253,10 @@ def section(data: dict | None, domain: str) -> tuple[str, str] | None:
         lines.append(f"mod {version}: " + ", ".join(f"{counts[c]} {c}" for c in CLASSES if counts.get(c)))
     if data["cases"]:
         lines.append("")
-        for case in data["cases"]:
+        shown = shown_cases(data)
+        for case in shown:
             lines.append(f"{case['class']}: https://{domain}/u/{case['slug']} run {case['run']}")
-        more = data["casesTotal"] - len(data["cases"])
+        more = data["casesTotal"] - len(shown)
         if more > 0:
             lines.append(f"... and {more} more")
     return "Mod snapshot check", "\n".join(lines)

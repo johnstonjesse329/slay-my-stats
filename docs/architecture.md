@@ -148,7 +148,7 @@ then waits 2 s, reads the summary again and loads what it now lists, at most twi
 | `mod/v1/pack.json.gz` | yes, at `/mod/` | the mod's daily stats snapshot: fight lines, card and relic win and pick totals and event choice totals; kept an hour |
 | `cache/pick-models/<built>.json.gz` | no | a private copy of each published pick model, so a suggestion the mod recorded (with that `built`) can be re-scored with the exact model |
 | `mod/v1/pack.meta.json.gz` | yes, at `/mod/` | `{"built", "id"}` of the snapshot above (both already in it), so the ingest can check an uploaded run's snapshot without downloading the pack |
-| `analytics/snapshots/<upload id>.json.gz` | no | per mod upload, which snapshot its runs were rated on; reported for trends. The digest's alert (subject, banner, first text line) covers only the newest published mod version (`version` in the mod's `SlayMyStats.json` on `raw.githubusercontent.com`, fetched only when there is trouble), or every version when that can't be read |
+| `analytics/snapshots/<upload id>.json.gz` | no | per mod upload, which snapshot its runs were rated on; reported for trends. The digest's alert (subject, banner, first text line) covers only the newest published mod version (`version` in the mod's `SlayMyStats.json` on `raw.githubusercontent.com`, fetched only when there is trouble), or every version when that can't be read (the alert line then says so); its listed cases put the alerting version first |
 | `mod/v1/synergy.<hash>.json` | yes, at `/mod/` | the synergy tables the snapshot names; named by content, kept a year |
 | `mod/v1/advice.<hash>.json` | yes, at `/mod/` | the mod's card-suggestion data the snapshot names (`mod_advice.json` at the repo root); named by content, kept a year, never deleted |
 | `mod/v1/picks.json.gz` | yes, at `/mod/` | the mod's pick model: decision trees trained daily on winning OP, Hype and Mid runs' card rewards; kept an hour |
@@ -509,7 +509,7 @@ never in the subject. It is a few lines, the same in the HTML and the plain text
 any page that got at least 25% and 0.5 s slower than the week before (5 visits in both weeks); any typical time over
 2.5 s; and error reports, failed loads, partial reads and reports dropped by the limit. The week before is why it
 reads 13 earlier day files where Page views needs 6. The full tables are not in the email: the digest function logs
-them as one line, so search its log for `page_speed_full`. Their percentiles are nearest-rank (a value someone
+them under a `page_speed_full` line, so search its log for that and read on from there. Their percentiles are nearest-rank (a value someone
 actually reported), and a page with under 20 visits shows its longest time in place of the slowest quarter. If it
 fails, the digest logs `speed_failed` and sends the rest. `tools/speed_section.py <log folder> <day>... --out
 <file.html>` prints the full tables and writes the email's short section from downloaded logs.

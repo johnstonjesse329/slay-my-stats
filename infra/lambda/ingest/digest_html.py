@@ -266,10 +266,11 @@ def _snapshots(data: dict, domain: str) -> str:
                side=3))  # seven columns: wider padding overflows a phone
     if data["cases"]:
         lines = []
-        for c in data["cases"]:
+        shown = snapshots.shown_cases(data)
+        for c in shown:
             line = f'{escape(c["class"])} ' + _a(f"https://{domain}/u/{c['slug']}", c["slug"]) + f' run {c["run"]}'
             lines.append(_warn(line) if snapshots.version_alerts(data, c.get("v")) else line)
-        more = data["casesTotal"] - len(data["cases"])
+        more = data["casesTotal"] - len(shown)
         if more > 0:
             lines.append(f"... and {more} more")
         out += _block(f'<div style="font-size:12px;padding-top:8px">{"<br>".join(lines)}</div>')
