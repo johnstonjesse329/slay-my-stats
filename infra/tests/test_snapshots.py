@@ -3,7 +3,9 @@ rated on, compared with the current pack, reported to the owner in the morning d
 
     infra\\.venv\\Scripts\\python.exe -m unittest discover infra/tests
 """
+import contextlib
 import gzip
+import io
 import json
 import sys
 import unittest
@@ -15,7 +17,7 @@ sys.path[:0] = [str(REPO), str(REPO / "infra" / "lambda" / "ingest"), str(REPO /
 import digest_html  # noqa: E402
 import handler  # noqa: E402
 import snapshots  # noqa: E402
-from test_ingest import NOW, STEAM_ID, Uploads, body_of, minimal_run  # noqa: E402
+from test_ingest import NOW, STEAM_ID, MemStore, Uploads, body_of, colour_of, minimal_run  # noqa: E402
 
 DAY = 86400
 BUILT = 1_700_000_000
@@ -115,7 +117,8 @@ class NoteTests(unittest.TestCase):
         note = snapshots.upload_note(runs, PACK, "mrbean", NOW)
         self.assertEqual(note["versions"], {"0.0.13": {"stale": 15, "current": 1}, "0.0.8": {"unknown": 1}})
         self.assertEqual(len(note["cases"]), snapshots.MAX_CASES_PER_UPLOAD)
-        self.assertEqual(set(note["cases"][0]), {"class", "run"})  # run and class; the profile is the note's
+        self.assertEqual(set(note["cases"][0]), {"class", "run", "v"})  # the profile is the note's
+        self.assertEqual(note["cases"][0]["v"], "0.0.13")
         self.assertIsNone(snapshots.upload_note([], PACK, "x", NOW))
 
     def test_many_versions_are_capped(self):
@@ -270,6 +273,7 @@ class DigestTests(Uploads, unittest.TestCase):
                 patch.object(handler, "_send_digest", lambda s, t, h: sent.append((s, t, h))), \
                 patch.object(handler, "workshop_report", return_value={"items": [], "failed": [], "found": {}, "state": None}), \
                 patch.object(handler.spirenet, "rows", return_value=[]), \
+                patch.object(snapshots.urllib.request, "urlopen", side_effect=OSError), \
                 patch.dict(os.environ, {}, clear=False):
             os.environ.pop("ACCESS_LOG_BUCKET", None)
             os.environ.pop("ADOPTION_TABLE", None)
@@ -279,6 +283,102 @@ class DigestTests(Uploads, unittest.TestCase):
         self.assertIn("mod snapshot mismatch", subject)
         self.assertIn("Mod snapshot check", text)
         self.assertIn("MOD SNAPSHOT MISMATCH", html)
+
+
+def manifest(body):
+    """A fake urlopen answering the published manifest with `body` (bytes, or an exception)."""
+    def urlopen(req, timeout):
+        assert req.full_url == snapshots.PUBLISHED_URL
+        if isinstance(body, Exception):
+            raise body
+        return contextlib.closing(io.BytesIO(body))
+    return urlopen
+
+
+def published(version):
+    return manifest(json.dumps({"id": "SlayMyStats", "version": version}).encode())
+
+
+class PublishedVersionTests(unittest.TestCase):
+    OLD = {"versions": {"v0.0.22": {"current": 17}, "v0.0.21": {"stale": 2}, "v0.0.19": {"stale": 1}},
+           "trouble": {"stale": 3, "bad": 0, "override": 0}, "casesTotal": 2,
+           "cases": [{"class": "stale", "slug": "oldone", "run": 11, "v": "v0.0.21"},
+                     {"class": "stale", "slug": "noversion", "run": 12}]}
+
+    def judged(self, urlopen, **versions):
+        data = json.loads(json.dumps(self.OLD))
+        data["versions"].update(versions)
+        for counts in versions.values():
+            data["trouble"]["stale"] += counts.get("stale", 0)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            snapshots.mark_published(data, urlopen)
+        self.printed = out.getvalue()
+        return data
+
+    def test_only_the_newest_published_version_alerts(self):
+        data = self.judged(published("v0.0.22"))
+        self.assertIsNone(snapshots.alert_line(data))
+        data = self.judged(published("v0.0.22"), **{"v0.0.22": {"current": 17, "stale": 4}})
+        self.assertEqual(snapshots.alert_line(data), "MOD SNAPSHOT MISMATCH: 4 stale run(s) on mod v0.0.22 "
+                                                     "rated on a snapshot that is not the current one.")
+
+    def test_a_version_written_without_its_v_still_matches(self):
+        data = self.judged(published("v0.0.23"), **{"0.0.23": {"stale": 1}})
+        self.assertIn("1 stale run(s) on mod v0.0.23", snapshots.alert_line(data))
+
+    def test_an_unreadable_newest_version_alerts_on_everything(self):
+        for urlopen in (manifest(OSError()), manifest(TimeoutError()), manifest(b"<html>"), manifest(b"{}"),
+                        published("latest"), published(None)):
+            data = self.judged(urlopen)
+            self.assertEqual(snapshots.alert_line(data), "MOD SNAPSHOT MISMATCH: 3 stale run(s) rated on a "
+                                                         "snapshot that is not the current one.")
+            self.assertIn("published_mod_version_failed", self.printed)
+
+    def test_nothing_is_fetched_when_there_is_no_trouble(self):
+        def never(req, timeout):
+            raise AssertionError("fetched")
+        data = {"versions": {"v1": {"current": 1}}, "trouble": {"stale": 0, "bad": 0, "override": 0}}
+        snapshots.mark_published(data, never)
+        snapshots.mark_published(None, never)
+        self.assertNotIn("published", data)
+
+    def test_colour_follows_the_version_that_alerts(self):
+        data = self.judged(published("v0.0.22"), **{"v0.0.22": {"stale": 4}})
+        data["cases"].append({"class": "stale", "slug": "newone", "run": 13, "v": "v0.0.22"})
+        html = digest_html._snapshots(data, "slay.test")
+        self.assertEqual(colour_of(html, "4"), digest_html.WARN)
+        self.assertNotEqual(colour_of(html, "2"), digest_html.WARN)
+        self.assertEqual(colour_of(html, " run 13"), digest_html.WARN)
+        self.assertNotEqual(colour_of(html, " run 11"), digest_html.WARN)
+        self.assertNotEqual(colour_of(html, " run 12"), digest_html.WARN)
+
+    def test_the_digest_handler_judges_by_the_published_version(self):
+        import os
+        from unittest.mock import patch
+        store = MemStore()
+        store.clock = NOW
+        store.put(snapshots.NOTE_PREFIX + "a.json.gz", gzip.compress(json.dumps(
+            {"slug": "mrbean", "versions": {"v0.0.21": {"stale": 2}},
+             "cases": [{"class": "stale", "run": 5, "v": "v0.0.21"}]}).encode()), {}, None)
+        for version, alerts in (("v0.0.22", False), ("v0.0.21", True)):
+            sent = []
+            with patch.object(handler, "_get_store", return_value=store), \
+                    patch.object(handler.time, "time", return_value=NOW + 3600), \
+                    patch.object(handler, "record_adoption"), \
+                    patch.object(handler, "feedback_sections", return_value=[]), \
+                    patch.object(handler, "_send_digest", lambda s, t, h: sent.append((s, t, h))), \
+                    patch.object(handler, "workshop_report",
+                                 return_value={"items": [], "failed": [], "found": {}, "state": None}), \
+                    patch.object(handler.spirenet, "rows", return_value=[]), \
+                    patch.object(snapshots.urllib.request, "urlopen", published(version)), \
+                    patch.dict(os.environ, {}, clear=False), contextlib.redirect_stdout(io.StringIO()):
+                os.environ.pop("ACCESS_LOG_BUCKET", None)
+                os.environ.pop("ADOPTION_TABLE", None)
+                handler.digest_handler({}, None)
+            [(subject, text, html)] = sent
+            self.assertEqual("mod snapshot mismatch" in subject, alerts)
+            self.assertEqual(text.startswith("MOD SNAPSHOT MISMATCH"), alerts)
+            self.assertEqual("MOD SNAPSHOT MISMATCH" in html, alerts)
 
 
 if __name__ == "__main__":

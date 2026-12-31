@@ -4208,7 +4208,9 @@ def views_section(store, day: str, logs=None, log_prefix: str | None = None,
     if speed_ok:
         try:
             figures = speed.summary([today] + earlier + older, day)
-            text += f"\n\nPage speed\n----------\n{speed.format_text(figures)}"
+            short = speed.format_short(figures)
+            print(json.dumps({"page_speed_full": speed.format_text(figures)}))
+            text += f"\n\nPage speed\n----------\n{short}"
         except Exception as e:  # noqa: BLE001
             figures = None
             speed_failed(type(e).__name__)
@@ -4478,6 +4480,7 @@ def digest_handler(event, context):
     snap = None
     try:  # owner-only: which snapshot the mod rated yesterday's runs on (snapshots.py)
         snap = snapshots.report_data(store, now)
+        snapshots.mark_published(snap)  # only the newest published mod version raises the alert
     except Exception as e:  # noqa: BLE001
         print(json.dumps({"snapshot_report_failed": type(e).__name__, "detail": str(e)[:200]}))
     snap_text = snapshots.section(snap, SITE_DOMAIN)

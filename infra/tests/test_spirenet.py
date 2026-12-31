@@ -13,9 +13,11 @@ TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS.parent / "lambda" / "ingest"))
 sys.path.insert(0, str(TESTS.parents[1]))
 
+import digest_html  # noqa: E402
 import handler  # noqa: E402
 import health  # noqa: E402
 import spirenet  # noqa: E402
+from test_ingest import colour_of  # noqa: E402
 
 TAG = "https://github.com/YuuLuo/spirenet/releases/tag/"
 
@@ -59,7 +61,8 @@ def check(**over):
 
 class Rows(unittest.TestCase):
     def test_a_newer_release(self):
-        self.assertEqual(check(), [health.row("Spirenet", "the mod ships v2.1, v2.2 is out")])
+        self.assertEqual(check(), [health.row("Spirenet", "the mod ships v2.1, v2.2 is out", warn=True)])
+        self.assertEqual(health.summary(check())["flagged"], 0)
 
     def test_no_change(self):
         self.assertEqual(check(shipped="v2.2"), [health.row("Spirenet", "up to date (v2.2)")])
@@ -118,6 +121,15 @@ class Digest(unittest.TestCase):
         self.assertIn("- Spirenet: the mod ships v2.1, v2.2 is out", text)
         self.assertIn(">Spirenet</span>", html)
         self.assertIn("the mod ships v2.1, v2.2 is out", html)
+        for words in ("Spirenet", "the mod ships v2.1, v2.2 is out"):
+            self.assertEqual(colour_of(html, words), digest_html.WARN)
+
+    def test_a_newer_release_warns_without_flagging_and_up_to_date_is_plain(self):
+        subject, _, _ = self.run_digest(web())
+        self.assertNotIn("health: check this", subject)
+        _, _, html = self.run_digest(web(shipped="v2.2"))
+        self.assertNotEqual(colour_of(html, "up to date (v2.2)"), digest_html.WARN)
+        self.assertNotEqual(colour_of(html, "Spirenet"), digest_html.WARN)
 
     def test_a_failed_check_is_flagged_in_the_email(self):
         subject, text, html = self.run_digest(web(release=TimeoutError()))

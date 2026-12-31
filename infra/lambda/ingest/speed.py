@@ -31,6 +31,10 @@ TWICE_SECONDS = 10           # the same report from one address within this is c
 MIN_FOR_P75 = 20
 WEEK = 7
 DAYS_READ = 2 * WEEK
+# The email's few lines (short_lines); the full tables go to the log.
+MIN_VISITS = 5               # a page on phones or computers needs this many visits to be judged
+SLOWER_MS = 500              # slower than the week before: at least this much, and a quarter more
+SLOW_MS = 2500               # a typical time over this is named
 
 PAGE_NAMES = {
     "home": "Home", "players": "Players", "op-runs": "OP runs", "hall-of-fame": "Hall of Fame",
@@ -295,8 +299,15 @@ def summary(day_docs: list[dict], day: str) -> dict:
         return grouped
 
     before = times(before_views)
+    current = times(now["view"])
+    # (page, phone or desktop, visits, typical ms, visits the week before, typical ms then)
+    out["groups"] = [(label, device, len(rows), percentile([r["ms"] for r in rows], 50),
+                      len(before.get((label, device), [])),
+                      percentile([r["ms"] for r in before.get((label, device), [])], 50))
+                     for (label, device), rows in sorted(current.items())]
+    out["error_reports"] = len(now["err"])
     main = []
-    for (label, device), group in sorted(times(now["view"]).items(), key=lambda kv: (-len(kv[1]), kv[0])):
+    for (label, device), group in sorted(current.items(), key=lambda kv: (-len(kv[1]), kv[0])):
         for browser, only, rows in _by_client(device, group):
             ms = [r["ms"] for r in rows]
             dl = [r["dl"] for r in rows if r["dl"] is not None]
@@ -413,7 +424,7 @@ def _second_cells(times) -> list[str]:
     return ["-" if v is None else f"{v / 1000:.2f} s" for v in times]
 
 
-# The section's tables, shared by the text and HTML forms (digest_html.speed_section).
+# The full tables: the digest's log and tools/speed_section.py (format_text).
 MAIN_HEAD = ("Page", "Browser", "Visits", "Typical", "Slowest quarter over", "Week before", "of which player data")
 RUN_HEAD = ("Kind", "Browser", "Visits", "Summary shown", "Whole run", "Drawing code", "Layout",
             "Waiting for party", "Other time")
@@ -469,3 +480,55 @@ def format_text(report: dict) -> str:
         lines = ["  " + "  ".join(str(c).ljust(w) for c, w in zip(r, widths)).rstrip() for r in cells]
         parts.append("\n" + "\n".join(([title] if title else []) + lines))
     return "\n".join(parts)
+
+
+SHORT_SUB = "Last 7 days, typical load time."
+# The email's headline line for each device: (page_label of its first load, name shown).
+_HEADLINE = (("Home, first load", "Home"), ("Players, first load", "Players"),
+             ("Overview, first load", "Overview"), ("Run from a link", "Run from a link"))
+_DEVICE_NAMES = (("phone", "Phones", "phones"), ("desktop", "Computers", "computers"))
+
+
+def short_lines(report: dict) -> list[tuple[str, str]]:
+    """The email's Page speed lines, in both its forms, as (text, style): "" plain, "warn" needs
+    attention, "muted" the pointer to the full tables. A page counts only with MIN_VISITS."""
+    partial = [(note, "warn") for note in report["partial"]]
+    if not report["received"]:
+        return [("No reports yet.", "")] + partial
+    plural = {device: name for device, _, name in _DEVICE_NAMES}
+    typical = {(page, device): ms for page, device, n, ms, _, _ in report["groups"] if n >= MIN_VISITS}
+    lines = []
+    for device, title, _ in _DEVICE_NAMES:
+        found = [f"{name} {seconds(typical[page, device])}" for page, name in _HEADLINE if (page, device) in typical]
+        lines.append((f"{title}: " + (" \u00b7 ".join(found) if found else "too few visits to say."), ""))
+
+    def where(page, device):
+        return f"{page.removesuffix(', first load')} on {plural[device]}"
+
+    compared = [(page, device, ms, old) for page, device, n, ms, old_n, old in report["groups"]
+                if n >= MIN_VISITS and old_n >= MIN_VISITS]
+    slower = [(f"Slower than the week before: {where(page, device)}, {seconds(old)} to {seconds(ms)}", "warn")
+              for page, device, ms, old in compared if ms - old >= SLOWER_MS and 4 * ms >= 5 * old]
+    if slower:
+        lines += slower
+    elif compared:
+        lines.append(("Nothing clearly slower than the week before.", ""))
+    else:
+        lines.append(("Too few visits the week before to compare.", ""))
+    lines += [(f"Slow: {where(page, device)} {seconds(ms)} (over {seconds(SLOW_MS)})", "warn")
+              for (page, device), ms in typical.items() if ms > SLOW_MS]
+    counts = [f"{n:,} {word}{'' if n == 1 else 's'}" for n, word in
+              ((report["error_reports"], "error report"), (sum(n for _, n in report["failed"]), "failed load")) if n]
+    if counts:
+        lines.append((", ".join(counts) + ".", "warn"))
+    lines += partial
+    if report["dropped"]:
+        lines.append((f"Reports dropped by limit: {report['dropped']:,}.", "warn"))
+    lines.append(("Full tables: digest function log, search page_speed_full.", "muted"))
+    return lines
+
+
+def format_short(report: dict) -> str:
+    """The email's plain text, under its "Page speed" heading."""
+    head = [SHORT_SUB] if report["received"] else []
+    return "\n".join(head + [text for text, _ in short_lines(report)])

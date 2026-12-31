@@ -22,6 +22,7 @@ from collections import Counter
 import urllib.parse
 from unittest.mock import MagicMock, patch
 from datetime import datetime, timezone
+from html.parser import HTMLParser
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -3384,7 +3385,8 @@ class CutoffsDigestTests(Uploads, unittest.TestCase):
         self.assertTrue(text.startswith("RATING CUTOFFS MISSING:"))
         self.assertTrue(subject.endswith(" | rating cutoffs missing"))
         self.assertIn("RATING CUTOFFS MISSING:", html)
-        self.assertIn("background:#fbe3e3", html)
+        self.assertEqual(colour_of(html, "RATING CUTOFFS MISSING: site is using cutoffs from the last deploy."),
+                         digest_html.WARN)
 
     def test_stale_unreadable_and_failed_checks_name_themselves_in_the_subject(self):
         stale = datetime(2026, 12, 14, 4, 35, tzinfo=CHICAGO).timestamp()
@@ -5827,16 +5829,20 @@ class BudgetHealthTests(unittest.TestCase):
         self.assertTrue(self.check_budget("1", "2.43")["flag"])      # forecast at 81%
         self.assertTrue(self.check_budget("1", "3")["flag"])         # forecast at 100%
         self.assertTrue(self.check_budget("1", "3.50")["flag"])      # forecast over the limit
-        flagged = self.check_budget("2.50", "2.60")
-        for words in ("uploads", "mod uploads", "run processing", "docs/architecture.md", "lag by up to a day"):
-            self.assertIn(words, flagged["text"])
 
-    def test_only_a_spend_flag_adds_the_find_what_drove_it_line(self):
-        for flagged in (self.check_budget("2.10", "2.39"), self.check_budget("1", "3"), self.check_budget("1", "3.50")):
-            self.assertTrue(flagged["text"].endswith(health.BUDGET_HELP))
-            self.assertTrue(flagged["text"].split("\n")[-1].startswith("Find what drove it:"))
-        self.assertNotIn("Find what drove it", self.check_budget("2.09", "2.39")["text"])
-        self.assertNotIn("Find what drove it", self.check_budget("0.99")["text"])
+    def test_the_flagged_text_is_short(self):
+        self.assertEqual(self.check_budget("2.57", "2.21")["text"],
+                         "check this - $2.57 of $3.00 (86%). At $3.00 uploads stop on prod. "
+                         "Undo steps: docs/architecture.md.")
+        self.assertEqual(self.check_budget("2.57")["text"], self.check_budget("2.57", "2.21")["text"])
+        self.assertEqual(self.check_budget("1", "2.43")["text"],
+                         "check this - $1.00 of $3.00 (33%), forecast $2.43. At $3.00 uploads stop on prod. "
+                         "Undo steps: docs/architecture.md.")
+
+    def test_a_forecast_below_the_actual_spend_is_left_out(self):
+        self.assertEqual(self.check_budget("0.99", "0.98")["text"], "$0.99 of $3.00 (33%) (figures lag by up to a day)")
+        self.assertEqual(self.check_budget("0.99", "0.99")["text"],
+                         "$0.99 of $3.00 (33%), forecast $0.99 (figures lag by up to a day)")
 
     def test_no_forecast_is_shown_and_does_not_flag(self):
         self.assertEqual(self.check_budget("0.99"), health.row("Kill-switch budget", "$0.99 of $3.00 (33%), no forecast yet (figures lag by up to a day)"))
@@ -5846,12 +5852,10 @@ class BudgetHealthTests(unittest.TestCase):
         missing = self.check_budget(None, "1")
         self.assertTrue(missing["flag"])
         self.assertIn("no actual spend", missing["text"])
-        self.assertNotIn("Find what drove it", missing["text"])
         for limit in ("0", "nope", "-1"):
             bad = self.check_budget("1", None, limit)
             self.assertTrue(bad["flag"])
             self.assertIn("limit", bad["text"])
-            self.assertNotIn("Find what drove it", bad["text"])
 
     def test_api_error_retries_a_bounded_number_of_times_then_flags(self):
         client = MagicMock()
@@ -5860,7 +5864,6 @@ class BudgetHealthTests(unittest.TestCase):
         self.assertEqual(client.describe_budget.call_count, 3)
         self.assertTrue(result["flag"])
         self.assertIn("PermissionError", result["text"])
-        self.assertNotIn("Find what drove it", result["text"])
 
     def test_one_failed_try_then_success(self):
         client = MagicMock()
@@ -6167,6 +6170,57 @@ class HealthDigestTests(Uploads, unittest.TestCase):
         self.assertIn("1 to check", out)
         self.assertIn("could not run: X", out)
         self.assertIn(">check this</span>", out)
+
+
+class _Colours(HTMLParser):
+    """Every text chunk of an HTML page with the text colour it is drawn in (None: the default)."""
+    def __init__(self):
+        super().__init__()
+        self.open, self.found = [], []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("br", "meta"):
+            return
+        style = dict(attrs).get("style") or ""
+        own = re.search(r"(?:^|;)color:(#[0-9a-fA-F]+)", style)
+        self.open.append(own[1] if own else (self.open[-1] if self.open else None))
+
+    def handle_endtag(self, tag):
+        self.open.pop()
+
+    def handle_data(self, data):
+        self.found.append((data, self.open[-1] if self.open else None))
+
+
+def colour_of(html: str, text: str):
+    """The colour of the first text chunk that is exactly `text`."""
+    parser = _Colours()
+    parser.feed(html)
+    return next(colour for chunk, colour in parser.found if chunk == text)
+
+
+class WarningColourTests(unittest.TestCase):
+    def test_every_line_needing_attention_has_the_one_colour(self):
+        up = {"day": "2026-12-30", "added": 1, "total_runs": 1, "total_players": 1, "held_unnamed": 1,
+              "rejected_unnamed": 3, "rejected_why": ["modded"], "failed": ["process_failed"], "held_ids": ["CARD.A-B"],
+              "players": [{"slug": "a", "name": "a", "added": 1, "uploads": 1, "via": "site", "new": False,
+                           "held": 4, "rejected": 2}],
+              "card_data_version": "v1", "newest_snapshot": "v1", "newer_builds": [["v2", 1]]}
+        rows = health.summary([health.row("Kill-switch budget", "check this - over", True),
+                               health.row("Spirenet", "behind", warn=True), health.row("Upload stalls", "none")])
+        views_ = {"day": "2026-12-30", "views": 1, "visitors": 1, "loads": 1, "pages": {"/": 1}, "partial": "partial: stopped"}
+        html = digest_html.render(up, [], (views_, []), "slay.test", alerts=["ALERT LINE"], health=rows)
+        for text in ("ALERT LINE", "Players with no profile yet: 1 run(s), all held.",
+                     "Players with no profile yet: 3 run(s) rejected.", "Rejected because of: modded",
+                     "Failed uploads: 1 (process_failed)", "Held: content the game data doesn't have",
+                     "Card data NOT current", "These builds have no snapshot (stable v1).", "1 to check",
+                     "Kill-switch budget", "check this - over", "Spirenet", "behind", "4", "2",
+                     "2026-12-30 partial: stopped"):
+            with self.subTest(text=text):
+                self.assertEqual(colour_of(html, text), digest_html.WARN)
+        for text in ("Upload stalls", "none", "Uploads"):
+            self.assertNotEqual(colour_of(html, text), digest_html.WARN)
+        self.assertNotIn("#a12a2a", html)
 
 
 if __name__ == "__main__":
