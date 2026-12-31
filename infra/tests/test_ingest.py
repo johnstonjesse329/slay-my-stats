@@ -6132,10 +6132,10 @@ class HealthDigestTests(Uploads, unittest.TestCase):
 
     def test_the_plain_text_says_all_clear_or_how_many_to_check(self):
         clear = health.summary([health.row("A", "fine")])
-        self.assertEqual(health.text_section(clear), ("Health", "All clear.\n- A: fine"))
+        self.assertEqual(health.text_section(clear), ("Health", "All clear."))
         bad = health.summary([health.row("A", "fine"), health.row("B", "check this - 3x", True), health.row("C", "could not run: X", True)])
         self.assertEqual(health.text_section(bad)[1].split("\n"),
-                         ["2 to check.", "- A: fine", "- B: check this - 3x", "- C could not run: X  <- check this"])
+                         ["2 to check.", "- B: check this - 3x", "- C could not run: X  <- check this"])
 
     def test_the_email_carries_the_section_and_notes_flags_in_the_subject(self):
         run = CutoffsDigestTests.run_digest
@@ -6219,8 +6219,8 @@ class WarningColourTests(unittest.TestCase):
                      "2026-12-30 partial: stopped"):
             with self.subTest(text=text):
                 self.assertEqual(colour_of(html, text), digest_html.WARN)
-        for text in ("Upload stalls", "none", "Uploads"):
-            self.assertNotEqual(colour_of(html, text), digest_html.WARN)
+        self.assertNotEqual(colour_of(html, "Uploads"), digest_html.WARN)
+        self.assertNotIn("Upload stalls", html)   # a healthy row is left out
         self.assertNotIn("#a12a2a", html)
 
 

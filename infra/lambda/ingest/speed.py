@@ -47,7 +47,7 @@ CONTROLS = ("modded", "run-row", "tab", "filter", "link", "card", "relic", "char
 # The columns of each stored row, in order. New ones go at the end: day files already kept have
 # shorter rows. dev is the name client() gives the user agent, which itself is not kept.
 VIEW_COLS = ("b", "p", "d", "k", "s", "ms", "dl", "su", "qd", "js", "ly", "a", "pr", "q", "dev", "x",
-             "pw")
+             "pw", "fa")
 TAPS_COLS = ("b", "p", "d", "n", "ms", "c", "ev", "m", "mm", "mx", "ox", "q", "dev", "x")
 ERR_COLS = ("b", "p", "d", "e", "f", "l", "c", "q", "dev", "x")
 COLS = {"view": VIEW_COLS, "taps": TAPS_COLS, "err": ERR_COLS}
@@ -113,7 +113,7 @@ def _like(pattern):
 
 
 _MS, _COUNT, _POS = _int(MAX_MS), _int(MAX_COUNT), _int(MAX_SOURCE_POS)
-_DRAWING = ("su", "qd", "js", "ly", "a", "pw")  # only a shown run view has these
+_DRAWING = ("su", "qd", "js", "ly", "a", "pw", "fa")  # only a shown run view has these
 # Any report may carry these.
 _ALL = {"q": _int(MAX_SEQ, 1), "x": _one_of(("a", "b", "c"))}
 _COMMON = {"v": _one_of(("1",)), "b": _like(_BUILD), "p": _one_of(PAGE_NAMES),
@@ -122,7 +122,7 @@ _COMMON = {"v": _one_of(("1",)), "b": _like(_BUILD), "p": _one_of(PAGE_NAMES),
 _FIELDS = {
     "view": ({"k": _one_of(("load", "move")), "s": _one_of(("shown", "left", "failed", "hidden")), "ms": _MS},
              {"dl": _MS, "su": _MS, "qd": _MS, "js": _MS, "ly": _MS, "pw": _MS, "a": _one_of(("1",)),
-              "pr": _one_of(("1",))}),
+              "pr": _one_of(("1",)), "fa": _one_of(("1",))}),
     "taps": ({"n": _COUNT, "ms": _MS, "c": _one_of(CONTROLS)},
              {"ev": _MS, "m": _int(MAX_COUNT, 1), "mm": _MS, "mx": _COUNT, "ox": _COUNT}),
     "err": ({"e": _like(_ERROR), "f": _like(_FILE), "l": _POS, "c": _POS}, {}),
@@ -301,10 +301,11 @@ def summary(day_docs: list[dict], day: str) -> dict:
     before = times(before_views)
     current = times(now["view"])
     # (page, phone or desktop, visits, typical ms, visits the week before, typical ms then)
+    judged, earlier = ({**found, **_full_runs(found)} for found in (current, before))
     out["groups"] = [(label, device, len(rows), percentile([r["ms"] for r in rows], 50),
-                      len(before.get((label, device), [])),
-                      percentile([r["ms"] for r in before.get((label, device), [])], 50))
-                     for (label, device), rows in sorted(current.items())]
+                      len(earlier.get((label, device), [])),
+                      percentile([r["ms"] for r in earlier.get((label, device), [])], 50))
+                     for (label, device), rows in sorted(judged.items())]
     out["error_reports"] = len(now["err"])
     main = []
     for (label, device), group in sorted(current.items(), key=lambda kv: (-len(kv[1]), kv[0])):
@@ -359,6 +360,21 @@ def summary(day_docs: list[dict], day: str) -> dict:
         ms = [r["ms"] for r in now["view"]
               if r["b"] == b and r["p"] == "run" and r["k"] == "load" and r["s"] == "shown"]
         out["versions"].append((b, first_seen[b], reports[b], seconds(percentile(ms, 50)), len(ms)))
+    return out
+
+
+# The groups of runs that were won with all three acts (fa=1), by the page_label they come from.
+# "Back to a run" has its own label, so it is in neither.
+_FULL_RUNS = (("Run from a link", "3-act run, from a link"), ("Switching runs", "3-act run, switching"))
+
+
+def _full_runs(grouped: dict) -> dict:
+    out = {}
+    for (label, device), rows in grouped.items():
+        name = dict(_FULL_RUNS).get(label)
+        full = [r for r in rows if r["fa"]]
+        if name and full:
+            out[name, device] = full
     return out
 
 
@@ -483,24 +499,46 @@ def format_text(report: dict) -> str:
 
 
 SHORT_SUB = "Last 7 days, typical load time."
-# The email's headline line for each device: (page_label of its first load, name shown).
-_HEADLINE = (("Home, first load", "Home"), ("Players, first load", "Players"),
-             ("Overview, first load", "Overview"), ("Run from a link", "Run from a link"))
-_DEVICE_NAMES = (("phone", "Phones", "phones"), ("desktop", "Computers", "computers"))
+TABLE_HEAD = ("Page", "Phones", "Computers")
+# The table's pages after the 3-act runs: the busy, involved ones.
+_TABLE_PAGES = ("overview", "cards", "relics", "events", "hall-of-fame", "op-runs")
+_KINDS = (("first load", "first load"), ("moving to it", "moving to it"))  # ties: first load
+_DEVICES_SHOWN = (("phone", "phones"), ("desktop", "computers"))
+
+
+def short_table(report: dict) -> list[tuple[str, str, str]]:
+    """The email's Page speed table, under TABLE_HEAD: the typical time and, in brackets, the visits.
+    Every figure is shown however few the visits. A page has one row, for whichever of a first load
+    or moving to it had more visits."""
+    groups = {(page, device): (n, ms) for page, device, n, ms, _, _ in report["groups"]}
+
+    def cells(page):
+        found = (groups.get((page, device)) for device, _ in _DEVICES_SHOWN)
+        return tuple(f"{seconds(g[1])} ({g[0]:,})" if g else "\u2013" for g in found)
+
+    def visits(page):
+        return sum(groups.get((page, device), (0,))[0] for device, _ in _DEVICES_SHOWN)
+
+    out = [(name, *cells(name)) for _, name in _FULL_RUNS]
+    for p in _TABLE_PAGES:
+        name = PAGE_NAMES[p]
+        kind, shown = max(_KINDS, key=lambda k: visits(f"{name}, {k[0]}"))  # max keeps the first of equals
+        page = f"{name}, {kind}"
+        out.append((f"{name} ({shown})" if visits(page) else name, *cells(page)))
+    return out
 
 
 def short_lines(report: dict) -> list[tuple[str, str]]:
-    """The email's Page speed lines, in both its forms, as (text, style): "" plain, "warn" needs
-    attention, "muted" the pointer to the full tables. A page counts only with MIN_VISITS."""
+    """The email's Page speed lines under the table, in both its forms, as (text, style): "" plain,
+    "warn" needs attention, "muted" a note. Every page is judged, not only the table's, from
+    MIN_VISITS visits."""
     partial = [(note, "warn") for note in report["partial"]]
     if not report["received"]:
         return [("No reports yet.", "")] + partial
-    plural = {device: name for device, _, name in _DEVICE_NAMES}
+    plural = dict(_DEVICES_SHOWN)
     typical = {(page, device): ms for page, device, n, ms, _, _ in report["groups"] if n >= MIN_VISITS}
-    lines = []
-    for device, title, _ in _DEVICE_NAMES:
-        found = [f"{name} {seconds(typical[page, device])}" for page, name in _HEADLINE if (page, device) in typical]
-        lines.append((f"{title}: " + (" \u00b7 ".join(found) if found else "too few visits to say."), ""))
+    lines = [("The number in brackets is visits.", "muted"),
+             ("3-act runs are counted only since the site began marking them.", "muted")]
 
     def where(page, device):
         return f"{page.removesuffix(', first load')} on {plural[device]}"
@@ -532,5 +570,9 @@ def short_lines(report: dict) -> list[tuple[str, str]]:
 
 def format_short(report: dict) -> str:
     """The email's plain text, under its "Page speed" heading."""
-    head = [SHORT_SUB] if report["received"] else []
+    head = []
+    if report["received"]:
+        rows = [TABLE_HEAD] + short_table(report)
+        widths = [max(len(row[i]) for row in rows) for i in range(len(TABLE_HEAD))]
+        head = [SHORT_SUB, ""] + ["  ".join(c.ljust(w) for c, w in zip(row, widths)).rstrip() for row in rows] + [""]
     return "\n".join(head + [text for text, _ in short_lines(report)])

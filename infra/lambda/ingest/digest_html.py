@@ -10,6 +10,7 @@ import json
 from html import escape
 from datetime import datetime, timezone
 
+import health as health_checks
 import views
 
 INK, MUTED, LINK, RULE, SOFT_RULE = "#222", "#888", "#1a5fb4", "#ddd", "#eee"
@@ -184,56 +185,19 @@ def _feedback(sites: list[dict]) -> str:
     return "".join(out)
 
 
-TAB_NAMES = {"detail": "Runs"}
-
-
-def _views(today: dict, earlier: list[dict], domain: str) -> str:
+def _views(today: dict, earlier: list[dict]) -> str:
+    """Page views as one summary line; the per-page counts stay in the kept day files."""
     days = [today] + earlier
     span = f"{len(days)} days" if len(days) > 1 else "1 day"
-
-    def total(key, name=None):
-        return sum((d.get(key, {}).get(name, 0) if name else d.get(key, 0)) for d in days)
-
-    def names(key):
-        return sorted({n for d in days for n in d.get(key, {})},
-                      key=lambda n: (-today.get(key, {}).get(n, 0), -total(key, n), n))
-
-    rows = []
-    for page in names("pages"):
-        rows.append([escape(page), _n(today["pages"].get(page, 0)), _n(total("pages", page))])
-        if page == "/u/<player>":
-            for tab in names("tabs"):
-                label = TAB_NAMES.get(tab, tab.capitalize())
-                rows.append([f'<span style="color:#666">&nbsp;&nbsp;&nbsp;{escape(label)}</span>',
-                             f'<span style="color:#666">{_n(today.get("tabs", {}).get(tab, 0))}</span>',
-                             f'<span style="color:#666">{_n(total("tabs", tab))}</span>'])
-    left = _table(["Page / tab", "Yesterday", span], rows, right=(1, 2), size=12)
-    sources = sorted(today.get("sources", {}).items(), key=lambda kv: (-kv[1], kv[0]))[:10]
-    if sources:
-        left += (f'<div style="font-size:11px;color:{MUTED};margin-top:8px">Loads from: '
-                 + escape(" · ".join(f"{name} {_n(n)}" for name, n in sources)) + "</div>")
-    right = ""
-    players = sorted(today.get("players", {}).items(), key=lambda kv: (-kv[1], kv[0]))[:10]
-    if players:
-        right += _table(["Top player pages", "Views"],
-                        [[_a(f"https://{domain}/u/{s}", s), _n(n)] for s, n in players], right=(1,), size=12)
-    runs = sorted(today.get("runs", {}).items(), key=lambda kv: (-kv[1], kv[0]))[:10]
-    if runs:
-        right += '<div style="height:12px"></div>' + _table(
-            ["Top runs", "Views"],
-            [[_a(f"https://{domain}/u/{k.replace('#', '#detail/')}", k.replace("#", " · ")), _n(n)]
-             for k, n in runs], right=(1,), size=12)
-    sub = escape(f"{_n(today['views'])} yesterday · {_n(total('views'))} in {span} · "
+    total = sum(d.get("views", 0) for d in days)
+    sub = escape(f"{_n(today['views'])} yesterday · {_n(total)} in {span} · "
                  f"{_n(today['visitors'])} visitors · {_n(today['loads'])} page loads")
     sub += "".join(f" · {_warn(escape(note))}" for note in views.partial_notes(days))
-    return (_section("Page views", sub) + _block(
-        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>'
-        f'<td width="50%" style="vertical-align:top;padding-right:12px">{left}</td>'
-        f'<td width="50%" style="vertical-align:top;padding-left:12px">{right}</td></tr></table>'))
+    return _section("Page views", sub)
 
 
 def speed_section(report: dict | None) -> str:
-    """The Page speed section (speed.short_lines), every line escaped: they come from the
+    """The Page speed section (speed.short_table and short_lines), every value escaped: they come from the
     access logs. A failure drops only this section."""
     if not report:
         return ""
@@ -242,8 +206,13 @@ def speed_section(report: dict | None) -> str:
         styles = {"": "", "warn": f"color:{WARN}", "muted": f"color:{MUTED};font-size:12px"}
         lines = "".join(f'<div style="padding-top:4px;{styles[style]}">{escape(text)}</div>'
                         for text, style in speed.short_lines(report))
+        table = ""
+        if report["received"]:
+            rows = [[escape(page)] + [f'<span style="white-space:nowrap">{escape(c)}</span>' for c in cells]
+                    for page, *cells in speed.short_table(report)]
+            table = _block(_table(list(speed.TABLE_HEAD), rows, right=(1, 2)))
         return (_section("Page speed", escape(speed.SHORT_SUB) if report["received"] else "")
-                + _block(f'<div style="font-size:13px">{lines}</div>'))
+                + table + _block(f'<div style="font-size:13px">{lines}</div>'))
     except Exception as e:  # noqa: BLE001
         print(json.dumps({"speed_failed": type(e).__name__}))
         return ""
@@ -283,11 +252,11 @@ def _health(health: dict) -> str:
     flagged = health["flagged"]
     sub = f'<span style="color:#2a7a2a">All clear</span>' if not flagged else _warn(f"{flagged} to check")
     rows = []
-    for r in health["rows"]:
+    for r in health_checks.shown_rows(health):
         paint = _warn if r.get("warn") else str
         text = escape(r["text"]) + (f' {_badge_check()}' if r["flag"] and "check this" not in r["text"] else "")
         rows.append([f'<span style="white-space:nowrap">{paint(escape(r["label"]))}</span>', paint(text)])
-    return _section("Health", sub) + _block(_table([], rows, size=12))
+    return _section("Health", sub) + (_block(_table([], rows, size=12)) if rows else "")
 
 
 def _workshop(report: dict) -> str:
@@ -384,7 +353,7 @@ def render(up: dict, feedback: list[dict], views: tuple | None, domain: str,
             + _uploads(up, domain) + (_snapshots(snapshots, domain) if snapshots else "")
             + (_health(health) if health else "") + quiet
             + _feedback(feedback)
-            + (_views(views[0], views[1], domain) + speed_section(views[2] if len(views) > 2 else None)
+            + (_views(views[0], views[1]) + speed_section(views[2] if len(views) > 2 else None)
                if views else "")
             + '<tr><td style="height:24px"></td></tr>')
     return ('<!doctype html><html><head><meta charset="utf-8">'

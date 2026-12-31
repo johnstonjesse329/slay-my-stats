@@ -44,10 +44,10 @@ CONTROLS = "modded|run-row|tab|filter|link|card|relic|chart|button|other"
 QUERY = re.compile(
     rf"v=1&b=[0-9a-f]{{8}}&p=(?:{PAGES})&d=(?:phone|desktop)&t=(?:"
     r"view&k=(?:load|move)&s=(?:shown|left|failed|hidden)&ms=\d+(?:&dl=\d+)?(?:&su=\d+)?(?:&qd=\d+)?"
-    r"(?:&js=\d+)?(?:&ly=\d+)?(?:&pw=\d+)?(?:&a=1)?(?:&pr=1)?"
+    r"(?:&js=\d+)?(?:&ly=\d+)?(?:&pw=\d+)?(?:&a=1)?(?:&fa=1)?(?:&pr=1)?"
     rf"|taps&n=\d+&ms=\d+&c=(?:{CONTROLS})(?:&ev=\d+)?(?:&m=\d+&mm=\d+&mx=\d+)?(?:&ox=\d+)?"
     r"|err&e=[A-Za-z]{1,40}&f=[a-z-]+\.js&l=\d+&c=\d+)&q=\d+(?:&x=[abc])?")
-DRAWING = ("su", "qd", "js", "ly", "a", "pw")
+DRAWING = ("su", "qd", "js", "ly", "a", "pw", "fa")
 PLANT_MS = 200
 
 # Playwright drives the browser, so speed.js would stay silent without this.
@@ -348,6 +348,37 @@ class Check:
                 self.expect(slow["su"] - quick["su"] >= 1000, "default view: su does not include the party wait")
             else:
                 self.expect(abs(slow["qd"] - quick["qd"]) < 500, "own copy: a late party copy raised qd")
+
+    def shaped(self, won, acts):
+        """A context hook: the newest run made won or lost, its floors spread over `acts` acts."""
+        run = self.profile["new"]
+        month = re.compile(rf"/users/{self.profile['slug']}/{run['month']}\.json\.gz")
+
+        async def put(context):
+            async def changed(route):
+                if route.request.method == "HEAD":
+                    return await route.continue_()
+                response = await route.fetch()
+                doc = await response.json()
+                for r in doc["runs"]:
+                    if r["ts"] == run["ts"]:
+                        floors = r["timeline"]
+                        r["won"] = won
+                        for i, node in enumerate(floors):
+                            node["act"] = 1 + i * acts // len(floors)
+                await route.fulfill(response=response, json=doc)
+            await context.route(month, changed)
+        return put
+
+    async def full_runs(self):
+        for won, acts, want in ((True, 3, "1"), (False, 3, None), (True, 2, None)):
+            async with self.visit() as v:
+                await self.shaped(won, acts)(v.context)
+                await v.goto(self.url("new"))
+                found = await v.wait("view")
+                got = found[0] if found else {}
+                self.expect(got.get("s") == "shown" and got.get("fa") == want,
+                            f"a {'won' if won else 'lost'} run with {acts} acts: {got.get('query')}")
 
     async def background(self):
         async with self.visit() as v:
@@ -751,7 +782,7 @@ class Check:
         self.note(f"{len(self.sent)} reports checked for form and for the player's name and runs")
 
     async def run(self):
-        for step in (self.timed_loads, self.planted, self.party_wait, self.background, self.drawn_twice,
+        for step in (self.timed_loads, self.planted, self.party_wait, self.full_runs, self.background, self.drawn_twice,
                      self.one_layout, self.copied_links, self.test_marks, self.left, self.moves, self.slow_tap, self.later_hover, self.two_taps,
                      self.two_tabs, self.busy_switch, self.left_tab, self.popups, self.errors, self.automated, self.cost):
             started = time.monotonic()

@@ -512,8 +512,7 @@ class Summary(unittest.TestCase):
         self.assertNotIn("Modded taps", text)
         html = digest_html.speed_section(self.got)
         self.assertIn("Page speed", html)
-        self.assertIn("Run from a link 1.1 s", html)
-        self.assertNotIn("<table", html)
+        self.assertIn("3-act run, from a link", html)
         self.assertNotIn("slowest tap", html)
 
     def test_the_html_escapes_what_it_is_given(self):
@@ -641,7 +640,7 @@ class Section(unittest.TestCase):
         self.log(0, [ping("/")])
         _, text, counted, _ = self.run_section()
         page_views, page_speed = text.split("Page speed")
-        html = digest_html._views(counted[0], counted[1], "slay.test")
+        html = digest_html._views(counted[0], counted[1])
         for part in (page_views, html):
             self.assertIn("2026-11-15 partial: stopped at 60 s", part)
             self.assertNotIn("2026-11-06", part)  # past Page views' 7 days
@@ -739,15 +738,22 @@ NO_WEEK = ("Too few visits to compare with the week before.", "")
 
 
 class ShortLines(unittest.TestCase):
-    def test_typical_times_need_five_visits(self):
-        times = (("Run from a link", 2000), ("Home, first load", 1400), ("Players, first load", 1500),
-                 ("Overview, first load", 1900), ("Cards, first load", 900))
-        got = speed.short_lines(figures([group(page, ms=ms, before_ms=ms) for page, ms in times]
-                                        + [group("Home, first load", "desktop", n=4)]))
-        self.assertEqual(got[:2], [
-            ("Phones: Home 1.4 s \u00b7 Players 1.5 s \u00b7 Overview 1.9 s \u00b7 Run from a link 2.0 s", ""),
-            ("Computers: too few visits to say.", "")])
-        self.assertEqual(got[2:], [STEADY, FULL])
+    def test_the_table_shows_every_figure_with_its_visits_and_a_dash_for_none(self):
+        got = speed.short_table(figures([
+            group("3-act run, from a link", ms=4000, n=1), group("Cards, moving to it", n=13, ms=200),
+            group("Cards, first load", n=1, ms=1700), group("Overview, first load", "desktop", n=4, ms=2300),
+            group("Home, first load", n=50, ms=1400)]))
+        self.assertEqual(got[:4], [
+            ("3-act run, from a link", "4.0 s (1)", "\u2013"), ("3-act run, switching", "\u2013", "\u2013"),
+            ("Overview (first load)", "\u2013", "2.3 s (4)"), ("Cards (moving to it)", "0.2 s (13)", "\u2013")])
+        self.assertEqual([r[0] for r in got[4:]], ["Relics", "Events", "Hall of Fame", "OP runs"])
+
+    def test_only_won_three_act_runs_count_in_the_run_rows(self):
+        docs = [day_doc(DAY, report(p="run", ms="4000", fa="1"), report(p="run", ms="100", b="00000001"),
+                        report(p="run", k="move", ms="900", fa="1"), report(p="run", k="move", ms="50", fa="1", a="1"))]
+        got = speed.short_table(speed.summary(docs, DAY))
+        self.assertEqual(got[:2], [("3-act run, from a link", "4.0 s (1)", "\u2013"),
+                                   ("3-act run, switching", "0.9 s (1)", "\u2013")])
 
     def test_slower_needs_both_a_quarter_and_half_a_second_and_five_visits_both_weeks(self):
         def line_for(**kw):
@@ -784,10 +790,10 @@ class ShortLines(unittest.TestCase):
     def test_the_figures_behind_the_lines_come_from_both_weeks_of_reports(self):
         docs = [day_doc(DAY, *(report(p="overview", ms=str(3000 + i)) for i in range(5)), report(ERR)),
                 day_doc("2026-11-10", *(report(p="overview", ms=str(1000 + i)) for i in range(5)))]
-        self.assertEqual(speed.format_short(speed.summary(docs, DAY)).split("\n"), [
-            "Last 7 days, typical load time.", "Phones: Overview 3.0 s", "Computers: too few visits to say.",
-            "Slower than the week before: Overview on phones, 1.0 s to 3.0 s",
-            "Slow: Overview on phones 3.0 s (over 2.5 s)", "1 error report.", FULL[0]])
+        got = speed.format_short(speed.summary(docs, DAY)).split("\n")
+        self.assertIn("Overview (first load)   3.0 s (5)  \u2013", got)
+        self.assertEqual(got[-4:], ["Slower than the week before: Overview on phones, 1.0 s to 3.0 s",
+                                    "Slow: Overview on phones 3.0 s (over 2.5 s)", "1 error report.", FULL[0]])
 
     def test_the_email_carries_the_short_lines_and_the_log_the_full_tables(self):
         store, logs = MemStore(), MemStore()

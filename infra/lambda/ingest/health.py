@@ -117,11 +117,16 @@ def summary(rows: list[dict]) -> dict:
     return {"rows": rows, "flagged": sum(r["flag"] for r in rows)}
 
 
+def shown_rows(health: dict) -> list[dict]:
+    """The rows the email carries: the ones needing attention. Healthy ones are left out."""
+    return [r for r in health["rows"] if r["flag"] or r.get("warn")]
+
+
 def text_section(health: dict) -> tuple[str, str]:
     """(heading, body) of the plain-text part."""
     flagged = health["flagged"]
     lines = ["All clear." if not flagged else f"{flagged} to check."]
-    lines += [f"- {_line(r)}" + (f"  <- {CHECK}" if r["flag"] and CHECK not in r["text"] else "") for r in health["rows"]]
+    lines += [f"- {_line(r)}" + (f"  <- {CHECK}" if r["flag"] and CHECK not in r["text"] else "") for r in shown_rows(health)]
     return "Health", "\n".join(lines)
 
 
@@ -305,7 +310,7 @@ def upload_stall_rows(client, groups: list[tuple[str, str]], now: float, pages: 
             text = "none in the last 24 hours"
         if stopped:
             text += " - partly read"
-        return [row(STALL_LABEL, text, warn=stopped)]
+        return [row(STALL_LABEL, text, warn=stopped or bool(total))]
     except Exception as e:  # noqa: BLE001
         return [row(STALL_LABEL, f"could not be read ({type(e).__name__})", warn=True)]
 
@@ -432,7 +437,7 @@ def mod_log_rows(log_health: dict | None) -> list[dict]:
         text = (f"{_n(runs)} run(s), {_n(c.get('cut', 0))} log cut off, "
                 f"{_n(c.get('hookFailures', 0))} with hook failures, {_n(c.get('recorderFatal', 0))} recorder stopped")
         rows.append(row(f"Mod {version} logs", (f"{CHECK} - " if bad else "") + text + (f" ({'; '.join(bad)})" if bad else ""),
-                        bool(bad)))
+                        bool(bad), warn=any(c.get(k, 0) for k in ("cut", "hookFailures", "recorderFatal"))))
     return rows
 
 
@@ -522,7 +527,7 @@ def gamma_rows(client, prefix: str, now: float, budget_s: float = METRICS_BUDGET
                 raise TimeoutError("gamma metrics took too long")
             totals[metric] += _day_sum(client, metric, name, now)
     return [row("Test site (gamma)", f"{_n(totals['Throttles'])} throttled calls, "
-                                     f"{_n(totals['Errors'])} function errors in the last 24 hours")]
+                                     f"{_n(totals['Errors'])} function errors in the last 24 hours", warn=bool(totals["Errors"]))]
 
 
 # ---------------------------------------------------------------------------

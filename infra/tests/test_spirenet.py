@@ -128,8 +128,7 @@ class Digest(unittest.TestCase):
         subject, _, _ = self.run_digest(web())
         self.assertNotIn("health: check this", subject)
         _, _, html = self.run_digest(web(shipped="v2.2"))
-        self.assertNotEqual(colour_of(html, "up to date (v2.2)"), digest_html.WARN)
-        self.assertNotEqual(colour_of(html, "Spirenet"), digest_html.WARN)
+        self.assertNotIn("Spirenet", html)   # healthy rows are left out
 
     def test_a_failed_check_is_flagged_in_the_email(self):
         subject, text, html = self.run_digest(web(release=TimeoutError()))
