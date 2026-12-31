@@ -21,6 +21,7 @@ The checks:
   rebuild_rows      the last profile rebuild (handler.rebuild_handler keeps its record).
   digest_missed     the digest keeps the time of each run; the next one notices a missed day.
   freshness_rows    a job that writes a timestamped file the digest can see (the pick model).
+The digest adds one row of its own: spirenet.py (is the mod's shipped spirenet version behind).
 
 No new alarms: this is read in the digest, not reacted to.
 """

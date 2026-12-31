@@ -131,6 +131,7 @@ import measured
 import records as run_records
 import snapshots
 import speed
+import spirenet
 import views
 import workshop
 import builds as game_builds
@@ -4260,6 +4261,8 @@ def digest_handler(event, context):
                                      account=_account_id(context))
     except Exception as e:  # noqa: BLE001
         health_data = health.summary([health.row("Health", f"could not run: {type(e).__name__}", True)])
+    # Here, not in health_section, so it still runs when the rest of the section fails.
+    health_data = health.summary(health_data["rows"] + health.run_check("Spirenet", spirenet.rows))
     heading, health_text = health.text_section(health_data)
     body += f"\n\n{heading}\n{'-' * len(heading)}\n{health_text}"
     if ws and not workshop.has_news(ws):
