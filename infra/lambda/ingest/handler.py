@@ -131,6 +131,7 @@ import measured
 import records as run_records
 import snapshots
 import speed
+import spirenet
 import views
 import workshop
 import builds as game_builds
@@ -4316,13 +4317,15 @@ def cutoffs_alert(store, now: float) -> str | None:
     return None
 
 
-def health_section(store, now: float, day: str, uploads: dict, logs_client=None, account: str = "") -> dict:
+def health_section(store, now: float, day: str, uploads: dict, logs_client=None, account: str = "",
+                   metrics_client=None) -> dict:
     """The Health section of the morning email (health.py): the kill-switch budget (the burst
     alarm), quiet failures in the Lambda logs, the mod's log health, the last profile rebuild and
     the scheduled jobs. Each check is independent and best effort: one that fails says so in its
     own row. HEALTH_LOG_GROUPS ("Ingest=<log group>,...") switches the log checks on, and
     KILL_SWITCH_BUDGET_NAME the budget row; without them (the dev server) they are left out.
-    `logs_client` is a CloudWatch Logs client, made on first use."""
+    HEALTH_GAMMA_PREFIX switches on the test site's line. `logs_client` is a CloudWatch Logs
+    client, made on first use, and `metrics_client` a CloudWatch one."""
     rows = []
     store = health.CountingStore(store)  # the S3 requests the checks themselves make are shown too
     counted = [store]
@@ -4346,6 +4349,17 @@ def health_section(store, now: float, day: str, uploads: dict, logs_client=None,
                 client = boto3.client("logs")
             return health.upload_stall_rows(client, groups, now)
         rows += health.run_check("Upload stalls", stalls)
+
+    def gamma():
+        client = metrics_client
+        if client is None:
+            import boto3  # only on Lambda
+            from botocore.config import Config
+            client = boto3.client("cloudwatch", config=Config(connect_timeout=2, read_timeout=4,
+                                                              retries={"max_attempts": 1}))
+        return health.gamma_rows(client, os.environ["HEALTH_GAMMA_PREFIX"], now)
+    if os.environ.get("HEALTH_GAMMA_PREFIX"):
+        rows += health.run_check("Test site (gamma)", gamma)
     rows += health.run_check("Mod logs", lambda: health.mod_log_rows(uploads.get("log_health")))
 
     def last(key):
@@ -4455,6 +4469,8 @@ def digest_handler(event, context):
                                      account=_account_id(context))
     except Exception as e:  # noqa: BLE001
         health_data = health.summary([health.row("Health", f"could not run: {type(e).__name__}", True)])
+    # Here, not in health_section, so it still runs when the rest of the section fails.
+    health_data = health.summary(health_data["rows"] + health.run_check("Spirenet", spirenet.rows))
     heading, health_text = health.text_section(health_data)
     body += f"\n\n{heading}\n{'-' * len(heading)}\n{health_text}"
     if ws and not workshop.has_news(ws):

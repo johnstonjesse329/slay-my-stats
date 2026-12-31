@@ -3357,7 +3357,8 @@ class CutoffsDigestTests(Uploads, unittest.TestCase):
                    patch.object(handler, "record_adoption"),
                    patch.object(handler, "feedback_sections", return_value=[]),
                    patch.object(handler, "_send_digest", lambda s, t, h: sent.append((s, t, h))),
-                   patch.object(handler, "workshop_report", return_value={"items": [], "failed": [], "found": {}, "state": None})]  # no calls to Steam
+                   patch.object(handler, "workshop_report", return_value={"items": [], "failed": [], "found": {}, "state": None}),  # no calls to Steam
+                   patch.object(handler.spirenet, "rows", return_value=[])]  # none to GitHub
         if check:
             patches.append(patch.object(handler, "cutoffs_alert", side_effect=check))
         if snapshot_fails:
