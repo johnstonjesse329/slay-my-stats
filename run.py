@@ -1812,6 +1812,12 @@ def run_is_assisted(parsed) -> bool:
     return isinstance(parsed, dict) and (parsed.get("assisted") is True or is_assisted(parsed.get("mods")))
 
 
+def run_excluded(parsed) -> bool:
+    """Whether a parsed run is left out of every site-wide figure: assisted, or "offgame" (it names content
+    the game does not have, infra/lambda/ingest/modded.py). Every site figure reads this, not run_is_assisted."""
+    return run_is_assisted(parsed) or (isinstance(parsed, dict) and bool(parsed.get("offgame")))
+
+
 _MAP_TYPES = {"Unknown", "Shop", "Treasure", "RestSite", "Monster", "Elite", "Boss", "Ancient"}
 MAX_MAP_ACTS = 4
 MAX_MAP_NODES = 120

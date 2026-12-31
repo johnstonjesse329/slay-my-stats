@@ -25,6 +25,18 @@ from test_benchmark import run_doc  # noqa: E402
 
 import benchmark  # noqa: E402
 import handler  # noqa: E402
+import fixture_ids  # noqa: E402
+
+_IDS = fixture_ids.table("ENCOUNTER.A", "MONSTER.X")  # made-up IDs of run_doc
+
+
+def setUpModule():
+    _IDS.start()
+
+
+def tearDownModule():
+    _IDS.stop()
+
 
 SMALL, LARGE = 10, 100
 RATIO = LARGE // SMALL

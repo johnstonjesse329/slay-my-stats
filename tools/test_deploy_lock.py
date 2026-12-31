@@ -32,7 +32,7 @@ class DeployTest(unittest.TestCase):
         sh(root, "git", "init", "-q")
         sh(root, "git", "config", "user.email", "test@example.com")
         sh(root, "git", "config", "user.name", "test")
-        (root / ".gitignore").write_text("card_final/\ncard_data.json\ndist/\nlocal_data/\ninfra/cdk.context.json\n")
+        (root / ".gitignore").write_text("card_final/\ncard_data.json\ngame_ids.json\ndist/\nlocal_data/\ninfra/cdk.context.json\n")
         (root / "infra").mkdir()
         (root / "infra" / "app.py").write_text("committed\n")
         (root / "build_site.py").write_text("v1\n")
@@ -45,6 +45,7 @@ class DeployTest(unittest.TestCase):
         (root / "event_images").mkdir()
         (root / "event_images" / "a.webp").write_bytes(b"event art")
         (root / "card_data.json").write_text("{}")
+        (root / "game_ids.json").write_text("{}")
         # the top-level game data must be the newest stable snapshot (check_top_level): give it one
         import game_builds
         text = {"card_data.json": "{}", "relic_data.json": "{}", "potion_data.json": "{}",

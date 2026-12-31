@@ -36,6 +36,7 @@ import math
 import operator
 import re
 import statistics
+import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -277,7 +278,7 @@ def facts(player):
         unseated = None
         if doc is not None and (seat is None or seat >= len(doc.get("players") or [])):
             unseated, doc = doc, None  # a multiplayer run that does not name the uploader
-        assisted = pub.get("assisted") is True or assisted_mods(pub.get("mods")) or any(
+        assisted = pub.get("assisted") is True or bool(pub.get("offgame")) or assisted_mods(pub.get("mods")) or any(
             assisted_mods((c.get("slay_my_stats_mod") or {}).get("mods")) for c in player.copies.get(ts) or [])
         # the fight averages read run files only: a later copy matters only where its fights differ (_rewritten)
         left = {name for name, at in ats.items() if at is not None and (
@@ -1868,6 +1869,83 @@ _LEAST = {"player_list": 750, "act_totals": 408000, "card_since": 72000, "event_
           "coop_links": 5100}
 
 
+# -- Content the game does not have ------------------------------------------------
+
+_FULL_ID = re.compile(r"(?:CHARACTER|CARD|RELIC|EVENT|ENCOUNTER|MONSTER|POTION|ENCHANTMENT|MODIFIER|ACT|"
+                      r"AFFLICTION)\.(?!NONE$|DEPRECATED).*", re.S)
+_CONTENT_INPUTS = ("game_ids.json", "card_data.json", "relic_data.json", "potion_data.json",
+                   "enchantments_data.json", "power_data.json", "event_catalog.json", "encounter_slots.json",
+                   "game_builds/*.json", "tools/game_builds_policy.json", "tools/retired_ids.json",
+                   "tools/unsettled_ids.json")
+
+
+@functools.lru_cache(maxsize=1)
+def _real_content():
+    """(the IDs and builds of the known-ID table, the IDs of the run-ID table)."""
+    import build_known_ids
+    import build_run_ids
+    return frozenset(build_known_ids.load(with_builds=True)), frozenset(build_run_ids.load())
+
+
+def _named(value, out):
+    """Every ID a record or run file names, the mod's own report aside, added to `out`."""
+    if isinstance(value, str):
+        if _FULL_ID.fullmatch(value):
+            out.add(value)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            if key == "ancient_choice" and isinstance(item, list):  # the offered relic, named without "RELIC."
+                for a in filter(lambda a: isinstance(a, dict), item):
+                    title, text = (a.get("title") or {}).get("key", ""), a.get("TextKey", "")
+                    relic = title.split(".")[0] if "." in title else text  # Sea Glass: the TextKey is a character
+                    if relic:
+                        out.add(relic if relic.startswith("RELIC.") else f"RELIC.{relic}")
+            if not key.startswith("slay_my_stats_") and key != "telemetry":
+                _named(key, out)
+                _named(item, out)
+    elif isinstance(value, list):
+        for item in value:
+            _named(item, out)
+
+
+def modded_partial(player):
+    """Every counted run, its stored record and every uploaded copy, names only real content. A build
+    with no game data and no gameplay mod has no coverage: counted apart, never a failure."""
+    ingest = str(Path(__file__).resolve().parents[2] / "infra" / "lambda" / "ingest")
+    if ingest not in sys.path:
+        sys.path.append(ingest)
+    import builds
+    known, extra = _real_content()
+    n, bad, uncovered = 0, [], 0
+    for ts, f in facts(player).items():
+        if not counted(f):
+            continue
+        copies = player.copies.get(ts) or []
+        found = set()
+        for doc in (f["pub"], *copies):
+            _named(doc, found)
+        found = {i for i in found if i not in known and i not in extra}
+        if found:
+            gameplay = any(isinstance(m, dict) and m.get("affects_gameplay") is True
+                           for c in copies for m in (c.get("slay_my_stats_mod") or {}).get("mods") or [])
+            build = f["pub"].get("build") or next((c.get("build_id") for c in copies), None)
+            if not gameplay and builds.has_no_snapshot(build, known):
+                uncovered += 1
+                continue
+            bad.append((f"{player.slug}.{ts}", " ".join(sorted(found)[:5]), "only the game's own content"))
+        n += 1
+    return n, bad, uncovered
+
+
+def modded_finish(data, partials):
+    n, bad, uncovered = 0, [], 0
+    for slug in sorted(partials):
+        count, found, skipped = partials[slug]
+        n, uncovered = n + count, uncovered + skipped
+        bad += found
+    return n, bad, unsure_note(uncovered, "runs of a build with no game data and no gameplay mod (no coverage)")
+
+
 def _rule(name, field, truth, partial, finish, needs=(), log=False):
     return Rule(name, field, truth, partial=partial, finish=finish, needs=(*_SHARED, *needs),
                 least=_LEAST.get(name, 0), log=log)
@@ -1875,6 +1953,8 @@ def _rule(name, field, truth, partial, finish, needs=(), log=False):
 
 RULES = [
     _rule("player_list", "users/_index", "run files", player_list_partial, player_list_finish),
+    _rule("modded_content", "users/<slug>/<month>", "the game source and data's ids against records and run files",
+          modded_partial, modded_finish, _CONTENT_INPUTS),
     _rule("act_totals", "users/_stats_acts.actPicks",
           "offers of the published runs (checked per run), act, result and ascension from the run file",
           act_totals_partial, act_totals_finish, _VERSIONS),

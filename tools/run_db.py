@@ -735,7 +735,7 @@ def parse_run(profile, r):
     # Other mods do not rule a run out: ingestion already parks runs whose mods change characters, cards,
     # relics or potions, so every run that reaches this data is in scope.
     import run as site_run  # the site's list of auto-play mods (run.ASSISTED_MOD_IDS)
-    assisted = site_run.run_is_assisted(r)
+    assisted = site_run.run_excluded(r)  # auto-play or off-game content
     solo_std = r.get("mode") == "standard" and not mp and not modifiers and not party and not assisted
     # The beta flag (tools/game_builds_policy.json) is information only: a beta build's runs stay in
     # solo_standard and every study (tools/check_beta_not_filtering.py).

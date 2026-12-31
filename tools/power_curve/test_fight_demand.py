@@ -19,6 +19,19 @@ sys.path.insert(0, str(HERE))
 import fight_demand as fd  # noqa: E402
 import local_game_data  # noqa: E402
 import telemetry_report as tr  # noqa: E402
+sys.path.append(str(HERE.parents[1] / "infra" / "tests"))
+import fixture_ids  # noqa: E402
+
+_IDS = fixture_ids.table("CHARACTER.X", "ENCOUNTER.X", "MONSTER.A", "MONSTER.B")  # made-up IDs of these fixtures
+
+
+def setUpModule():
+    _IDS.start()
+
+
+def tearDownModule():
+    _IDS.stop()
+
 
 MONSTERS = {
     "MONSTER.A": {"hpMin": [40, 44], "hpMax": [44, 48]},

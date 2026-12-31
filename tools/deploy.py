@@ -249,7 +249,8 @@ BAKED_ART_DIRS = ("card_final", "card_portraits", "node_icons", "relic_images", 
 GAME_DATA_DIRS = ("game_builds",)
 # Ignored inputs an export must hold, or the build fails far from the cause: (path, what reads it).
 REQUIRED_INPUTS = (("infra/cdk.context.json", "cdk"), ("card_data.json", "build_site.py"),
-                   ("card_final", "build_site.py"), ("game_builds", "IngestFunction bundling, build_site.py"))
+                   ("card_final", "build_site.py"), ("game_builds", "IngestFunction bundling, build_site.py"),
+                   ("game_ids.json", "IngestFunction bundling (tools/build_run_ids.py)"))
 COMMITTED_ART_DIRS = ("encounter_art",)
 ART_DIRS = (*BAKED_ART_DIRS, *COMMITTED_ART_DIRS)
 ZERO_SHA = "0" * 40

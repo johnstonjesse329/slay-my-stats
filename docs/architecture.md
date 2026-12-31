@@ -371,9 +371,30 @@ player with none is not listed, though their profile still loads by link), the f
 and the mod pack, and the co-op links of that player's own copy (a partner's own copy of the same game is
 unaffected). The mods are one list, `run.ASSISTED_MOD_IDS`, matched by id without regard to case; add only verified
 ones. Only the mod's own upload carries a mod list, so a later hand-uploaded copy of the same run keeps the
-flag (`merge_runs` writes `assisted`; `run.run_is_assisted` is the one reader). It applies to past runs through
+flag (`merge_runs` writes `assisted`; `run.run_is_assisted` reads it, and site figures read it through
+`run.run_excluded`). It applies to past runs through
 a recount (`OFFERS_VERSION` makes the deploy run one; no parser bump), and `tools/run_db.py` marks them with
 `runs.assisted` and leaves them out of `solo_standard`.
+
+### Runs naming content the game doesn't have
+
+A second check (`modded.py`) reads every ID a run file names, wherever it is: every player's deck, relics and
+potions, everything offered, bought or removed, encounters, monsters, modifiers, acts, enchantments and
+afflictions. The mod's own `slay_my_stats_*` report is not read, and `NONE` and `DEPRECATED` placeholders pass. An ID
+is real when it is in the known list below or in `run_ids.json`, a second table bundled with the Lambda
+(`tools/build_run_ids.py`: the game source's IDs in `game_ids.json`, from `tools/extract_game_ids.py`, the game data files,
+every build snapshot, `tools/retired_ids.json` and `tools/unsettled_ids.json`, IDs not shown to be a mod's). The
+bundle build fails when a kind is missing or the extraction is older than the newest snapshot. That table is not in
+the deploy's rebuild inputs, so changing it rebuilds no profile. As with held runs, a build with no game data and no
+gameplay mod holds nothing ("no coverage").
+
+What happens to a run only this check catches is `handler.MODDED_POLICY`. With `accept` (the setting in use) the run is
+stored with `offgame: [ids]`, worked out again from the raw copy at every replay, and left out of the same figures as
+an auto-play run (`run.run_excluded`, which every site figure reads). With `hold` it is held like the runs below, and
+a record already published keeps its place, marked `offgame`. A flag changed on a stored run reaches the site totals
+at their next recount. `check_published.py`'s `modded_content` rule, in the daily data check, fails on a counted run
+with an ID in neither table. `python tools/modded_ids_dry_run.py <site copy> --out <folder>` lists what the check
+would change.
 
 ### Held runs
 

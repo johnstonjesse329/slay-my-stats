@@ -188,6 +188,16 @@ def _assisted(raw) -> bool:
     return run_module.is_assisted_upload(raw)
 
 
+def _offgame(raw) -> bool:
+    """A run naming content the game does not have (infra/lambda/ingest/modded.py)."""
+    try:
+        import modded
+    except ImportError:  # outside the Lambda bundle
+        sys.path.extend([str(ROOT), str(ROOT / "infra" / "lambda" / "ingest")])
+        import modded
+    return bool(modded.offgame_ids(raw))
+
+
 def run_fights(runs, any_mode=False):
     """One list of fights per run. A co-op fight's damage taken is the party's mean,
     which is what its averages are built from; the page reads the local player's, and each
@@ -218,7 +228,7 @@ def run_fights(runs, any_mode=False):
         # and a fight with no encounter ID (what the room/fight/event commands leave) count too.
         if (raw.get("slay_my_stats_mod") or {}).get("used_debug_command") is True:
             continue
-        if _assisted(raw):  # same as a debug run: left out whole
+        if _assisted(raw) or _offgame(raw):  # same as a debug run: left out whole
             continue
         if any(room.get("monster_ids") and room.get("turns_taken") and not room.get("model_id")
                for points in raw.get("map_point_history") or [] for point in points

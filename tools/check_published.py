@@ -5096,7 +5096,7 @@ def add_to_totals(t, pub, slug=None):
     if pub.get("ts"):
         t["ran", pub.get("build"), pub["ts"]] += 1
     mods = pub.get("mods") or []
-    if pub.get("floor") in (0, 1, 2) or pub.get("assisted") is True \
+    if pub.get("floor") in (0, 1, 2) or pub.get("assisted") is True or pub.get("offgame") \
             or any(str(m.get("id") or "").strip().lower() in ASSISTED_MODS for m in mods):
         return
     t["allRuns"] += 1

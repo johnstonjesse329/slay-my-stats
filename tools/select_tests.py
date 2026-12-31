@@ -55,6 +55,7 @@ ALWAYS = (
     "infra/tests/test_cost_explorer_guard.py",   # every tools/*.py: no unasked Cost Explorer call
     "infra/tests/test_deploy.py",               # git ls-files: every UI file is in a ui_checks list
     "infra/tests/test_dread_icon_labels.py",    # every js/*.js
+    "infra/tests/test_modded.py",               # run.py, infra/lambda and tools: callers of the run filters
     "infra/tests/test_in_site_links.py",        # run.py, build_site.py, js and site: no new-tab link
     "infra/tests/test_month_fetch_options.py",  # every js/*.js and site/*.js
     "infra/tests/test_no_syntax_warnings.py",   # every ingest source
@@ -86,6 +87,7 @@ INSTALLERS = {
 }
 # ALWAYS entries whose result a css, js or site file, or an intent check, cannot change.
 NOT_WEB = {
+    "infra/tests/test_modded.py": "reads run.py and .py files; its tables are made up",
     "infra/tests/test_no_syntax_warnings.py": "compiles infra/lambda/ingest/*.py only",
     "infra/tests/test_s3_reads_guard.py": "reads tools/**/*.py only",
     "infra/tests/test_secrets_not_in_lambda_env.py": "checks Lambda environments; no web file feeds them",
@@ -97,7 +99,7 @@ NOT_WEB = {
     "tools/test_versioned_game_data.py": "game data fixtures and tools/**/*.py",
 }
 # ALWAYS entries whose result a page edit in run.py cannot change. derive() callers are any .py file, run.py included.
-NOT_PAGE = set(NOT_WEB) - {"tools/power_curve/test_derive_telemetry.py"}
+NOT_PAGE = set(NOT_WEB) - {"tools/power_curve/test_derive_telemetry.py", "infra/tests/test_modded.py"}
 PAGE_SOURCES = ("run.py", "build_site.py")
 SEEDS = ("dashboard_body_html", "build_html")
 # run.py read as source: by name in a string, or through the module.
@@ -153,6 +155,7 @@ WORKFLOW = (
         "auto_queue",
         "auto_snapshot",
         "blob_cache",
+        "build_run_ids",
         "build_showcase",
         "build_watch",
         "check_domains",
@@ -170,6 +173,7 @@ WORKFLOW = (
         "detach",
         "diff_game_data",
         "export_check",
+        "extract_game_ids",
         "game_builds",
         "game_data_resolver",
         "install_shared_hooks",

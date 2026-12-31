@@ -15,6 +15,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 import benchmark
 from handler import StoreConflict
+import fixture_ids
+
+_IDS = fixture_ids.table("CARD.A", "CARD.B", "CARD.C", "ENCOUNTER.A", "ENCOUNTER.B", "MONSTER.X", "RELIC.X")  # made-up IDs of these fixtures
+
+
+def setUpModule():
+    _IDS.start()
+
+
+def tearDownModule():
+    _IDS.stop()
+
 
 KEY = "raw/76561198000000001/20261101T000000Z-abcdefghijklmnop.ndjson.gz"
 RUN = {"start_time": 1, "map_point_history": [[]], "players": [{}]}
@@ -634,18 +646,21 @@ class IncrementalRefresh(unittest.TestCase):
     def test_a_change_to_how_a_log_is_read_starts_the_next_refresh_from_an_empty_cache(self):
         # The tile's turn records and the showcase's peaks come from the stored log, so the files
         # that read it are part of the version: a cached upload read by an older reading is not reused.
+        version = benchmark._code_version()  # this module's fixture table is part of it
         for module in (benchmark.measured, benchmark.run_records, benchmark.measured.dt,
-                       benchmark.measured.dt.fight_hp, benchmark.hall):
+                       benchmark.measured.dt.fight_hp, benchmark.hall, benchmark.modded):
             with self.subTest(module=module.__name__):
                 with mock.patch.object(module, "__file__", str(Path(__file__).with_name("no-such-file.py"))):
-                    self.assertNotEqual(benchmark._code_version(), benchmark.CACHE_VERSION)
+                    self.assertNotEqual(benchmark._code_version(), version)
+        with mock.patch.object(benchmark.modded, "run_ids", return_value=frozenset({"CARD.NEW"})):
+            self.assertNotEqual(benchmark._code_version(), version)
         # of handler.py, only the functions that decide an entry and the limits they read
         for name, other in (("clean_event_log", lambda obj: None), ("_slot_records", lambda *a: None),
                             ("TELEMETRY_MAX_NAME", 1)):
             with self.subTest(name=name), mock.patch.object(benchmark.handler_module, name, other):
-                self.assertNotEqual(benchmark._code_version(), benchmark.CACHE_VERSION)
+                self.assertNotEqual(benchmark._code_version(), version)
         with mock.patch.object(benchmark.handler_module, "__file__", "no-such-file.py"):
-            self.assertEqual(benchmark._code_version(), benchmark.CACHE_VERSION)
+            self.assertEqual(benchmark._code_version(), version)
 
 
 def jsonl(*docs):

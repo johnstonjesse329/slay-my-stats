@@ -9,6 +9,18 @@ from test_benchmark import benchmark
 
 import hall
 import run
+import fixture_ids
+
+_IDS = fixture_ids.table("CARD.A", "ENCOUNTER.A", "ENCOUNTER.B", "MONSTER.X")  # made-up IDs of these fixtures
+
+
+def setUpModule():
+    _IDS.start()
+
+
+def tearDownModule():
+    _IDS.stop()
+
 
 UPLOADER = "76561198000000001"
 SPEEDX = {"mods": [{"id": "SpeedX", "version": "1"}]}

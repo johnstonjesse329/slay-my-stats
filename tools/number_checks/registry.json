@@ -3,6 +3,7 @@
   "run:{asc,floor,mp,won}": {"rules": ["identity"]},
   "run:ts": {"rules": ["completeness"]},
   "run:mins": {"rules": ["minutes"]},
+  "run:offgame[]": {"rules": ["modded_content"]},
   "run:goldGained": {"rules": ["gold_gained"]},
   "run:{cards,relics,strikes,defends,end.abandoned}": {"rules": ["run_counts"]},
   "run:timeline[].{act,floor,turns,dmg,healed,hpKnown}": {"rules": ["floor_figures"]},

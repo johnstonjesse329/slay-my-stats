@@ -260,8 +260,9 @@ def failing(data, names=RULES, who_=players):
 
 # -- Tests ---------------------------------------------------------------------
 
-def test_the_made_up_site_passes_all_twelve_rules(site):
-    assert len(RULES) == 12
+# modded_content reads the players' records and uploads, not a published file: infra/tests/test_modded.py plants it.
+def test_the_made_up_site_passes_all_thirteen_rules(site):
+    assert len(RULES) == 13
     for name in RULES:
         n, bad, unjudged = check(site, name)
         assert (name, bad, unjudged) == (name, [], []) and n > 0
@@ -373,6 +374,20 @@ MISTAKES = [
 ]
 
 
+class Any(frozenset):
+    """Every ID and build: the made-up site's IDs are all "real"."""
+    def __contains__(self, item):
+        return True
+
+
+ANY_ID = Any()
+
+
+@pytest.fixture(autouse=True)
+def made_up_content(monkeypatch):
+    monkeypatch.setattr(sf, "_real_content", lambda: (ANY_ID, ANY_ID))
+
+
 def plant(data, name, change):
     doc = read(data / name)
     doc = json.loads(json.dumps(doc))  # no list is shared between two places
@@ -387,7 +402,7 @@ def test_a_planted_mistake_fails_its_rule_alone(site, rule, what, name, change):
 
 
 def test_every_rule_has_a_planted_mistake():
-    assert {m[0] for m in MISTAKES} == set(RULES)
+    assert {m[0] for m in MISTAKES} == set(RULES) - {"modded_content"}
 
 
 def test_votes_without_the_counted_rows_is_skipped(site):

@@ -23,8 +23,9 @@ PARSER_ENTRY = ("run.py", "infra/lambda/ingest/handler.py")
 # What building a published record runs: the parser, the Lambda around it and all they import.
 PARSER = ("run.py", "relic_rolls.py", "shop_prices_seed.py", "shop_balance.py", "infra/lambda/ingest/*.py",
           *(f"tools/{n}.py" for n in (
-              "art_manifest", "build_card_versions", "build_known_ids", "build_measured_cards", "game_builds",
-              "game_data_resolver", "local_game_data", "run_db", "run_db_tel", "worktree_setup")),
+              "art_manifest", "build_card_versions", "build_known_ids", "build_measured_cards", "build_run_ids",
+              "extract_game_ids", "game_builds",
+              "game_data_resolver", "local_game_data", "pck_root", "run_db", "run_db_tel", "worktree_setup")),
           *(f"tools/power_curve/{n}.py" for n in (
               "approaches", "derive_telemetry", "fight_demand", "fight_hp", "fights_vs_setup", "gamma_curves",
               "kept", "power_curve", "predict_fights", "telemetry_report")),

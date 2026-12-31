@@ -231,6 +231,10 @@ ALLOWED = {
     "check_published.py": "shop price rarity from the current relics: snapshots start at v0.111.0, so per-run "
                           "rarity would leave older shops unjudged",
     "build_known_ids.py": "known-id table cut from the newest stable data",
+    "build_run_ids.py": "run-id table: the union of every version's ids, no meanings",
+    "extract_game_ids.py": "names the data files in its docs; reads the game source",
+    "test_extract_game_ids.py": "compares the data files' ids with the game source",
+    "number_checks/site_files.py": "lists them as the modded_content rule's inputs; ids only, from every version",
     "build_measured_cards.py": "Lambda bundle input: the current data, not per run",
     "deploy.py": "checks the top level equals the newest stable snapshot",
     "check_overflow.py": "UI check of relic names over the current site build data, not per run",

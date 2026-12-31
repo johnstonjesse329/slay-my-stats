@@ -128,6 +128,7 @@ from pathlib import Path
 import digest_html
 import health
 import measured
+import modded
 import records as run_records
 import snapshots
 import speed
@@ -518,6 +519,8 @@ class Spool:
         self._coop_drop = {}  # ts -> seed of a co-op run whose partners aren't shared
         self.snap = {}        # ts -> (mod version, snapshot record) the mod reported (snapshots.py)
         self.health = {}      # ts -> (mod version, health.run_flags) of a mod run: its log's health, for the digest
+        self.blocked = {}     # ts -> IDs of a run held under MODDED_POLICY "hold"
+        self.flagged = {}     # ts -> IDs of a run stored as off-game
 
     def count_events(self, ts: int, events: int, log_health: dict | None = None) -> None:
         self._health.setdefault(ts, {})[events] = log_health
@@ -739,6 +742,10 @@ def _run_badges(data: dict, steam_id: str) -> list | None:
 
 _KNOWN_IDS = Path(__file__).with_name("known_ids.json")
 MAX_HELD_IDS = 200  # distinct IDs an upload's held runs are tallied by
+# What happens to a run only the wider check catches (modded.py; unknown_ids holds its own as before):
+# "accept" stores it with "offgame": [ids], left out of site-wide figures (run.run_excluded), recomputed
+# from the raw copy at every replay; "hold" holds it like the others and flags an already published record.
+MODDED_POLICY = "accept"
 _known = None
 # A character, card or relic as a run names it, for instance "CARD.STRIKE_IRONCLAD".
 # Mods name theirs in their own ways ("CHARACTER.CLOUD-CLOUD"), so anything up to the quote.
@@ -828,13 +835,7 @@ def _no_snapshot(build, known: frozenset) -> bool:
     return game_builds.has_no_snapshot(build, known)
 
 
-def _gameplay_mod(data: dict) -> bool:
-    """Whether the run lists a mod that says it changes gameplay (the slay-my-stats mod's own
-    report; a hand-uploaded .run file lists none)."""
-    reported = data.get("slay_my_stats_mod")
-    mods = reported.get("mods") if isinstance(reported, dict) else None
-    return isinstance(mods, list) and any(isinstance(m, dict) and m.get("affects_gameplay") is True
-                                          for m in mods)
+_gameplay_mod = modded.gameplay_mod
 
 
 def _ends_before_floor_three(parsed: dict) -> bool:
@@ -919,6 +920,10 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
             skipped_early += 1
             continue
         unknown = unknown_ids(data) if ok else set()
+        offgame = modded.offgame_ids(data) if ok and not unknown else []
+        if offgame and MODDED_POLICY == "hold":
+            unknown = set(offgame)
+            spool.blocked[ts] = offgame
         if unknown:
             if held is not None:
                 # The tally adds up across calls (a rebuild passes the same dict for every
@@ -935,6 +940,9 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
                             ids[i] = ids.get(i, 0) + 1
             continue
         if ok:
+            if offgame:
+                parsed["offgame"] = offgame
+                spool.flagged[ts] = offgame
             if versions is not None:
                 if versions.confirmed(parsed.get("build"), data.get("steam_build")):
                     parsed["versionStatus"] = "confirmed"  # beta-info-ok: a label; the run is kept either way
@@ -1439,10 +1447,11 @@ def _coop_runs(runs) -> list[tuple[str, int]]:
 
 
 def _withhold_assisted(coop: list, drop: list, runs) -> tuple[list, list]:
-    """(co-op entries, (seed, ts) to take off) without the profile's own runs from an auto-play game: only
+    """(co-op entries, (seed, ts) to take off) without the profile's own excluded runs (auto-play or
+    off-game content): only
     the player's own entry goes, a partner's copy of the same game stays listed and counted. `runs` are
     the profile's stored runs (the flag is sticky across copies, see merge_runs)."""
-    flagged = [r for r in runs if run.run_is_assisted(r)]
+    flagged = [r for r in runs if run.run_excluded(r)]
     if not flagged:
         return coop, drop
     gone = {r["ts"] for r in flagged}
@@ -1548,7 +1557,7 @@ def month_tally(runs: list[dict]) -> dict:
     auto-play mod loaded are left out of every figure, including "n", the runs counted."""
     out = {"v": TALLY_VERSION, "n": 0, "wins": 0, "a10": 0, "low": 0, "dread": 0, "last": 0, "chars": {}}
     for r in runs:
-        if run.run_is_assisted(r):
+        if run.run_excluded(r):
             continue
         out["n"] += 1
         out["last"] = max(out["last"], int(r.get("ts") or 0))
@@ -1933,8 +1942,8 @@ def tally(runs: list[dict], slug: str) -> dict:
         # Runs that stop this early are abandoned and should not count as losses.
         if _ends_before_floor_three(r):
             continue
-        # A game with an auto-play mod loaded says nothing about play: it feeds no site-wide figure.
-        if run.run_is_assisted(r):
+        # A game with an auto-play mod or off-game content says nothing about play: it feeds no site-wide figure.
+        if run.run_excluded(r):
             continue
         stats["allRuns"] += 1
         if r.get("mode") in ("daily", "blitz", "custom"):
@@ -2144,7 +2153,7 @@ def seed_entry(r: dict) -> dict | None:
 
 
 def seed_entries(runs: list[dict]) -> list[dict]:
-    return [entry for r in runs if not _ends_before_floor_three(r) and not run.run_is_assisted(r)
+    return [entry for r in runs if not _ends_before_floor_three(r) and not run.run_excluded(r)
             and (entry := seed_entry(r))]
 
 
@@ -2465,6 +2474,13 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
         if doc is not None and doc.get("v", 1) < 2:
             migrate_profile(store, slug)
             slug, etag, doc = _read_profile(store, steam_id)
+        blocked = {t: ids for t, ids in spool.blocked.items() if t not in spool.ts}
+        if blocked and doc is not None:
+            _flag_published(store, slug, blocked, now)
+            slug, etag, doc = _read_profile(store, steam_id)
+        if spool.flagged:
+            print(json.dumps({"offgame_runs": len(spool.flagged),
+                              "ids": sorted({i for ids in spool.flagged.values() for i in ids})[:20]}))
         result = {"status": "done", "slug": slug, "name": doc.get("name") if doc else None, "added": 0,
                   "duplicates": 0, "rejected": rejected, "total": _total(doc) if doc else 0}
         if skipped_early:
@@ -2615,6 +2631,50 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
         _update_stats(store, delta)
     result.update(slug=slug, name=name, total=_total(new))
     return result
+
+
+def _with_offgame(runs: list[dict], blocked: dict) -> list[dict]:
+    return [{**r, "offgame": blocked[r["ts"]]} if r["ts"] in blocked else r for r in runs]
+
+
+def _flag_published(store, slug: str, blocked: dict, now: float) -> None:
+    """MODDED_POLICY "hold": runs already published that are now held keep their record, marked
+    "offgame" so it stops counting, with the month tallies, roster figures and co-op entries redone.
+    The site totals follow at their next recount, as they do for an auto-play flag."""
+    tallies, off = {}, []
+    for _ in range(MERGE_RETRIES):
+        got = store.get(blob_key(slug))
+        doc = _unpack(got[0])
+        for month, stamps in doc.get("months", {}).items():
+            if not set(stamps) & set(blocked):
+                continue
+            stored = store.get(month_key(slug, month))
+            if stored is None:
+                continue
+            old = _unpack(stored[0])["runs"]
+            runs = _with_offgame(old, blocked)
+            if runs != old:
+                try:
+                    store.put(month_key(slug, month), _pack({"v": 2, "runs": runs}), {}, stored[2])
+                except StoreConflict:
+                    raise IngestError(503, "busy", "Your profile is busy. Try again shortly.")
+            tallies[month] = month_tally(runs)
+            off += _coop_runs(r for r in runs if r["ts"] in blocked)
+        if not tallies:
+            return
+        new = {**doc, "tally": dict(sorted({**doc.get("tally", {}), **tallies}.items()))}
+        try:
+            store.put(blob_key(slug), _pack(new), {}, got[2])
+            break
+        except StoreConflict:
+            continue
+    else:
+        raise IngestError(503, "busy", "Your profile is busy. Try again shortly.")
+    if off:
+        _update_coop(store, slug, [], off)
+    if set(new["tally"]) == set(new["months"]):  # else the next upload or recount fills the roster
+        _update_index(store, slug, new["name"], _total(new), now, run_totals(new["tally"].values()),
+                      keep_updated=True)
 
 
 def _keep_telemetry(store, key: str, log: dict) -> None:
@@ -2898,6 +2958,8 @@ def _rebuild_profile_once(store, steam_id: str, now: float | None = None, dry_ru
         # profile still counts the run as raw-backed.
         keep = no_raw | ((guarded | held_ts) - spool.ts)
         fresh_months = set(spool.months())
+        # MODDED_POLICY "hold": a published record kept for a held run is marked, so it stops counting.
+        blocked = {t: ids for t, ids in spool.blocked.items() if t not in spool.ts}
         short = spool.short_logs()  # their latest copy wins, but its figures would be from part of the log
 
         def month_runs(m, old):
@@ -2927,7 +2989,8 @@ def _rebuild_profile_once(store, steam_id: str, now: float | None = None, dry_ru
             early = [r for r in old if _ends_before_floor_three(r)]
             no_raw.difference_update(r["ts"] for r in early)
             keep.difference_update(r["ts"] for r in early)
-            runs = merge_runs([r for r in old if r["ts"] in keep or r["ts"] in no_raw], month_runs(m, old))[0]
+            runs = merge_runs(_with_offgame([r for r in old if r["ts"] in keep or r["ts"] in no_raw], blocked),
+                              month_runs(m, old))[0]
             retained = {r["ts"] for r in runs}
             early_coop.extend(_coop_runs(r for r in early if r["ts"] not in retained))
             gone = {r["ts"] for r in old} - retained
@@ -2939,7 +3002,7 @@ def _rebuild_profile_once(store, steam_id: str, now: float | None = None, dry_ru
             if runs:
                 months[m] = [r["ts"] for r in runs]
                 tally[m] = month_tally(runs)
-                kept_runs += [r for r in runs if run.run_is_assisted(r)]
+                kept_runs += [r for r in runs if run.run_excluded(r)]
         summary = {"slug": slug, "runs": sum(len(ts) for ts in months.values()),
                    "fromRaw": len(spool.ts), "noRaw": len(no_raw), "dropped": dropped,
                    "unreadableUploads": unreadable, "held": len(held_ts),
@@ -2962,7 +3025,8 @@ def _rebuild_profile_once(store, steam_id: str, now: float | None = None, dry_ru
         # between moves the month, and the whole rebuild runs again (_MonthMoved).
         reread = {}
         for m, old in every_month(reread):
-            runs = merge_runs([r for r in old if r["ts"] in keep or r["ts"] in no_raw], month_runs(m, old))[0]
+            runs = merge_runs(_with_offgame([r for r in old if r["ts"] in keep or r["ts"] in no_raw], blocked),
+                              month_runs(m, old))[0]
             if reread.get(m) != snap.get(m):
                 raise _MonthMoved()
             with _Clock(timings, "write_months"):
@@ -3030,7 +3094,7 @@ def player_stats(store, slug: str):
         seeded += seed_entries(runs)
         count += len(runs)
         months.append(month_tally(runs))
-        off += _coop_runs(r for r in runs if run.run_is_assisted(r))
+        off += _coop_runs(r for r in runs if run.run_excluded(r))
     if off:  # this player's own co-op entries of auto-play games leave coop/ (partners keep theirs)
         _update_coop(store, slug, [], off)
     old = store.get(seeds_key(slug))
