@@ -119,6 +119,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
+from collections import Counter
 from datetime import date, datetime, time as clock_time, timedelta, timezone
 from itertools import islice
 from pathlib import Path
@@ -513,7 +514,9 @@ class Spool:
         self.ts = set()
         self._events = {}     # ts -> (log events of the latest copy, most of any copy)
         self._health = {}     # ts -> {log events: logHealth of the latest copy with that many}
+        self._copies = {}     # ts -> log events of each copy, in the order they were added
         self._telemetry = {}  # ts -> path of that run's gzip JSON file in _dir
+        self._kept = {}       # ts -> log events of the copy in that file
         self._coop = {}       # ts -> co-op entry (see coop_entry), later copies winning
         self._coop_drop = {}  # ts -> seed of a co-op run whose partners aren't shared
         self.snap = {}        # ts -> (mod version, snapshot record) the mod reported (snapshots.py)
@@ -521,11 +524,25 @@ class Spool:
 
     def count_events(self, ts: int, events: int, log_health: dict | None = None) -> None:
         self._health.setdefault(ts, {})[events] = log_health
+        self._copies.setdefault(ts, []).append(events)
         self._events[ts] = (events, max(events, self._events.get(ts, (0, 0))[1]))
 
     def short_logs(self) -> dict[int, int]:
         """{ts: events of the latest copy} for runs where an earlier copy's log had more."""
         return {ts: last for ts, (last, most) in self._events.items() if last < most}
+
+    def poorer(self, runs: list[dict], stored: dict) -> set[int]:
+        """Positions in `runs` (a month's, as runs() gives them) of the copies whose log has fewer events than
+        one that came before: the stored log ({ts: events}) or an earlier copy of this upload."""
+        most, at, out = dict(stored), Counter(), set()
+        for i, r in enumerate(runs):
+            ts = r["ts"]
+            events = self._copies[ts][at[ts]]
+            at[ts] += 1
+            if events < most.get(ts, 0):
+                out.add(i)
+            most[ts] = max(events, most.get(ts, 0))
+        return out
 
     def health_of(self, ts: int, events: int, otherwise: dict | None) -> dict | None:
         """The logHealth sent with the copy whose log has `events` events, `otherwise` if no copy does."""
@@ -549,8 +566,12 @@ class Spool:
     def add_telemetry(self, ts: int, telemetry: dict) -> None:
         """A run's cleaned event log, written to the spool's temp dir until the
         merge has a store to put it in. A heavy player's logs run to hundreds of
-        MB, so they are kept on disk, never in memory; a later copy of the same
-        run replaces the earlier file."""
+        MB, so they are kept on disk, never in memory; of one run's copies the
+        fullest log is kept, the later on a tie."""
+        events = len(telemetry.get("log") or [])
+        if events < self._kept.get(ts, 0):
+            return
+        self._kept[ts] = events
         path = self._telemetry.get(ts)
         if path is None:
             path = os.path.join(self._dir.name, f"telemetry-{ts}.json.gz")
@@ -2361,32 +2382,75 @@ def stored_months(store, slug: str, doc: dict, etags: dict | None = None):
         yield m, _unpack(got[0])["runs"] if got else []
 
 
-def merge_runs(old_runs: list[dict], new_runs: list[dict]) -> tuple[list[dict], list[dict], int]:
+# What a copy of a run can say that a poorer copy of the same run cannot. parse_run_data's fields that only a
+# mod upload has are all listed here (test_reupload_keeps_data.py fails on a new one).
+LOG_BLOCK = ("measured", "records", "logCut", "logHealth")  # read from the event log, taken together
+LOG_FIGURES = ("measured", "records", "logCut")             # a copy with none of these has no log block
+CARRIED_LISTS = {"help": ("helpEvery",), "maps": (), "mods": ()}  # list -> the fields that go with it
+# Left as the newer copy has them: they describe how that copy's own history rows were read.
+NOT_CARRIED = ("installedGameVersion", "botHealth", "relicRolls", "shopLog")
+
+
+def history_key(r: dict) -> list[tuple]:
+    """What has to agree, floor by floor, for two copies of a run to be the same play."""
+    return [(n.get("floor"), n.get("type"), n.get("enc"), n.get("hpBefore"), n.get("hpAfter"))
+            for n in r.get("timeline") or []]
+
+
+def combine(prev: dict, new: dict, poorer_log: bool = False) -> dict:
+    """The record of a run that had `prev` and is sent again as `new`. The newer copy wins, except that:
+    an older snapshot (its history stops short of prev's) changes nothing; and when the histories agree
+    (one starts with the other), a copy with no log figures, or whose log has fewer events (`poorer_log`),
+    keeps prev's log figures, and help, maps and mods keep whichever list is longer. Copies that went
+    different ways carry nothing. The auto-play flag stays in every case."""
+    old_way, new_way = history_key(prev), history_key(new)
+    shared = min(len(old_way), len(new_way))
+    out = new
+    if old_way[:shared] == new_way[:shared]:
+        if len(new_way) < len(old_way):
+            out = prev
+        else:
+            out = dict(new)
+            if ((poorer_log or not any(k in new for k in LOG_FIGURES))
+                    and any(k in prev for k in LOG_FIGURES)):
+                for name in LOG_BLOCK:
+                    out.pop(name, None)
+                    if name in prev:
+                        out[name] = prev[name]
+            for name, along in CARRIED_LISTS.items():
+                if len(prev.get(name) or []) > len(new.get(name) or []):
+                    for field in (name, *along):
+                        out.pop(field, None)
+                        if field in prev:
+                            out[field] = prev[field]
+    if (run.run_is_assisted(prev) or run.run_is_assisted(new)) and not run.run_is_assisted(out):
+        out = {**out, "assisted": True}  # a copy without the mod list cannot un-flag the run
+    return out
+
+
+def merge_runs(old_runs: list[dict], new_runs: list[dict],
+               poorer: set[int] = frozenset()) -> tuple[list[dict], list[dict], int]:
     """
-    An upload's runs merged into a profile's by ts. A run the profile already
-    has is replaced by the upload's fresh parse, so a parser fix reaches it
-    the next time it's sent. Returns (merged, added, count already there).
+    An upload's runs merged into a profile's by ts. Every copy is combined, in
+    order, with what there is so far (see combine), so a parser fix reaches a
+    run the next time it's sent and copies give the same result together or
+    one upload at a time. `poorer` holds the positions in new_runs of copies
+    whose log has fewer events than the stored one or an earlier copy.
+    Returns (merged, added, count already there).
     """
     by_ts = {r["ts"]: r for r in old_runs}
-    added, already = [], 0
-    fresh = {}
-    for r in new_runs:  # later copies win, but an auto-play flag from any copy stays
-        prev = fresh.get(r["ts"])
-        if prev is not None and run.run_is_assisted(prev) and not run.run_is_assisted(r):
-            r = {**r, "assisted": True}
-        fresh[r["ts"]] = r
-    for r in fresh.values():
-        if r["ts"] in by_ts:
-            already += 1
-            if run.run_is_assisted(by_ts[r["ts"]]) and not run.run_is_assisted(r):
-                r = {**r, "assisted": True}  # a copy without the mod list cannot un-flag the run
-        else:
-            added.append(r)
-        by_ts[r["ts"]] = r
-    return sorted(by_ts.values(), key=lambda r: r["ts"]), added, already
+    there = set(by_ts)
+    seen = set()
+    for i, r in enumerate(new_runs):
+        prev = by_ts.get(r["ts"])
+        by_ts[r["ts"]] = r if prev is None else combine(prev, r, i in poorer)
+        seen.add(r["ts"])
+    added = [by_ts[ts] for ts in dict.fromkeys(r["ts"] for r in new_runs) if ts not in there]
+    return sorted(by_ts.values(), key=lambda r: r["ts"]), added, len(seen & there)
 
 
-def _merge_month(store, slug: str, month: str, new_runs: list[dict]) -> tuple[list[int], list[dict], int, bool]:
+def _merge_month(store, slug: str, month: str, new_runs: list[dict],
+                 poorer: set[int] = frozenset()) -> tuple[list[int], list[dict], int, bool]:
     """Merge runs into one month file. Returns (every ts now in the month,
     runs added, count already there, whether the file changed). The month's
     month_tally is left in `_merge_month.tally` and the month's stored runs in `_merge_month.merged`
@@ -2395,7 +2459,7 @@ def _merge_month(store, slug: str, month: str, new_runs: list[dict]) -> tuple[li
     for _ in range(MERGE_RETRIES):
         got = store.get(key)
         old = _unpack(got[0])["runs"] if got else []
-        merged, added, already = merge_runs(old, new_runs)
+        merged, added, already = merge_runs(old, new_runs, poorer)
         ts = [r["ts"] for r in merged]
         _merge_month.tally = month_tally(merged)
         _merge_month.merged = merged
@@ -2518,8 +2582,9 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
         # site only pays for it when someone opens that run. Written before any public
         # month or summary: if the private write is busy (503), public state is untouched
         # and the retry publishes normally instead of finding months already written.
+        logged = {}  # ts -> events of the log stored before this upload
         for ts, telemetry in spool.telemetry():
-            _keep_telemetry(store, telemetry_key(steam_id, ts), telemetry)
+            logged[ts] = _keep_telemetry(store, telemetry_key(steam_id, ts), telemetry)
 
         # One month at a time: merged into its file, written, then dropped.
         months, changed = {}, False
@@ -2534,7 +2599,8 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
         builds = {}  # game build -> runs this upload added
         mod_health = []  # (mod version, health.run_flags) of each mod run this upload added
         for m in spool.months():
-            ts, added, already, wrote = _merge_month(store, slug, m, spool.runs(m))
+            runs = spool.runs(m)
+            ts, added, already, wrote = _merge_month(store, slug, m, runs, spool.poorer(runs, logged))
             months[m] = ts
             tallied[m] = _merge_month.tally
             result["added"] += len(added)
@@ -2549,7 +2615,7 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
                 if isinstance(b, str) and b != "UNKNOWN":
                     builds[b] = builds.get(b, 0) + 1
             added_ts.update(r["ts"] for r in added)
-            up = {r["ts"] for r in spool.runs(m)}
+            up = {r["ts"] for r in runs}
             stored += [r for r in _merge_month.merged if r["ts"] in up]
 
         if builds:
@@ -2617,27 +2683,30 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
     return result
 
 
-def _keep_telemetry(store, key: str, log: dict) -> None:
+def _keep_telemetry(store, key: str, log: dict) -> int:
     """Write a run's private event log, unless the stored copy is fuller. A run's log only
     grows, so a later copy with fewer events is an older or partial upload of the same run
     (a retry, a reupload from a checkpoint) and must not shorten what the study already
     has. The longer copy is kept whole (not merged: events are not given ids); equal length
-    is written again, which is harmless."""
+    is written again, which is harmless. Returns the events of the log stored before (0 when
+    there was none), which tells the merge whether this upload's copies are poorer than it."""
     for _ in range(MERGE_RETRIES):
         got = store.get(key)
+        stored = 0
         if got is not None:
             try:
                 old = _unpack(got[0])
             except Exception:  # noqa: BLE001 -- an unreadable copy is replaced
                 old = None
             old_events = old.get("log") if isinstance(old, dict) else None
-            if isinstance(old_events, list) and len(old_events) > len(log.get("log") or []):
-                return
+            stored = len(old_events) if isinstance(old_events, list) else 0
+            if stored > len(log.get("log") or []):
+                return stored
         try:
             # written against the copy that was compared (create-only when there was none), so
             # a longer copy stored meanwhile is read again, not written over
             store.put(key, _pack(log), {}, got[2] if got is not None else None)
-            return
+            return stored
         except StoreConflict:
             continue
     raise IngestError(503, "busy", "Your profile is busy. Try again shortly.")

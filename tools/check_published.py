@@ -17,8 +17,13 @@ A run missing from the page is excused only when no uploaded copy of it could be
 copy is judged alone (under 3 floors, no integer ascension, or content the site holds a run for).
 Where one run was uploaded more than once, the copy compared is the last publishable one in upload
 order (files by name, which starts with the upload time, then line order), since a later upload
-replaces an earlier parse and a held or refused copy replaces nothing. The log compared is the one
+replaces an earlier parse; a held or refused copy replaces nothing, and neither does an older snapshot
+(a copy that stops short of the floors an earlier one holds). The log compared is the one
 the site keeps: of the publishable copies' logs the one with the most events, the later on a tie.
+
+copies_kept says a poorer copy removed nothing: where a run's uploaded copies played the same floors the same
+way as the published one, the page holds log figures (measured, records or logCut) when such a copy's log has a
+finished fight, help when one lists a suggestion and maps when one lists a map.
 
 A turn is the seat's own turn number (erese, turn0, extra and playerTurn in the log), so extra turns
 and a party whose seats differ are told apart. Energy in a turn is what it opened with (turn0) plus
@@ -492,13 +497,26 @@ def upload_refusal(doc, account):
     return None
 
 
+def floors_played(doc):
+    """What two copies of a run share floor by floor when they are the same play."""
+    return [(n.get("map_point_type"), [r.get("model_id") for r in n.get("rooms") or []],
+             [s.get("current_hp") for s in n.get("player_stats") or []]) for n in nodes_of(doc)]
+
+
+def stops_short(doc, other):
+    """Whether `doc` is an older snapshot of `other`: the same floors, fewer of them."""
+    mine, theirs = floors_played(doc), floors_played(other)
+    return len(mine) < len(theirs) and theirs[:len(mine)] == mine
+
+
 def published_copy(docs):
     """Of one run's copies in upload order, the one the page is built from."""
+    kept = None
     if len(docs) > 1:
-        for doc in reversed(docs):
-            if not why_unpublishable(doc):
-                return doc
-    return docs[-1]
+        for doc in docs:
+            if not why_unpublishable(doc) and (kept is None or not stops_short(doc, kept)):
+                kept = doc
+    return kept or docs[-1]
 
 
 def flagged_fights(doc):
@@ -1153,6 +1171,7 @@ class Run:
         self.shop_log = None  # _logged(), worked out once
         self.seat, self.other_logs = seat, other_logs
         self.packed = None  # the PackedLog a released run reads its log from
+        self.copies, self.uploaded = [doc], []  # every uploaded copy, and (copy, PackedLog) of those with a log
         players = doc.get("players") or [{}]
         self.player = players[seat] if seat < len(players) else {}
         self.nodes = nodes_of(doc)
@@ -1278,6 +1297,7 @@ class Run:
                     or k in ("raw_log", "events", "other_facts", "_floors", "_seats")]:
             del self.__dict__[key]
         self.packed, self.other_logs = packed, None
+        self.copies, self.uploaded = None, None
         if self.log is not None:  # "gained" and "numbers" are what peaks() reads for a whole-site rule
             self.log = {key: self.log[key] for key in ("unjudged", "undone", "gained", "numbers") if key in self.log}
 
@@ -2594,6 +2614,49 @@ def rule_damage_leader(run):
     expected = leader == me and len(acts[0]) >= LEADER_POINTS
     published = any(b.get("id") == DAMAGE_LEADER for b in badges)
     return 1, [] if published == expected else [(f"badges {DAMAGE_LEADER}", published, expected)]
+
+
+def _mod_list(doc, key):
+    mod = doc.get("slay_my_stats_mod")
+    listed = mod.get(key) if isinstance(mod, dict) else None
+    return [x for x in listed if isinstance(x, dict)] if isinstance(listed, list) else []
+
+
+def _gives_help(doc):
+    return any(type(e.get("floor")) is int and 0 <= e["floor"] <= 200 and isinstance(e.get("kind"), str)
+               and isinstance(e.get("options"), list) and e["options"] for e in _mod_list(doc, "help"))
+
+
+def _gives_map(doc):
+    return any(all(type(m.get(k)) is int for k in ("act", "width", "height")) and m.get("points")
+               for m in _mod_list(doc, "maps"))
+
+
+def _finished_fight(log):
+    """Whether a log holds a fight from its start through a turn to its end."""
+    state = 0
+    for e in public_events(log):
+        kind = e.get("k")
+        if kind == "fight0":
+            state = 1
+        elif kind == "turn0" and state:
+            state = 2
+        elif kind == "fight1" and state == 2:
+            return True
+    return False
+
+
+def rule_copies_kept(run):
+    """A poorer copy of a run removed nothing: what a copy with the same floors gives is on the page."""
+    mine = floors_played(run.doc)  # judged on every run: one owed nothing passes
+    same = lambda doc: not why_unpublishable(doc) and floors_played(doc) == mine[:len(nodes_of(doc))]
+    bad = [(field, "none", "a copy of this run lists them")
+           for field, gives in (("help", _gives_help), ("maps", _gives_map))
+           if not run.pub.get(field) and any(gives(d) and same(d) for d in run.copies)]
+    if not any(run.pub.get(k) for k in ("measured", "records", "logCut")) \
+            and any(same(doc) and _finished_fight(packed.unpack()) for doc, packed in run.uploaded):
+        bad.append(("measured, records, logCut", "none", "a log of this run has a finished fight"))
+    return 1, bad
 
 
 def abandoned_no_badges(run, field, published, expected):
@@ -4983,6 +5046,8 @@ RULES = [
     Rule("block_in_turn", "records.blockInTurn", "log blk events", rule_block_turn, SHORTER_COPY),
     Rule("energy_balance", "the energy the records count", "log energy levels", rule_energy_balance, UNLOGGED),
     Rule("energy_gained", "measured[].gained", "log turn0 and energy+ events", rule_energy_gained),
+    Rule("copies_kept", "measured, records, logCut, help, maps", "every uploaded copy that played the same floors",
+         rule_copies_kept, log=True),
     Rule("log_coverage", "measured", "fights in the log vs fights in the run file", rule_log_coverage, SHORTER_COPY),
     Rule("relics_obtained", "relicsOffered picked rows", "relic_choices was_picked", rule_relics_obtained),
     Rule("relics_afford", "relicsOffered shop rows", "bought_relics, gold and relic prices", rule_relics_afford,
@@ -5566,7 +5631,7 @@ def check_player(data, account, slug, rule_names, since):
         run = None
         if seat is not None:
             facts, others, log, packed = None, [], None, None
-            if uploaded := logs.pop(ts, None):
+            if uploaded := logs.pop(ts, []):
                 good = [(d, log) for d, log in uploaded if not why_unpublishable(d)]
                 # the log the site keeps (handler._keep_telemetry): most events, the later on a tie
                 kept = max(range(len(good)), key=lambda i: (good[i][1].events, i)) if good else None
@@ -5587,6 +5652,7 @@ def check_player(data, account, slug, rule_names, since):
             run = Run(pub, doc, seat, facts, the_game() if needs_game & rule_names else None, others, name, parser,
                       log, slug)
             run.account = account
+            run.copies, run.uploaded = copies[ts], uploaded
         if whole_site:
             kept_docs[ts] = doc
             if run is not None:

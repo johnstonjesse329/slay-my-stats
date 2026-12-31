@@ -574,8 +574,12 @@ with `--bucket slay-my-stats-data` (needs AWS credentials). Each has `--dry-run`
   generated into or handed to another seat, each card once); a turn is the number the `turn0` events carry. Old
   logs have none of these keys. A full rebuild (`tools/rebuild.py`) re-reads each raw upload's own log. Where a run's
   latest upload has a shorter log than an earlier one, or none, the figures are read from the stored log, which is the
-  fullest; runs with no raw copy need `--measured --all` to pick them up from the stored telemetry. An upload itself
-  does not do this yet: a run sent again without its log loses these figures until the next full rebuild.
+  fullest; runs with no raw copy need `--measured --all` to pick them up from the stored telemetry.
+- A run sent again (`handler.combine`, used by uploads and rebuilds) takes the newer copy, except that a poorer copy
+  removes nothing. An older snapshot of the run changes nothing. Where both copies played the same floors the same
+  way, a copy with no log, or a shorter log than the stored one, keeps the log figures already there, and the longer
+  list of help, maps and mods is kept. Copies that went different ways carry nothing over. The daily
+  check (`copies_kept` in `tools/check_published.py`) fails a published run that lacks what an uploaded copy gives.
 - Run records (`run.records`, peaks from the mod's event log) and win badges (`run.badges`, from the .run file) are
   worked out at upload by `infra/lambda/ingest/records.py` for every player whose mod sends its log. Runs from before
   that get them on the next `tools/rebuild_profiles.py --all` (the kept upload has both). The badge art and text are

@@ -2143,11 +2143,13 @@ class ShorterCopyTests(Uploads, unittest.TestCase):
                 self.assertEqual(bool(got.get("measured")), not full_health)
 
     def rebuilt_after(self, full):
+        self.ingest(body_of(self.copy(self.LOG[:4])))  # what the shorter copy gives on its own
+        newest = self.figures()
+        self.assertTrue(newest["measured"] and newest["records"])
+        self.store = MemStore()
         self.ingest(body_of(full))
         fuller = self.figures()
         self.ingest(body_of(self.copy(self.LOG[:4])), now=NOW + 120)
-        newest = self.figures()
-        self.assertTrue(newest["measured"] and newest["records"])
         handler.rebuild_profile(self.store, STEAM_ID)
         return fuller, newest, self.figures()
 
@@ -2182,7 +2184,6 @@ class ShorterCopyTests(Uploads, unittest.TestCase):
         self.assertTrue(handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 240, lookup_name=named("Mr. Bean!"))["new"])
         self.assertEqual(self.figures(), full)
 
-    @unittest.expectedFailure  # open gap: an upload replaces the run with its own parse; a rebuild brings them back
     def test_an_upload_without_the_log_keeps_the_published_figures(self):
         self.ingest(body_of(self.copy(self.LOG)))
         full = self.figures()

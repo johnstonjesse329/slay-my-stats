@@ -3613,3 +3613,48 @@ def test_card_verdict_accepts_price_unknown_only_where_neither_verdict_can_be_pr
         monkeypatch.setattr(cp, "_judge_afford", lambda *args: ("unproved", "planted"))
         monkeypatch.setattr(cp, "_settle_visit", stuck)
     assert bool(cp.rule_card_verdict(card_run(floors, pub))[1]) is proves
+
+
+# -- copies_kept: a poorer copy of a run removed nothing ----------------------
+
+FINISHED = log() + [{"q": 8, "f": 0, "t": 1, "k": "fight1", "a": {}}]
+HELP = [{"kind": "rest", "floor": 1, "options": ["HEAL", "SMITH"], "taken": "HEAL"}]
+MAPS = [{"act": 1, "width": 3, "height": 3, "points": [[0, 0, "Monster", []]]}]
+
+
+def kept_failures(data):
+    return [f["field"] for f in cp.failures(cp.check(data, GAME, {"copies_kept"})[2])]
+
+
+def test_a_run_holding_what_its_copies_give_passes(tmp_path):
+    pub = {**page(), "help": HELP, "maps": MAPS}
+    data = folder(tmp_path, pub, events=FINISHED, raw={**run_file(), "slay_my_stats_mod": {"help": HELP, "maps": MAPS}})
+    add_copy(data, run_file())  # sent again as a bare run file
+    checked, passed, found = cp.check(data, GAME, {"copies_kept"})
+    assert not cp.failures(found) and passed["copies_kept"] == 1
+
+
+def test_a_run_lacking_what_an_earlier_copy_gives_fails(tmp_path):
+    pub = {k: v for k, v in page().items() if k not in ("records", "measured")}
+    data = folder(tmp_path, pub, events=FINISHED, raw={**run_file(), "slay_my_stats_mod": {"help": HELP, "maps": MAPS}})
+    add_copy(data, run_file())
+    assert kept_failures(data) == ["help", "maps", "measured, records, logCut"]
+
+
+def test_a_copy_that_went_another_way_owes_the_page_nothing(tmp_path):
+    other = run_file()
+    other["map_point_history"][0][1]["player_stats"][0]["current_hp"] = 33
+    pub = {k: v for k, v in page().items() if k not in ("records", "measured")}
+    data = folder(tmp_path, pub, events=FINISHED, raw={**other, "slay_my_stats_mod": {"help": HELP}})
+    add_copy(data, run_file())
+    assert kept_failures(data) == []
+
+
+def test_an_older_snapshot_sent_late_is_not_the_published_copy():
+    finished, snapshot = run_file(), run_file()
+    snapshot["map_point_history"] = [snapshot["map_point_history"][0][:-1]]
+    snapshot["map_point_history"][0].insert(0, node("monster", 75))  # three floors, so publishable
+    finished["map_point_history"][0].insert(0, node("monster", 75))
+    cp.use_game(GAME)
+    assert cp.published_copy([finished, snapshot]) is finished
+    assert cp.published_copy([snapshot, finished]) is finished
