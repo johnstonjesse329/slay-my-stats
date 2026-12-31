@@ -502,8 +502,8 @@ def _ready_checks(repo, cfg, data, branch, sha, summary, with_, requeue):
     return summary, with_
 
 
-# A deploy redoes stored data when a number differs from the stage's rebuild marker, a lower one too: that would
-# put an older reading over published numbers (and a parser rebuild saves no backup), so it ships as a new number.
+# A deploy redoes stored data when a number differs from its marker, which is only written once it finishes: going
+# back after an unfinished one matches the marker, so half-changed data would stay.
 DATA_VERSIONS = (("DERIVATION_VERSION", "infra/lambda/ingest/handler.py"), ("PARSER_VERSION", "run.py"))
 
 

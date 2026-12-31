@@ -233,7 +233,15 @@ function cardPopShow(trigger) {
     cardPopEl.setAttribute("aria-hidden", "true");
     document.body.appendChild(cardPopEl);
   }
+  // A table row's counted versions and runs (data-card-since) read under the face.
+  const since = trigger.dataset.cardSince;
   cardPopEl.innerHTML = face;
+  if (since) {
+    const note = document.createElement("div");
+    note.className = "card-pop-since";
+    note.textContent = since;
+    cardPopEl.appendChild(note);
+  }
   cardPopEl.style.visibility = "hidden";
   cardPopEl.classList.add("open");
   const anchor = trigger.querySelector("img") || trigger;

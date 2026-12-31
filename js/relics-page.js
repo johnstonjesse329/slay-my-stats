@@ -183,24 +183,19 @@ function renderRelicsTable() {
   </tr>` : "";
   // A fixed-layout table takes its column widths from its first row, the colspan group heading,
   // so they are pinned in a colgroup: the name and rarity lead, the figure columns share the rest.
-  let colgroup = table.querySelector("colgroup");
-  if (!colgroup) {
-    colgroup = document.createElement("colgroup");
-    table.insertBefore(colgroup, table.firstChild);
-  }
   // With one block on show (phones), its columns line up with the first nine cols either way.
   const shown = PICK_ONE_BLOCK_MQ.matches ? cols.slice(0, figures.length + 2) : cols;
   const [nameWidth, rarityWidth] = shown.length > figures.length + 2 ? [15, 8] : [20, 8];
-  const figureWidth = (100 - nameWidth - rarityWidth) / (shown.length - 2);
-  // The classes carry the widths dashboard.css sets on phones and tablets.
-  colgroup.innerHTML = shown.map((c, k) =>
-    `<col class="${k === 0 ? "relics-col-name" : k === 1 ? "relics-col-rarity" : `relics-col-figure relics-col-${figures[(k - 2) % figures.length][0]}`}" style="width:${k === 0 ? nameWidth : k === 1 ? rarityWidth : figureWidth.toFixed(2)}%">`)
-    .filter((col, k) => !(k === 1 && PHONE_MQ.matches)).join("");
+  const figureWidth = ((100 - nameWidth - rarityWidth) / (shown.length - 2)).toFixed(2);
+  const sized = shown.map((c, k) => ({ key: k < 2 ? c.key : figures[(k - 2) % figures.length][0],
+    width: `${k === 0 ? nameWidth : k === 1 ? rarityWidth : figureWidth}%` }))
+    .filter((col, k) => !(k === 1 && PHONE_MQ.matches));
+  pickColgroup(table, sized.map(c => c.key), sized.map(c => c.width));
   const thead = document.getElementById("relics-thead");
   thead.innerHTML = groupRow + `<tr>${cols.map(c => {
     const cls = [c.align === "right" && "cards-num", c.you && "cards-you", c.all && "cards-all-col", c.key === "rarity" && "relics-rarity", c.groupStart && "cards-all-start",
       relicsSortKey === c.key && "cards-sorted"].filter(Boolean).join(" ");
-    return `<th${cls ? ` class="${cls}"` : ""} data-sort="${c.key}" tabindex="0">${c.label}${relicsSortKey === c.key ? (relicsSortDir < 0 ? " ▾" : " ▴") : ""}</th>`;
+    return `<th${cls ? ` class="${cls}"` : ""} data-sort="${c.key}" tabindex="0">${sortHeadHtml(c.label, relicsSortKey === c.key && relicsSortDir)}</th>`;
   }).join("")}</tr>`;
   thead.querySelectorAll("th[data-sort]").forEach(th => {
     th.addEventListener("click", () => {
@@ -217,7 +212,7 @@ function renderRelicsTable() {
   // A few hundred relics, built a chunk at a time (fillTableProgressively).
   const relicRowHtml = r => {
     const src = relicImgSrc(r.id);
-    const pic = src ? `<img loading="lazy" src="${thumbSrc(src)}" alt="" class="fav-pic">` : "";
+    const pic = src ? `<img loading="lazy" src="${thumbSrc(src)}" alt="" class="fav-pic">` : `<span class="fav-pic is-missing"></span>`;
     return `<tr>
       <td><span class="fav-item relics-name" data-relic-id="${r.id}" tabindex="0">${pic}${r.title}</span></td>
       <td class="relics-rarity" style="color:${RELIC_RARITY_COLOR[r.rarity] || "var(--text-dim)"}">${r.rarity}</td>

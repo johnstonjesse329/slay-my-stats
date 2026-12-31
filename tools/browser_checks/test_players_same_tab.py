@@ -118,7 +118,7 @@ def no_new_tab_links(d):
         assert not bad, f"{d.name} {path}: in-site links ask for a new tab: {bad[:5]}"
 
 
-def leave_and_back(d, path, prepare=None, y=700):
+def leave_and_back(d, path, prepare=None, y=700, link='a[href^="/u/"]'):
     """Open the page, prepare it, scroll, open a player, go Back. Returns (left, back): what was on screen each time."""
     d.go(path)
     if prepare:
@@ -130,17 +130,18 @@ def leave_and_back(d, path, prepare=None, y=700):
     left = state()
     assert left["y"] > 100, f"{d.name} {path}: nothing to scroll ({left['y']})"
     # A DOM click: a real one could scroll the link into view first and move the spot being tested.
-    d.page.evaluate("""() => [...document.querySelectorAll('#main-content a[href^="/u/"]')]
-        .find(a => a.getClientRects().length).click()""")
-    d.page.wait_for_url(lambda u: "/u/" in u, timeout=5000)
-    d.ready("/u/")
+    d.page.evaluate("""link => [...document.querySelectorAll('#main-content ' + link)]
+        .find(a => a.getClientRects().length).click()""", link)
+    target = "/op-runs" if "op" in link else "/u/"
+    d.page.wait_for_url(lambda u: target in u, timeout=5000)
+    d.ready(target)
     d.page.go_back()
     d.ready(path.split("?")[0])
     return left, state
 
 
-def expect_same_spot(d, path, prepare=None):
-    left, state = leave_and_back(d, path, prepare)
+def expect_same_spot(d, path, prepare=None, **how):
+    left, state = leave_and_back(d, path, prepare, **how)
     try:
         d.page.wait_for_function("y => Math.abs(scrollY - y) <= 2", arg=left["y"], timeout=5000)
     except Exception:
@@ -171,6 +172,7 @@ def sort_players(d):
 
 def back_players(d):
     expect_same_spot(d, "/players")
+    expect_same_spot(d, "/players", link="a.rs-op")
     expect_same_spot(d, "/players", lambda: sort_players(d))
 
     def page_two():
@@ -199,6 +201,8 @@ def back_op_runs(d):
 
 def back_home(d):
     expect_same_spot(d, "/")
+    # To a page that rewrites its own address as it loads: WebKit drops the left entry's history.state then.
+    expect_same_spot(d, "/", link=".showcase-op-all")
 
     def switch():
         before = d.page.evaluate(SHOWN)

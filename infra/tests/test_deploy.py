@@ -1149,7 +1149,6 @@ class ProfileRebuildGuard(unittest.TestCase):
     def setUp(self):
         self.inputs = {"parser_version": 7, "derivation": 3, "known_ids_sha256": "new"}
         self.s3 = mock.Mock()
-        self.s3.put_object.return_value = {"ETag": '"narrowed"'}
         mocks = (
             mock.patch("boto3.client", return_value=self.s3),
             mock.patch.object(deploy, "profile_rebuild_inputs", return_value=self.inputs),
@@ -1183,7 +1182,7 @@ class ProfileRebuildGuard(unittest.TestCase):
                 self.assertTrue(all(arg[-1] == deploy.DATA_BUCKETS["prod"] for arg in args))
                 self.s3.put_object.assert_called_with(Bucket=deploy.DATA_BUCKETS["prod"], Key=deploy.PROFILE_REBUILD_KEY,
                                                         Body=json.dumps(self.inputs).encode(), ContentType="application/json",
-                                                        IfMatch='"narrowed"')
+                                                        IfMatch='"old"')
 
     def test_a_changed_log_reading_alone_re_reads_stored_logs_without_a_raw_reparse(self):
         self.marker({**self.inputs, "derivation": 2})
@@ -1199,7 +1198,7 @@ class ProfileRebuildGuard(unittest.TestCase):
                          / f"prod-derivation3-{(deploy.CURRENT_COMMIT or 'unknown')[:7]}")
         self.s3.put_object.assert_called_with(Bucket=deploy.DATA_BUCKETS["prod"], Key=deploy.PROFILE_REBUILD_KEY,
                                                 Body=json.dumps(self.inputs).encode(), ContentType="application/json",
-                                                IfMatch='"narrowed"')
+                                                IfMatch='"old"')
 
     def test_a_marker_from_before_the_log_reading_was_versioned_rebuilds(self):
         old = {k: v for k, v in self.inputs.items() if k != "derivation"}
@@ -1253,10 +1252,6 @@ class ProfileRebuildGuard(unittest.TestCase):
             self.assertEqual(deploy.main(), 1)
         stamped.assert_not_called()
 
-    def assertOnlyMarkedUnfinished(self):
-        self.s3.put_object.assert_called_once()
-        self.assertEqual(json.loads(self.s3.put_object.call_args.kwargs["Body"])["reason"], deploy.UNFINISHED)
-
     def main_with_rebuild(self):
         """deploy.main() with everything but the rebuild mocked: (exit code, the Gamma OK stamp)."""
         stamped = mock.Mock()
@@ -1284,14 +1279,14 @@ class ProfileRebuildGuard(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(deploy.run.call_count, 1)  # the log pass never started
         stamped.assert_not_called()
-        self.assertOnlyMarkedUnfinished()
+        self.s3.put_object.assert_not_called()
 
     def test_a_failed_raw_reparse_with_no_log_pass_pending_still_only_warns(self):
         self.marker({**self.inputs, "parser_version": 6})
         deploy.run.side_effect = deploy.DeployError("strict reparse failed")
         code, stamped = self.main_with_rebuild()
         self.assertEqual(code, 0)
-        self.assertOnlyMarkedUnfinished()
+        self.s3.put_object.assert_not_called()
 
     def test_a_backfill_that_was_required_but_could_not_be_worked_out_fails_the_deploy(self):
         # the inputs cannot be read, so whether the log pass is owed is unknown: not certified
@@ -1306,13 +1301,13 @@ class ProfileRebuildGuard(unittest.TestCase):
         self.s3.get_object.side_effect = ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
         deploy.rebuild_held_runs("gamma")
         self.assertEqual(deploy.run.call_count, 3)  # a missing marker has no log reading to compare
-        self.assertEqual(self.s3.put_object.call_args_list[0].kwargs["IfNoneMatch"], "*")
+        self.assertEqual(self.s3.put_object.call_args.kwargs["IfNoneMatch"], "*")
 
     def test_failed_rebuild_saves_no_marker(self):
         self.marker({**self.inputs, "parser_version": 6})
         deploy.run.side_effect = [None, deploy.DeployError("stats recount failed")]
         deploy.rebuild_held_runs("gamma")
-        self.assertOnlyMarkedUnfinished()   # the profile pass finished: only the recount is owed
+        self.s3.put_object.assert_not_called()
 
 
     def test_the_inputs_validation_returned_are_not_worked_out_again(self):
@@ -1356,7 +1351,6 @@ class FakeMarkerStore:
             raise ClientError({"Error": {"Code": "PreconditionFailed"}}, "PutObject")
         self.body = Body
         self.writes += 1
-        return {"ETag": str(self.writes)}
 
 
 def fake_build(args):
@@ -1376,7 +1370,7 @@ class PushThenDeploy(unittest.TestCase):
     LINE = f"refs/heads/gamma {SHA} refs/heads/gamma {'0' * 40}\n"
     WRITERS = ("smoke_test_ingest", "upload_changed_dist", "upload_art_object", "invalidate", "smoke_test_site",
                "rebuild_held_runs", "record_gamma_ok", "save_art_manifest",
-               "clear_stage_ok", "record_stage_ok", "mark_unfinished")
+               "clear_stage_ok", "record_stage_ok")
 
     real_record = staticmethod(deploy.record_validated)
     real_is_validated = staticmethod(deploy.is_validated)
@@ -1608,7 +1602,6 @@ class PushThenDeploy(unittest.TestCase):
                         order.append("cdk deploy")
                     return mock.Mock(stdout="[~] changed")
                 with mock.patch.object(deploy, "rebuild_held_runs", self.real_rebuild), \
-                        mock.patch.object(deploy, "mark_unfinished", self.real_unfinished), \
                         mock.patch("boto3.client", return_value=s3):
                     self.assertEqual(self.live(stage, run), 0, self.err.getvalue())
                 self.assertEqual(order, ["build", "clear_stage_ok", "cdk deploy", "smoke_test_ingest",
@@ -1617,7 +1610,6 @@ class PushThenDeploy(unittest.TestCase):
                 s3.get_object.assert_any_call(Bucket=deploy.DATA_BUCKETS[stage], Key=deploy.PROFILE_REBUILD_KEY)
 
     real_mark = staticmethod(deploy.mark_rollback)
-    real_unfinished = staticmethod(deploy.mark_unfinished)
 
     NEW = {"parser_version": 8, "derivation": 4, "stats_layout": "2", "known_ids_sha256": "k"}
     OLD = {"parser_version": 7, "derivation": 3, "stats_layout": "1", "known_ids_sha256": "k"}
@@ -1637,8 +1629,7 @@ class PushThenDeploy(unittest.TestCase):
             return f"{name} = {self.tip[key]}  # why" if isinstance(self.tip, dict) and key in self.tip else ""
         for p in (mock.patch("boto3.client", return_value=self.s3), mock.patch.object(deploy, "git", git),
                   mock.patch.object(deploy, "rebuild_held_runs", self.real_rebuild),
-                  mock.patch.object(deploy, "mark_rollback", self.real_mark),
-                  mock.patch.object(deploy, "mark_unfinished", self.real_unfinished)):
+                  mock.patch.object(deploy, "mark_rollback", self.real_mark)):
             p.start()
             self.addCleanup(p.stop)
 
@@ -1669,7 +1660,7 @@ class PushThenDeploy(unittest.TestCase):
     def test_back_then_forward_rebuilds_every_profile_once(self):
         self.stage_marker(self.NEW)
         self.assertEqual(self.switch(self.OLD, rollback=True), (0, ["rebuild_stats.py"]))
-        self.assertEqual(self.s3.marker, {**self.OLD, "derivation": 0, "rolled_back": True})
+        self.assertEqual(self.s3.marker, {**self.OLD, "rolled_back": True})
         self.assertEqual(self.switch(self.NEW), (0, ["--all", "--measured", "rebuild_stats.py"]))
         self.assertEqual(self.s3.marker, self.NEW)
         self.assertEqual(self.switch(self.NEW), (0, []))
@@ -1689,10 +1680,9 @@ class PushThenDeploy(unittest.TestCase):
         self.calls.upload_changed_dist.side_effect = deploy.DeployError("upload failed")
         self.assertEqual(self.switch(newer_parser)[0], 1)
         self.calls.upload_changed_dist.side_effect = None
-        owed = {**newer_parser, "rolled_back": True, "reason": deploy.UNFINISHED}
-        self.assertEqual(self.s3.marker, owed)
+        self.assertEqual(self.s3.marker, self.OLD)
         self.assertEqual(self.switch(self.OLD, rollback=True), (0, ["rebuild_stats.py"]))
-        self.assertEqual(self.s3.marker, {**self.OLD, "rolled_back": True, "reason": deploy.UNFINISHED})
+        self.assertEqual(self.s3.marker, {**self.OLD, "rolled_back": True})
         self.assertEqual(self.switch(newer_parser), (0, ["--all", "rebuild_stats.py"]))
 
     def test_an_unreadable_tip_flags(self):
@@ -1707,15 +1697,15 @@ class PushThenDeploy(unittest.TestCase):
     def test_a_rollback_while_a_re_read_is_owed_keeps_it_owed(self):
         self.stage_marker(self.OLD)   # derivation 3; the commit with 4 never finished its pass
         self.switch(self.NEW, rollback=True)
-        self.assertEqual(self.s3.marker["derivation"], 0)
+        self.assertEqual(self.s3.marker["derivation"], 3)
         self.assertIn("--measured", self.switch(self.NEW)[1])
 
-    def test_a_second_rollback_keeps_the_flag_and_the_owed_log_re_read(self):
+    def test_a_second_rollback_keeps_the_flag_and_the_lower_log_reading(self):
         self.stage_marker(self.NEW)
         self.switch(self.OLD, rollback=True)
         for inputs in (self.NEW, self.OLD):   # forward to a middle commit, then one whose inputs match
             self.assertEqual(self.switch(inputs, rollback=True), (0, ["rebuild_stats.py"]))
-            self.assertEqual(self.s3.marker, {**inputs, "derivation": 0, "rolled_back": True})
+            self.assertEqual(self.s3.marker, {**inputs, "derivation": 3, "rolled_back": True})
 
     def test_a_missing_or_unreadable_marker_counts_as_no_log_reading(self):
         for value in (None, "not json", {**self.OLD, "derivation": "3"}):
@@ -1749,7 +1739,7 @@ class PushThenDeploy(unittest.TestCase):
         flagged = {**self.NEW, "rolled_back": True}
         self.stage_marker(flagged)
         self.switch(self.NEW, fail="rebuild_profiles.py")
-        self.assertEqual(self.s3.marker, {**flagged, "reason": deploy.UNFINISHED})
+        self.assertEqual(self.s3.marker, flagged)
 
     def test_a_validated_commit_skips_the_browser_checks_in_the_deploy(self):
         with mock.patch.object(deploy, "is_validated", return_value=True):
@@ -1940,7 +1930,7 @@ class ArtDeploy(unittest.TestCase):
         self.s3.put_object.return_value = {"ETag": '"baseline"'}
         self.assertEqual(deploy.read_art_manifest(self.s3, self.bucket, self.art), (self.art, '"baseline"'))
         self.assertEqual(json.loads(self.s3.put_object.call_args.kwargs["Body"]), self.art)
-        self.assertEqual(self.s3.put_object.call_args_list[0].kwargs["IfNoneMatch"], "*")
+        self.assertEqual(self.s3.put_object.call_args.kwargs["IfNoneMatch"], "*")
 
     def test_existing_manifest_skips_remote_art_listing(self):
         self.s3.get_object.return_value = {"Body": io.BytesIO(json.dumps(self.art).encode()), "ETag": '"art"'}
