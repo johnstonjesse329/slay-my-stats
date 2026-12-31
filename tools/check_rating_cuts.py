@@ -1,7 +1,7 @@
 """Reads every stored run's act and run ratings with the page's own code (tools/number_checks/page_harness.js,
 "ratings") and with tools/power_curve/fight_demand.py and run_db.py, holds them together, and counts what differs
 from --base (the code at that git revision). --demand reads another cuts file instead, such as the
-fight_demand.json a local build carries. Exit 1 when the copies disagree on any run.
+fight_demand.json a local build carries. Exit 1 when the copies disagree on any run, or when there is no run to compare.
 
     python tools/check_rating_cuts.py --site <folder with users/*/YYYY-MM.json.gz and _fight-demand.json.gz>
 
@@ -49,6 +49,12 @@ def db_word(word):
     return "Unrated" if not word else "OP" if word[1] else ending.WORDS[word[0]]
 
 
+def failed(counts):
+    """A disagreement, or nothing compared: dread and Fur Coat runs are not held against Python."""
+    nothing = counts["runs"] <= counts["Fur Coat runs"]
+    return nothing or any(counts[w] for w in counts if w.startswith("DISAGREE"))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--site", type=Path, required=True)
@@ -63,6 +69,9 @@ def main():
     profiles = collections.defaultdict(list)
     for path in sorted(users.glob("*/????-??.json.gz")):
         profiles[path.parent.name].append(path)
+    if not profiles:
+        print(f"FAIL no run compared: no */????-??.json.gz under {users}")
+        return 1
     counts, examples, nodes = collections.Counter(), collections.defaultdict(list), {}
 
     def note(what, who):
@@ -133,9 +142,9 @@ def main():
         print(f"{what}: {counts[what]}")
         for example in examples[what]:
             print(f"    {example}")
-    failed = any(counts[w] for w in counts if w.startswith("DISAGREE"))
-    print("FAIL" if failed else "OK")
-    return 1 if failed else 0
+    bad = failed(counts)
+    print("FAIL" if bad else "OK")
+    return 1 if bad else 0
 
 
 if __name__ == "__main__":

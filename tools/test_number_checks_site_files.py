@@ -809,3 +809,19 @@ def test_an_all_character_row_kept_for_a_removed_run_is_not_counted_as_passed(si
     without_rows = check(site, "hall", made(site))
     assert without_rows[1] == [] and without_rows[0] == n
     assert unjudged[0].rows == without_rows[2][0].rows + 2
+
+
+# Floats leave a guard or pace one step off the cut it sits exactly on; neither side of it counts.
+ON_CUT = {"guard": [0.764, 3.4], "pace": [0.874, 1.196]}
+
+
+@pytest.mark.parametrize("guard", [(0.1 + 0.2 + 2.1) + 1, (147.98 + 1) / 195])
+def test_guard_exactly_on_a_cut_is_mid(guard):
+    assert guard not in ON_CUT["guard"]
+    assert sf.band(guard, ON_CUT["guard"]) == "meeting"
+    assert sf.verdict(1.0, guard, ON_CUT) == "meeting"
+
+
+def test_pace_exactly_on_the_fast_cut_does_not_lift_a_mid():
+    assert 23.92 / 20 > 1.196
+    assert sf.verdict(23.92 / 20, 1.5, ON_CUT) == "meeting"
