@@ -19,7 +19,8 @@ The rules share a time budget; one that takes long is named as slow without an a
 warning_line() reads it for release.py run. An alert is shown when a rule fails for a run that
 is not one of the rule's known mistakes and that tools/daily_data_check_accepted.json does not account for, when a rule checked nothing, was
 skipped, raised or ran out of time, or when the check
-could not finish; the same set of failures is shown once. Only the tool's own messages are logged: any
+could not finish. It also fails when the upload check's test account (TEST_SLUG), which belongs on gamma only, is
+in the live data; nothing of that account is excepted here. The same set of failures is shown once. Only the tool's own messages are logged: any
 other exception may name an account, so its type and place only.
 
 The accepted list holds conditions, never runs or players: {"rule", "version", "field", "reason"}.
@@ -47,6 +48,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import run_lock  # noqa: E402
 from daily_tests import default_popup, previous_result, write_json  # noqa: E402
+from upload_check import TEST_SLUG  # noqa: E402
 
 cp = None  # check_published, imported only once the daily tests and any deploy are done with the worktree
 
@@ -511,7 +513,7 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
         popup(TITLE, f"The previous daily data check did not finish.\nLog: {(previous or {}).get('log', 'none')}")
     scratch = cache_root / "data-check"
     failing, empty, problem, by_rule, note = [], [], "", {}, ""
-    known = {}
+    known, test_here = {}, False
     skipped, crashed, unfinished_rules, slow_rules = {}, {}, [], {}
     write_json(last, result)
     with open(log_path, "a", encoding="utf-8") as log:
@@ -534,7 +536,8 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
             # read before the rules run, so a file changed while they do still counts as changed
             hashes = registry.ignored_hashes(root, cp.RULES)
             shutil.rmtree(scratch, ignore_errors=True)  # a run that died left its folder
-            checked, passed, found, empty = check(Watched(client or connect(), deploy_lock), db,
+            s3 = Watched(client or connect(), deploy_lock)
+            checked, passed, found, empty = check(s3, db,
                                                   scratch / f"{started:%Y%m%d-%H%M%S}", cache_root, started, say,
                                                   workers, wait, sleep)
             say(cp.report(set(cp.BY_NAME), checked, passed, found, check_least=True)[0])
@@ -555,6 +558,10 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
             if slow_rules:
                 say(f"slow rules, over {SLOW_S} s: {', '.join(f'{r} {s} s' for r, s in slow_rules.items())}")
             parts = []
+            test_here = any(k == f"users/{TEST_SLUG}.json.gz" or k.startswith(f"users/{TEST_SLUG}/")
+                            for k in s3.modified)
+            if test_here:
+                parts.append(f"the upload check's test account {TEST_SLUG} is in the live data")
             if crashed:
                 parts.append("could not run: " + "; ".join(f"{r} ({', '.join(w)})" for r, w in crashed.items()))
             if unfinished_rules:
@@ -574,7 +581,7 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
         verdict = ("error" if problem.startswith("could not finish")
-                   else "failed" if failing or empty or skipped or unfinished_rules
+                   else "failed" if failing or empty or skipped or unfinished_rules or test_here
                    else "error" if crashed else "passed")
         say(f"--- {verdict}")
     result.pop("previous", None)

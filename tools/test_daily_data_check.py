@@ -690,3 +690,26 @@ def test_a_row_the_check_cannot_judge_fails_the_day(tmp_path, monkeypatch, capsy
     rc, shown, last, _ = run(tmp_path, bucket())
     assert (rc, last["verdict"], last["failures_by_rule"]) == (1, "failed", {"gold_gained": 1})
     assert "could not judge 1 rows" in capsys.readouterr().out and "gold_gained 1" in shown[0]
+
+
+@pytest.mark.parametrize("key", ["users/uploadchecktest.json.gz", "users/uploadchecktest/2026-09.json.gz",
+                                 "users/uploadchecktest/other.txt"])
+def test_the_upload_testers_account_in_the_live_data_fails_the_day(tmp_path, key):
+    objects = bucket()
+    objects[key] = packed({"runs": []} if "/2026" in key else {})
+    rc, shown, last, _ = run(tmp_path, objects)
+    assert (rc, last["verdict"]) == (1, "failed")
+    assert "test account uploadchecktest is in the live data" in shown[0]
+
+
+def test_a_look_alike_account_in_the_live_data_is_not_the_testers(tmp_path):
+    objects = bucket()
+    objects["users/uploadchecktest2.json.gz"] = packed({})
+    assert run(tmp_path, objects)[0] == 0
+
+
+def test_the_upload_testers_findings_are_not_excepted_in_the_live_data(tmp_path):
+    objects = {k.replace(made.SLUG, "uploadchecktest"): v for k, v in bucket(wrong_page()).items()}
+    objects[f"ids/{made.ACCOUNT}.json.gz"] = packed({"slug": "uploadchecktest"})
+    rc, _, last, _ = run(tmp_path, objects)
+    assert (rc, last["verdict"], last["failures_by_rule"].get("hp_entering")) == (1, "failed", 1)

@@ -126,11 +126,36 @@ def test_the_exception_is_not_the_live_sites(tmp_path, monkeypatch, capsys):
     assert rc == 1 and last["failures_by_rule"], capsys.readouterr().out
 
 
-def test_the_upload_testers_exception_is_one_rule_on_named_runs():
-    found = {"player": None, "rule": "relic_rolls", "run": "uploadchecktest", "ts": 1798563291, "expected": 0}
-    assert t.excepted(found)
-    for change in ({"run": "someone-else"}, {"ts": 1798563292}, {"rule": "gold_gained"}):
-        assert not t.excepted({**found, **change}), change
+def upload_tester(slug):
+    """Made-up data for the profile `slug` whose published gold total is one off its run file."""
+    pub = daily.page()
+    pub["goldGained"] += 1
+    objects = {k.replace(made.SLUG, slug): v for k, v in daily.bucket(pub).items()}
+    objects[f"ids/{made.ACCOUNT}.json.gz"] = daily.packed({"slug": slug})
+    return objects
+
+
+def test_the_upload_testers_account_is_left_out_and_counted(tmp_path, capsys):
+    rc, out = run(tmp_path, capsys, upload_tester("uploadchecktest"), "gold_gained")
+    assert rc == t.PASSED and "account uploadchecktest: " in out and ": 1 runs left out" in out, out
+    rc, out = run(tmp_path, capsys, gold(), "gold_gained")   # said with nothing of it there too
+    assert rc == t.PASSED and ": 0 runs left out" in out, out
+
+
+@pytest.mark.parametrize("slug", ["someone-else", "uploadchecktest2", "uploadchecktest-2"])
+def test_the_same_fault_in_another_profile_still_fails(tmp_path, capsys, slug):
+    rc, out = run(tmp_path, capsys, upload_tester(slug), "gold_gained")
+    assert (rc, t.failed_rules(out)) == (t.FAILED, ["gold_gained"]), out
+
+
+def test_the_testers_findings_are_left_out_of_every_rule_by_exact_slug():
+    found = {"rule": "any", "run": "uploadchecktest", "ts": 1, "field": "x", "expected": 0}
+    assert t.of_upload_tester(found)
+    assert t.of_upload_tester({**found, "run": "site", "field": "players[uploadchecktest].chars"})
+    for change in ({"run": "someone-else"}, {"run": "uploadchecktest2"}, {"run": "site"},
+                   {"run": "site", "field": "players[uploadchecktest2].chars"},
+                   {"run": "site", "field": "players[uploadchecktest-2].chars"}):
+        assert not t.of_upload_tester({**found, **change}), change
 
 
 def overview_bucket():
