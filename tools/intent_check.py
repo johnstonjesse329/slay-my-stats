@@ -108,7 +108,7 @@ def spec_path(branch: str) -> str:
 
 
 TOP_KEYS = {"branch", "summary", "acceptance", "player", "rederive", "reparse", "checks", "numbers"}
-CHECK_KEYS = {"name", "path", "viewport", "ready_when", "steps", "expect", "upload_stub", "patch_runs", "hall_stub", "touch", "hold_months", "engine"}
+CHECK_KEYS = {"name", "path", "viewport", "ready_when", "steps", "expect", "upload_stub", "patch_runs", "hall_stub", "fight_demand_stub", "touch", "hold_months", "engine"}
 ENGINES = ("chromium", "webkit")
 UPLOAD_STAMP_RX = re.compile(r"\d{8}T\d{6}Z")  # never the whole name: its random suffix is a lookup token
 STEP_KEYS = {"click", "tap", "select", "fill", "wait_for", "pick_files", "scroll", "swipe"}
@@ -222,6 +222,13 @@ def _validate_hall_stub(where: str, v) -> list[str]:
     return _unknown(f"{where} hall_stub", v, HALL_KEYS)
 
 
+def _validate_demand_stub(where: str, v) -> list[str]:
+    if not (isinstance(v, dict) and set(v) == {"encounters", "cuts"} and all(isinstance(x, dict) and x for x in v.values())):
+        return [f"{where}: fight_demand_stub is the fight figures the page reads: non-empty \"encounters\" and \"cuts\" "
+                "objects, nothing else"]
+    return []
+
+
 def _validate_expect(where: str, e) -> list[str]:
     if not isinstance(e, dict):
         return [f"{where}: an expectation is an object like {{\"selector\": \"...\", \"count\": 1}}"]
@@ -309,6 +316,8 @@ def validate_spec(obj, branch: str) -> list[str]:
             out += _validate_patch_runs(where, c["patch_runs"])
         if "hall_stub" in c:
             out += _validate_hall_stub(where, c["hall_stub"])
+        if "fight_demand_stub" in c:
+            out += _validate_demand_stub(where, c["fight_demand_stub"])
         if "touch" in c and not isinstance(c["touch"], bool):
             out.append(f"{where}: touch must be true or false")
         if "hold_months" in c and not isinstance(c["hold_months"], bool):
@@ -1119,6 +1128,35 @@ def _stub_hall(page, doc: dict) -> dict:
     return state
 
 
+# ---- Fixed fight figures ----
+#
+# `fight_demand_stub` gives a check its own winners' averages and rating cuts, which the live ones replace every night.
+# The page reads them from two places: the bundle's catalog.json (all a local build has) and, on gamma and prod,
+# /users/_fight-demand.json.gz, which replaces the catalog's. Both are answered in the browser only.
+
+def _stub_demand(page, doc: dict) -> dict:
+    """Serve `doc` as the page's fight figures. Returns a state dict: `served` counts the catalogs it went into (the
+    caller fails the check when there was none), `error` holds the first reason it could not."""
+    state = {"served": 0, "error": None}
+
+    def live(route):
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(doc))
+
+    def catalog(route):
+        try:
+            real = route.fetch()
+            got = json.loads(gunzip_if_needed(real.body()))
+            got["fightDemand"] = doc
+            route.fulfill(status=real.status, content_type="application/json", body=json.dumps(got).encode("utf-8"))
+            state["served"] += 1
+        except Exception as e:
+            state["error"] = state["error"] or f"{type(e).__name__}: {str(e).splitlines()[0][:160] if str(e) else ''}"
+            route.abort()   # never the bundled figures
+    page.route(re.compile(r"/users/_fight-demand\.json\.gz(\?.*)?$"), live)
+    page.route(re.compile(r"/catalog(\.[0-9a-f]+)?\.json(\?.*)?$"), catalog)
+    return state
+
+
 # ---- Patched runs ----
 #
 # `patch_runs` adds {"id": mod, "version": "1.0"} to the `mods` list of ONE run in the browser's in-flight copy of a
@@ -1230,6 +1268,7 @@ def _run_check(page, chk: dict, url: str, label: str, baseline: bool, res: Resul
     charts = (ChartUpdates(page, url, MONTH_RX if chk.get("hold_months") else None)
               if any("chart_updates" in e for e in chk["expect"]) else None)
     hall = _stub_hall(page, chk["hall_stub"]) if "hall_stub" in chk else None
+    demand = _stub_demand(page, chk["fight_demand_stub"]) if "fight_demand_stub" in chk else None
     try:
         page.goto(url, wait_until="domcontentloaded", timeout=GOTO_TIMEOUT_MS)
     except Exception as e:
@@ -1243,6 +1282,10 @@ def _run_check(page, chk: dict, url: str, label: str, baseline: bool, res: Resul
             return stall
         res.fail(f"{label}: {url}: {chk['ready_when']} never became visible: the page never reached its loaded state, "
                  "so nothing was asserted" + (f" (second try: {stall[0]} {stall[1]})" if stall else ""), True)
+        return
+    if demand is not None and (not demand["served"] or demand["error"]):
+        res.fail(f"{label}: {url}: fight_demand_stub: the page's catalog.json was not replaced"
+                 + (f" ({demand['error']})" if demand["error"] else "") + ": inconclusive, nothing was asserted", True)
         return
     if patch is not None and (patch["applied"] < 1 or patch["error"]):
         res.fail(f"{label}: {url}: patch_runs could not patch its run (patched {patch['applied']}"

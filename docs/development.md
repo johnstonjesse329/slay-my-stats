@@ -587,7 +587,8 @@ python tools/number_check.py
 ```
 
 It copies gamma's stored data (read only), rebuilds the copy with the checkout's code, runs
-`release_data_check.py` on it and records the verdict with a digest of the tracked code and the rebuild inputs.
+`release_data_check.py` on it and records the verdict with a digest of the rebuild inputs and of the code that makes
+or checks numbers (the files the page rules list, and the checks; not the release tooling).
 `release.py run` refuses such a release when there is no record, the check failed, or the digest differs from the
 tip's. When `release_data_check.py` could not judge or ran out of time (exit 2 or 3), the record says unchecked,
 and a person may accept it with `release.py waive number --reason "..."`. `--data <folder>` checks a copy already
@@ -609,7 +610,8 @@ from before. After an interruption, plain `run` carries on from what is already 
 `run --dry-run` lists the steps. Exit codes: 0 done, 1 failed, 2 could not check, 3 waiting for approval.
 `run` and `merge` start by reading the month's spend from the `slay-my-stats-kill-switch` budget
 (`tools/spend_check.py`) and stop when that plus the release's estimated cost is over $3.50 (70% of $5), or when the
-budget cannot be read. `--spend-ok "<reason>"` goes on anyway and is logged in
+budget cannot be read. A rebuild and its backups are counted only when the release changes a file a rebuild reads.
+`--spend-ok "<reason>"` goes on anyway and is logged in
 `local_data/deploy-logs/spend-ok.log`. `undo`, a plain `run` of an undo release, `run --continue` and `--dry-run`
 only warn.
 
@@ -636,6 +638,12 @@ full wins, and the upload path's site files are `full`. `ready` and `run` read t
 `release.py run` runs `--release --changed` with the `origin/main` commit, so only the tests the release's changes
 need run. `--all-tests "<reason>"` runs every test instead. The approval file says which ran (`scoped: <domains>` or
 `full suite`).
+
+After a small fix, the next `run` does not repeat every file that passed (`tools/carry.py`). A pass is carried only
+on the same `origin/main` and the same game data, and only when nothing the test file reaches, through the whole import
+chain or a file it names, has changed. A test that can open a file under a name built at run time always reruns. A
+changed file no test can be linked to, or a change to how tests run, drops every pass. The approval file says how many
+were carried. `release.py ready` also runs the tests of the modules the branch changed.
 A file no domain owns is refused by `ready` and stops `run`: the coordinator maps it in that file. A branch that
 changes a tool also runs the tool list guards (`GUARDS` in `tools/select_tests.py`) at `ready`. Output is in
 `output/releases/<release id>.tests-<pid>.log`. The release worktree must have no uncommitted files when it starts, and one that gained any while

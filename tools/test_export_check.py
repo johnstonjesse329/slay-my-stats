@@ -303,6 +303,10 @@ class Child(unittest.TestCase):
 RUNNER = """import os, sys
 print("tools/a.py  3  2  0  1  0  0.5  OK")
 print("tools/b.py  1  1  0  0  0  0.1  OK")
+if any(a.endswith("test_new.py") for a in sys.argv):
+    print("tools/test_new.py  1  0  1  0  0  0.1  FAIL")
+    print("NEW FAILURE tools/test_new.py::test_broken: boom")
+    sys.exit(1)
 assert os.environ["RUN_TESTS_LOCK_HELD"] == "1"   # no turn waited for or held
 print("TOTAL wall=0.0s workers " + sys.argv[sys.argv.index("--workers") + 1])
 if open("bad.txt").read() == "bad":
@@ -351,6 +355,12 @@ class Tree(unittest.TestCase):
                          (ec.FAIL, "tools/a.py::T::test_x"))
         self.remove()
 
+    def test_the_clone_sees_our_origin_main_not_the_local_branch(self):
+        sh(self.repo, "update-ref", "refs/remotes/origin/main", self.good)
+        ec.tree_tests(self.repo, self.good, self.wt, self.said.append)
+        self.assertEqual(sh(self.wt, "rev-parse", "origin/main").strip(), self.good)
+        self.remove()
+
     def test_a_changed_tool_adds_the_guard_the_selector_picks(self):
         """Planted mistake: the guard has no result row here, so leaving it out would pass and adding it cannot."""
         commit(self.repo, "bad.txt", "good")
@@ -362,6 +372,17 @@ class Tree(unittest.TestCase):
         self.remove()
         self.assertEqual(ec.tree_tests(self.repo, sha, self.wt, self.said.append, changed=("tools/new.py",)),
                          (ec.CANNOT, "no result row for tools/guard.py"))
+        self.remove()
+
+    def test_the_tests_of_what_changed_run_too(self):
+        """Planted mistake: the changed module's test fails, and only running it can show that."""
+        commit(self.repo, "tools/areas.py", "def guard_needed(t, changed):\n    return True\n"
+               "def pick(root, changed, have):\n    return ({'tools/test_new.py': 'x'} if 'tools/new.py' in changed else {}, '')")
+        commit(self.repo, "tools/test_new.py")
+        sha = commit(self.repo, "bad.txt", "good")
+        with mock.patch.dict(sys.modules, {"release_run": mock.Mock()}):
+            self.assertEqual(ec.tree_tests(self.repo, sha, self.wt, self.said.append, changed=("tools/new.py",)),
+                             (ec.FAIL, "tools/test_new.py::test_broken"))
         self.remove()
 
     def test_workers_phases_and_no_second_run(self):

@@ -681,6 +681,24 @@ class Scoped(World):
         self.assertIn("FULL SUITE requested: changes what every release tests", self.out())
         self.assertIn("- full test suite: passed", text)
 
+    def test_a_fix_keeps_the_passes_it_cannot_touch_and_no_other_change_does(self):
+        row = "tools/test_x.py 1 1 0 0 0 0.1 OK\ntools/test_y.py 1 0 1 0 0 0.1 FAIL\n"
+        self.fake.tests_out = row + "TOTAL collected=2 passed=1 failed=1\n"
+        self.fake.tests_rc = 1
+        self.mapped()
+        self.add({"dashboard.css": "a{}"})
+        with mock.patch.object(release_run.carry, "keep", lambda wt, passed, changed: (set(passed), "")):
+            self.go("a")
+            saved = release_run.carry.load(release_run.Run(self.work).passes_file())
+            self.assertEqual(saved["passed"], ["tools/test_x.py"])
+            self.go()
+            args = self.fake.tests_cmds[-1]
+            self.assertIn("--carried", args)
+            self.assertEqual(json.loads(Path(args[args.index("--carried") + 1]).read_text()), ["tools/test_x.py"])
+            self.write("power_data.json", "new")   # other game data: nothing is carried
+            self.go()
+            self.assertNotIn("--carried", self.fake.tests_cmds[-1])
+
     def test_asking_for_every_test_is_not_met_by_a_scoped_pass(self):
         self.run_args({"dashboard.css": "a{}"})
         self.assertEqual(self.go(all_tests="it changes every test"), 3, self.out())
@@ -1666,7 +1684,7 @@ class NumberGate(World):
         self.assertNotIn("ship gamma", self.fake.calls)
 
     def test_missing_failed_and_stale_records_are_refused_and_a_pass_ships(self):
-        self.add()
+        self.add({"run.py": "x = 1\n"})
         self.assertNotEqual(self.go("a"), 3, self.out())
         self.assertIn("no local number check is recorded", self.out())
         self.assertNotIn("ship gamma", self.fake.calls)
