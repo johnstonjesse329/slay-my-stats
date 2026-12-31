@@ -36,9 +36,9 @@ def fake(tmp_path, capsys):
 
 
 def test_high_spend_stops(fake):
-    rc, ran, out = fake(2.57, "merge", "a")
+    rc, ran, out = fake(4.00, "merge", "a")
     assert (rc, ran) == (1, [])
-    assert "$2.57" in out and "$3.00" in out and "ESTIMATE this release: $0.39" in out and "STOP" in out
+    assert "$4.00" in out and "$5.00" in out and "ESTIMATE this release: $0.39" in out and "STOP" in out
 
 
 def test_unreadable_stops(fake):
@@ -47,18 +47,18 @@ def test_unreadable_stops(fake):
 
 
 def test_override_passes_and_is_logged(fake, tmp_path):
-    rc, ran, _ = fake(2.57, "merge", "a", "--spend-ok", "hotfix")
+    rc, ran, _ = fake(4.00, "merge", "a", "--spend-ok", "hotfix")
     assert (rc, ran) == (0, ["merge"])
     assert "--spend-ok: hotfix" in (tmp_path / "local_data" / "deploy-logs" / "spend-ok.log").read_text(encoding="utf-8")
 
 
 def test_undo_only_warns(fake):
-    rc, ran, out = fake(2.57, "undo", "a")
+    rc, ran, out = fake(4.00, "undo", "a")
     assert (rc, ran) == (0, ["undo"]) and "WARNING" in out
 
 
 def test_low_spend_passes(fake):
-    rc, ran, out = fake(0.50, "merge", "a")
+    rc, ran, out = fake(3.00, "merge", "a")
     assert (rc, ran) == (0, ["merge"]) and "STOP" not in out
 
 
@@ -72,7 +72,7 @@ def test_run_wiring(fake, argv, undo, stops):
     state = {"release": {"kind": "undo"}} if undo else {}
     with mock.patch.object(release, "_run", lambda: runner), mock.patch.object(detach, "inside", lambda: True), \
             mock.patch.object(release, "read_state", lambda repo: state):
-        rc, _, _ = fake(2.57, "run", *argv)
+        rc, _, _ = fake(4.00, "run", *argv)
     assert (rc, ran) == ((1, []) if stops else (0, ["run"]))
 
 
@@ -85,9 +85,9 @@ def test_rerun_of_a_release_under_way_only_warns(fake, release_state):
     runner = mock.Mock(cmd_run=lambda *a, **kw: ran.append("run") or 0)
     with mock.patch.object(release, "_run", lambda: runner), mock.patch.object(detach, "inside", lambda: True), \
             mock.patch.object(release, "read_state", lambda repo: {"release": release_state}):
-        rc, _, out = fake(2.57, "run")
+        rc, _, out = fake(4.00, "run")
         assert (rc, ran) == (0, ["run"]) and "WARNING" in out
-        rc, _, _ = fake(2.57, "run", "a")   # naming branches builds a new release
+        rc, _, _ = fake(4.00, "run", "a")   # naming branches builds a new release
         assert (rc, ran) == (1, ["run"])
 
 

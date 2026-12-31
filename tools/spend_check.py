@@ -14,8 +14,8 @@ from pathlib import Path
 import ship
 
 BUDGET = "slay-my-stats-kill-switch"
-LIMIT = 3.00
-STOP_AT = 2.10   # 70% of LIMIT
+LIMIT = 5.00
+STOP_AT = 3.50   # 70% of LIMIT
 STAGES = ("gamma", "prod")
 BACKUP_GETS, REBUILD_GETS = 5_500, 10_000
 USD_PER_1000_GETS = 0.0004
