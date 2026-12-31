@@ -339,6 +339,25 @@ def test_a_row_over_its_ceiling_fails_unless_the_data_is_gammas(tmp_path, capsys
     assert "over the written ceiling of 1 rows, gold_gained: no record: 2 of 3 rows" in out, out
 
 
+def test_a_planted_row_over_its_ceiling_fails_the_daily_check_and_passes_for_gamma(tmp_path, capsys, monkeypatch,
+                                                                                 quiet):
+    accepted = tmp_path / "live.json"
+    accepted.write_text('{"accepted": []}', encoding="utf-8")
+    monkeypatch.setattr(ddc, "ACCEPTED", accepted)
+    unjudging(monkeypatch, Rows("no record (2)", 2))
+    only = cp.BY_NAME["gold_gained"]
+    monkeypatch.setattr(cp, "RULES", [only])
+    monkeypatch.setattr(cp, "BY_NAME", {only.name: only})
+    allow(quiet, rows=2)
+    rc, _, last, _ = daily.run(tmp_path, gold())
+    assert (rc, last["verdict"]) == (0, "passed"), capsys.readouterr().out
+    allow(quiet, rows=1)
+    rc, shown, last, _ = daily.run(tmp_path, gold())
+    assert (rc, last["verdict"]) == (1, "failed") and "gold_gained 2 rows" in last["reason"] and shown, last
+    assert "over the written ceiling of 1 rows, gold_gained: no record" in capsys.readouterr().out
+    assert run(tmp_path, capsys, gold(), "gold_gained")[0] == t.PASSED
+
+
 class Bucket:
     def __init__(self, refuse=""):
         self.refuse, self.keys = refuse, []

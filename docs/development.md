@@ -353,6 +353,8 @@ and `last.json` are in the repo folder's `local_data/daily_data_check/`. It show
 - rules unfinished after 10 minutes
 - a check that cannot finish, or a previous one that did not
 - the upload tester's account (`uploadchecktest`) being in the live data
+- rows a rule could not judge that are over their ceiling, or have none, in
+  `tools/release_data_check_accepted.json` (see Published numbers check)
 
 Event counts are compared with the log the site keeps (the publishable copy
 with the most events, the later on a tie). A figure that differs is listed as published from a shorter copy, not
@@ -789,8 +791,9 @@ Every run prints `Not proven: N rows`, N being all rows a rule could not judge, 
 player). The ceilings were measured on prod's data and gamma's rebuilt data does not stay within them, so on gamma's
 data rows over a ceiling, or with no entry, are only listed. On any other data they fail the check. A `--data` folder
 says its stage in `stage.txt` (the daily check's and `number_check.py`'s downloads write it); without one the stage is
-unknown and the ceilings are enforced. The release's own run and `number_check.py`'s download are gamma's, and the
-daily data check does not judge ceilings. An entry:
+unknown and the ceilings are enforced. The release's own run and `number_check.py`'s download are gamma's
+(`number_check.py --data` marks an unmarked copy as gamma's). The daily data check enforces the same ceilings on the
+live data. An entry:
 
 ```json
 {"rule": "<rule>", "unjudged": "<reason as printed>", "rows": 0, "reason": "<why>"}

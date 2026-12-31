@@ -20,7 +20,9 @@ warning_line() reads it for release.py run. An alert is shown when a rule fails 
 is not one of the rule's known mistakes and that tools/daily_data_check_accepted.json does not account for, when a rule checked nothing, was
 skipped, raised or ran out of time, or when the check
 could not finish. It also fails when the upload check's test account (TEST_SLUG), which belongs on gamma only, is
-in the live data; nothing of that account is excepted here. The same set of failures is shown once. Only the tool's own messages are logged: any
+in the live data; nothing of that account is excepted here. It also fails when rows a rule could not judge are over
+their ceiling, or have none, in tools/release_data_check_accepted.json ("unjudged"; see release_data_check.py). The
+same set of failures is shown once. Only the tool's own messages are logged: any
 other exception may name an account, so its type and place only.
 
 The accepted list holds conditions, never runs or players: {"rule", "version", "field", "reason"}.
@@ -517,6 +519,7 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
     failing, empty, problem, by_rule, note = [], [], "", {}, ""
     known, test_here = {}, False
     skipped, crashed, unfinished_rules, slow_rules = {}, {}, [], {}
+    over = Counter()
     write_json(last, result)
     with open(log_path, "a", encoding="utf-8") as log:
         def say(line):
@@ -534,6 +537,10 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
             import check_published
             cp = check_published
             entries = load_accepted(ACCEPTED)
+            # run as a script this module is __main__: the import below must get it, with cp set, not a second copy
+            sys.modules.setdefault("daily_data_check", sys.modules[__name__])
+            import release_data_check as ceilings
+            allowed = ceilings.load_unjudged(ceilings.ACCEPTED)
             from number_checks import registry
             # read before the rules run, so a file changed while they do still counts as changed
             hashes = registry.ignored_hashes(root, cp.RULES)
@@ -543,6 +550,7 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
                                                   scratch / f"{started:%Y%m%d-%H%M%S}", cache_root, started, say,
                                                   workers, wait, sleep)
             say(cp.report(set(cp.BY_NAME), checked, passed, found, check_least=True)[0])
+            over = ceilings.judge_unjudged(found, checked, allowed, say=say)
             unproven = [f for f in cp.stale(found) if not accepted(f, entries)]
             if unproven:
                 say(f"could not judge {len(unproven)} rows, {cp.STALE_WHY}: counted as failures")
@@ -572,6 +580,9 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
                 parts.append(f"nothing checked: {', '.join(empty)}")
             if skipped:
                 parts.append("skipped: " + "; ".join(f"{r} ({', '.join(w)})" for r, w in skipped.items()))
+            if over:
+                parts.append("not judged, over the written ceiling or with none: "
+                             + ", ".join(f"{r} {n} rows" for r, n in sorted(over.items())))
             problem = ". ".join(parts)
             if problem:
                 say(problem)
@@ -583,7 +594,7 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
         verdict = ("error" if problem.startswith("could not finish")
-                   else "failed" if failing or empty or skipped or unfinished_rules or test_here
+                   else "failed" if failing or empty or skipped or unfinished_rules or test_here or over
                    else "error" if crashed else "passed")
         say(f"--- {verdict}")
     result.pop("previous", None)

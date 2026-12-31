@@ -161,7 +161,7 @@ def print_not_proven(found: list, entries: list) -> int:
     return total
 
 
-def judge_unjudged(found: list, checked: Counter, entries: list, enforce: bool = True) -> Counter:
+def judge_unjudged(found: list, checked: Counter, entries: list, enforce: bool = True, say=print) -> Counter:
     """Prints every (rule, reason) not judged with its count; returns {rule: rows that fail the check}, which is
     the rows no ceiling covers when `enforce` is true and none when it is false."""
     left_out, totals, over, later = unjudged_rows(found), Counter(), Counter(), []
@@ -179,16 +179,16 @@ def judge_unjudged(found: list, checked: Counter, entries: list, enforce: bool =
                                  + ([f"{e['share']:.3%}"] if "share" in e else []))
             said = f"{failed}not judged, over the written ceiling of {limit}, {line}"
         else:
-            print(f"not judged, excepted in writing, {line}")
+            say(f"not judged, excepted in writing, {line}")
             continue
         if enforce:
-            print(said)
+            say(said)
             over[rule] += count
         else:
             later.append(said)
     if later:
-        print("These would fail where the ceilings are enforced:")
-        print("\n".join(later))
+        say("These would fail where the ceilings are enforced:")
+        say("\n".join(later))
     return over
 
 

@@ -146,6 +146,9 @@ def main(argv=None, root: Path = ROOT, run=subprocess.call, inputs=rebuild_input
         data = work / "data"
         if args.data:
             shutil.copytree(args.data, data)
+            import daily_data_check as ddc
+            if not (data / ddc.STAGE_FILE).exists():   # --data is a copy of gamma's data; a marker it has stays
+                (data / ddc.STAGE_FILE).write_text("gamma", encoding="utf-8")
         else:
             fetch(data, root)
         verdict, detail = judge(data, args, root, run, now)
