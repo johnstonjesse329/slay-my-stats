@@ -151,6 +151,8 @@ import progress  # noqa: E402
 from local_game_data import RUN_LOG_DIRS  # noqa: E402
 import run_lock  # noqa: E402
 from progress import pid_alive  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent / "reads_plugin"))
+import reads_hook  # noqa: E402
 
 SMALL_RUN_S = 60  # a run this short may go beside another one
 SMALL_WORKERS = 2
@@ -468,6 +470,23 @@ def child_env(tmp: Path, idx: int) -> dict:
     return env
 
 
+def reads_dir(tmp: Path, rel: str) -> Path:
+    """Where the processes of one test file (every shard) leave what they read."""
+    return tmp / "reads" / rel.replace("/", "~")
+
+
+def keep_reads(root: Path, tmp: Path, results: list) -> None:
+    """Add this run's records to the shared store (tools/reads_plugin/reads_hook.py). Never fails a run."""
+    try:
+        records = {r["file"]: reads_hook.collected(reads_dir(tmp, r["file"])) for r in results}
+        git = lambda *a: subprocess.run(["git", "-C", str(root), *a], capture_output=True, text=True,  # noqa: E731
+                                        check=True).stdout.strip()
+        store = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir"), reads_hook.STORE)
+        reads_hook.save(store, git("rev-parse", "HEAD"), records, {r["file"] for r in results if r["status"] == "OK"})
+    except Exception as e:  # noqa: BLE001
+        print(f"reads: nothing recorded ({type(e).__name__}: {e})")
+
+
 def blank(rel: str, label: str | None = None) -> dict:
     return {"file": rel, "label": label or rel, "collected": 0, "passed": 0, "failed": 0,
             "skipped": 0, "errors": 0, "secs": 0.0, "status": "", "failures": {},
@@ -505,12 +524,16 @@ def run_file(path: Path, root: Path, tmp: Path, idx: int, cap: float,
            f"--junitxml={xml_path}", f"--basetemp={tmp / f'bt{idx}'}",
            "-o", "junit_family=xunit2"]
     kw = {"start_new_session": True} if os.name != "nt" else {}
+    env = child_env(tmp, idx)
+    reads = reads_dir(tmp, rel)
+    reads.mkdir(parents=True, exist_ok=True)
+    env.update(reads_hook.child_env(root, reads, env.get("PYTHONPATH", "")))
     start_wall = time.time()
     start = time.monotonic()
     with open(log_path, "wb") as log:
         try:
             proc = spawn(cmd, cwd=root, stdout=log, stderr=subprocess.STDOUT,
-                         env=child_env(tmp, idx), **kw)
+                         env=env, **kw)
         except OSError as e:
             out["status"] = "CRASH"
             out["detail"] = f"could not start pytest: {e}"
@@ -1594,6 +1617,7 @@ def _main(argv: list[str] | None, held: list, on_turn, jobs: list) -> int:
             parts = by_file[f]
             parts_all += parts
             results.append(parts[0] if len(parts) == 1 else merge_shards(rel_of[f], parts))
+        keep_reads(root, tmp, results)
         if a.collect_check:
             with turn.step() as go:
                 if go:
