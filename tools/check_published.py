@@ -187,6 +187,7 @@ from game_builds import build_key  # noqa: E402
 from game_data_resolver import Resolver  # noqa: E402
 import relic_rolls  # noqa: E402  (only for the reasons of dropped chests)
 import relic_rolls_replay  # noqa: E402
+from number_checks import balances  # noqa: E402
 from number_checks import run_file as number_run_file  # noqa: E402
 from number_checks.base import NotJudged, Player, Rule, Skipped, differs  # noqa: E402
 from number_checks.registry import (HASHES, all_rules, run_within, select_changed,  # noqa: E402
@@ -5984,6 +5985,7 @@ def report(rule_names, checked, passed, found, check_least=False):
         lines.append("shop log, visits: " + ", ".join(
             f"{checked[SHOPLOG, k]} {k}" for k in ("used", "not used", "prices compared"))
             if checked[SHOPLOG, "runs"] else "nothing to check, no run has a shop log: shop_log")
+    lines += balances.report_lines(rule_names, checked, check_least)
     if "card_table" in rule_names and not CARD_SHOP.is_file():
         lines.append("nothing to check, no card_shop.json: card_table")
     lines += [f"energy ledger, {key[1]}: {n}"
