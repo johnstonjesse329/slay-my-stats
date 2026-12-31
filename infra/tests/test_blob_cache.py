@@ -268,6 +268,7 @@ class BlobCacheTests(Base):
         store = self.cached()
         store.get(LOG)
         self.s3.set(LOG, b"log-two")
+        self.s3.set(MONTH, handler._pack({"v": 2, "runs": [{"ts": 1}]}))  # the same upload
         store.get(MONTH)
         self.assertEqual(store.get(LOG)[0], b"log-two")
 
@@ -325,6 +326,7 @@ class BlobCacheTests(Base):
         store = self.cached()
         store.get(coop)
         self.s3.set(coop, b"new")  # another writer
+        self.s3.set(links, b"links-two")
         store.get(links)
         self.assertEqual(store.get(coop)[0], b"new")
 
@@ -348,9 +350,10 @@ class BlobCacheTests(Base):
         for key in ("ids/1.json.gz", "users/bob.json.gz", "users/bob/_coop.json.gz",
                     "users/bob/_seeds.json.gz", "users/_index.json.gz", "users/_stats.json.gz"):
             self.s3.set(key, b"x")
-            self.cached().get(key)
+            store = self.cached()
+            store.get(key)
             gets, lists = self.s3.gets, self.s3.lists
-            self.cached().get(key)
+            store.get(key)
             self.assertEqual((self.s3.gets, self.s3.lists), (gets + 1, lists), key)
 
     def test_rebuild_workers_read_through_the_cache(self):
@@ -361,10 +364,67 @@ class BlobCacheTests(Base):
             rebuild_profiles._init_worker("b", "unused")
             rebuild_profiles._STORE.get(RAW)
             self.s3.set(RAW, b"raw-two")
-            rebuild_profiles._new_scope()
+            rebuild_profiles._STORE.start_pass()  # the next pass
             self.assertEqual(rebuild_profiles._STORE.get(RAW)[0], b"raw-two")
             rebuild_profiles._STORE.get(RAW)
         self.assertEqual(self.s3.gets, 2)
+
+    def test_lists_do_not_grow_with_players_and_workers_list_nothing(self):
+        counts = []
+        for players in (2, 40):
+            keys = [f"raw/{i}/a.ndjson.gz" for i in range(players)] + [f"coop/S{i}.json.gz" for i in range(players)]
+            for key in keys:
+                self.s3.set(key, b"x")
+            parent, before = self.cached(), self.s3.lists
+            pass_id = parent.start_pass()
+            for key in keys:
+                worker = self.cached()
+                worker.join_pass(pass_id)
+                worker.get(key)
+                worker.new_scope()
+            counts.append(self.s3.lists - before)
+        self.assertEqual(counts, [len(blob_cache.FAMILIES)] * 2)
+
+    def test_a_write_by_another_process_after_the_listing_is_read_fresh(self):
+        self.cached().get(MONTH)
+        reader, writer = self.cached(), self.cached()
+        writer.join_pass(reader.start_pass())
+        writer.put(MONTH, b"theirs", {}, writer.get(MONTH)[2])
+        self.s3.bytes = 0
+        self.assertEqual(reader.get(MONTH)[0], b"theirs")
+        self.assertEqual(self.s3.bytes, 0)  # off the shared listing: a 304, not a whole download
+
+    def test_a_412_gets_that_key_and_lists_nothing(self):
+        self.cached().get(MONTH)
+        store = self.cached()
+        etag = store.get(MONTH)[2]
+        self.s3.set(MONTH, b"upload")  # after the listing
+        with self.assertRaises(handler.StoreConflict):
+            store.put(MONTH, b"mine", {}, etag)
+        lists, gets = self.s3.lists, self.s3.gets
+        self.assertEqual(store.get(MONTH)[0], b"upload")
+        self.assertEqual((self.s3.lists, self.s3.gets), (lists, gets + 1))
+
+    def test_an_upload_after_the_listing_is_not_hidden_behind_its_summary(self):
+        summary, new = "users/bob.json.gz", "raw/1/late.ndjson.gz"
+        self.s3.set(summary, b"old")
+        self.cached().get(MONTH)
+        store = self.cached()
+        store.start_pass()
+        self.s3.set(new, b"late")
+        self.s3.set(MONTH, b"month-two")
+        self.s3.set(summary, b"new")
+        self.assertEqual(store.get(new)[0], b"late")
+        store.get(summary)
+        self.assertEqual(store.get(MONTH)[0], b"month-two")
+
+    def test_a_previous_passes_listing_is_never_reused(self):
+        first = self.cached()
+        old = first.start_pass()
+        first.get(RAW)
+        self.s3.set(RAW, b"raw-two")
+        self.assertEqual(self.cached().get(RAW)[0], b"raw-two")
+        self.assertIsNone(blob_cache.BlobCache(self.root).listed(old, "b", RAW))
 
     def test_an_unusable_cache_still_reads(self):
         self.root.write_bytes(b"a file where the folder should be")
