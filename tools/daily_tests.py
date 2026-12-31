@@ -271,7 +271,7 @@ def main(argv: list | None = None, root: Path = ROOT, runner=run_program, popup=
             log.write("--- tests\n")
             log.flush()
             start = log.tell()
-            rc = runner([python_exe(), str(root / "tools" / "run_tests.py"), "--all", "--workers", str(WORKERS),
+            rc = runner([python_exe(), str(root / "tools" / "run_tests.py"), "--all", "--reason", "the nightly run", "--workers", str(WORKERS),
                          "--max-wait", str(MAX_WAIT_S)], root, log, RUN_TIMEOUT_S)
         with open(log_path, encoding="utf-8", errors="replace") as f:
             f.seek(start)

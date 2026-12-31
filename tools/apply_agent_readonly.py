@@ -4,6 +4,8 @@
     python tools/apply_agent_readonly.py --apply    # owner profile: attach both policies
     python tools/apply_agent_readonly.py --check    # agent role (sms-claude): probe reads, exit 1 on any surprise
 
+--check skips the Cost Explorer probe unless --cost-explorer is added: it costs $0.01 a request.
+
 Two managed policies: AWS's own ReadOnlyAccess for the reads, and slay-my-stats-agent-readonly
 (infra/iam/site-agent-readonly.json), which denies the secret values ReadOnlyAccess would
 otherwise expose. The deny policy is attached first. Neither adds a write.
@@ -14,6 +16,7 @@ origin secret sits in CloudFront's distribution config, so pass --query to list-
 get-distribution. The gate function's code and the stack templates carry keys too, which is why
 cloudfront:GetFunction and cloudformation:GetTemplate are denied.
 """
+import argparse
 import datetime
 import json
 import pathlib
@@ -61,7 +64,7 @@ def apply(do_apply):
     print("applied" if do_apply else "dry run only; add --apply")
 
 
-def check():
+def check(cost_explorer=False):
     session = boto3.Session(profile_name="sms-claude", region_name="us-west-2")
     c = session.client
     s3 = c("s3")
@@ -78,9 +81,6 @@ def check():
         "cloudformation describe-stacks": lambda: c("cloudformation").describe_stacks(),
         "logs describe-log-groups": lambda: c("logs").describe_log_groups(limit=1),
         "cloudwatch describe-alarms": lambda: c("cloudwatch").describe_alarms(MaxRecords=1),
-        "cost explorer": lambda: c("ce", region_name="us-east-1").get_cost_and_usage(
-            TimePeriod={"Start": str(today - datetime.timedelta(days=2)), "End": str(today)},
-            Granularity="DAILY", Metrics=["UnblendedCost"]),
         "dynamodb list-tables": lambda: c("dynamodb").list_tables(),
         "events list-rules": lambda: c("events").list_rules(Limit=1),
         "sns list-topics": lambda: c("sns").list_topics(),
@@ -92,6 +92,12 @@ def check():
         "prod data-bucket log": lambda: read_first("slay-my-stats-access-logs", "s3-data/"),
         "prod site log": lambda: read_first("slay-my-stats-access-logs", "site/"),
     }
+    if cost_explorer:
+        reads["cost explorer"] = lambda: c("ce", region_name="us-east-1").get_cost_and_usage(
+            TimePeriod={"Start": str(today - datetime.timedelta(days=2)), "End": str(today)},
+            Granularity="DAILY", Metrics=["UnblendedCost"])
+    else:
+        print("skip  cost explorer: not probed without --cost-explorer")
     secrets = {
         f"ssm {name}": (lambda n=name: c("ssm").get_parameter(Name=n, WithDecryption=False))
         for name in ("/slay-my-stats/session-key", "/slay-my-stats/steam-api-key")
@@ -116,5 +122,15 @@ def check():
         sys.exit(f"{failed} check(s) failed")
 
 
+def main(argv=None):
+    ap = argparse.ArgumentParser(allow_abbrev=False, description="Give the agent role read-only access to the account.")
+    ap.add_argument("--apply", action="store_true", help="attach both policies (default: dry run)")
+    ap.add_argument("--check", action="store_true", help="probe the agent role's reads")
+    ap.add_argument("--cost-explorer", action="store_true",
+                    help="with --check, also probe Cost Explorer; it costs $0.01 a request")
+    args = ap.parse_args(argv)
+    check(args.cost_explorer) if args.check else apply(args.apply)
+
+
 if __name__ == "__main__":
-    check() if "--check" in sys.argv else apply("--apply" in sys.argv)
+    main()

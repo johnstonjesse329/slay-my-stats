@@ -37,6 +37,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -497,6 +498,16 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, popup=default
         return 1
 
 
+def follow_main(root: Path, home: Path) -> None:
+    """Its own worktree follows main, with current game data; no other task moves it."""
+    import daily_tests
+    if not daily_tests.wrong_place(Path(root), home):
+        daily_tests.checkout_main(Path(root))
+        subprocess.run([sys.executable, str(Path(root) / "tools" / "worktree_setup.py")], cwd=root, check=True,
+                       capture_output=True, timeout=daily_tests.SETUP_TIMEOUT_S)
+        daily_tests.refresh_data(Path(root), home)
+
+
 def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, deploy_lock, db) -> int:
     global cp
     started = now()
@@ -529,6 +540,7 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
 
             sleep(START_DELAY_S)
             wait()
+            follow_main(root, home)
             import check_published
             cp = check_published
             entries = load_accepted(ACCEPTED)

@@ -35,7 +35,8 @@ Usage:
         The upload cache is kept there too (local_data/cache/), so a second run reads only the
         uploads that are new.
 
-The bucket modes need AWS credentials (`aws login`).
+The bucket modes need AWS credentials (`aws login`), and read the bucket through the local S3 cache
+(tools/blob_cache.py): every read asks S3, and an unchanged object is not downloaded again.
 """
 
 import argparse
@@ -48,6 +49,7 @@ from pathlib import Path
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_REPO_ROOT))  # tools.power_curve, run.py
 sys.path.insert(0, str(_REPO_ROOT / "infra" / "lambda" / "ingest"))
+sys.path.append(str(_REPO_ROOT / "tools"))  # blob_cache
 
 GAMMA = "slay-my-stats-gamma-data"
 
@@ -161,6 +163,10 @@ def main() -> None:
                                          local / "act_validation" / "confirmation" / "telemetry")
         args.write = True
     store = handler._get_store()
+    if not args.local:
+        import blob_cache
+        # In place: handler._store is this same object. What is built here is published, so every read asks S3.
+        blob_cache.attach(store, revalidate=True)
     if args.to_local:
         import build_site
         build_site.write_showcase_synergy(_REPO_ROOT / "infra" / "lambda" / "ingest" / "showcase_synergy.json")

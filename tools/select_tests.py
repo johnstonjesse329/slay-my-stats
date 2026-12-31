@@ -52,6 +52,7 @@ from pathlib import Path
 ALWAYS = (
     "tools/test_check_domains.py",              # git ls-files: every tracked file has a check domain
     "infra/tests/test_check_styles.py",         # check_styles over every stylesheet and writer
+    "infra/tests/test_cost_explorer_guard.py",   # every tools/*.py: no unasked Cost Explorer call
     "infra/tests/test_deploy.py",               # git ls-files: every UI file is in a ui_checks list
     "infra/tests/test_dread_icon_labels.py",    # every js/*.js
     "infra/tests/test_in_site_links.py",        # run.py, build_site.py, js and site: no new-tab link
@@ -138,8 +139,10 @@ TOOL_TESTS = (
     "tools/test_release_run.py",
     "tools/test_run_lock.py",
     "tools/test_run_tests.py",
+    "tools/test_spend_check.py",
     "tools/test_whats_at.py",
     "tools/test_work_status.py",
+    "tools/test_areas.py",
     "tools/test_worktree_remove.py",
 )
 # What TOOL_TESTS test. tools/test_select_tests.py fails when one of them reaches a tool that is neither here nor in
@@ -149,6 +152,7 @@ WORKFLOW = (
     *("tools/%s.py" % n for n in (   # one name a line, sorted: separate additions then merge by themselves
         "auto_queue",
         "auto_snapshot",
+        "blob_cache",
         "build_showcase",
         "build_watch",
         "check_domains",
@@ -159,6 +163,7 @@ WORKFLOW = (
         "concoct_fingerprint",
         "cpu_affinity",
         "daily_data_check",
+        "areas",
         "daily_tests",
         "data_only_snapshot",
         "deploy",
@@ -187,6 +192,7 @@ WORKFLOW = (
         "select_tests",
         "shared_dir_store",
         "ship",
+        "spend_check",
         "ui_checks",
         "ui_closure",
         "upload_check",
@@ -200,6 +206,7 @@ WORKFLOW = (
     "infra/tests/test_auto_queue.py", "infra/tests/test_auto_snapshot.py",   # the second: imported by the first
     "infra/tests/test_ship.py", "tools/test_check_pushed_history.py", "tools/test_install_shared_hooks.py",
     "tools/test_release.py", "tools/test_release_run.py", "tools/test_run_tests.py",
+    "tools/test_spend_check.py",
     "tools/test_worktree_remove.py", "tools/test_progress.py", "tools/test_work_status.py",
 )
 MODULES = ("tools/*.py", "infra/lambda/*.py", "infra/slay_my_stats/*.py", "infra/tests/test_*.py",

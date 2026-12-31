@@ -92,7 +92,8 @@ def tree_tests(local: Path, sha: str, wt: Path, say=print, workers: int = TREE_W
         phase("data copy")
         selector = runpy.run_path(str(wt / "tools" / "select_tests.py"))
         always = selector["ALWAYS"]
-        files = list(always)
+        import areas   # only the guards that scan a changed file
+        files = [t for t in always if areas.guard_needed(t, changed)]
         # The guard tests the selector picks for the tools this commit changed (deleted ones too).
         tools = [c for c in changed if c.startswith("tools/")]
         if guards := [g for g in selector.get("GUARDS", ()) if g not in files and (wt / g).is_file()]:

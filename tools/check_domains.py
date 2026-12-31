@@ -2,8 +2,8 @@
 
 Every tracked file has a domain. Membership is by folder, so a new file in a known folder joins by itself. A file in no
 domain is "unmapped": release.py `ready` refuses a branch that changes one, and `release.py run` stops on one, until the
-coordinator maps it here. A release whose files are all in light domains runs only the tests its changes pick; any
-other release runs the full suite. A file matching both a full and a light domain is full.
+coordinator maps it here. Which tests a change runs is decided per file (tools/areas.py); the domains name what a
+release touched.
 """
 from __future__ import annotations
 

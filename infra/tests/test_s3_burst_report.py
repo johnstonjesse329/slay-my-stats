@@ -84,7 +84,7 @@ def logkey(stamp, i=0):
 
 
 def args(**kw):
-    ns = dict(site="prod", day=None, since_first=False, full=False, yes=False, max_files=b.MAX_FILES)
+    ns = dict(site="prod", day=None, since_first=False, full=False, yes=False, max_files=b.MAX_FILES, cost_explorer=True)
     ns.update(kw)
     return type("A", (), ns)()
 

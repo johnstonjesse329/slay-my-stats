@@ -3,7 +3,7 @@
 When the morning digest's Health section flags the Kill-switch budget row, or a day's S3 requests look high, this
 answers "who asked for what". One command prints, in this order:
 
-  1. Cost Explorer for the chosen days (one GetCostAndUsage call): the S3 request usage types with cost and quantity.
+  1. Only with --cost-explorer ($0.01 a request): Cost Explorer for the chosen days (one GetCostAndUsage call): the S3 request usage types with cost and quantity.
      ACCOUNT-WIDE: Cost Explorer cannot split by bucket, and prod and gamma share the account. A day Cost Explorer has
      not filled yet reads "not billed yet", never 0.
   2. For each day, from the S3 server access logs of that site's data bucket: total requests, operations, not-found
@@ -385,8 +385,11 @@ def top(counter, k=5, total=None):
     return [(name, c, pct(c, total)) for name, c in counter.most_common(k)]
 
 
-def render_ce(ce_result: dict, days: list[str], out) -> None:
+def render_ce(ce_result: dict | None, days: list[str], out) -> None:
     out("== 1. Cost Explorer (ACCOUNT-WIDE: prod and gamma share the account; it cannot split by bucket) ==")
+    if ce_result is None:
+        out("  Not asked: add --cost-explorer (it costs $0.01 a request).")
+        return
     if ce_result["error"]:
         out(f"  {ce_result['error']}")
         return
@@ -404,7 +407,7 @@ def render_ce(ce_result: dict, days: list[str], out) -> None:
             out(f"      {ut}: ${usd:.4f}  {n(qty)}")
 
 
-def render_day(day, tally, info, ce_day, out, site) -> None:
+def render_day(day, tally, info, ce_day, out, site, asked=True) -> None:
     out(f"-- {day} ({site} data bucket) --")
     est = info["estimated"]
     out(f"  Total requests: {about(info, tally.total)}   (log files read {n(info['read'])} of {n(info['found'])} found"
@@ -436,6 +439,8 @@ def render_day(day, tally, info, ce_day, out, site) -> None:
                     f"and cover only the data bucket, so lower than the bill is expected; much higher is not.")
             elif theirs:
                 out(f"  Cross-check {label}: logs {n(mine)}, Cost Explorer {n(theirs)} (within {CE_TOLERANCE:.0%})")
+    elif not asked:
+        out("  Cross-check: Cost Explorer was not asked, so the log totals are not checked.")
     else:
         out("  Cross-check: Cost Explorer has no figures for this day, so the log totals are not checked.")
     stands_out(tally, info, out)
@@ -541,7 +546,7 @@ def run(args, s3, ce, cache_root, today: datetime.date, out=print) -> int:
         out(f"Above ${GATE_USD:.2f}: not reading. Run again with --yes to go ahead.")
         return 2
     out("")
-    ce_result = cost_explorer(ce, days[0], days[-1])
+    ce_result = cost_explorer(ce, days[0], days[-1]) if args.cost_explorer else None
     render_ce(ce_result, days, out)
     out("")
     out(f"== 2. S3 server access logs, {args.site} data bucket ({bucket}/{prefix}) ==")
@@ -552,7 +557,7 @@ def run(args, s3, ce, cache_root, today: datetime.date, out=print) -> int:
             out("")
             continue
         tally, info = read_day(cache, s3, bucket, prefix, day, args.max_files, args.full, plan=plan)
-        render_day(day, tally, info, ce_result["days"].get(day), out, args.site)
+        render_day(day, tally, info, ce_result and ce_result["days"].get(day), out, args.site, asked=args.cost_explorer)
         c = info["cache"]
         out(f"  Local cache: listed {n(c.get('listed', 0))}, reused {n(c.get('reused', 0))}, "
             f"downloaded {n(c.get('downloaded', 0))} log files")
@@ -561,18 +566,20 @@ def run(args, s3, ce, cache_root, today: datetime.date, out=print) -> int:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="What drove the S3 request cost on a day (read-only).")
+    ap = argparse.ArgumentParser(allow_abbrev=False, description="What drove the S3 request cost on a day (read-only).")
     ap.add_argument("--site", required=True, choices=sorted(SITES))
     ap.add_argument("--day", action="append", type=valid_day, metavar="YYYY-MM-DD", help="a day to report; repeatable (default: yesterday)")
     ap.add_argument("--since-first", action="store_true", help="every day from the 1st of this month through yesterday")
     ap.add_argument("--full", action="store_true", help="read every log file (no sampling)")
     ap.add_argument("--yes", action="store_true", help="go ahead when this run's estimated request cost is above $0.05")
+    ap.add_argument("--cost-explorer", action="store_true",
+                    help="also ask Cost Explorer for the days' S3 requests; it costs $0.01 a request")
     ap.add_argument("--max-files", type=int, default=MAX_FILES, help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     if args.day and args.since_first:
         ap.error("use --day or --since-first, not both")
     import boto3
-    ce = boto3.client("ce", region_name="us-east-1")
+    ce = boto3.client("ce", region_name="us-east-1") if args.cost_explorer else None
     return run(args, boto3.client("s3"), ce, None, datetime.datetime.now(datetime.timezone.utc).date())
 
 

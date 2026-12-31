@@ -1002,6 +1002,13 @@ def _cdk_env() -> dict:
             "SMS_PICK_LAYER_CACHE": str(cache)}
 
 
+def rebuild_env():
+    """The rebuild tools run from the export, so they are told where the main checkout's S3 cache is
+    (tools/blob_cache.py)."""
+    root = os.environ.get("SMS_BLOB_CACHE") or str(main_checkout().parent / "smst-s3-cache" / "blobs")
+    return {**os.environ, "SMS_BLOB_CACHE": root}
+
+
 def retry_config():
     """The same adaptive, 8-attempt S3 retries the rebuild tools use (handler.s3_client_config)."""
     from botocore.config import Config
@@ -1527,7 +1534,8 @@ def rebuild_held_runs(stage: str, inputs: dict | None = None, marked: tuple | No
                 # --scoped rebuilds only the profiles the change can affect (tools/rebuild_scope.py) and
                 # prints one decision line; with no earlier marker there is nothing to scope against.
                 mode = "--scoped" if isinstance(previous, dict) and not rolled_back else "--all"
-                run([str(python), str(SRC / "tools" / "rebuild_profiles.py"), mode, "--strict", "--bucket", bucket], stream=True)
+                run([str(python), str(SRC / "tools" / "rebuild_profiles.py"), mode, "--strict", "--bucket", bucket],
+                    env=rebuild_env(), stream=True)
         else:
             TIMINGS.skipped("rebuild_profiles", "log reading changed only" if backfill_pending else "stats recount only")
         if "derivation" in changed_keys:
@@ -1548,7 +1556,7 @@ def rebuild_held_runs(stage: str, inputs: dict | None = None, marked: tuple | No
                     print(f"Runs: replaced files are saved in local_data/rebuild-backups/{backup}", flush=True)
                     run([str(python), str(SRC / "tools" / "rebuild_profiles.py"), "--measured", "--all", "--backup-dir",
                          str(main_checkout() / "local_data" / "rebuild-backups" / backup), "--bucket", bucket],
-                        stream=True)
+                        env=rebuild_env(), stream=True)
             except carried as exc:
                 raise BackfillFailed(f"{stage} log-reading backfill did not complete ({exc}); "
                                   "the deploy is not certified. Fix it and deploy again.") from exc
@@ -1565,7 +1573,8 @@ def rebuild_held_runs(stage: str, inputs: dict | None = None, marked: tuple | No
                 print(f"Warning: {stage}'s rebuild marker was not narrowed to the stats recount ({exc}).",
                       file=sys.stderr)
         with TIMINGS.step("rebuild_stats", warn_on=carried):
-            run([str(python), str(SRC / "tools" / "rebuild_stats.py"), "--bucket", bucket], stream=True)
+            run([str(python), str(SRC / "tools" / "rebuild_stats.py"), "--bucket", bucket], env=rebuild_env(),
+                stream=True)
         try:
             write_rebuild_marker(s3, bucket, inputs, etag)
         except ClientError as exc:
@@ -1669,7 +1678,8 @@ def recount_after_rollback(stage: str, flagged: bool) -> None:
     print(f"Runs: recounting {stage} stats...", flush=True)
     try:
         with TIMINGS.step("rebuild_stats", warn_on=carried):
-            run([str(python), str(SRC / "tools" / "rebuild_stats.py"), "--bucket", DATA_BUCKETS[stage]], stream=True)
+            run([str(python), str(SRC / "tools" / "rebuild_stats.py"), "--bucket", DATA_BUCKETS[stage]],
+                env=rebuild_env(), stream=True)
     except carried as exc:
         print(f"Warning: {stage} stats recount did not complete ({exc}). The next forward deploy recounts.",
               file=sys.stderr)

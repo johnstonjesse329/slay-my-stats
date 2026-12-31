@@ -54,7 +54,9 @@ parse against the game's own labels.
 ### Running the suite
 
 While building, run only the test files you touched, and run `tools/run_tests.py --changed` once after review fixes
-are in. The full suite runs once, at release.
+are in. A release runs the same selection once, on the final merged commit. The full suite is never the default: it
+takes `--all --reason "..."` (`release.py run --all-tests "..."` for a release), for a change that really does affect
+everything, and the reason is printed in the log.
 
 `infra\.venv\Scripts\python.exe tools/run_tests.py` runs every test file in its own pytest process, several
 at a time, and prints one row per file (collected, passed, failed, skipped, errors, seconds, status) plus totals.
@@ -102,44 +104,29 @@ Once prod has moved `main` to the release commit, the diff against `origin/main`
 on before: `tools/run_tests.py --base <sha>`. A run whose HEAD is the base with nothing uncommitted warns that nothing
 can be selected. `--base` cannot be combined with `--changed`, which takes its own BASE.
 
-`tools/run_tests.py --changed [BASE]` runs only the test files needed by what differs from BASE (default
-`origin/main`, uncommitted and new files included, deleted and both sides of renames too). Add `--list` to print the
-selection and the reason for each file without running anything. `tools/select_tests.py` picks them:
+`tools/run_tests.py` (or `--changed [BASE]`, default `origin/main`; uncommitted, new and deleted files included) runs
+only the test files the change can break. `--list` prints each one and why. `tools/areas.py` holds the rules:
 
-- A Python module selects the tests that reach it by import or by a path naming it, plus tests whose source names it.
-- A web file (`js/`, `site/`, `dashboard.css`), whatever else changed with it, selects the tests whose source names
-  the file or one of its folders, or that use page building (`build_site`, or a name in `run.py`/`build_site.py` that
-  reaches a web file). A `js/*.js` or `site/boot.js` change also selects every
-  `tools/test_number_checks_page*.py`. `site/pages/` is the exception (the CDK stack lists those pages) and is treated like the next
-  line.
-- Docs, images and `intent-checks/` select the code naming the file or its folder, the tests that import or load that
-  code directly, and tests whose source names the file.
-- The installer scripts (`tools/install_build_watch.ps1`, `tools/install_daily_tests.ps1`,
-  `tools/install_daily_data_check.ps1`) are workflow tools and
-  select the tests listed for them (`INSTALLERS`). Any other `.ps1` runs the full suite.
-- The runner's recorded timings and known failures (`test_timings.json`, `test_baseline_failures.json`) select the
-  runner's own tests.
-- Tests that scan the tree always run (`ALWAYS`; `tools/test_select_tests.py` fails when a new one is missing). The
-  ones that read no web file or intent check (`NOT_WEB`) are left out only when every changed file is a web file, an
-  intent check, or a `run.py` page edit (which keeps `test_derive_telemetry.py`).
-- An edit to `run.py` that only changes the bodies of page-building functions selects the tests that use page building
-  or read `run.py` as text. Any other `run.py` edit runs the full suite. An edit to the runner, its lock or the
-  selector selects their tests and the tests that import or name them.
-- Workflow tool tests are dropped from all of the above, including a full run caused by `run.py`, when no changed
-  file is a workflow tool (`WORKFLOW` in `tools/select_tests.py`); a changed test file still runs.
-- `conftest.py`, `local_game_data.py`, requirements, test fixtures, a file a
-  `conftest.py` imports (directly or not) and any file not
-  listed above (other data files included) run the full suite.
+- A changed test runs. So does every test that imports or names a changed file.
+- A Python file that no test imports or names runs the tests of the files that import it (one step, not further).
+- Page code (`js/`, `site/*.js`, `site/*.html`) also selects the tests that build or read pages
+  (`tools/select_tests.py`).
+- A style sheet runs no unit test of its own: its guards and the page checks cover it.
+- Docs and images run only the tests that name them.
+- A test that scans the tree runs when a file it scans changed (`GUARDS` in `tools/areas.py`).
+- A file no check domain owns, a `conftest.py` or a requirements file stops the run with its name. Nothing falls back
+  to the full suite.
+- A file no test sees is printed as `NO TEST SEES: <file>`.
+
+One failed or timed-out test file is run again by itself. If it passes, the run is green and says
+`PASSED ON RERUN: <file>`; the failure stays in the output.
 
 It cannot see ignored local files (game data), or a module loaded through a name assembled at run time or written
-only inside a command line string. Run `python tools/run_tests.py --all` before shipping, and after a game-data refresh.
+only inside a command line string.
 
-**Daily run.** `tools/daily_tests.py` runs every test on the latest `origin/main` once a day, from its own worktree
-(`E:\GitHub repos\smst-daily-tests`, made with `git worktree add --detach`). `tools/install_daily_tests.ps1` registers
-the 03:00 task (`-DryRun`, `-Remove`). A passing run shows nothing; anything else shows one popup, and `release.py run`
-prints a warning (also in the approval file) that never blocks. A release already waiting for its turn goes before the
-daily run, and the daily run pauses for one that starts during it. Logs and `last.json` are in the repo folder's
-`local_data/daily_tests/`.
+**Daily run.** There is no scheduled full run. `tools/daily_tests.py` can still be run by hand or scheduled with
+`tools/install_daily_tests.ps1` (`-DryRun`, `-Remove`). The daily data check moves its own worktree
+(`E:\GitHub repos\smst-daily-tests`) to `origin/main` before it runs.
 
 - **Time limits.** A full run can outlast a ten-minute foreground command, so run it in the background. Each file
   has a cap of 3x its recorded time, at least 240 s and at most 600 s (240 s with no usable time; `--cap N` applies
@@ -379,8 +366,19 @@ stats, indexes) are refused. `CachedStore` wraps `handler.S3Store` for tools wri
 The cache lives in `E:\GitHub repos\smst-s3-cache\<stage>\<key>` (a sibling of the repo, outside git;
 override with `SMST_S3_CACHE`). It is bulk data: keep it on E:, never C:. Deploy-time rebuild tools keep
 reading live data, but `rebuild_profiles.py --measured` lists a player's `telemetry/<id>/` once and only
-fetches the logs that exist, instead of asking for one per stored run. `infra/tests/test_s3_reads_guard.py` fails when a new tool reads those prefixes without
-the cache.
+fetches the logs that exist, instead of asking for one per stored run.
+
+The rebuild tools and data snapshots use a second cache, `tools/blob_cache.py` (default
+`smst-s3-cache\blobs` beside the checkout; override with `SMS_BLOB_CACHE`). It keeps what the tools
+download and what they write. An object is served from it when a listing shows it unchanged, or a
+GET conditional on its ETag says so (no download).
+
+`tools/data_backup.py take <gamma|prod>` snapshots a data bucket (`raw/` listed only) under
+`D:\SlayMyStats\backups`, downloading only what changed since the cache saw it. `verify <snapshot>`
+re-hashes it and `export <snapshot> --to <folder>` copies it out. Read-only on S3.
+
+`infra/tests/test_s3_reads_guard.py` fails when a tool under `tools/` gains a new S3 read that is not
+listed there with its reason.
 
 ### Deploying
 
@@ -609,6 +607,12 @@ The `cdk diff` for that file starts after gamma and the upload check, beside wha
 `run --continue <sha7>` is the approval: it runs the prod check, ships prod, and compares the prod check with the one
 from before. After an interruption, plain `run` carries on from what is already done (an `undo` release too), and
 `run --dry-run` lists the steps. Exit codes: 0 done, 1 failed, 2 could not check, 3 waiting for approval.
+`run` and `merge` start by reading the month's spend from the `slay-my-stats-kill-switch` budget
+(`tools/spend_check.py`) and stop when that plus the release's estimated cost is over $2.10 (70% of $3), or when the
+budget cannot be read. `--spend-ok "<reason>"` goes on anyway and is logged in
+`local_data/deploy-logs/spend-ok.log`. `undo`, a plain `run` of an undo release, `run --continue` and `--dry-run`
+only warn.
+
 A `run` (and a `ship.py` that deploys, called directly) is started apart from the shell that asked for it
 (`tools/detach.py`), so a tool timeout or a closed shell does not stop it. The calling command only prints the run's
 log and returns its exit code. The same command again (or plain `run`) follows a run that is still going, or gives
@@ -629,11 +633,9 @@ ships to prod. If `main` already has the tip and there is no saved before-report
 Tests run once per release, on the final merged commit, after any test run already going. Every file belongs to a
 check domain (`tools/check_domains.py`, by folder): `styling`, `page` and `docs` are light, the rest is `full`, and
 full wins, and the upload path's site files are `full`. `ready` and `run` read the map of the commit being released.
-A release whose changed files are all light, with no game data change, and whose main checkout's ignored game data
-(run logs included) is what the last full suite passed on, runs `--release --changed` with the
-`origin/main` commit, so only the tests its changes pick run; the selector's own reasons to run everything still
-apply, and so does the full suite when deciding fails. Any other release runs the full suite (`--base` with that
-commit, and `--all` too when game data changed). The approval file says which ran (`scoped: ...` or `full suite`).
+`release.py run` runs `--release --changed` with the `origin/main` commit, so only the tests the release's changes
+need run. `--all-tests "<reason>"` runs every test instead. The approval file says which ran (`scoped: <domains>` or
+`full suite`).
 A file no domain owns is refused by `ready` and stops `run`: the coordinator maps it in that file. A branch that
 changes a tool also runs the tool list guards (`GUARDS` in `tools/select_tests.py`) at `ready`. Output is in
 `output/releases/<release id>.tests-<pid>.log`. The release worktree must have no uncommitted files when it starts, and one that gained any while
