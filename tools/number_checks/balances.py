@@ -40,7 +40,7 @@ def num(s, key):
 class At(NamedTuple):
     last: bool = False  # the run's last floor
     won: bool = False
-    killable: bool = False  # multiplayer, a fight before the last floor, something there can kill outright
+    killable: bool = False  # multiplayer, a fight the run went on from or won, something there can kill outright
 
 
 # An outright kill (CreatureCmd.Kill) adds nothing to damage_taken: The Insatiable's Sandpit, The
@@ -67,7 +67,10 @@ def hp(prev, s, at):
     # a teammate killed outright stands up again with 1 HP when the fight ends (Player.ReviveBeforeCombatEnd),
     # so all it holds was healed on this floor
     revived = at.killable and 0 < cur <= num(s, "hp_healed") and want > cur
-    return None if cur == want or clamped or killed or revived else want
+    # max HP lost cuts HP to the new maximum (CreatureCmd.LoseMaxHp); what the damage does not take (reduced,
+    # or healed back before the maximum drops) is cut by Creature.SetMaxHpInternal and recorded nowhere
+    cut = cur > 0 and 0 < want - cur <= num(s, "max_hp_lost")
+    return None if cur == want or clamped or killed or revived or cut else want
 
 
 def max_hp(prev, s, at):
@@ -106,7 +109,7 @@ def balance(run, name, figures):
             if prev is None or s is None:
                 continue
             last = floor.index == len(all_floors) - 1
-            killable = (len(players) > 1 and not last and bool(floor.fight.get("monster_ids"))
+            killable = (len(players) > 1 and (not last or won) and bool(floor.fight.get("monster_ids"))
                         and (any(r.get("model_id") in KILL_ENCOUNTERS for r in floor.rooms)
                              or any(added <= floor.index and (left is None or left >= floor.index)
                                     for _, added, left in cards)))

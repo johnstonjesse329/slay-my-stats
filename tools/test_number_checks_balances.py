@@ -98,7 +98,7 @@ def test_a_floor_without_a_record_is_skipped():
 
 @pytest.mark.parametrize("mine", (0, 1))
 def test_a_teammates_mismatch_is_not_judged_by_the_row(mine):
-    wrong = with_floor(1, current_gold=91, current_hp=41)
+    wrong = with_floor(1, current_gold=91, current_hp=39)
     seats = [steady(), steady()]
     seats[1 - mine] = wrong
     n, bad, unjudged = judge(*seats, mine=mine)["gold_balance"]
@@ -141,9 +141,21 @@ def test_the_revive_is_narrow(planted):
     assert revive(**planted)[0][0] == "slot 0 floor 1 hp"
 
 
-def test_no_revive_on_the_last_floor():
+def test_the_revive_on_the_last_floor_only_of_a_won_run():
     mine = [record(), record(hp=1, hp_healed=1)]
-    assert judge(mine, steady()[:1] * 2, rooms=[SANDPIT])["hp_balance"][1] == [("slot 0 floor 1 hp", 1, 51)]
+    last = dict(rooms=[SANDPIT])
+    assert judge(mine, steady()[:1] * 2, **last)["hp_balance"][1] == [("slot 0 floor 1 hp", 1, 51)]
+    assert judge(mine, steady()[:1] * 2, won=True, **last)["hp_balance"][1] == []
+
+
+def test_max_hp_lost_can_cut_hp_without_record():
+    def lost(hp, amount):
+        return two(record(hp=80), record(hp=hp, max_hp=80 - amount, max_hp_lost=amount, damage_taken=4))
+    assert lost(71, 5) == {} and lost(75, 1) == {}
+    assert lost(70, 5)["hp_balance"] == [("slot 0 floor 1 hp", 70, 76)]  # more than the maximum lost
+    assert lost(77, 5)["hp_balance"] == [("slot 0 floor 1 hp", 77, 76)]  # above the sum
+    assert lost(0, 80)["hp_balance"] == [("slot 0 floor 1 hp", 0, 76)]
+    assert two(record(hp=80), record(hp=75, damage_taken=4))["hp_balance"]  # no maximum lost
 
 
 def test_full_hp_does_not_excuse_a_sum_above_it():
