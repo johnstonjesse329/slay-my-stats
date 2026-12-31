@@ -3745,7 +3745,10 @@ def _invoke_worker(steam_id: str, dry_run: bool, client=None, links: bool = Fals
 def biggest_first(store, steam_ids) -> list[str]:
     """The players in the order to hand them to a rebuild: most bytes of raw/ plus telemetry/
     objects first (from the listings alone), ties and players with neither by ID. If the sizes
-    can't be listed, ID order."""
+    can't be listed, ID order. Fewer than two players have no order, so nothing is listed."""
+    steam_ids = list(steam_ids)
+    if len(steam_ids) < 2:
+        return steam_ids
     sizes = {}
     try:
         for kind in ("raw/", "telemetry/"):

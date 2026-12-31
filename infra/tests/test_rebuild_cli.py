@@ -115,6 +115,13 @@ class BiggestFirst(unittest.TestCase):
         with patch.object(store, "list_sizes", side_effect=OSError), redirect_stdout(io.StringIO()):
             self.assertEqual(handler.biggest_first(store, ["3", "1", "2"]), ["1", "2", "3"])
 
+    def test_fewer_than_two_players_list_no_sizes(self):
+        store = test_ingest.MemStore()
+        with patch.object(store, "list_sizes") as listing:
+            self.assertEqual(handler.biggest_first(store, []), [])
+            self.assertEqual(handler.biggest_first(store, ["1"]), ["1"])
+        listing.assert_not_called()
+
     def test_both_orders_store_the_same(self):
         by_id_seen, by_id = self.rebuild(order=lambda store, ids: sorted(ids))
         big_seen, big = self.rebuild()
