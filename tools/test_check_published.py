@@ -3650,6 +3650,26 @@ def test_a_copy_that_went_another_way_owes_the_page_nothing(tmp_path):
     assert kept_failures(data) == []
 
 
+def test_a_shorter_copy_sent_after_the_published_one_owes_the_page_nothing(tmp_path):
+    finished = run_file()
+    finished["map_point_history"][0].insert(0, node("monster", 75))  # so the snapshot has three floors
+    short = copy.deepcopy(finished)
+    short["map_point_history"][0].pop()
+    pub = {k: v for k, v in page().items() if k not in ("records", "measured")}
+    data = folder(tmp_path, pub, raw=finished)
+    add_copy(data, {**short, "slay_my_stats_mod": {"help": HELP, "maps": MAPS}})
+    assert kept_failures(data) == []
+
+
+@pytest.mark.parametrize("result", ["win", "was_abandoned"])
+def test_an_equally_long_copy_with_another_result_owes_the_page_nothing(tmp_path, result):
+    other = {**run_file(), result: not run_file().get(result), "slay_my_stats_mod": {"help": HELP, "maps": MAPS}}
+    pub = {k: v for k, v in page().items() if k not in ("records", "measured")}
+    data = folder(tmp_path, pub, events=FINISHED, raw=other)
+    add_copy(data, run_file())
+    assert kept_failures(data) == []
+
+
 def test_an_older_snapshot_sent_late_is_not_the_published_copy():
     finished, snapshot = run_file(), run_file()
     snapshot["map_point_history"] = [snapshot["map_point_history"][0][:-1]]

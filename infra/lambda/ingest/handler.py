@@ -512,24 +512,16 @@ class Spool:
         self._dir = tempfile.TemporaryDirectory()
         self._files = {}
         self.ts = set()
-        self._events = {}     # ts -> (log events of the latest copy, most of any copy)
-        self._health = {}     # ts -> {log events: logHealth of the latest copy with that many}
         self._copies = {}     # ts -> log events of each copy, in the order they were added
         self._telemetry = {}  # ts -> path of that run's gzip JSON file in _dir
         self._kept = {}       # ts -> log events of the copy in that file
-        self._coop = {}       # ts -> co-op entry (see coop_entry), later copies winning
+        self._coop = {}       # ts -> co-op entry (see coop_entry) of each copy, in order
         self._coop_drop = {}  # ts -> seed of a co-op run whose partners aren't shared
         self.snap = {}        # ts -> (mod version, snapshot record) the mod reported (snapshots.py)
         self.health = {}      # ts -> (mod version, health.run_flags) of a mod run: its log's health, for the digest
 
-    def count_events(self, ts: int, events: int, log_health: dict | None = None) -> None:
-        self._health.setdefault(ts, {})[events] = log_health
+    def count_events(self, ts: int, events: int) -> None:
         self._copies.setdefault(ts, []).append(events)
-        self._events[ts] = (events, max(events, self._events.get(ts, (0, 0))[1]))
-
-    def short_logs(self) -> dict[int, int]:
-        """{ts: events of the latest copy} for runs where an earlier copy's log had more."""
-        return {ts: last for ts, (last, most) in self._events.items() if last < most}
 
     def poorer(self, runs: list[dict], stored: dict) -> set[int]:
         """Positions in `runs` (a month's, as runs() gives them) of the copies whose log has fewer events than
@@ -544,24 +536,28 @@ class Spool:
             most[ts] = max(events, most.get(ts, 0))
         return out
 
-    def health_of(self, ts: int, events: int, otherwise: dict | None) -> dict | None:
-        """The logHealth sent with the copy whose log has `events` events, `otherwise` if no copy does."""
-        return self._health.get(ts, {}).get(events, otherwise)
-
     def add_coop(self, ts: int, seed, entry: dict | None) -> None:
         """A co-op run's entry for the private co-op index, or None when the
         uploader didn't share the party's Steam IDs (its old entry is then dropped)."""
         if entry:
-            self._coop[ts] = entry
+            self._coop.setdefault(ts, []).append(entry)
             self._coop_drop.pop(ts, None)
         else:
             self._coop.pop(ts, None)
             if isinstance(seed, str) and seed:
                 self._coop_drop[ts] = seed
 
-    def coop(self) -> tuple[list[dict], list[tuple[str, int]]]:
-        """(entries to list, (seed, ts) to take off) for _update_coop."""
-        return list(self._coop.values()), [(seed, ts) for ts, seed in self._coop_drop.items()]
+    def coop(self, records: dict) -> tuple[list[dict], list[tuple[str, int]]]:
+        """(entries to list, (seed, ts) to take off) for _update_coop. `records` is {ts: the record kept}: a
+        run's entry is its latest copy's with that record's floor and result, so an older snapshot's entry
+        never replaces the finished run's."""
+        entries = []
+        for ts, copies in self._coop.items():
+            kept = records.get(ts) or {}
+            match = [e for e in copies if (e["floor"], e["won"]) == (kept.get("floor"), bool(kept.get("won")))]
+            if match:
+                entries.append(match[-1])
+        return entries, [(seed, ts) for ts, seed in self._coop_drop.items()]
 
     def add_telemetry(self, ts: int, telemetry: dict) -> None:
         """A run's cleaned event log, written to the spool's temp dir until the
@@ -707,45 +703,6 @@ def missing_floors(cleaned: dict, r: dict, rows: list) -> tuple[list, list]:
     gone = {node["floor"] + 1 for f, node in dt.align_fights(last, r.get("timeline") or [])
             if f["abandoned"] and id(f) not in misread}
     return sorted(lost - gone), sorted(lost & gone)
-
-
-def _use_stored_log(store, steam_id: str, r: dict, events: int, health_of) -> None:
-    """Give a run whose raw copy has only `events` log events the figures of its stored log, when that
-    log is fuller. It is read with health_of(its events), the logHealth of the copy it came from, which
-    stays on the run so a later re-read agrees. The log is only read."""
-    got = store.get(telemetry_key(steam_id, r["ts"]))
-    if got is None:
-        return
-    try:
-        cleaned = _unpack(got[0])
-        count = len(cleaned.get("log") or [])
-        if cleaned.get("v") != 3 or count <= events:
-            return
-        read = {**r, "logHealth": health_of(count)}
-        figures = log_figures(cleaned, read)
-        withheld = set()
-        measured.measured(cleaned, read.get("timeline"), run=read, withheld_floors=withheld)
-    except Exception as e:  # noqa: BLE001 -- an unreadable log leaves the raw copy's own figures
-        print(json.dumps({"warning": "stored_log_unreadable", "ts": r["ts"], "error": type(e).__name__}))
-        return
-    if read["logHealth"]:
-        r["logHealth"] = read["logHealth"]
-    else:
-        r.pop("logHealth", None)
-    rows, found, cut = figures
-    # A floor the copy's own log gave and this one lacks keeps its row, unless this log says its last attempt
-    # was abandoned or withholds the fight (incomplete or cut off): then neither it nor the copy's records stay.
-    missing, abandoned = missing_floors(cleaned, r, rows)
-    if set(abandoned) | (withheld & set(missing)):
-        missing = [floor for floor in missing if floor not in withheld]
-    else:
-        found = {**(r.get("records") or {}), **(found or {})}
-    rows = sorted(rows + [row for row in r.get("measured") or [] if row.get("floor") in missing],
-                  key=lambda row: row.get("floor"))
-    for name, value in (("measured", rows), ("records", found), ("logCut", cut)):
-        r.pop(name, None)
-        if value:
-            r[name] = value
 
 
 def _run_badges(data: dict, steam_id: str) -> list | None:
@@ -963,7 +920,7 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
                     parsed["versionStatus"] = "unverified"  # beta-info-ok: a label; the run is kept either way
                     versions.note_unverified(parsed.get("build"))
             cleaned = clean_telemetry(telemetry)
-            spool.count_events(parsed["ts"], len((cleaned or {}).get("log") or []), parsed.get("logHealth"))
+            spool.count_events(parsed["ts"], len((cleaned or {}).get("log") or []))
             if cleaned:
                 if keep_telemetry:
                     spool.add_telemetry(ts, cleaned)
@@ -2387,6 +2344,8 @@ def stored_months(store, slug: str, doc: dict, etags: dict | None = None):
 LOG_BLOCK = ("measured", "records", "logCut", "logHealth")  # read from the event log, taken together
 LOG_FIGURES = ("measured", "records", "logCut")             # a copy with none of these has no log block
 CARRIED_LISTS = {"help": ("helpEvery",), "maps": (), "mods": ()}  # list -> the fields that go with it
+LIST_IDS = {"help": ("floor", "kind"), "maps": ("act",), "mods": ("id",)}  # what makes two entries the same one
+LIST_ORDER = {"help": "floor", "maps": "act"}  # re-sorted by this when entries are added
 # Left as the newer copy has them: they describe how that copy's own history rows were read.
 NOT_CARRIED = ("installedGameVersion", "botHealth", "relicRolls", "shopLog")
 
@@ -2397,32 +2356,77 @@ def history_key(r: dict) -> list[tuple]:
             for n in r.get("timeline") or []]
 
 
+def _union(prev: list, new: list, name: str) -> tuple[list, bool]:
+    """(both lists as one, whether anything came from prev). Entries are matched by LIST_IDS; for one in both,
+    the side with more entries for it is taken, the newer on a tie."""
+    def by_id(entries):
+        out = {}
+        for e in entries:
+            out.setdefault(tuple(e.get(k) for k in LIST_IDS[name]), []).append(e)
+        return out
+    ours, theirs = by_id(new), by_id(prev)
+    taken = {k for k, v in theirs.items() if len(v) > len(ours.get(k, ()))}
+    if not taken:
+        return new, False
+    out = [e for k, v in {**ours, **{k: theirs[k] for k in taken}}.items() for e in v]
+    order = LIST_ORDER.get(name)
+    if order:
+        out.sort(key=lambda e: e.get(order) or 0)
+    return out, True
+
+
+def _add_floors(prev: dict, new: dict, out: dict) -> None:
+    """`out` gets prev's log block, plus what `new`, whose history goes further, has and prev lacks."""
+    rows = prev.get("measured") or []
+    have = {row.get("floor") for row in rows}
+    rows = sorted(rows + [row for row in new.get("measured") or [] if row.get("floor") not in have],
+                  key=lambda row: row.get("floor"))
+    found = dict(prev.get("records") or {})
+    for k, v in (new.get("records") or {}).items():
+        if found.get(k) is None:
+            found[k] = v
+    block = {"measured": rows, "records": found,
+             "logCut": prev.get("logCut") or new.get("logCut"),
+             "logHealth": prev.get("logHealth") or new.get("logHealth")}
+    for name in LOG_BLOCK:
+        out.pop(name, None)
+        if block[name]:
+            out[name] = block[name]
+
+
 def combine(prev: dict, new: dict, poorer_log: bool = False) -> dict:
     """The record of a run that had `prev` and is sent again as `new`. The newer copy wins, except that:
     an older snapshot (its history stops short of prev's) changes nothing; and when the histories agree
     (one starts with the other), a copy with no log figures, or whose log has fewer events (`poorer_log`),
-    keeps prev's log figures, and help, maps and mods keep whichever list is longer. Copies that went
-    different ways carry nothing. The auto-play flag stays in every case."""
+    keeps prev's log figures (adding those of floors only it has; a fuller log's lack of any is kept too), and help, maps and mods keep what either
+    lists. Copies that went different ways, or are equally long with a different result, carry nothing.
+    The auto-play flag stays in every case."""
     old_way, new_way = history_key(prev), history_key(new)
     shared = min(len(old_way), len(new_way))
     out = new
-    if old_way[:shared] == new_way[:shared]:
+    other_result = len(old_way) == len(new_way) and any(
+        k in prev and k in new and prev[k] != new[k] for k in ("won", "end"))
+    if old_way[:shared] == new_way[:shared] and not other_result:
         if len(new_way) < len(old_way):
             out = prev
         else:
             out = dict(new)
-            if ((poorer_log or not any(k in new for k in LOG_FIGURES))
-                    and any(k in prev for k in LOG_FIGURES)):
-                for name in LOG_BLOCK:
-                    out.pop(name, None)
-                    if name in prev:
-                        out[name] = prev[name]
+            if poorer_log or not any(k in new for k in LOG_FIGURES):
+                if len(new_way) > len(old_way):
+                    _add_floors(prev, new, out)
+                elif poorer_log or any(k in prev for k in LOG_FIGURES):
+                    for name in LOG_BLOCK:
+                        out.pop(name, None)
+                        if name in prev:
+                            out[name] = prev[name]
             for name, along in CARRIED_LISTS.items():
-                if len(prev.get(name) or []) > len(new.get(name) or []):
-                    for field in (name, *along):
-                        out.pop(field, None)
-                        if field in prev:
-                            out[field] = prev[field]
+                both, carried = _union(prev.get(name) or [], new.get(name) or [], name)
+                if not carried:
+                    continue
+                out[name] = both
+                for field in along:  # the newer copy's, else prev's
+                    if field not in out and field in prev:
+                        out[field] = prev[field]
     if (run.run_is_assisted(prev) or run.run_is_assisted(new)) and not run.run_is_assisted(out):
         out = {**out, "assisted": True}  # a copy without the mod list cannot un-flag the run
     return out
@@ -2624,7 +2628,7 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
             result["logHealth"] = health.tally_versions(mod_health)  # per mod version, small counts, for the digest
 
         # Before the early return below, so a copy sent again still refreshes its links.
-        coop, coop_drop = _withhold_assisted(*spool.coop(), stored)
+        coop, coop_drop = _withhold_assisted(*spool.coop({r["ts"]: r for r in stored}), stored)
         if coop or coop_drop:
             _update_coop(store, slug, coop, coop_drop)
 
@@ -2967,16 +2971,12 @@ def _rebuild_profile_once(store, steam_id: str, now: float | None = None, dry_ru
         # profile still counts the run as raw-backed.
         keep = no_raw | ((guarded | held_ts) - spool.ts)
         fresh_months = set(spool.months())
-        short = spool.short_logs()  # their latest copy wins, but its figures would be from part of the log
 
-        def month_runs(m, old):
+        def rebuilt(m, old):
+            """A month's records: the published ones that stay, with the raw copies combined as uploads are."""
             runs = spool.runs(m)
-            published = {r["ts"]: r.get("logHealth") for r in old}  # for a log no raw copy matches
-            for ts, r in {r["ts"]: r for r in runs}.items():  # the latest copy of each, which wins
-                if ts in short:
-                    _use_stored_log(store, steam_id, r, short[ts],
-                                    lambda n: spool.health_of(ts, n, published.get(ts)))
-            return runs
+            return merge_runs([r for r in old if r["ts"] in keep or r["ts"] in no_raw], runs,
+                              spool.poorer(runs, {}))[0]
 
         def every_month(etags=None):
             fresh = set(fresh_months)
@@ -2989,14 +2989,14 @@ def _rebuild_profile_once(store, steam_id: str, now: float | None = None, dry_ru
                 yield m, []
 
         # First pass, nothing written: the final run set of every month, and what would go.
-        months, dropped, early_coop, tally, kept_runs = {}, 0, [], {}, []
+        months, dropped, early_coop, tally, kept_runs, records = {}, 0, [], {}, [], {}
         published, proposed = set(), {}
         snap = {}  # month -> ETag the first pass read; the second pass writes only over that
         for m, old in every_month(snap):
             early = [r for r in old if _ends_before_floor_three(r)]
             no_raw.difference_update(r["ts"] for r in early)
             keep.difference_update(r["ts"] for r in early)
-            runs = merge_runs([r for r in old if r["ts"] in keep or r["ts"] in no_raw], month_runs(m, old))[0]
+            runs = rebuilt(m, old)
             retained = {r["ts"] for r in runs}
             early_coop.extend(_coop_runs(r for r in early if r["ts"] not in retained))
             gone = {r["ts"] for r in old} - retained
@@ -3009,6 +3009,7 @@ def _rebuild_profile_once(store, steam_id: str, now: float | None = None, dry_ru
                 months[m] = [r["ts"] for r in runs]
                 tally[m] = month_tally(runs)
                 kept_runs += [r for r in runs if run.run_is_assisted(r)]
+                records.update((r["ts"], {"floor": r.get("floor"), "won": r.get("won")}) for r in runs)
         summary = {"slug": slug, "runs": sum(len(ts) for ts in months.values()),
                    "fromRaw": len(spool.ts), "noRaw": len(no_raw), "dropped": dropped,
                    "unreadableUploads": unreadable, "held": len(held_ts),
@@ -3031,7 +3032,7 @@ def _rebuild_profile_once(store, steam_id: str, now: float | None = None, dry_ru
         # between moves the month, and the whole rebuild runs again (_MonthMoved).
         reread = {}
         for m, old in every_month(reread):
-            runs = merge_runs([r for r in old if r["ts"] in keep or r["ts"] in no_raw], month_runs(m, old))[0]
+            runs = rebuilt(m, old)
             if reread.get(m) != snap.get(m):
                 raise _MonthMoved()
             with _Clock(timings, "write_months"):
@@ -3043,7 +3044,7 @@ def _rebuild_profile_once(store, steam_id: str, now: float | None = None, dry_ru
                 except StoreConflict:
                     raise _MonthMoved() from None
         with _Clock(timings, "coop"):
-            coop, coop_drop = _withhold_assisted(*spool.coop(), kept_runs)
+            coop, coop_drop = _withhold_assisted(*spool.coop(records), kept_runs)
             _update_coop(store, slug, coop, [*coop_drop, *early_coop])
     with _Clock(timings, "put_summary"):
         try:

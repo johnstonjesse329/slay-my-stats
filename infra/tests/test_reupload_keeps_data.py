@@ -168,6 +168,93 @@ class Reupload(Uploads, unittest.TestCase):
                 self.assertEqual(len(got[0][1]["log"]), len(MORE))
 
 
+    def test_an_equally_long_copy_with_another_result_carries_nothing(self):
+        for other in ({"win": False}, {"was_abandoned": True}):
+            with self.subTest(other):
+                self.store = MemStore()
+                self.send(full())
+                self.send(copy(**other))
+                self.assertEqual([k for k in KEPT if k in self.stored()], [])
+
+    def test_a_rebuild_puts_no_figures_on_another_history(self):
+        self.send(full())
+        self.send(copy(FIGHT[:2], mod={}, floors=(80, 55, 40)))
+        uploaded = self.stored()  # the new play, with only what its own log gives
+        self.assertNotIn("help", uploaded)
+        handler.rebuild_profile(self.store, STEAM_ID)
+        self.assertEqual(self.stored(), uploaded)
+
+    def test_a_rebuild_takes_a_shorter_log_as_the_upload_does(self):
+        self.send(full())
+        self.send(copy(FIGHT, mod={}))
+        uploaded = self.stored()
+        for key in self.store.list("telemetry/"):
+            self.store.delete(key)  # the raw copies alone decide
+        handler.rebuild_profile(self.store, STEAM_ID)
+        self.assertEqual(self.stored(), uploaded)
+
+    def multiplayer(self, floors, **kw):
+        r = copy(floors=floors, seed="SHARED", **kw)
+        r["players"] = [{"id": STEAM_ID, "character": "CHARACTER.IRONCLAD"},
+                        {"id": PAL_ID, "character": "CHARACTER.SILENT"}]
+        for n in r["map_point_history"][0]:
+            n["player_stats"] = n["player_stats"] * 2
+        return r
+
+    def coop_file(self):
+        return self.store.json(handler.coop_key("SHARED"))
+
+    def test_a_late_older_snapshot_leaves_the_multiplayer_entry(self):
+        finished, snapshot = self.multiplayer((80, 70, 60, 50)), self.multiplayer((80, 70, 60))
+        self.send(finished)
+        before = self.coop_file()
+        self.send(snapshot)
+        self.assertEqual(self.coop_file(), before)
+        handler.rebuild_profile(self.store, STEAM_ID)
+        self.assertEqual(self.coop_file(), before)
+        self.store.delete(handler.coop_key("SHARED"))  # a rebuild lists it again from the finished copy
+        handler.rebuild_profile(self.store, STEAM_ID)
+        self.assertEqual(self.coop_file(), before)
+
+
+class Combine(unittest.TestCase):
+    """handler.combine on parsed records."""
+
+    def record(self, floors=1, **fields):
+        return {"timeline": [{"floor": n, "type": "monster", "enc": ENC, "hpBefore": 80, "hpAfter": 70}
+                             for n in range(1, floors + 1)], **fields}
+
+    def test_a_further_copy_with_a_shorter_log_adds_only_what_is_missing(self):
+        prev = self.record(1, measured=[{"floor": 1, "v": "old"}], records={"a": 1, "b": None},
+                           logHealth={"v": 1})
+        new = self.record(2, measured=[{"floor": 1, "v": "new"}, {"floor": 2, "v": "new"}],
+                          records={"a": 2, "b": 3, "c": 4}, logCut={"floor": 2}, logHealth={"v": 2})
+        got = handler.combine(prev, new, True)
+        self.assertEqual(got["measured"], [{"floor": 1, "v": "old"}, {"floor": 2, "v": "new"}])
+        self.assertEqual(got["records"], {"a": 1, "b": 3, "c": 4})
+        self.assertEqual((got["logCut"], got["logHealth"]), ({"floor": 2}, {"v": 1}))
+        self.assertEqual(len(got["timeline"]), 2)
+
+    def test_lists_are_joined_by_what_each_entry_is(self):
+        def entry(floor, kind, taken):
+            return {"floor": floor, "kind": kind, "taken": taken}
+
+        prev = self.record(help=[entry(1, "card", "a"), entry(2, "shop", "b"), entry(2, "shop", "c")],
+                           helpEvery=True, maps=[{"act": 1, "v": "old"}, {"act": 2, "v": "old"}],
+                           mods=[{"id": "A", "version": "1"}, {"id": "B", "version": "1"}])
+        new = self.record(help=[entry(1, "card", "z"), entry(2, "shop", "y"), entry(3, "rest", "x")],
+                          maps=[{"act": 3, "v": "new"}, {"act": 2, "v": "new"}],
+                          mods=[{"id": "A", "version": "2"}, {"id": "C", "version": "1"}])
+        got = handler.combine(prev, new)
+        self.assertEqual([e["taken"] for e in got["help"]], ["z", "b", "c", "x"])
+        self.assertTrue(got["helpEvery"])
+        self.assertEqual([(m["act"], m["v"]) for m in got["maps"]], [(1, "old"), (2, "new"), (3, "new")])
+        self.assertEqual({m["id"]: m["version"] for m in got["mods"]}, {"A": "2", "B": "1", "C": "1"})
+        self.assertEqual(handler.combine(got, got), got)
+        unsorted = self.record(maps=[{"act": 2}, {"act": 1}])
+        self.assertEqual(handler.combine(unsorted, unsorted), unsorted)
+
+
 class Fields(unittest.TestCase):
     """A field only a mod upload has must be one combine knows about."""
 

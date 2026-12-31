@@ -22,7 +22,8 @@ replaces an earlier parse; a held or refused copy replaces nothing, and neither 
 the site keeps: of the publishable copies' logs the one with the most events, the later on a tie.
 
 copies_kept says a poorer copy removed nothing: where a run's uploaded copies played the same floors the same
-way as the published one, the page holds log figures (measured, records or logCut) when such a copy's log has a
+way as the published one (not a shorter copy sent after it, nor an equally long one with another win or
+abandoned result), the page holds log figures (measured, records or logCut) when such a copy's log has a
 finished fight, help when one lists a suggestion and maps when one lists a map.
 
 A turn is the seat's own turn number (erese, turn0, extra and playerTurn in the log), so extra turns
@@ -2649,7 +2650,15 @@ def _finished_fight(log):
 def rule_copies_kept(run):
     """A poorer copy of a run removed nothing: what a copy with the same floors gives is on the page."""
     mine = floors_played(run.doc)  # judged on every run: one owed nothing passes
-    same = lambda doc: not why_unpublishable(doc) and floors_played(doc) == mine[:len(nodes_of(doc))]
+    result = lambda doc: (bool(doc.get("win")), bool(doc.get("was_abandoned")))
+    # a snapshot sent after the published copy changed nothing, so it owes the page nothing
+    at = run.copies.index(run.doc) if run.doc in run.copies else len(run.copies)
+    late = [d for d in run.copies[at + 1:] if stops_short(d, run.doc)]
+
+    def same(doc):
+        floors = floors_played(doc)
+        return (not why_unpublishable(doc) and doc not in late and floors == mine[:len(floors)]
+                and (len(floors) < len(mine) or result(doc) == result(run.doc)))
     bad = [(field, "none", "a copy of this run lists them")
            for field, gives in (("help", _gives_help), ("maps", _gives_map))
            if not run.pub.get(field) and any(gives(d) and same(d) for d in run.copies)]

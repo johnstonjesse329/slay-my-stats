@@ -572,14 +572,16 @@ with `--bucket slay-my-stats-data` (needs AWS credentials). Each has `--dry-run`
   carries `turnPeakBySlot` (per directed pair, the most damage and block one player added for another within one turn,
   with that turn) and `cardsGivenBySlot` (cards a seat
   generated into or handed to another seat, each card once); a turn is the number the `turn0` events carry. Old
-  logs have none of these keys. A full rebuild (`tools/rebuild.py`) re-reads each raw upload's own log. Where a run's
-  latest upload has a shorter log than an earlier one, or none, the figures are read from the stored log, which is the
-  fullest; runs with no raw copy need `--measured --all` to pick them up from the stored telemetry.
+  logs have none of these keys. A full rebuild (`tools/rebuild.py`) re-reads each raw upload's own log. Copies of one
+  run are combined as uploads combine them (below); the stored log, which is the fullest, is not read, and runs
+  with no raw copy need `--measured --all` to pick them up from the stored telemetry.
 - A run sent again (`handler.combine`, used by uploads and rebuilds) takes the newer copy, except that a poorer copy
   removes nothing. An older snapshot of the run changes nothing. Where both copies played the same floors the same
-  way, a copy with no log, or a shorter log than the stored one, keeps the log figures already there, and the longer
-  list of help, maps and mods is kept. Copies that went different ways carry nothing over. The daily
-  check (`copies_kept` in `tools/check_published.py`) fails a published run that lacks what an uploaded copy gives.
+  way, a copy with no log, or a shorter log than one seen before, keeps the log figures already there (adding those of
+  floors only it reaches), and help, maps and mods list what either copy has. Copies that went different ways, or that
+  are equally long with a different result, carry nothing over. A multiplayer link is taken only from a copy with the
+  kept record's floor and result. The daily check (`copies_kept` in `tools/check_published.py`) fails a published run
+  that lacks what an uploaded copy gives.
 - Run records (`run.records`, peaks from the mod's event log) and win badges (`run.badges`, from the .run file) are
   worked out at upload by `infra/lambda/ingest/records.py` for every player whose mod sends its log. Runs from before
   that get them on the next `tools/rebuild_profiles.py --all` (the kept upload has both). The badge art and text are

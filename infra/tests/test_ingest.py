@@ -2153,10 +2153,9 @@ class ShorterCopyTests(Uploads, unittest.TestCase):
         handler.rebuild_profile(self.store, STEAM_ID)
         return fuller, newest, self.figures()
 
-    def test_a_figure_only_the_later_copy_gives_is_kept(self):
-        _, newest, got = self.rebuilt_after(self.copy([("turn0", {})] * 6))  # a fuller log without the fight
-        self.assertEqual(got["measured"], newest["measured"])
-        self.assertLessEqual(set(newest["records"]), set(got["records"] or {}))
+    def test_a_shorter_log_over_the_same_floors_adds_no_figures(self):
+        fuller, _, got = self.rebuilt_after(self.copy([("turn0", {})] * 6))  # a fuller log without the fight
+        self.assertEqual(got, fuller)  # as the uploads alone give it
 
     def test_a_fight_the_fuller_log_calls_incomplete_is_not_published(self):
         full = self.copy(self.LOG)
