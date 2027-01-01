@@ -56,8 +56,8 @@ writes the clean marker when no profile is left. undo after that marks it owed a
 --journal puts back every profile's parser and "built" stamp and the known-ID table that stamp moved,
 each only where it still holds what stamp wrote.
 
-The nightly job's files are not patched. verify fails when one still lists a removed run, and apply and
-verify name each one built before the apply as stale until that job runs.
+The nightly job's files are not patched. apply and verify fail when one still lists a removed run, and
+name each one built before the apply as stale until that job runs.
 
 Exit 0: done or clean. 1: refused, stopped or differences found. 2: could not run.
 """
@@ -1268,8 +1268,10 @@ def main(argv=None) -> int:
             if args.command == "apply":
                 apply(store, manifest, args.journal)
                 print("applied; run verify")
-                for line in sum(nightly(store, manifest), []):
+                listed, old = nightly(store, manifest)
+                for line in listed + old:
                     print(line)
+                return 1 if listed else 0
             elif args.command == "stamp":
                 moved, left, marked = stamp(store, manifest, args.journal)
                 print(f"stamped {moved}, left for a rebuild {left}; known-ID table recorded; "

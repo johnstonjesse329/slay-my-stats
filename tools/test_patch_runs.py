@@ -571,6 +571,9 @@ class PatchRuns(unittest.TestCase):
         code, out = run("verify")
         self.assertEqual(code, 1)
         self.assertIn(f"stale: {hall} still lists a removed run", out)
+        code, out = run("apply", "--stage", "test", "--journal", str(self.journal))  # apply fails on it too
+        self.assertEqual(code, 1)
+        self.assertIn(f"stale: {hall} still lists a removed run", out)
 
     def test_the_command_line_plans_applies_and_verifies(self):
         data, ops, manifest = str(self.folder / "data"), self.folder / "ops.json", str(self.folder / "m.json")
