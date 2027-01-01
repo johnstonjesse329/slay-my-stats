@@ -716,6 +716,8 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
             entries = load_accepted(ACCEPTED)
             if rules and rules - set(cp.BY_NAME):
                 raise Failure(f"no such rule: {', '.join(sorted(rules - set(cp.BY_NAME)))}")
+            if rules and rules & set(scoped_check.TALLIED):  # their counts are stored as one tally: all or none
+                rules |= set(scoped_check.TALLIED) & set(cp.BY_NAME)
             from number_checks import registry
             # read before the rules run, so a file changed while they do still counts as changed
             hashes = registry.ignored_hashes(root, cp.RULES)

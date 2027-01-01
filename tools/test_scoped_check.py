@@ -327,3 +327,21 @@ def test_a_wrong_total_of_an_item_no_new_run_feeds_fails(tmp_path):
     wrong["solo"]["killers"] = {**wrong["solo"].get("killers", {}), "ENCOUNTER.NOBODY": 3}
     rc, result, _, text, _ = run(tmp_path, {**bucket(second()), "users/_stats.json.gz": packed(wrong)})
     assert rc == 1 and result["failures_by_rule"] == {"site_totals": 1}, text
+
+
+def test_rerunning_one_tallied_rule_keeps_the_others_stored_tallies(tmp_path, monkeypatch):
+    def tally_of(name):
+        def rule(run):
+            run.tally["made up", name] += 1
+            return 1, []
+        return cp.Rule(name, "x", "y", rule)
+
+    extra = [tally_of("shop_replay"), tally_of("card_replay")]
+    monkeypatch.setattr(cp, "RULES", [*cp.RULES, *extra])
+    for r in extra:
+        monkeypatch.setitem(cp.BY_NAME, r.name, r)
+    baseline(tmp_path, bucket())
+    before = scoped_check.load_baseline(folder(tmp_path))["agg"]["tally"]
+    assert len(before) == 2
+    assert run(tmp_path, bucket(), "--all", "--rules", "shop_replay")[0] == 0
+    assert scoped_check.load_baseline(folder(tmp_path))["agg"]["tally"] == before
