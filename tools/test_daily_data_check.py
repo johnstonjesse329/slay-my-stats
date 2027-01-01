@@ -322,7 +322,7 @@ def test_the_committed_accepted_list_loads(monkeypatch):
 
 def test_a_rule_that_checked_nothing_is_never_excused(tmp_path, monkeypatch, quiet):
     monkeypatch.undo()
-    use_rules(monkeypatch)
+    use_rules(monkeypatch, "fight_missing")  # the made-up run has no finished fight
     monkeypatch.setattr(cp.Game, "load", classmethod(lambda cls, root=None: GAME))
     monkeypatch.setattr(cp, "_GAME", None)
     monkeypatch.setattr(ddc, "ACCEPTED", quiet)
