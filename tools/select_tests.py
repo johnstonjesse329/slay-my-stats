@@ -143,6 +143,7 @@ TOOL_TESTS = (
     "tools/test_whats_at.py",
     "tools/test_work_status.py",
     "tools/test_areas.py",
+    "tools/test_reads_hook.py",
     "tools/test_carry.py",
     "tools/test_worktree_remove.py",
 )

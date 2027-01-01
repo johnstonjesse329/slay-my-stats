@@ -159,6 +159,8 @@ class Fake:
             self.calls.append("nightly")
             return self.nightly_rc, ""
         name, args = Path(cmd[1]).name, cmd[2:]
+        if name == "run_tests.py":   # the size pre-check: nothing happens in the world
+            return self.fail.get("test size", 0), "ERROR: 9 of 30 test files needs a stated reason" if self.fail.get("test size") else ""
         if name == "build_showcase.py":
             self.calls.append("nightly files")
             self.files_cmds.append((Path(cmd[1]), args, Path(cwd)))
@@ -358,6 +360,15 @@ class PatchGate(World):
         self.assertEqual(self.go("a"), 1, self.out())
         self.assertIn("would rebuild stored runs", self.out())
         self.assertIn("--patch-owed", self.out().splitlines()[-1])
+
+
+class TooManyTests(World):
+    def test_a_selection_that_needs_a_reason_stops_before_gamma_is_deployed(self):
+        self.add()
+        self.fake.fail["test size"] = 2
+        self.assertEqual(self.go("a"), 1, self.out())
+        self.assertIn("needs a stated reason", self.out())
+        self.assertNotIn("ship gamma", self.fake.calls)
 
 
 class UnfinishedRebuild(World):

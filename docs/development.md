@@ -58,6 +58,9 @@ are in. A release runs the same selection once, on the final merged commit. The 
 takes `--all --reason "..."` (`release.py run --all-tests "..."` for a release), for a change that really does affect
 everything, and the reason is printed in the log.
 
+A `--changed` run that picks more than a third of the test files stops before starting and prints why. Give
+`--reason "<why>"`, or set `SMST_TESTS_REASON` for `release.py run`.
+
 `infra\.venv\Scripts\python.exe tools/run_tests.py` runs every test file in its own pytest process, several
 at a time, and prints one row per file (collected, passed, failed, skipped, errors, seconds, status) plus totals.
 Counts come from each process's JUnit XML. It covers `infra/tests`, `tools` and `tools/power_curve`.
