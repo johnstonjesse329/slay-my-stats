@@ -725,7 +725,8 @@ class FeedbackTest(unittest.TestCase):
                 patch.object(handler, '_alert', side_effect=lambda *a: sent.append(a)), \
                 patch.object(handler, 'workshop_report', return_value={'items': [], 'failed': [], 'found': {}, 'state': None}), \
                 patch.object(handler, 'feedback_sections', return_value=sections), \
-                patch.object(handler.spirenet, 'rows', return_value=[]):
+                patch.object(handler.spirenet, 'rows', return_value=[]), \
+                patch.object(handler, '_live_deployed', side_effect=OSError):
             handler.digest_handler({}, None)
         subject, body = sent[0]
         self.assertTrue(subject.startswith('Uploads | Prod feedback, this week'))

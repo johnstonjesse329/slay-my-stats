@@ -87,6 +87,8 @@ def reads(folder):
 
 # (file under tools/, top-level function or class, kind): why it may stay.
 ALLOWED = {
+    ("upload_watch.py", "run_watch", "S3Store"):
+        "upload results since the live deploy and their notes, each result read once per watch",
     ("adopt_local_copies.py", "listing", "list_objects"):
         "names, sizes and ETags only; the tool matches local files and never gets an object",
     ("patch_runs.py", "nightly", "list"):

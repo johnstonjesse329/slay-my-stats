@@ -499,6 +499,13 @@ After going live, golive runs `tools/page_check.py` on the touched pages. It onl
 break, scroll sideways or cut off a name). Run `python tools/page_check.py` before a release to check
 the local build.
 
+golive then starts `tools/upload_watch.py` (also after a successful `undo`), which looks for a real mod upload and a
+real website upload of the live release: a hidden process that reads prod's upload results and `build.json` every
+5 minutes until both are proven, the live release changes, or 24 hours pass. It only reads, never delays or stops a
+release, and pops up only for a failed upload or three failed reads in a row. The next release prints what it found;
+`python tools/upload_watch.py --status` shows it any time (state in `local_data/upload_watch/`). The morning digest
+carries the same line, from the same rules (`infra/lambda/ingest/release_proof.py`).
+
 ### Deploying
 
 `tools/golive.py` runs `tools/deploy.py` for you. The hooks and the guard around it:

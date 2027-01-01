@@ -6,7 +6,7 @@
 
 A release merges the pushed branches onto origin/main (in ../<repo>-release), pushes main, has tools/deploy.py build
 and deploy that commit live, then asks live whether uploads answer and pages load, and opens the touched pages in a browser
-(tools/page_check.py). Broken uploads put the previous version back by itself; a broken page is only reported. It stops only on a merge conflict, a refused push, or a build
+(tools/page_check.py). It then starts tools/upload_watch.py, which watches for a real mod and website upload. Broken uploads put the previous version back by itself; a broken page is only reported. It stops only on a merge conflict, a refused push, or a build
 or AWS failure. `undo` puts back what was live before the last release. Putting back is a new commit on main with the
 old files, so a branch taken out this way needs that commit reverted to go in again.
 """
@@ -63,6 +63,29 @@ class Live:
         return subprocess.run([self.py, str(self.wt / "tools" / "page_check.py"), "--live", "--range", f"{before}..{sha}"],
                               cwd=self.wt, stdin=subprocess.DEVNULL, timeout=120).returncode
 
+    def watch_status(self) -> list[str]:
+        import upload_watch
+        return upload_watch.status_lines(upload_watch.folder(self.main_dir))
+
+    def watch_start(self, sha: str) -> None:
+        """tools/upload_watch.py: a process of its own that looks for real uploads of this release."""
+        import upload_watch
+        upload_watch.start(sha, upload_watch.folder(self.main_dir))
+
+    # ---- the upload watch: it only reports, so nothing here changes a release or its exit code ----
+    def say_watch(self) -> None:
+        try:
+            for line in self.watch_status():
+                self.say(f"golive: {line}")
+        except (Exception, KeyboardInterrupt) as e:  # noqa: BLE001
+            self.say(f"golive: the last upload watch could not be read ({type(e).__name__}).")
+
+    def start_watch(self, sha: str) -> None:
+        try:
+            self.watch_start(sha)
+        except (Exception, KeyboardInterrupt) as e:  # noqa: BLE001
+            self.say(f"golive: the upload watch did not start ({type(e).__name__}).")
+
     # ---- steps ----
     def step(self, name: str, fn):
         start = time.monotonic()
@@ -112,10 +135,12 @@ class Live:
         except Stop as e:
             self.say(f"golive: main was not updated ({e}); deploying {before[:7]} anyway.")
             sha = before
+        self.put_sha = sha
         rc = self.deploy_py("--stage", "prod", "--ref", sha, "--rollback")
         return self.check() in (0, PAGE_BROKEN) and rc == 0
 
     def release(self, branches: list) -> int:
+        self.say_watch()
         sha = self.step("merge", lambda: self.merge(branches))
         if sha == git(self.repo, "rev-parse", "origin/main"):
             self.say("golive: nothing new on those branches; deploying main again.")
@@ -166,6 +191,7 @@ class Live:
                      "To take it out: tools/golive.py undo")
         elif rc:
             self.say("golive: the browser page check could not run. Nothing was undone.")
+        self.start_watch(sha)
         return 0
 
     def served_or(self, other: str) -> str:
@@ -180,6 +206,8 @@ class Live:
         before = json.loads(self.record.read_text(encoding="utf-8"))["before"]
         ok = self.step("put back", lambda: self.put_back(before))
         self.say(f"golive: {before[:7]} is back." if ok else f"golive: putting {before[:7]} back FAILED.")
+        if ok:
+            self.start_watch(self.put_sha)
         return 0 if ok else 1
 
     def main(self, args: list) -> int:

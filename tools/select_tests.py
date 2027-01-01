@@ -194,6 +194,7 @@ WORKFLOW = (
         "ship",
         "ui_checks",
         "ui_closure",
+        "upload_watch",
         "whats_at",
         "worktree_remove",
         "worktree_setup",

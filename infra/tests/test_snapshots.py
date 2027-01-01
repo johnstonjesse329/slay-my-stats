@@ -273,6 +273,7 @@ class DigestTests(Uploads, unittest.TestCase):
                 patch.object(handler, "_send_digest", lambda s, t, h: sent.append((s, t, h))), \
                 patch.object(handler, "workshop_report", return_value={"items": [], "failed": [], "found": {}, "state": None}), \
                 patch.object(handler.spirenet, "rows", return_value=[]), \
+                patch.object(handler, "_live_deployed", side_effect=OSError), \
                 patch.object(snapshots.urllib.request, "urlopen", side_effect=OSError), \
                 patch.dict(os.environ, {}, clear=False):
             os.environ.pop("ACCESS_LOG_BUCKET", None)
@@ -390,6 +391,7 @@ class PublishedVersionTests(unittest.TestCase):
                     patch.object(handler, "workshop_report",
                                  return_value={"items": [], "failed": [], "found": {}, "state": None}), \
                     patch.object(handler.spirenet, "rows", return_value=[]), \
+                patch.object(handler, "_live_deployed", side_effect=OSError), \
                     patch.object(snapshots.urllib.request, "urlopen", published(version)), \
                     patch.dict(os.environ, {}, clear=False), contextlib.redirect_stdout(io.StringIO()):
                 os.environ.pop("ACCESS_LOG_BUCKET", None)
