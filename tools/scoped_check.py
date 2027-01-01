@@ -460,14 +460,28 @@ def _functions(rule) -> list:
     return out
 
 
+@functools.lru_cache(maxsize=None)
+def _file_hash(path: Path, changed_ns: int, size: int) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def rule_hash(rule) -> str:
-    """Moves when the code the rule runs, or its list of inputs, changes."""
-    parts = {}
+    """Moves when the code the rule runs, its list of inputs, or the content of one changes."""
+    from number_checks.registry import needs_of
+    parts, code = {}, set()
     for path, name in _functions(rule):
         if path.is_file():
             for (file, what), source in closure(path.resolve(), [name]).items():
                 parts[file.name, what or ""] = source
-    text = json.dumps([list(rule.needs), sorted((*k, v) for k, v in parts.items())])
+                code.add(file)
+    needs, inputs = needs_of(rule), {}
+    for pattern in needs:
+        for file in ROOT.glob(pattern + "/*" if pattern.endswith("**") else pattern):
+            # Python the closure holds counts by what is used of it; run.py builds pages, so it counts whole
+            if file.is_file() and (file.suffix != ".py" or file.name == "run.py" or file.resolve() not in code):
+                stat = file.stat()
+                inputs[file.relative_to(ROOT).as_posix()] = _file_hash(file, stat.st_mtime_ns, stat.st_size)
+    text = json.dumps([list(needs), sorted((*k, v) for k, v in parts.items()), sorted(inputs.items())])
     return hashlib.sha256(text.encode()).hexdigest()[:20]
 
 

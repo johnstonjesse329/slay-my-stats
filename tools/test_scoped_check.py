@@ -345,3 +345,17 @@ def test_rerunning_one_tallied_rule_keeps_the_others_stored_tallies(tmp_path, mo
     assert len(before) == 2
     assert run(tmp_path, bucket(), "--all", "--rules", "shop_replay")[0] == 0
     assert scoped_check.load_baseline(folder(tmp_path))["agg"]["tally"] == before
+
+
+def test_a_rule_hash_moves_with_the_content_of_an_input_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(scoped_check, "ROOT", tmp_path)
+    (tmp_path / "js").mkdir()
+    rule = cp.Rule("made_up", "x", "y", None, needs=("data.json", "js/*.js", "run.py"))
+    seen = set()
+    for name in ("data.json", "js/a.js", "run.py"):
+        (tmp_path / name).write_text("1", encoding="utf-8")
+    seen.add(scoped_check.rule_hash(rule))
+    for n, name in enumerate(("data.json", "js/a.js", "run.py"), 2):
+        (tmp_path / name).write_text("2" * n, encoding="utf-8")
+        seen.add(scoped_check.rule_hash(rule))
+    assert len(seen) == 4
