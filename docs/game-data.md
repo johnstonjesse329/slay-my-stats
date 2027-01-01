@@ -86,6 +86,10 @@ regression, not a patch) the report opens with that and the command exits non-ze
 ### Game data per build
 
 A run is drawn with the game data of the build it was played on (costs, text, art), not today's.
+The data check's `game_values` rule fails when a snapshot differs from its hash in `tools/game_builds_verified.json`
+(the one made from the decompiled source's version is compared with the source instead). After a snapshot is added
+or rightly changed, check its values, run `python tools/record_game_builds.py <build>` and commit the file.
+
 Each refresh also snapshots its build (`tools/game_builds.py`, run by `tools/refresh_game_data.py`):
 
 - `game_art/<hash>.<ext>`: every card face, portrait, relic, potion and enchantment image and their

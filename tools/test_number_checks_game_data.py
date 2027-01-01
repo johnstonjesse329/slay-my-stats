@@ -323,3 +323,22 @@ def test_version_from_the_extraction_log(tmp_path):
 
 def test_needs_covers_the_imports():
     assert registry.missing_imports(gd.RULES[0], gd.Path(__file__).resolve().parents[1]) == []
+
+
+def test_a_wrong_cost_in_an_old_snapshot_fails(run, tmp_path, monkeypatch):
+    """Only the source's own version is compared with the source: every other snapshot goes by its hash."""
+    old = tmp_path / "repo" / "game_builds" / "v0.9.0.json"
+    write(old, json.dumps({"catalog": {"cardData": {"BigStrike": {"cost": 2}}}}))
+    write(tmp_path / "repo" / gd.VERIFIED, json.dumps({"v0.9.0": gd.snapshot_hash(old)}))
+    assert run(made_up())[1] == []
+    write(old, json.dumps({"catalog": {"cardData": {"BigStrike": {"cost": 3}}}}))
+    (bad,) = run(made_up())[1]
+    assert bad[0].startswith("game_builds/v0.9.0.json is not the snapshot last verified")
+    monkeypatch.setattr(gd, "SOURCE", tmp_path / "no-source")  # it fails without the source too
+    assert len(run(made_up())[1]) == 1
+
+
+def test_a_snapshot_nobody_verified_fails(run, tmp_path):
+    write(tmp_path / "repo" / "game_builds" / "v0.9.0.json", "{}")
+    ((_, _, expected),) = run(made_up())[1]
+    assert expected == "a verified hash, none is recorded"
