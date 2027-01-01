@@ -353,7 +353,9 @@ class BenchOutput(unittest.TestCase):
 
 class OnlyProdStage(unittest.TestCase):
     REFUSED = (["--stage=gamma"], ["--stage", "gamma"], ["--stag=gamma"], ["--st", "gamma"], ["--s=gamma"],
-               ["--stage=prod", "--stage=gamma"], ["--stage="], ["--stage"])
+               ["--stage=prod", "--stage=gamma"], ["--stage="], ["--stage"], ["gamma"], ["-stage", "gamma"],
+               ["--stages", "gamma"], ["--stage", "prod", "gamma"], ["--ref=" + "a" * 40],
+               ["--allow-rebuild=why"], ["--ref", "a" * 40, "gamma"])
 
     def test_every_other_stage_is_refused_before_anything_runs(self):
         for argv in self.REFUSED:
@@ -370,7 +372,9 @@ class OnlyProdStage(unittest.TestCase):
 
     def test_prod_spellings_and_golives_calls_are_accepted(self):
         for argv in ([], ["--live-check"], ["--stage=prod"], ["--stage", "prod", "--ref", "a" * 40, "--rollback"],
-                     ["--stage", "prod", "--ref", "a" * 40, "--shipped", "--allow-unfinished-rebuild"]):
+                     ["--stage", "prod", "--ref", "a" * 40, "--shipped", "--allow-unfinished-rebuild"],
+                     ["--pre-push", "origin", "https://github.com/example/repo.git"],
+                     ["--allow-rebuild", "a new parser"], ["--allow-rebuild", "--shipped"], ["--reheader"]):
             self.assertEqual(deploy.use_stage(["deploy.py", *argv]), "prod", argv)
 
 

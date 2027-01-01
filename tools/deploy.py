@@ -100,7 +100,7 @@ checkout's ignored inputs (the infra venv, `infra/cdk.context.json`, the game ar
 can go from any worktree, and no checkout has to be clean or on that commit. By hand, `--ref <commit>`
 does the same; without `--ref` the working tree is deployed as it is, uncommitted changes and all.
 
-    infra\\.venv\\Scripts\\python.exe tools/deploy.py --stage gamma --ref origin/gamma
+    infra\\.venv\\Scripts\\python.exe tools/deploy.py --stage prod --ref origin/main
 
 Only one deploy runs at a time, of any stage or stack, across every checkout and worktree: each takes
 `slay-my-stats-deploy.lock` in the git directory first, and a second one stops, saying who holds it,
@@ -624,14 +624,29 @@ def set_stage(stage: str) -> None:
     SITE_BUCKET, DOMAIN_NAME, STACK_NAME = STAGES[stage]
 
 
+# Every argument deploy.py reads, besides --stage, --ref and --allow-rebuild, which take a value.
+PLAIN_FLAGS = frozenset(("-h", "--help", "--pre-push", "--lock-status", "--break-lock", "--live-check", "--preflight",
+                         "--feedback-table", "--edge-alarms", "--reheader", "--shipped", "--rollback",
+                         "--allow-unfinished-rebuild"))
+
+
 def use_stage(argv) -> str:
-    """Point the deploy at prod, the only stage `--stage` takes. Every spelling argparse would read as --stage
-    (`--stage=x`, `--st x`) is checked: one read as "no stage given" would deploy prod."""
-    for i, arg in enumerate(argv):
-        flag, eq, value = arg.partition("=")
-        if len(flag) > 2 and "--stage".startswith(flag):
-            if (value if eq else "".join(argv[i + 1:i + 2])) != "prod":
-                raise DeployError("--stage takes only prod; there is no test site")
+    """Point the deploy at prod, the only stage there is, after reading every argument. Anything not recognised
+    (`gamma`, `-stage`, `--ref=<sha>`) is refused: ignored, it would leave a prod deploy of the working tree.
+    Positionals pass only with --pre-push, where the hook gives the remote's name and URL."""
+    args = iter(enumerate(argv[1:], 1))
+    for i, arg in args:
+        value = argv[i + 1] if i + 1 < len(argv) else ""
+        if arg == "--stage" or arg.startswith("--stage="):
+            ok = (value if arg == "--stage" else arg.partition("=")[2]) == "prod"
+        elif arg in ("--ref", "--allow-rebuild"):
+            ok = True   # use_ref and rebuild_reason judge the value
+        else:
+            ok = arg in PLAIN_FLAGS or ("--pre-push" in argv and not arg.startswith("-"))
+        if not ok:
+            raise DeployError(f"--stage takes only prod; there is no test site (not accepted: {arg})")
+        if arg in ("--stage", "--ref", "--allow-rebuild") and value and not value.startswith("--"):
+            next(args)
     set_stage("prod")
     return "prod"
 
