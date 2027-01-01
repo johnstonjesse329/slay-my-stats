@@ -121,3 +121,10 @@ def test_one_failed_file_that_passes_alone_counts_and_is_shown(tmp_path, capsys)
 def test_a_file_that_fails_twice_stays_failed(tmp_path, capsys):
     assert rt.main(rerun_tree(tmp_path, "def test_bad():\n    assert False\n")) == 1
     assert "FAILED AGAIN ON RERUN" in capsys.readouterr().out
+
+
+def test_the_published_record_rules_run_the_daily_data_check_tests():
+    """Its fixtures are a made-up published run, so a new rule in check_published.py can turn them red."""
+    tests = ["tools/test_daily_data_check.py", "tools/test_areas.py"]  # without test_check_published: direct only
+    picked = areas.pick(ROOT, ["tools/check_published.py"], tests)[0]
+    assert "tools/test_daily_data_check.py" in picked
