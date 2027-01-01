@@ -21,8 +21,8 @@ A whole patch, from the repo folder (own worktree, then synced back):
     python tools/refresh_game_data.py --sync-to-repo <worktree>     # dry run: what would be copied
     python tools/refresh_game_data.py --sync-to-repo <worktree> --apply
 
-Test knob: SMS_REFRESH_BASE=<ref> makes --worktree branch from <ref> instead of origin/gamma, so a
-change to the tools can be exercised from its local branch before it reaches gamma.
+Test knob: SMS_REFRESH_BASE=<ref> makes --worktree branch from <ref> instead of origin/main, so a
+change to the tools can be exercised from its local branch before it reaches main.
 
 Recovery is skipped automatically when the .pck hash matches what produced the
 current extraction, so a re-run costs seconds rather than minutes.
@@ -325,13 +325,13 @@ def ignored_inputs(src):
 
 
 def refresh_base():
-    """Ref the refresh worktree branches from: origin/gamma, or $SMS_REFRESH_BASE (a test knob,
-    e.g. a local branch, so a change to the tools can be run before it reaches gamma)."""
-    return os.environ.get("SMS_REFRESH_BASE") or "origin/gamma"
+    """Ref the refresh worktree branches from: origin/main, or $SMS_REFRESH_BASE (a test knob,
+    e.g. a local branch, so a change to the tools can be run before it reaches main)."""
+    return os.environ.get("SMS_REFRESH_BASE") or "origin/main"
 
 
 def setup_worktree(branch, src=None):
-    """Create ../smst-wt-<branch> off a fresh origin/gamma (or $SMS_REFRESH_BASE, see
+    """Create ../smst-wt-<branch> off a fresh origin/main (or $SMS_REFRESH_BASE, see
     refresh_base) and copy the ignored inputs in
     (real copies, never junctions: removing a worktree must not reach the originals)."""
     src = src or main_checkout()
@@ -583,7 +583,7 @@ def main():
                     help="compare the installed game build to the last-composed assets; "
                          "exit 0 = current, 2 = run the refresh")
     ap.add_argument("--worktree", metavar="BRANCH",
-                    help="create ../smst-wt-BRANCH off fresh origin/gamma, copy the ignored inputs "
+                    help="create ../smst-wt-BRANCH off fresh origin/main, copy the ignored inputs "
                          "in, and run the refresh there (other flags pass through)")
     ap.add_argument("--setup-only", action="store_true",
                     help="with --worktree: set it up and stop")

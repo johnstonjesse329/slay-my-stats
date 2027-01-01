@@ -1,4 +1,5 @@
 """Tests for tools/art_manifest.py: python -m unittest tools.test_art_manifest"""
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -74,6 +75,27 @@ class ArtManifestTests(unittest.TestCase):
         self.assertEqual(sorted(t), ["bytes", "compare", "files", "read_hash", "walk"])
         self.assertEqual(t["files"], len(old))
         self.assertEqual(t["bytes"], 1 + 4 + 2 + 6)
+
+
+class BakeNeedsCurrentMain(unittest.TestCase):
+    def test_refuses_a_checkout_behind_origin_main_and_allows_a_current_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            origin, work = Path(tmp) / "origin.git", Path(tmp) / "work"
+
+            def git(*args):
+                subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True,
+                               capture_output=True, stdin=subprocess.DEVNULL)
+
+            git("init", "-q", "--bare", "-b", "main", str(origin))
+            git("init", "-q", "-b", "main", str(work))
+            git("-C", str(work), "commit", "-q", "--allow-empty", "-m", "a")
+            git("-C", str(work), "commit", "-q", "--allow-empty", "-m", "b")
+            git("-C", str(work), "remote", "add", "origin", str(origin))
+            git("-C", str(work), "push", "-q", "origin", "main")
+            art_manifest.require_up_to_date(work)
+            git("-C", str(work), "reset", "-q", "--hard", "HEAD~1")
+            with self.assertRaisesRegex(SystemExit, "behind origin/main"):
+                art_manifest.require_up_to_date(work)
 
 
 if __name__ == "__main__":

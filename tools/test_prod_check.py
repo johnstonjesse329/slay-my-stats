@@ -23,8 +23,8 @@ import prod_check as pc  # noqa: E402
 
 NOW = dt.datetime(2026, 12, 20, 12, 0, tzinfo=dt.timezone.utc)
 SINCE = NOW - dt.timedelta(hours=24)
-SHA_MAIN, SHA_GAMMA = "a" * 40, "b" * 40
-P, G = pc.PROD_PREFIX, pc.GAMMA_PREFIX
+SHA_MAIN = "a" * 40
+P, G = pc.PROD_PREFIX, "SlayMyStatsGammaStack-"   # the retired test stack: never counted
 PROD_TOPIC = P + "AlertTopic2720D535-x"
 PROD_FN, GAMMA_FN = P + "IngestFunction-1", G + "IngestFunction-2"
 GROUPS = [P + "IngestLogGroup131E2484-a1", P + "ModIngestLogGroup2615CD2B-b2", P + "ProcessLogGroup7A881554-c3",
@@ -97,10 +97,9 @@ def history_item(kind, summary, name=LAMBDA_ALARM, new_state=None):
 def make_ctx(fake=None, **kw):
     ctx = pc.Ctx(since=SINCE, now=NOW)
     ctx.aws = fake or Fake()
-    ctx.git_tip = lambda branch: SHA_MAIN if branch == "main" else SHA_GAMMA
-    ctx.served_stamp = lambda stage: {"commit": SHA_MAIN if stage == "prod" else SHA_GAMMA}
+    ctx.git_tip = {"main": SHA_MAIN}.__getitem__
+    ctx.served_stamp = {"prod": {"commit": SHA_MAIN}}.__getitem__
     ctx.site_problems = lambda base, path: []
-    ctx.gate_problems = lambda host: []
     ctx.task_info = lambda: {"last": (NOW - dt.timedelta(minutes=30)).isoformat(), "result": 0, "state": "Ready"}
     for k, v in kw.items():
         setattr(ctx, k, v)
@@ -128,34 +127,22 @@ class OneFailPerCheck(unittest.TestCase):
         return s
 
     def test_1_prod_differs(self):
-        ctx = make_ctx(served_stamp=lambda stage: {"commit": "c" * 40 if stage == "prod" else SHA_GAMMA})
+        ctx = make_ctx(served_stamp=lambda stage: {"commit": "c" * 40})
         s, ev = run_one(1, ctx)
         self.assertEqual(s, "FAIL")
         self.assertIn("origin/main", ev)
         self.assertIn("cccccc", ev)
 
-    def test_1_gamma_drift_alone_passes_with_note(self):
-        ctx = make_ctx(served_stamp=lambda stage: {"commit": SHA_MAIN if stage == "prod" else "c" * 40})
-        s, ev = run_one(1, ctx)
-        self.assertEqual(s, "PASS")
-        self.assertIn("gamma drift", ev)
-
-    def test_1_gamma_unreadable_is_skip_with_reason(self):
+    def test_1_prod_unreadable_fails(self):
         def stamp(stage):
-            if stage == "gamma":
-                raise RuntimeError("needs cookie")
-            return {"commit": SHA_MAIN}
+            raise RuntimeError("no build.json")
         s, ev = run_one(1, make_ctx(served_stamp=stamp))
-        self.assertEqual(s, "SKIP")
-        self.assertIn("gamma", ev)
+        self.assertEqual(s, "FAIL")
+        self.assertIn("UNREADABLE", ev)
 
     def test_2_site_broken(self):
         ctx = make_ctx(site_problems=lambda base, path: ["HTTP 500"] if path == "/u/smoke" else [])
         self.assertEqual(self.status(2, ctx), "FAIL")
-
-    def test_2_gamma_redirect_issue_is_only_a_note(self):
-        ctx = make_ctx(gate_problems=lambda host: ["gamma did not require sign-in"])
-        self.assertEqual(self.status(2, ctx), "PASS")
 
     def test_3_alarm_not_ok(self):
         self.assertEqual(self.status(3, make_ctx(Fake(alarm_state="ALARM"))), "FAIL")
@@ -207,16 +194,16 @@ class OneFailPerCheck(unittest.TestCase):
                              history_item("Action", f"Successfully executed action arn:aws:sns:us-west-2:1:{PROD_TOPIC}")])
         self.assertEqual(self.status(5, make_ctx(fake)), "PASS")
 
-    def test_6_prod_error_fails_gamma_error_only_notes(self):
+    def test_6_prod_error_fails_and_the_test_stack_is_not_read(self):
         self.assertEqual(self.status(6, make_ctx(Fake(metrics={("Errors", PROD_FN): 1}))), "FAIL")
         s, ev = run_one(6, make_ctx(Fake(metrics={("Errors", GAMMA_FN): 4})))
         self.assertEqual(s, "PASS")
-        self.assertIn("gamma errors: 4", ev)
+        self.assertNotIn("gamma", ev)
 
     def test_6_prod_throttle_fails(self):
         self.assertEqual(self.status(6, make_ctx(Fake(metrics={("Throttles", PROD_FN): 1}))), "FAIL")
 
-    def test_7_prod_traceback_fails_gamma_notes_and_invariant_is_info(self):
+    def test_7_prod_traceback_fails_and_invariant_is_info(self):
         pat = pc.ERROR_PATTERN
         fake = Fake(events={(GROUPS[0], pat): ["Traceback (most recent call last)"],
                             (GROUPS[3], pat): ["Task timed out"],
@@ -228,7 +215,7 @@ class OneFailPerCheck(unittest.TestCase):
         s, ev = run_one(7, make_ctx(quiet))
         self.assertEqual(s, "PASS")
         self.assertIn("invariant lines (prod Process): 3", ev)
-        self.assertIn("gamma matches: 1", ev)
+        self.assertNotIn("gamma", ev)
 
     def test_8_stalls_are_info(self):
         fake = Fake(events={(GROUPS[0], pc.STALL_PATTERN): ['{"upload_stall": "hung"}', '{"upload_stall": "hung"}']})
@@ -503,7 +490,7 @@ class Harness(unittest.TestCase):
         self.assertEqual(pc.parse_since("2026-12-19T00:00:00Z", NOW), dt.datetime(2026, 12, 19, tzinfo=dt.timezone.utc))
 
     def test_stage_names(self):
-        self.assertEqual(pc.stage_of(G + "x"), "gamma")
+        self.assertEqual(pc.stage_of(G + "x"), "other")
         self.assertEqual(pc.stage_of(P + "x"), "prod")
         self.assertEqual(pc.stage_of("other"), "other")
 

@@ -194,7 +194,7 @@ def test_folder_is_shared_by_worktrees(tmp_path, monkeypatch):
 def test_long_running_tools_record_progress():
     """Every tool among these that can run over a minute leaves a record of it. deploy.py keeps its own: ::step
     lines and deploy-timings.jsonl."""
-    for name in ("run_tests.py", "release_run.py"):
+    for name in ("run_tests.py",):
         source = (TOOLS / name).read_text(encoding="utf-8")
         assert "progress.start(" in source and ".end(" in source, name
     deploy = (TOOLS / "deploy.py").read_text(encoding="utf-8")
@@ -229,16 +229,3 @@ def test_not_green_reason_names_what_was_wrong():
     import run_tests
     reason = run_tests.not_green_reason(0, 2, 1, True, 3)
     assert all(x in reason for x in ("2 test files", "1 timed out or not run", "left behind", "residue"))
-
-
-@pytest.mark.parametrize("alive", [True, False])
-def test_only_a_suite_that_was_alive_is_recorded_as_replaced(monkeypatch, alive):
-    import release_run
-    closed = []
-    monkeypatch.setattr(release_run.progress, "close_for", lambda *a: closed.append(a))
-    monkeypatch.setattr(release_run, "proc_start", lambda pid: "1" if alive else None)
-    handle = type("H", (), {"pid": 5, "kill": lambda self: None})()
-    runner = type("R", (), {"repo": ".", "rel": lambda self: None})()
-    cls = next(c for c in vars(release_run).values() if isinstance(c, type) and "stop_tests" in vars(c))
-    cls.stop_tests(runner, (handle, None))
-    assert bool(closed) is alive

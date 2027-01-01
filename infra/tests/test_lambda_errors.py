@@ -24,7 +24,7 @@ class T(unittest.TestCase):
 
     def test_stage(self):
         self.assertEqual(le.stage_of("SlayMyStatsStack-A"), "prod")
-        self.assertEqual(le.stage_of("SlayMyStatsGammaStack-A"), "gamma")
+        self.assertIsNone(le.stage_of("SlayMyStatsGammaStack-A"))
         self.assertIsNone(le.stage_of("Other"))
 
     def test_short_name(self):

@@ -1,6 +1,6 @@
 """Do the formula's deck-strength lines track what actually happened?
 
-Walks gamma's runs fight by fight. For every fight, the deck that walked in (the
+Walks the synced runs fight by fight. For every fight, the deck that walked in (the
 floor before) is scored with predict_fights.formula, and its four numbers --
 damage, block, energy and cards a turn -- are set against that fight's real
 damage taken and turns. Each encounter's own average is taken out first, so a
@@ -9,7 +9,7 @@ boss doesn't read as a bad deck.
 Walk-forward on purpose: the deck is the one the player actually had, not the
 finished deck read backwards, which is the claim the chart makes.
 
-    aws s3 sync s3://slay-my-stats-gamma-data/raw/ gamma_raw/
+    aws s3 sync s3://slay-my-stats-data/raw/ gamma_raw/
     python validate_floors.py
 
 No sim and no pcs/ needed: the run files carry each fight's encounter, damage

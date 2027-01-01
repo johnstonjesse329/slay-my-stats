@@ -1,13 +1,11 @@
 """Build the mod's snapshot from a local copy of the site's data and report its size.
 
     python tools/build_mod_pack.py <data folder> <output folder>
-    python tools/build_mod_pack.py --gamma
 
 <data folder> holds users/ (published profiles and users/_fight-demand.json.gz). The Lambda
 reads the totals from users/_stats.json.gz; this counts them from the published profiles.
 
---gamma publishes mod/v1/ in gamma's bucket from gamma's totals and fight lines, since
-gamma has no benchmark Lambda. Both write the advice file (mod_advice.json) beside the pack. Needs AWS credentials (`aws login`). It never writes to prod.
+It writes the advice file (mod_advice.json) beside the pack. It reads and writes local folders only, no AWS.
 """
 import gzip
 import json
@@ -22,8 +20,6 @@ sys.path[:0] = [str(ROOT), str(ROOT / "infra" / "lambda" / "ingest")]
 import build_site  # noqa: E402
 import handler  # noqa: E402
 import mod_pack  # noqa: E402
-
-GAMMA = "slay-my-stats-gamma-data"
 
 
 def read(path):
@@ -51,20 +47,6 @@ def game_data(folder: Path) -> dict:
     static = json.loads(static_file.read_text(encoding="utf-8"))
     static_file.unlink()
     return static
-
-
-def publish_gamma(store=None):
-    store = store or handler.S3Store(GAMMA)
-    found = {key: store.get(key) for key in (handler.STATS_KEY, "users/_fight-demand.json.gz")}
-    missing = [key for key, got in found.items() if got is None]
-    if missing:
-        sys.exit(f"{GAMMA} has no {', '.join(missing)}: seed it first (tools/seed_gamma.py)")
-    stats, benchmark = (handler._unpack(got[0]) for got in found.values())
-    acts = store.get(handler.ACTS_KEY)
-    with tempfile.TemporaryDirectory() as folder:
-        static = game_data(Path(folder))
-    mod_pack.publish(store, benchmark, stats, time.time(), static, handler._unpack(acts[0]) if acts else None,
-                     mod_pack.advice_data(ROOT / "mod_advice.json"))
 
 
 def main(data: Path, out: Path):
@@ -95,9 +77,6 @@ def main(data: Path, out: Path):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--gamma"]:
-        publish_gamma()
-        sys.exit()
     if len(sys.argv) != 3 or sys.argv[1].startswith("-"):
         sys.exit(__doc__)
     main(Path(sys.argv[1]), Path(sys.argv[2]))

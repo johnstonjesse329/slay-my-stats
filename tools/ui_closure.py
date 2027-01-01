@@ -19,8 +19,8 @@ SELF = "tools/ui_closure.py"
 DROPPED = {
     # "build_watch" in deploy.py is the folder under local_data that sealed_builds() reads, not the script.
     ("tools/deploy.py", "tools/build_watch.py"),
-    # deploy.py takes ship.py's usage text for a refusal message. ship.py orchestrates releases (release.py,
-    # export_check.py, and through them the test runner); none of it runs inside a build or a check.
+    # deploy.py takes ship.py's usage text for a refusal message. ship.py only holds the usage text, the deploy profile
+    # and the guard installer; none of it runs inside a build or a check.
     ("tools/deploy.py", "tools/ship.py"),
     # This module reads sources with select_tests to work out the key; no build or check does.
     ("tools/ui_closure.py", "tools/select_tests.py"),

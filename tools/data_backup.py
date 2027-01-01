@@ -1,7 +1,7 @@
 """
 tools/data_backup.py — read-only snapshots of a data bucket, through the verified local cache.
 
-    python tools/data_backup.py take <gamma|prod> [--name NAME] [--root DIR]
+    python tools/data_backup.py take prod [--name NAME] [--root DIR]
     python tools/data_backup.py verify <snapshot>
     python tools/data_backup.py export <snapshot> --to <folder>
 
@@ -36,7 +36,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import blob_cache  # noqa: E402
 
-BUCKETS = {"gamma": "slay-my-stats-gamma-data", "prod": "slay-my-stats-data"}
+BUCKETS = {"prod": "slay-my-stats-data"}
 DEFAULT_ROOT = Path(r"D:\SlayMyStats\backups")
 SPARE_BYTES = 1_000_000_000  # left free on a disk after a take
 WORKERS = 32
