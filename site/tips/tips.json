@@ -273,7 +273,9 @@
    "act": "3",
    "creator": "Caleb Gannon Gaming",
    "video": "HUZdTFIGiIA",
-   "t": 2415
+   "t": 2415,
+   "status": "outdated",
+   "statusReason": "The Doormaker boss is no longer in the game (v0.115.0 source)."
   },
   {
    "id": "HUZdTFIGiIA-2505-0",
@@ -1093,7 +1095,9 @@
    "act": "any",
    "creator": "Caleb Gannon Gaming",
    "video": "b_K0WRmNgwY",
-   "t": 954
+   "t": 954,
+   "status": "outdated",
+   "statusReason": "Spite no longer draws or returns cards (v0.115.0 source)."
   },
   {
    "id": "b_K0WRmNgwY-864-0",
@@ -1673,7 +1677,9 @@
    "act": "any",
    "creator": "Caleb Gannon Gaming",
    "video": "hxy1T4YFCWM",
-   "t": 1143
+   "t": 1143,
+   "status": "outdated",
+   "statusReason": "Haze no longer has Sly (v0.115.0 source)."
   },
   {
    "id": "hxy1T4YFCWM-1507-0",
@@ -1793,7 +1799,9 @@
    "act": "any",
    "creator": "Caleb Gannon Gaming",
    "video": "iUVoPGGoq28",
-   "t": 598
+   "t": 598,
+   "status": "outdated",
+   "statusReason": "Hyperbeam now lowers Focus for one turn only (v0.115.0 source)."
   },
   {
    "id": "iUVoPGGoq28-2063-0",
