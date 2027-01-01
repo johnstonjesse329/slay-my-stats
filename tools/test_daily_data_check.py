@@ -882,6 +882,9 @@ class Repos:
 def repos(tmp_path, monkeypatch):
     monkeypatch.delenv(ddc.RESTARTED, raising=False)
     made_repos = Repos(tmp_path)
+    site = made_repos.main / install_s3_ledger.SITE_PACKAGES
+    site.mkdir(parents=True)
+    install_s3_ledger.install(site, tmp_path / "ledger")
     monkeypatch.setattr(whats_at, "read_stamp", made_repos.stamp)
     return made_repos
 
