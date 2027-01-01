@@ -16,7 +16,7 @@ MAX_ENTRIES = 10  # distinct runs kept per upload
 MAX_CHARS = 80
 
 REASONS = {
-    "bad_chars": "A character that isn't allowed",
+    "bad_chars": "A symbol that isn't allowed",
     "too_long": "Text over 80 characters",
     "bad_key": "A field name that isn't allowed",
     "big_number": "A number too big to store",
@@ -46,7 +46,9 @@ PLACES = {
     "botHealth": "the bot health report", "logHealth": "the log health report", "relicRolls": "a relic roll",
     "shopLog": "the shop log summary", "multiplayerIdsShared": "the ID sharing setting",
 }
-_MOD_ID_RE = re.compile(r"[A-Z]+\.([A-Za-z0-9_]+)-")
+# "<MOD>-<NAME>" as mods name IDs, wherever it sits in the text. Both sides are whole words of capitals,
+# digits and "_" with at least one capital, so hyphenated prose and dates don't count.
+_MOD_ID_RE = re.compile(r"(?<![A-Za-z0-9_])([0-9_]*[A-Z][A-Z0-9_]*)-(?=[0-9_]*[A-Z][A-Z0-9_]*(?![A-Za-z0-9_]))")
 
 
 def key(upload_id: str) -> str:
@@ -54,8 +56,11 @@ def key(upload_id: str) -> str:
 
 
 def clean(value) -> str:
-    """One printable line of at most MAX_CHARS characters."""
-    return "".join(c if c.isprintable() else "?" for c in str(value)[:MAX_CHARS])
+    """One printable line of at most MAX_CHARS characters, ending in "..." when it was cut."""
+    text = str(value)
+    if len(text) > MAX_CHARS:
+        text = text[:MAX_CHARS - 3] + "..."
+    return "".join(c if c.isprintable() else "?" for c in text)
 
 
 def _mod(value, data) -> str | None:
@@ -110,7 +115,7 @@ def _sentence(e: tuple) -> str:
         text += f" in {place} ({where})" if place else f" in {where}"
     text += "."
     if value is not None:
-        text += f" Refused value: {value}."
+        text += f" Refused value: {value}" + ("" if value.endswith("...") else ".")
     if mod:
         text += f" Mod: {mod}" + ("" if mod.endswith("...") else ".")
     return text

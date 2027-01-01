@@ -2640,7 +2640,7 @@ class HoldTests(Uploads, unittest.TestCase):
         subject, body = handler.build_digest(self.store, NOW + 3600)
         self.assertEqual(subject, "Slay My Stats: 0 new run(s) from 0 player(s) yesterday")
         self.assertIn("Players with no profile yet: 1 run(s), all held", body)
-        self.assertIn("From mods we know: 1 run(s) held (CLOUD).", body)
+        self.assertIn("From modded runs: 1 run(s) held (CLOUD).", body)
 
     def test_once_the_game_data_catches_up_a_rebuild_adds_them(self):
         self.ingest(body_of(self.run_with(1700000002, character="CHARACTER.CLOUD-CLOUD")))
@@ -2870,7 +2870,7 @@ class HoldTests(Uploads, unittest.TestCase):
                             self.run_with(1700000002, character="CHARACTER.CLOUD-CLOUD")))
         _, body = handler.build_digest(self.store, NOW + 3600)
         self.assertIn("1 new run(s) from 1 upload(s), via ? - new player, 1 held", body)
-        self.assertIn("From mods we know: 1 run(s) held (CLOUD).", body)
+        self.assertIn("From modded runs: 1 run(s) held (CLOUD).", body)
 
 
 
@@ -3202,7 +3202,7 @@ class DigestTests(Uploads, unittest.TestCase):
         data = {}
         _, body = handler.build_digest(self.store, NOW + 3600, data=data)
         self.assertIn("1 new run(s) from 1 upload(s), via ? - new player, 2 rejected", body)
-        self.assertIn("Mr. Bean!: 2 runs refused. A character that isn't allowed in the character (char). "
+        self.assertIn("Mr. Bean!: 2 runs refused. A symbol that isn't allowed in the character (char). "
                       "Refused value: bad value.", body)
         self.assertNotIn("Rejected because of", body)
         self.assertEqual(data["players"][0]["rejected"], 2)
@@ -3244,13 +3244,13 @@ class DigestDiagnostics(HoldTests):
     def test_mods_are_one_line_and_unknown_ids_are_listed_in_full(self):
         self.store.clock = NOW
         self.ingest(body_of(self.run_with(1700000001, cards=["CARD.ACME-ZAP"]), self.hextech(1700000002),
-                            self.run_with(1700000003, cards=["CARD.ACME-ZAP"], relics=["RELIC.NEWTHING"])))
+                            self.run_with(1700000003, relics=["RELIC.NEWTHING"])))
         res = self.result()
         self.assertEqual((res["held"], res["heldOther"], res["heldMods"], res["heldByModsOnly"]),
                          (3, ["RELIC.NEWTHING"], ["ACME", "HextechRunes"], 2))
         self.assertEqual(res["heldIds"], ["CARD.ACME-ZAP", "RELIC.LOOP_RUNE", "RELIC.NEWTHING"])
         body, data, html = self.digest()
-        line = "From mods we know: 2 run(s) held (ACME, HextechRunes)."
+        line = "From modded runs: 2 run(s) held (ACME, HextechRunes)."
         for out in (body, html):
             self.assertIn(line, out)
             self.assertIn("RELIC.NEWTHING", out)
@@ -3263,7 +3263,7 @@ class DigestDiagnostics(HoldTests):
         self.ingest(body_of(self.run_with(1700000001, cards=["CARD.ACME-ZAP"])))
         body, _, html = self.digest()
         self.assertNotIn("content the game data", body + html)
-        self.assertIn("From mods we know: 1 run(s) held (ACME).", html)
+        self.assertIn("From modded runs: 1 run(s) held (ACME).", html)
 
     def test_a_new_game_id_survives_a_crowd_of_mod_ids(self):
         self.store.clock = NOW
@@ -3288,22 +3288,49 @@ class DigestDiagnostics(HoldTests):
             self.assertIn("The list is cut off; there are more.", out)
             self.assertIn(", and more).", out)
 
-    def test_hextech_ids_need_the_run_to_show_hextech(self):
-        by_modifier = {"modifiers": [{"id": "MODIFIER.HEXTECH_MAYHEM_MODIFIER"}]}
-        self.assertEqual(known_mods.source("RELIC.LOOP_RUNE", by_modifier), "HextechRunes")
-        for data in (None, {}, {"modifiers": "x"}, {"slay_my_stats_mod": {"mods": [{"id": "Other"}]}}):
-            self.assertIsNone(known_mods.source("RELIC.LOOP_RUNE", data))
-        self.assertIsNone(known_mods.source("RELIC.NEW_RUNE", by_modifier))
-        self.assertIsNone(known_mods.source("CARD.-X"))
-        self.assertEqual(known_mods.source("CARD.ACME-X"), "ACME")
+    # KNOWN lists no build, so every build counts as having a snapshot; this one lists v0.99.1 only.
+    SNAPSHOT = HoldTests.KNOWN | {"BUILD.v0.99.1"}
+    MODDED = {"slay_my_stats_mod": {"mods": [{"id": "Other", "affects_gameplay": True}]}}
 
-    def test_the_ids_production_held_count_as_hextech(self):
-        by_modifier = {"modifiers": [{"id": "MODIFIER.HEXTECH_MAYHEM_MODIFIER"}]}
-        for name in ("ADROIT_FORGE ARROW_FORGE ASTRAL_BODY_RUNE AUTOMATION_UPGRADE_RUNE BLOCK_FORGE "
-                     "BLOODTHIRST_RUNE DIVINE_INTERVENTION_RUNE DIZZY_SPINNING_RUNE DONATION_RUNE "
-                     "JACKPOT_UPGRADE_RUNE NONUPEIPE_GENEROSITY_RUNE OVERLORD_BLOOD_ARMOR_RUNE POCKET_FORGE "
-                     "WARMOGS_SPIRIT_RUNE").split():
-            self.assertEqual(known_mods.source(f"RELIC.{name}", by_modifier), "HextechRunes", name)
+    def test_an_unprefixed_id_on_a_build_with_no_snapshot_is_listed(self):
+        data = self.run_with(1700000001, relics=["RELIC.NEWTHING"], build_id="v0.100.0", **self.MODDED)
+        self.assertIsNone(known_mods.source("RELIC.NEWTHING", data, self.SNAPSHOT))
+
+    def test_an_unprefixed_id_with_no_mod_evidence_is_listed(self):
+        for extra in ({}, {"slay_my_stats_mod": {"mods": [{"id": "Other", "affects_gameplay": False}]}}):
+            data = self.run_with(1700000001, relics=["RELIC.NEWTHING"], build_id="v0.99.1", **extra)
+            with patch.object(handler, "_known", self.SNAPSHOT):
+                self.assertIsNone(known_mods.source("RELIC.NEWTHING", data, self.SNAPSHOT))
+
+    def test_an_unprefixed_id_in_a_modded_run_on_a_snapshot_build_is_summarized(self):
+        def source(relics=("RELIC.NEWTHING",), **extra):
+            data = self.run_with(1700000001, relics=relics, build_id="v0.99.1", **extra)
+            with patch.object(handler, "_known", self.SNAPSHOT):
+                return known_mods.source("RELIC.NEWTHING", data, self.SNAPSHOT)
+        self.assertEqual(source(**self.MODDED), "other mods")
+        self.assertEqual(source(relics=("RELIC.NEWTHING", "RELIC.ACME-X")), "other mods")
+        with patch.object(handler.modded, "run_ids", return_value=frozenset({"CARD.X"})):
+            self.assertEqual(source(modifiers=[{"id": "MODIFIER.MADE_UP"}]), "other mods")
+        self.assertEqual(source(modifiers=[{"id": "MODIFIER.HEXTECH_MAYHEM_MODIFIER"}], **self.MODDED),
+                         "HextechRunes")
+        self.assertEqual(source(slay_my_stats_mod={"mods": [{"id": "HextechRunes", "affects_gameplay": True}]}),
+                         "HextechRunes")
+        self.assertIsNone(known_mods.source("CARD.-X", None, self.SNAPSHOT))
+        self.assertEqual(known_mods.source("CARD.ACME-X", None, self.SNAPSHOT), "ACME")
+
+    def test_other_mods_are_named_last(self):
+        self.assertEqual(known_mods.digest_line(["other mods", "zed", "ACME"], 2),
+                         "From modded runs: 2 run(s) held (ACME, zed, other mods).")
+
+    def test_the_mod_is_read_from_the_refused_value(self):
+        value = "COLORFUL_PHILOSOPHERS.pages.INITIAL.options.CARD_POOL\u2234AWAKENED-AWAKENED_CARD_POOL.title"
+        self.assertEqual(rejects._mod(value, {}), "AWAKENED")
+        for text in ("a well-known thing", "Half-Life", "X-ray", "2027-01-01", "CARD.Acme-zap"):
+            self.assertIsNone(rejects._mod(text, {}), text)
+
+    def test_a_cut_value_ends_in_dots(self):
+        self.assertEqual(rejects.clean("y" * 80), "y" * 80)
+        self.assertEqual(rejects.clean("y" * 81), "y" * 77 + "...")
 
     def test_an_older_result_is_split_by_prefix_without_a_run_count(self):
         self.store.clock = NOW
@@ -3312,7 +3339,7 @@ class DigestDiagnostics(HoldTests):
         self.ingest(body_of(self.run_with(1700000001, cards=["CARD.OTHER-A"])))
         body, data, _ = self.digest()
         self.assertEqual(data["held_ids"], ["RELIC.THREAD"])
-        self.assertIn("From mods we know: runs held (ACME, OTHER).", body)
+        self.assertIn("From modded runs: runs held (ACME, OTHER).", body)
 
     def test_the_rebuild_summary_and_stamp_are_as_before(self):
         self.ingest(body_of(self.run_with(1700000000)))
@@ -3335,9 +3362,9 @@ class DigestDiagnostics(HoldTests):
         [key] = self.store.list(rejects.PREFIX)
         [entry] = handler._unpack(self.store.get(key)[0])["rejects"]
         self.assertEqual((entry["n"], entry["where"], entry["why"], entry["mod"]), (2, "seed", "bad_chars", "Acme"))
-        self.assertEqual(entry["value"], "<b>?x" + "y" * 75)
+        self.assertEqual(entry["value"], "<b>?x" + "y" * 72 + "...")
         body, _, html = self.digest()
-        self.assertIn("Players with no profile yet: 1 run refused (sent 2 times). A character that isn't allowed "
+        self.assertIn("Players with no profile yet: 1 run refused (sent 2 times). A symbol that isn't allowed "
                       "in the seed (seed). Refused value: <b>?x", body)
         self.assertIn("Mod: Acme.", body)
         self.assertIn("&lt;b&gt;?x", html)
@@ -3470,9 +3497,6 @@ class HeldIdTables(unittest.TestCase):
     def test_no_game_id_holds_a_dash(self):
         self.assertEqual([i for i in self.known() if not i.startswith("BUILD.") and "-" in i], [])
 
-    def test_no_listed_hextech_id_is_a_game_id(self):
-        self.assertEqual(known_mods.HEXTECH_IDS & self.known(), set())
-
 
 class DigestHtmlTests(Uploads, unittest.TestCase):
     def setUp(self):
@@ -3506,7 +3530,7 @@ class DigestHtmlTests(Uploads, unittest.TestCase):
         html = digest_html.render(data, [], None, "slay.test")
         self.assertIn(">Rejected<", html)
         self.assertIn("Runs rejected", html)
-        self.assertIn("1 run refused. A character that isn&#x27;t allowed in the character (char).", html)
+        self.assertIn("1 run refused. A symbol that isn&#x27;t allowed in the character (char).", html)
         quiet = dict(data, players=[], reject_lines=[], rejected_unnamed=0)
         self.assertNotIn("refused", digest_html.render(quiet, [], None, "slay.test"))
 

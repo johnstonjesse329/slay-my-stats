@@ -438,10 +438,11 @@ its own last successful rebuild in its private data bucket. The first deploy wit
 A failed rebuild leaves the previous record in place so the next deploy can retry. Runs that the updated list
 accepts become visible, including when a player had no profile because every run was held.
 
-The morning digest lists the held IDs no known mod accounts for, in full, and names the known mods in one line
-(`known_mods.py`). A known mod's ID carries the mod's name before a `-` (`CARD.<MOD>-<NAME>`; a game ID never holds
-one). Hextech Runes has no prefix, so its relic IDs are listed one by one and count as its own only in a run that
-shows the mod or its modifier. The upload result carries `heldOther` (at most 100 IDs), `heldMods` (at most 50 names)
+The morning digest lists the held IDs no mod accounts for, in full, and names the mods in one line
+(`known_mods.py`). Many mod IDs carry the mod's name before a `-` (`CARD.<MOD>-<NAME>`; a game ID never holds
+one). An ID without one counts as a mod's when its run is on a build with a game-data snapshot and is shown to be
+modded (a gameplay mod, an ID with `-`, or a modifier the game doesn't have): `HextechRunes` if the run shows that
+mod or its modifier, otherwise `other mods`. On a build newer than our data it is always listed. The upload result carries `heldOther` (at most 100 IDs), `heldMods` (at most 50 names)
 and `heldByModsOnly` (runs held for mod content only), with `heldOtherMore` or `heldModsMore` when a list was cut.
 This changes only what the email says, not which runs are held.
 

@@ -939,7 +939,8 @@ def _tally_sources(held: dict, unknown: set, data) -> None:
     content only."""
     other, mods = held.setdefault("other", {}), held.setdefault("mods", set())
     try:
-        sources = {i: known_mods.source(i, data) for i in unknown}
+        known = known_ids()
+        sources = {i: known_mods.source(i, data, known) for i in unknown}
     except Exception as e:  # noqa: BLE001 -- only the digest's wording depends on it
         print(json.dumps({"mod_tally_failed": type(e).__name__}))
         sources = dict.fromkeys(unknown)  # listed as unknown, never as mod content
