@@ -872,6 +872,7 @@ class PatchRuns(unittest.TestCase):
         self.refused(lambda: patch_runs.stamp(self.store, manifest, self.journal))
         self.assertEqual(patch_runs.object_hashes(self.store), before)
 
+    @patch.object(patch_runs, "FULL_VERSION", False)
     def test_a_removal_is_refused(self):
         item = {"slug": self.slug, "ts": B, "remove": True}
         self.refused(lambda: self.manifest([*self.items(A), item]))
@@ -882,6 +883,7 @@ class PatchRuns(unittest.TestCase):
                 manifest = self.manifest([*self.items(A), item])
             self.refused_on_a_manifest(manifest)
 
+    @patch.object(patch_runs, "FULL_VERSION", False)
     def test_set_and_unset_lists_are_refused(self):
         self.refused(lambda: self.manifest(self.set_items()))
         self.refused(lambda: self.manifest([{**i, "unset": []} for i in self.items()]))
@@ -889,6 +891,7 @@ class PatchRuns(unittest.TestCase):
             manifest = self.manifest(self.set_items())
         self.refused_on_a_manifest(manifest)
 
+    @patch.object(patch_runs, "FULL_VERSION", False)
     def test_a_telemetry_write_is_refused(self):
         log = {"v": 3, "log": [{"k": "fight0", "q": 0}]}
         key = handler.authorize(STEAM_ID, "203.0.113.8", self.store, test_ingest.fake_presign,

@@ -9,10 +9,9 @@ tools/patch_runs.py -- change listed stored run records in place, without a rebu
     python tools/patch_runs.py stamp  --data F --stage S --manifest m.json --journal DIR
     python tools/patch_runs.py undo   --data F --stage S --manifest m.json --journal DIR
 
-This version corrects stored runs for a parser change, from a tools/compare_runs.py --out list only. Removals,
-"set"/"unset" run lists and telemetry/ writes are refused, by plan and by apply, undo, verify and stamp on a
-manifest (_version_one). The code for them stays, switched off by FULL_VERSION, which only the tests turn on; what
-is said of them below applies to that code.
+Corrects stored runs for a parser change from a tools/compare_runs.py --out list, and removes runs or sets
+fields from a reviewed list, writing telemetry/ where needed. FULL_VERSION = False refuses all but the
+compare list (_version_one).
 
 F is a folder copy of the data store; --bucket NAME instead of --data works on S3 (reads go through
 tools/blob_cache.py; apply, stamp and undo then also need --confirm-write). An object the synced copy of the
@@ -79,7 +78,7 @@ import rebuild_scope  # noqa: E402
 import shared_dir_store  # noqa: E402
 import worktree_setup  # noqa: E402
 
-FULL_VERSION = False  # test-only switch; see _version_one
+FULL_VERSION = True  # False refuses everything but a compare list; see _version_one
 TRIES = 5
 TOTALS = (handler.STATS_KEY, handler.ACTS_KEY)
 BUCKET_DATA = ("users/", "raw/", "ids/", "coop/", "telemetry/")
