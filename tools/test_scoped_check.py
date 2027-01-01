@@ -628,3 +628,43 @@ def test_a_scoped_check_copies_no_baseline_whole_and_writes_into_none(tmp_path, 
     assert run(tmp_path, bucket(second(wrong=True)))[0] == 1
     ((index, stored),) = loaded
     assert index == stored and copies == []
+
+
+def test_saving_the_baseline_writes_only_the_players_whose_counts_changed(tmp_path, monkeypatch):
+    index = {**scoped_check.empty_index(), "players": {"a": {}, "b": {}, "c": {}}}
+    counts = {p: {1: {"tally": {p: 1}}} for p in "abc"}
+    scoped_check.save_baseline(tmp_path, index, counts, fresh=True)
+    live = tmp_path / "baseline"
+    of = lambda p: live / scoped_check._player_file(p)
+    before = {p: (of(p).stat().st_ino, of(p).read_bytes()) for p in "abc"}
+    written, real = [], scoped_check._dump
+    monkeypatch.setattr(scoped_check, "_dump", lambda path, doc: (written.append(path.name), real(path, doc))[1])
+    changed = {1: {"tally": {"b": 2}}}
+    for fresh in (False, True):  # a scoped check's, then a full one's
+        written.clear()
+        given = {"a": counts["a"], "b": changed, **({"c": counts["c"]} if fresh else {})}
+        scoped_check.save_baseline(tmp_path, index, given, fresh=fresh)
+        assert written == ([scoped_check._player_file("b")] if not fresh else []) + ["index.pkl.gz"]
+        for p in "ac":
+            assert (of(p).stat().st_ino, of(p).read_bytes()) == before[p]
+        assert scoped_check.load_contrib(tmp_path, "b") == changed
+    scoped_check.save_baseline(tmp_path, index, {"a": counts["a"]}, fresh=True)
+    assert not of("b").exists()
+
+
+def test_a_save_that_dies_leaves_the_stored_baseline(tmp_path, monkeypatch):
+    index = {**scoped_check.empty_index(), "players": {"a": {}, "b": {}}}
+    scoped_check.save_baseline(tmp_path, index, {"a": {1: 1}, "b": {1: 1}}, fresh=True)
+    live = tmp_path / "baseline"
+    before = {p.name: p.read_bytes() for p in live.iterdir()}
+    real = scoped_check._dump
+
+    def dies(path, doc):
+        if path.name == "index.pkl.gz":
+            raise KeyboardInterrupt
+        real(path, doc)
+
+    monkeypatch.setattr(scoped_check, "_dump", dies)
+    with pytest.raises(KeyboardInterrupt):
+        scoped_check.save_baseline(tmp_path, index, {"b": {1: 2}})
+    assert {p.name: p.read_bytes() for p in live.iterdir()} == before

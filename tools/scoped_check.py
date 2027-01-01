@@ -30,6 +30,7 @@ import os
 import pickle
 import re
 import shutil
+import zlib
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -81,9 +82,26 @@ def _dump(path: Path, doc) -> None:
         pickle.dump(doc, f, pickle.HIGHEST_PROTOCOL)
 
 
+def _carry(source: Path, target: Path) -> None:
+    """The same file in the new folder. Never written into afterwards: both names are one file."""
+    try:
+        os.link(source, target)
+    except OSError:
+        shutil.copyfile(source, target)
+
+
+def _holds(path: Path, runs: dict) -> bool:
+    try:
+        with gzip.open(path, "rb") as f:
+            return pickle.load(f) == runs
+    except (OSError, EOFError, pickle.UnpicklingError, zlib.error):
+        return False
+
+
 def save_baseline(folder: Path, index: dict, contribs: dict, fresh: bool = False) -> None:
-    """Writes the whole folder aside and swaps it in, so a check that dies leaves the old one. `contribs` is
-    {pkey: {ts: {rule: value}}} of the players that changed; `fresh` drops every other player's file."""
+    """Builds the folder aside and swaps it in, so a check that dies leaves the old one. `contribs` is
+    {pkey: {ts: {rule: value}}} of the players looked at; `fresh` drops every other player's file. Only a
+    player whose counts differ from the stored ones is written: the rest are hard links to the old files."""
     live, new, old = folder / "baseline", folder / "baseline.new", folder / "baseline.old"
     shutil.rmtree(new, ignore_errors=True)
     shutil.rmtree(old, ignore_errors=True)
@@ -92,9 +110,13 @@ def save_baseline(folder: Path, index: dict, contribs: dict, fresh: bool = False
     if live.is_dir() and not fresh:
         for path in live.iterdir():
             if path.name in keep:
-                shutil.copyfile(path, new / path.name)
+                _carry(path, new / path.name)
     for pkey, runs in contribs.items():
-        _dump(new / _player_file(pkey), runs)
+        name = _player_file(pkey)
+        if _holds(live / name, runs):
+            _carry(live / name, new / name)
+        else:
+            _dump(new / name, runs)
     _dump(new / "index.pkl.gz", index)
     if live.is_dir():
         os.replace(live, old)
