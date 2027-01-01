@@ -1,7 +1,7 @@
 """Per-run rules on the mod's event log.
 
 Each figure is added up again from the raw events (retried fights removed, by the shared
-derive_telemetry.public_events that run.events already uses) and compared with the published one.
+number_checks.log_filter, which run.events already uses) and compared with the published one.
 A fight is judged only when its log can prove the figure:
 - it ends with `fight1`, or it is the log's last fight (the run ended in it);
 - it holds no `err` event and the mod's logHealth does not list it;
@@ -20,7 +20,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import fight_hp
-from derive_telemetry import public_events
+from number_checks.log_filter import kept_events
 from number_checks.base import COMPARED, NotJudged, Rule, differs
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -36,7 +36,7 @@ DEBUFFS = frozenset(f"POWER.{n}_POWER" for n in """
     WEAK WRAITH_FORM YOU_ARE_MINE""".split())
 # Counter powers that may go negative, and are a debuff when they do (PowerModel.GetTypeForAmount).
 SIGNED_DEBUFFS = frozenset(f"POWER.{n}_POWER" for n in ("DEXTERITY", "FOCUS", "SHRIEK", "SHRINK", "STRENGTH"))
-_NEEDS = ("tools/number_checks/*.py", "tools/power_curve/derive_telemetry.py", "tools/power_curve/fight_hp.py",
+_NEEDS = ("tools/number_checks/*.py", "tools/power_curve/fight_hp.py",
           "tools/power_curve/concoct_checked.json", "tools/game_data_resolver.py", "tools/game_builds.py", "tools/pck_root.py")
 _MEASURED = ("infra/lambda/ingest/measured.py", "infra/lambda/ingest/records.py", "infra/lambda/ingest/handler.py")
 
@@ -145,7 +145,7 @@ def page_run(run):
         want = (run.pub.get("records") or {}).get("events")
         if run.log is not None and want is not None and want != len(run.events):
             for i in reversed(range(len(run.other_logs))):
-                events = public_events(run.other_logs[i][1])
+                events = kept_events(run.other_logs[i][1])
                 if len(events) == want:
                     cached = copy.copy(run)
                     for key in [k for k in cached.__dict__ if k.startswith("_nc_")]:

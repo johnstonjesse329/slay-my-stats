@@ -143,8 +143,8 @@ Known gaps:
 - shop_replay measures the price replay (shop_prices_seed.py, whose generators and formula it shares) against
   the raw runs, per build. shop_verdict compares published rows with it only where the price is one number and
   the gold is certain.
-- Retried fights are removed from a log with derive_telemetry.public_events, the one piece shared
-  with the site, so a mistake there is invisible here.
+- Restarted and replayed fights are removed from a log by number_checks/log_filter.py, written apart
+  from the site's filter. fight_hp's reading of losses and undone turns is still shared with the site.
 - A copy the site refuses for unsafe text is recognised only in the seed and in the props of the
   uploader's final deck. Refused for any other parsed value, its run is reported as missing.
 - site_totals compares only the card and relic picks among the picks (each slot, the per-act and since-last-change
@@ -189,12 +189,14 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(ROOT / "tools" / "power_curve"), str(ROOT)]
 from cpu_affinity import avoid_cpu0  # noqa: E402
 import shop_prices_seed  # noqa: E402
-from derive_telemetry import fight_hp, public_events  # noqa: E402
+import fight_hp  # noqa: E402
 from game_builds import build_key  # noqa: E402
 from game_data_resolver import Resolver  # noqa: E402
 import relic_rolls  # noqa: E402  (only for the reasons of dropped chests)
 import relic_rolls_replay  # noqa: E402
 from number_checks import balances  # noqa: E402
+from number_checks import mod_log  # noqa: E402
+from number_checks.log_filter import kept_events, unreliable  # noqa: E402
 from number_checks import run_file as number_run_file  # noqa: E402
 from number_checks.base import COMPARED, NotJudged, Player, Rule, Skipped, differs  # noqa: E402
 from number_checks.registry import (HASHES, all_rules, run_within, select_changed,  # noqa: E402
@@ -781,7 +783,7 @@ def log_facts(log, seat, solo, flagged=(), party=1, bread=()):
     whether there is anything to publish ("has") and whether a fight was cut off ("cut"). "unjudged"
     names why no turn record can be proven. `bread` is the seats holding the Bread relic.
     Block counts for the player whose card gave it, not the one who received it."""
-    events = public_events(log)
+    events = kept_events(log)
     starts = [i for i, e in enumerate(events) if e.get("k") == "fight0"]
     kinds = {e.get("k") for e in events}
     attributed = "action0" in kinds  # logs from before action0 did not record gained energy
@@ -1372,7 +1374,7 @@ class Run:
         if "events" in self.__dict__:
             return self.__dict__["events"]
         raw = self.raw_log
-        events = self.__dict__["events"] = None if raw is None else public_events(raw)
+        events = self.__dict__["events"] = None if raw is None else kept_events(raw)
         if self.packed is not None:  # or a whole-site rule would end up holding every run's again
             if Run.reparsed is not None:
                 Run.reparsed.__dict__.pop("events", None)
@@ -2310,7 +2312,7 @@ def rule_damage_owner(run):
         raise NotJudged(run.log["unjudged"])
     logged = defaultdict(list)  # encounter: each fight's events up to its fight1
     current = None
-    for e in public_events(run.log["events_raw"]):
+    for e in kept_events(run.log["events_raw"]):
         if e.get("k") == "fight0":
             current = [e]
             logged[(e.get("a") or {}).get("enc")].append(current)
@@ -2631,6 +2633,41 @@ def rule_log_coverage(run):
     return 1, _coverage(run, run.log)
 
 
+def rule_fight_missing(run):
+    """A finished fight in the log, on a floor the run file has, is a row on the page or has a stated
+    reason: the floor is listed unsettled, or the mod says the fight's log has holes."""
+    if run.events is None:
+        raise NotJudged("no event log to compare with")
+    page = mod_log.page_run(run)  # the log the page was read from
+    mod = run.doc.get("slay_my_stats_mod")
+    holes = unreliable(page.raw_log, mod.get("logHealth") if isinstance(mod, dict) else None)
+    finished, start = defaultdict(list), None  # encounter: whether each finished fight has holes
+    for e in page.events:
+        if e.get("k") == "fight0":
+            start = e
+        elif e.get("k") == "fight1" and start is not None:
+            finished[(start.get("a") or {}).get("enc")].append(start.get("q") in holes)
+            start = None
+    floors = defaultdict(list)
+    for n in range(1, len(run.nodes) + 1):
+        floors[mod_log.floor_encounter(run, n)].append(n)
+    rows = {row.get("floor") for row in run.pub.get("measured") or []}
+    reasons = rows | set(run.pub.get("logUnsettled") or [])
+    bad, checked = [], 0
+    for enc, fights in finished.items():
+        on = floors.get(enc) if enc is not None else None
+        if not on:
+            continue
+        checked += 1
+        owed = min(len(on), fights.count(False))
+        have = [n for n in on if n in reasons]
+        if len(have) < owed:
+            missing = ", ".join(str(n) for n in on if n not in reasons)
+            bad.append((f"measured floor {missing} {enc}", "no row and no reason",
+                        f"{owed} finished fight(s) in the log"))
+    return int(checked > 0), bad
+
+
 # -- Damage leader ------------------------------------------------------------
 # The game's Damage Leader badge is a second witness of who hit hardest (Models/Badges/DamageLeader.cs): the
 # first player with the most ExtraFields.DamageDealt, the unblocked HP its own hits took off enemies
@@ -2710,7 +2747,7 @@ def _gives_map(doc):
 def _finished_fight(log):
     """Whether a log holds a fight from its start through a turn to its end."""
     state = 0
-    for e in public_events(log):
+    for e in kept_events(log):
         kind = e.get("k")
         if kind == "fight0":
             state = 1
@@ -5137,6 +5174,8 @@ RULES = [
     Rule("copies_kept", "measured, records, logCut, help, maps", "every uploaded copy that played the same floors",
          rule_copies_kept, log=True),
     Rule("log_coverage", "measured", "fights in the log vs fights in the run file", rule_log_coverage, SHORTER_COPY),
+    Rule("fight_missing", "measured", "finished fights in the log vs the page's rows and stated reasons",
+         rule_fight_missing, log=True),
     Rule("relics_obtained", "relicsOffered picked rows", "relic_choices was_picked", rule_relics_obtained),
     Rule("relics_afford", "relicsOffered shop rows", "bought_relics, gold and relic prices", rule_relics_afford,
          (("bought under today's lowest price on a build before v0.100.0", cheaper_before_v0_100),)),
