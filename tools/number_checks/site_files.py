@@ -36,6 +36,7 @@ import math
 import operator
 import re
 import statistics
+import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -1877,6 +1878,102 @@ _LEAST = {"player_list": 750, "act_totals": 408000, "card_since": 72000, "event_
           "coop_links": 5100}
 
 
+# -- Content the game does not have ------------------------------------------------
+
+_FULL_ID = re.compile(r"(?:CHARACTER|CARD|RELIC|EVENT|ENCOUNTER|MONSTER|POTION|ENCHANTMENT|MODIFIER|ACT|"
+                      r"AFFLICTION)\.(?!NONE$|DEPRECATED).*", re.S)
+_CONTENT_INPUTS = ("game_ids.json", "card_data.json", "relic_data.json", "potion_data.json",
+                   "enchantments_data.json", "power_data.json", "event_catalog.json", "encounter_slots.json",
+                   "game_builds/*.json", "tools/game_builds_policy.json", "tools/retired_ids.json",
+                   "tools/unsettled_ids.json")
+
+
+@functools.lru_cache(maxsize=1)
+def _real_content():
+    """(the IDs and builds of the known-ID table, the IDs of the run-ID table)."""
+    import build_known_ids
+    import build_run_ids
+    return frozenset(build_known_ids.load(with_builds=True)), frozenset(build_run_ids.load())
+
+
+def _not_a_relic(choice):
+    """Whether an ancient_choice entry offers no relic: Neow's modifier options and Blitz (title table),
+    Orobas's locked third option."""
+    title = choice.get("title")
+    table = title.get("table") if isinstance(title, dict) else None
+    return table in ("modifiers", "ascension") or choice.get("TextKey") == "OPTION_POOL_3_LOCKED"
+
+
+# What a published record names for Blitz and the locked option, though no relic exists by that name.
+_NO_SUCH_RELIC = frozenset({"RELIC.BLITZ", "RELIC.OROBAS"})
+
+
+def _named(value, out):
+    """Every ID a record or run file names, the mod's own report aside, added to `out`."""
+    if isinstance(value, str):
+        if _FULL_ID.fullmatch(value):
+            out.add(value)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            if key == "ancient_choice" and isinstance(item, list):  # the offered relic, named without "RELIC."
+                for a in filter(lambda a: isinstance(a, dict) and not _not_a_relic(a), item):
+                    title = a.get("title")
+                    key_, text = title.get("key") if isinstance(title, dict) else None, a.get("TextKey")
+                    key_, text = key_ if isinstance(key_, str) else "", text if isinstance(text, str) else ""
+                    # Sea Glass: the TextKey is a character; a relic option's own title has ".options."
+                    relic = key_.split(".")[0] if "." in key_ and ".options." not in key_ else text
+                    if relic:
+                        out.add(relic if relic.startswith("RELIC.") else f"RELIC.{relic}")
+            if not key.startswith("slay_my_stats_") and key != "telemetry":
+                _named(key, out)
+                _named(item, out)
+    elif isinstance(value, list):
+        for item in value:
+            _named(item, out)
+
+
+def modded_partial(player):
+    """Every counted run names only real content, in its stored record and in the uploaded copy the
+    record was made from (a later held duplicate made nothing). A build with no game data and no
+    gameplay mod has no coverage: counted apart, never a failure."""
+    ingest = str(Path(__file__).resolve().parents[2] / "infra" / "lambda" / "ingest")
+    if ingest not in sys.path:
+        sys.path.append(ingest)
+    import builds
+    known, extra = _real_content()
+    n, bad, uncovered = 0, [], 0
+    for ts, f in facts(player).items():
+        if not counted(f):
+            continue
+        copies = [player.docs[ts]] if player.docs.get(ts) is not None else []
+        found, recorded = set(), set()
+        for doc in copies:
+            _named(doc, found)
+        _named(f["pub"], recorded)
+        modifiers = {f"RELIC.{i.split('.', 1)[1]}" for i in found | recorded if i.startswith("MODIFIER.")}
+        found |= recorded - _NO_SUCH_RELIC - modifiers
+        found = {i for i in found if i not in known and i not in extra}
+        if found:
+            gameplay = any(isinstance(m, dict) and m.get("affects_gameplay") is True
+                           for c in copies for m in (c.get("slay_my_stats_mod") or {}).get("mods") or [])
+            build = f["pub"].get("build") or next((c.get("build_id") for c in copies), None)
+            if not gameplay and builds.has_no_snapshot(build, known):
+                uncovered += 1
+                continue
+            bad.append((f"{player.slug}.{ts}", " ".join(sorted(found)[:5]), "only the game's own content"))
+        n += 1
+    return n, bad, uncovered
+
+
+def modded_finish(data, partials):
+    n, bad, uncovered = 0, [], 0
+    for slug in sorted(partials):
+        count, found, skipped = partials[slug]
+        n, uncovered = n + count, uncovered + skipped
+        bad += found
+    return n, bad, unsure_note(uncovered, "runs of a build with no game data and no gameplay mod (no coverage)")
+
+
 def _rule(name, field, truth, partial, finish, needs=(), log=False):
     return Rule(name, field, truth, partial=partial, finish=finish, needs=(*_SHARED, *needs),
                 least=_LEAST.get(name, 0), log=log)
@@ -1884,6 +1981,8 @@ def _rule(name, field, truth, partial, finish, needs=(), log=False):
 
 RULES = [
     _rule("player_list", "users/_index", "run files", player_list_partial, player_list_finish),
+    _rule("modded_content", "users/<slug>/<month>", "the game source and data's ids against records and run files",
+          modded_partial, modded_finish, _CONTENT_INPUTS),
     _rule("act_totals", "users/_stats_acts.actPicks",
           "offers of the published runs (checked per run), act, result and ascension from the run file",
           act_totals_partial, act_totals_finish, _VERSIONS),

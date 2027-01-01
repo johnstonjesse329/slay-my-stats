@@ -73,7 +73,7 @@ own, `SlayMyStatsFeedbackStack` (`infra/slay_my_stats/feedback_stack.py`), which
 | **Mod Lambda** | Python 3.12, 256 MB, 15 s timeout, one-week log retention. Same code as the ingest Lambda, answering only `/mod` and `/mod/runs`. Public Function URL, no CORS. | The game mod's door (see "Mod uploads"). Its own function so it can be shut off alone. |
 | **Process Lambda** | Python 3.12, 1024 MB, 5 min timeout, one-week log retention. Invoked by S3 for each new `raw/` object, retried twice. | Parses an upload and merges it into the profile a month at a time, so it costs the same however big the profile is. A 20,000-run upload took ~50 s locally; only one that big runs long. |
 | **Failure Lambda** | Python 3.12, 128 MB, 15 s timeout, one-month log retention. The process Lambda's on-failure destination; can only write `users/_uploads/*` and publish to the alert SNS topic, which has one email subscription on production and none on gamma (the test site never emails). | When an upload has failed every retry, writes a failed result so the uploader's page says so instead of waiting, logs it, and emails you the raw key and the error. Lambda calls it directly, with no queue to poll, so it costs nothing unless something fails (SNS's first 1,000 emails a month are free). |
-| **Digest Lambda** + schedule | Python 3.12, 256 MB, 180 s timeout, one-month log retention. Production only. An EventBridge Scheduler cron at 8 AM America/Chicago invokes it; it can read `users/*`, `analytics/*` and `mod/v1/picks.json.gz`, write `analytics/views/*` and `analytics/health/*`, read the access-log bucket's `site/*`, read (FilterLogEvents only) the Lambda log groups of the upload, rebuild, benchmark and pick-model functions, read the kill-switch budget named by `KILL_SWITCH_BUDGET_NAME` (`budgets:ViewBudget` on that budget alone), send email through SES, publish to the alert SNS topic, write the adoption table and put metrics in the `slay-my-stats` namespace. | A daily summary of uploads, feedback, page views and page speed, reported for trends (see [Page views](#page-views)). Its Health section shows only the rows that need attention (the rest are left out; with nothing flagged it says All clear). It covers what failed quietly in the last day, the test site's throttled calls and function errors (one line, flagged only if the read fails; read with `cloudwatch:ListMetrics` and `GetMetricStatistics` for functions named `SlayMyStatsGammaStack-*`), the nightly benchmark job's time, restart and memory warnings (their own "Nightly stats job" rows), the kill-switch budget's spend so far and forecast, the mod's log health per version, the last profile rebuild, whether yesterday's digest ran and the pick model file's age; it flags anything to check in the email's subject and sets no alarms. Its Spirenet row (`spirenet.py`) says whether the spirenet version the mod ships is behind the newest release, from two anonymous GETs: the latest release page on `github.com` and the mod's `botnet_manifest.json` on `raw.githubusercontent.com`. The row is in the warning colour when a newer release is out, without counting toward the subject's health flag. Every line in the email that needs attention uses that one colour. Its Workshop section (`workshop.py`) makes anonymous outbound calls for the mod's Workshop item: a POST to `api.steampowered.com` `GetPublishedFileDetails` (subscribers, lifetime subscribers, unique visitors, favorites and the creator's ID), and GETs of the comments and discussions on `steamcommunity.com`, all within 20 s. It keeps what was already reported in `analytics/health/workshop.json.gz`, saved only after the email is sent; a source that cannot be read is named in the email and its state is left alone. Invoked by hand with `{"workshopDryRun": true}` it prints counts and sends and writes nothing. |
+| **Digest Lambda** + schedule | Python 3.12, 256 MB, 180 s timeout, one-month log retention. Production only. An EventBridge Scheduler cron at 8 AM America/Chicago invokes it; it can read `users/*`, `analytics/*` and `mod/v1/picks.json.gz`, write `analytics/views/*` and `analytics/health/*`, read the access-log bucket's `site/*`, read (FilterLogEvents only) the Lambda log groups of the upload, rebuild, benchmark and pick-model functions, read the kill-switch budget named by `KILL_SWITCH_BUDGET_NAME` (`budgets:ViewBudget` on that budget alone), send email through SES, publish to the alert SNS topic, write the adoption table and put metrics in the `slay-my-stats` namespace. | A daily summary of uploads, feedback, page views and page speed, reported for trends (see [Page views](#page-views)). Its Health section shows only the rows that need attention (the rest are left out; with nothing flagged it says All clear). It covers what failed quietly in the last day, the nightly benchmark job's time, restart and memory warnings (their own "Nightly stats job" rows), the kill-switch budget's spend so far and forecast, the mod's log health per version, the last profile rebuild, whether yesterday's digest ran and the pick model file's age; it flags anything to check in the email's subject and sets no alarms. Its Spirenet row (`spirenet.py`) says whether the spirenet version the mod ships is behind the newest release, from two anonymous GETs: the latest release page on `github.com` and the mod's `botnet_manifest.json` on `raw.githubusercontent.com`. The row is in the warning colour when a newer release is out, without counting toward the subject's health flag. Every line in the email that needs attention uses that one colour. Its Workshop section (`workshop.py`) makes anonymous outbound calls for the mod's Workshop item: a POST to `api.steampowered.com` `GetPublishedFileDetails` (subscribers, lifetime subscribers, unique visitors, favorites and the creator's ID), and GETs of the comments and discussions on `steamcommunity.com`, all within 20 s. It keeps what was already reported in `analytics/health/workshop.json.gz`, saved only after the email is sent; a source that cannot be read is named in the email and its state is left alone. Invoked by hand with `{"workshopDryRun": true}` it prints counts and sends and writes nothing. |
 | **SES identities** | Production only. The domain, verified by DKIM records CDK adds to the hosted zone, and the alert email, verified once by a link SES sends to it (the account is in the SES sandbox, which can only send to verified addresses). | The digest goes out as HTML tables with a plain-text copy beside it. If SES refuses, the plain text goes through the alert SNS topic instead. A daily email stays well inside SES's free sends. |
 | **Adoption table** `slay-my-stats-adoption` | DynamoDB, provisioned at 1 read and 1 write (inside the always-free 25), deletion protection, **retained**. Production only. One row a day, keyed by date. | The day's player, run and feedback counts, kept for trends. The digest also sends six of them, plus the day's page views and visitors, as CloudWatch metrics for the dashboard; CloudWatch keeps those 15 months, the table keeps them for good. |
 | **Feedback table** `slay-my-stats-feedback` | DynamoDB, on-demand, point-in-time recovery, deletion protection, **retained**. Partition key `env` (`gamma`, `prod`), four indexes for the inbox's filters, TTL on the hourly throttle counters only. Its own stack, shared by both stages; IAM holds each Lambda to the `env` values it may read or write. | The feedback notes, their +1s, replies (`reply#`) and who follows each note (`follow#`), the FB-n counter, and the reactions on What's new posts (`react#`/`rcount#` items beside the notes, which every note query skips). One table so a note keeps its number and history wherever it is read from. |
@@ -95,7 +95,7 @@ own, `SlayMyStatsFeedbackStack` (`infra/slay_my_stats/feedback_stack.py`), which
 
 When `LambdaErrors` fires, `infra\.venv\Scripts\python.exe tools/lambda_errors.py --at <alarm time, UTC>` names the failing function and the first error per request (read-only; run it with the `sms-claude` profile).
 
-When the morning digest's Health section flags the **Kill-switch budget** row, or its S3 requests row looks high, `infra\.venv\Scripts\python.exe tools/s3_burst_report.py --site prod|gamma [--day YYYY-MM-DD ...] [--since-first] [--full] [--yes] [--cost-explorer]` says what drove it (read-only; `sms-claude` profile). With `--cost-explorer` ($0.01 a request; off by default) it prints Cost Explorer's S3 request usage for the days (account-wide: prod and gamma share the account, and a day Cost Explorer has not filled reads "not billed yet"), then for each day, from the data bucket's server access logs, the requests by operation, the 404/403/other split, the top requesters (roles and services, no addresses), the top key prefixes (ids and slugs collapsed), the busiest hours and the estimated dollars per operation class, then a "What stands out" block that keeps what was observed apart from a possible cause. The logs expire after 14 days (an older day reads "no logs", never zero) and a day is about 29,000 tiny files, so by default it reads at most 1,500 (every file over 3x the median size in full, the rest a seeded sample by hour, scaled by bytes; figures read "about N"); `--full` reads all. It prints its own estimated request cost first and needs `--yes` above $0.05. With that flag, a day's log GET and PUT/LIST totals are checked against Cost Explorer's quantity, with a WARNING past 25% apart; logs below the bill is expected, since they cover the data bucket only. Log files come through the local S3 cache (`tools/s3_cache.py`).
+When the morning digest's Health section flags the **Kill-switch budget** row, or its S3 requests row looks high, `infra\.venv\Scripts\python.exe tools/s3_burst_report.py --site prod [--day YYYY-MM-DD ...] [--since-first] [--full] [--yes] [--cost-explorer]` says what drove it (read-only; `sms-claude` profile). With `--cost-explorer` ($0.01 a request; off by default) it prints Cost Explorer's S3 request usage for the days (account-wide: prod and gamma share the account, and a day Cost Explorer has not filled reads "not billed yet"), then for each day, from the data bucket's server access logs, the requests by operation, the 404/403/other split, the top requesters (roles and services, no addresses), the top key prefixes (ids and slugs collapsed), the busiest hours and the estimated dollars per operation class, then a "What stands out" block that keeps what was observed apart from a possible cause. The logs expire after 14 days (an older day reads "no logs", never zero) and a day is about 29,000 tiny files, so by default it reads at most 1,500 (every file over 3x the median size in full, the rest a seeded sample by hour, scaled by bytes; figures read "about N"); `--full` reads all. It prints its own estimated request cost first and needs `--yes` above $0.05. With that flag, a day's log GET and PUT/LIST totals are checked against Cost Explorer's quantity, with a WARNING past 25% apart; logs below the bill is expected, since they cover the data bucket only. Log files come through the local S3 cache (`tools/s3_cache.py`).
 
 Stack outputs: `SiteBucketName`, `DataBucketName`, `DistributionDomainName`, `IngestFunctionUrl` (which
 `tools/deploy.py` reads when building the site) and `ModIngestFunctionUrl` (which the mod's install and Workshop
@@ -375,6 +375,33 @@ flag (`merge_runs` writes `assisted`; `run.run_is_assisted` is the one reader). 
 a recount (`OFFERS_VERSION` makes the deploy run one; no parser bump), and `tools/run_db.py` marks them with
 `runs.assisted` and leaves them out of `solo_standard`.
 
+### Runs naming content the game doesn't have
+
+A second check (`modded.py`) reads every ID a run file names, wherever it is: every player's deck, relics and
+potions, everything offered, bought or removed, encounters, monsters, modifiers, acts, enchantments and
+afflictions. The mod's own `slay_my_stats_*` report is not read, and `NONE` and `DEPRECATED` placeholders pass. An ID
+is real when it is in the known list below or in `run_ids.json`, a second table bundled with the Lambda
+(`tools/build_run_ids.py`: the game source's IDs in `game_ids.json`, from `tools/extract_game_ids.py`, the game data files,
+every build snapshot, `tools/retired_ids.json` and `tools/unsettled_ids.json`, IDs not shown to be a mod's). The
+bundle build fails when a kind is missing or the extraction is older than the newest snapshot. If the table is missing
+or unreadable while running, nothing is flagged and a `run_ids_failed` line is logged. As with held runs, a build with
+no game data and no gameplay mod holds nothing ("no coverage"). Ancient options that are not relics (Blitz, Neow's
+modifier options, Orobas's locked option) are not read as relic offers.
+Known gap: a card named only in the mod's combat event log (`telemetry.log[].a.card`) is not caught, because catching
+it would take a new read of the log (the nightly benchmark does not read a lost run's log).
+
+A run only this check catches is held, like the runs below: not on the profile, in no figure or link, kept in `raw/`.
+The IDs go in the summary's `built.offgame` (and `built.held`), written by every upload that holds something, also one
+that adds no run. A deploy that changes the known list rebuilds the profiles it affects. A change to `run_ids.json` alone makes a
+deploy rebuild nothing: runs held for an ID added there are published by a scoped rebuild run by hand
+(`tools/rebuild_profiles.py --scoped`) or by a later deploy that rebuilds for another reason (`tools/patch_runs.py`
+cannot add a run). A record already published stays published, as with any held run. `check_published.py`'s
+`modded_content` rule, in the daily data check, fails on a counted run with an ID in neither table. `python
+tools/modded_ids_dry_run.py <site copy> --out <folder>` lists those runs (`patch-list.json`).
+
+Release step, once: after the first ship, take the published runs on that list down with the separate patch tool
+(a rebuild then keeps them held). The daily data check stays red until then.
+
 ### Held runs
 
 A reference for investigated missing IDs is kept in [tools/held-run-sources.md](../tools/held-run-sources.md).
@@ -404,7 +431,7 @@ file and log the pass replaces, under its key, and `tools/measured_diff.py <back
 changed; `<key>` in the folder is what was there before the first write, and `<key>.<hash>` is other contents a later
 try replaced (an upload landed in between). Copying the `*.json.gz` files back over the data restores it (only while nothing has
 been written since). To undo a reading
-otherwise, ship the old reading under a new, higher version (`tools/release.py ready` refuses a lower one); the Hall of Fame,
+otherwise, ship the old reading under a new, higher version; the Hall of Fame,
 the OP runs file and the rating cutoffs follow at the next nightly benchmark run. Each stage records
 its own last successful rebuild in its private data bucket. The first deploy without a record rebuilds once.
 A failed rebuild leaves the previous record in place so the next deploy can retry. Runs that the updated list
@@ -519,7 +546,7 @@ fails, the digest logs `speed_failed` and sends the rest. `tools/speed_section.p
 
 ### Maintenance tools
 
-`python tools/rebuild.py --env gamma|prod` rebuilds every profile and recounts the stats in AWS, in the rebuild
+`python tools/rebuild.py --env prod` rebuilds every profile and recounts the stats in AWS, in the rebuild
 Lambda. A second pass only refreshes every player's multiplayer links (nothing is re-parsed): the links of games with
 ambiguous copies use the clock gaps learned from the games the first pass linked (`--passes 1` skips it) (55 players at a time, 5 under the rebuild worker's own cap of 60 so no call is turned away, and uploads keep theirs; the stats recount is also split across the workers, one player each, and merged in the coordinator; it prints the five slowest players with their per-step timings); `--steam-id <id>` limits it
 to one player, `--stats-only` skips the rebuild, `--dry-run` writes nothing. It runs the code deployed on that stage.
@@ -572,10 +599,18 @@ with `--bucket slay-my-stats-data` (needs AWS credentials). Each has `--dry-run`
   carries `turnPeakBySlot` (per directed pair, the most damage and block one player added for another within one turn,
   with that turn) and `cardsGivenBySlot` (cards a seat
   generated into or handed to another seat, each card once); a turn is the number the `turn0` events carry. Old
-  logs have none of these keys. A full rebuild (`tools/rebuild.py`) re-reads each raw upload's own log. Where a run's
-  latest upload has a shorter log than an earlier one, or none, the figures are read from the stored log, which is the
-  fullest; runs with no raw copy need `--measured --all` to pick them up from the stored telemetry. An upload itself
-  does not do this yet: a run sent again without its log loses these figures until the next full rebuild.
+  logs have none of these keys. A full rebuild (`tools/rebuild.py`) re-reads each raw upload's own log. Copies of one
+  run are combined as uploads combine them (below). Where the latest copy's log is shorter than an earlier one's and
+  that earlier copy is the same play, the latest copy is first read from the stored log, which is the fullest, and then
+  does not count as a shorter log. Runs
+  with no raw copy need `--measured --all` to pick them up from the stored telemetry.
+- A run sent again (`handler.combine`, used by uploads and rebuilds) takes the newer copy, except that a poorer copy
+  removes nothing. An older snapshot of the run changes nothing. Where both copies played the same floors the same
+  way, a copy with no log, or a shorter log than one seen before, keeps the log figures already there (adding those of
+  floors only it reaches), and help, maps and mods list what either copy has. Copies that went different ways, or that
+  are equally long with a different result, carry nothing over. A multiplayer link is taken only from a copy with the
+  kept record's floor and result. The daily check (`copies_kept` in `tools/check_published.py`) fails a published run
+  that lacks what an uploaded copy gives.
 - Run records (`run.records`, peaks from the mod's event log) and win badges (`run.badges`, from the .run file) are
   worked out at upload by `infra/lambda/ingest/records.py` for every player whose mod sends its log. Runs from before
   that get them on the next `tools/rebuild_profiles.py --all` (the kept upload has both). The badge art and text are
@@ -587,7 +622,3 @@ with `--bucket slay-my-stats-data` (needs AWS credentials). Each has `--dry-run`
   `.run` file from the game's history folder too, or the next upload sends it again.
 - `tools/rebuild_stats.py` recounts the site-wide stats and rewrites every player's seed file. Run it after any of the above
   (`tools/rebuild.py` does, unless `--dry-run`).
-- `tools/seed_gamma.py` copies prod's run data into gamma's bucket as prod built it (adds only, never deletes). The
-  process Lambda fires on uploads only, so the copied raw uploads aren't processed again. `--rebuild` then rebuilds
-  gamma's profiles and stats with the code deployed on gamma (`--local` runs the checkout's own instead), so a change can be checked on gamma against real data;
-  `--no-copy` only rebuilds.

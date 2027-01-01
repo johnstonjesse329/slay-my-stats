@@ -9,11 +9,11 @@ seed index. The biggest profile took 28 s from a laptop, mostly S3 round trips;
 there it is a fraction of that. Waits for the result and prints it.
 
 Usage:
-    python tools/rebuild.py --env gamma
+    python tools/rebuild.py --env prod
         Rebuild every profile (a full pass, then a links-only pass) and recount the stats.
     python tools/rebuild.py --env prod --steam-id 76561198000000001
         Rebuild only that player (repeat the flag for more), then recount.
-    python tools/rebuild.py --env gamma --stats-only
+    python tools/rebuild.py --env prod --stats-only
         Only recount the stats.
 
     --passes <n>         One full rebuild plus n-1 links-only passes (default 2).
@@ -33,7 +33,7 @@ import json
 import os
 import sys
 
-STACKS = {"prod": "SlayMyStatsStack", "gamma": "SlayMyStatsGammaStack"}
+STACKS = {"prod": "SlayMyStatsStack"}
 REGION = "us-west-2"
 
 

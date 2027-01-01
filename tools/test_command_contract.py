@@ -103,8 +103,8 @@ class CommandContract(unittest.TestCase):
         out = self.help("deploy")
         self.assertIn("--help", out)
 
-    def test_deploy_pre_push_refusal_names_the_ship_command(self):
-        """A plain `git push` of a deploy branch is refused with the one command that ships."""
+    def test_deploy_pre_push_refusal_names_the_release_command(self):
+        """A plain `git push` of a deploy branch is refused with the one command that releases."""
         work = Path(self.tmp.name) / "refusal"
         shutil.copytree(self.clean, work)
         subprocess.run(["git", "init", "-q"], cwd=work, check=True, capture_output=True)

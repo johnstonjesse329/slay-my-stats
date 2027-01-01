@@ -436,21 +436,20 @@ def entry_trim(run, fight, floor, seat, at):
     return None
 
 
-def breakdown_short(run, fight, floor, taken, shown=()):
+def breakdown_short(run, fight, floor, taken, cut=0):
     """Whether a solo row's arrived-and-blocked breakdown, built on `taken`, misses damage the run file counts
     for the floor: the game adds self-inflicted HP loss to damage_taken and leaves overkill out. Damage every
     receipt of the log adds up to is not a miss; nor is the HP a self-inflicted killing blow removed, HP lost
     before the fight or HP drops logged after it, but anything left over is.
-    `shown` holds the floor's figure as the log's HP changes account for it (lost around the fight)."""
+    `cut` is the HP taken as the room opened; it and the HP the fight opened short of are the same loss, counted once."""
     stats = run.nodes[floor - 1].get("player_stats") or []
     want = stats[run.seat].get("damage_taken") if run.seat < len(stats) else None
-    if type(want) is not int or type(taken) is not int or want in shown:
+    if type(want) is not int or type(taken) is not int:
         return False
     own = sum(whole(e["a"].get("unb")) for e in fight.events
               if e.get("k") == "recv" and e["a"].get("t") == "P" and e["a"].get("by") == "P")
-    received = overkill = 0
-    last = None  # the last hit on the player so far, and the one the player died to
-    killer = None
+    received = overkill = held = 0
+    last = None  # the last hit on the player not yet followed by a death
     unanswered = False  # no receipt since that last hit
     for e in (*fight.events, *fight.after):
         k, a = e.get("k"), e.get("a") or {}
@@ -459,22 +458,23 @@ def breakdown_short(run, fight, floor, taken, shown=()):
             unanswered = False
         elif k == "hit" and a.get("t") == "P":
             last, unanswered = a, True
-        elif k == "die" and a.get("c") == "P" and killer is None and last is not None:
-            killer = last
-            overkill += whole(a.get("ovk") if "ovk" in a else last.get("ovk")) if last.get("by") != "P" else 0
+        elif k == "die" and a.get("c") == "P" and last is not None:  # a revived player can die again
+            if last.get("by") != "P":
+                overkill += whole(a.get("ovk") if "ovk" in a else last.get("ovk"))
+            elif unanswered:
+                held += whole(last.get("unb"))
+            last = None
     base = want - (taken - overkill + own)
     if base <= 0 or want in (received, received - overkill):
         return False
     entering, opened = _file_hp_entering(run, floor), _fight_hp_entering(fight, run.seat)
-    if entering is not None and type(opened) is int:  # HP lost on the floor before the fight began
-        base -= max(entering - opened, 0)
+    # HP lost on the floor before the fight began
+    base -= max(cut, entering - opened if entering is not None and type(opened) is int else 0)
     # HP drops logged after the fight closed
     base += sum(min(whole(e["a"].get("d")), 0) for e in fight.after
                 if e.get("k") == "hp" and e["a"].get("c") == "P")
     # A self-inflicted killing blow with no receipt is in neither sum: the HP it removed is held.
-    if killer is not None and killer.get("by") == "P" and unanswered:
-        base -= whole(killer.get("unb"))
-    return base > 0
+    return base - held > 0
 
 
 def rule_taken(run):
@@ -493,7 +493,7 @@ def rule_taken(run):
             unjudged.append("the log names no seats")
             continue
         stats = run.nodes[floor - 1].get("player_stats") or []
-        seen = None
+        seen, opening = None, 0
         for seat in range(size):
             at = seat if size > 1 else run.seat
             want = stats[at].get("damage_taken") if at < len(stats) else None
@@ -511,6 +511,7 @@ def rule_taken(run):
                     break
             before = entry_trim(run, fight, floor, seat, at) or before
             lost = s["lost"][seat] + before
+            opening = before
             after, seen = 0, {s["lost"][seat], lost, lost - s["final"].get(seat, 0),
                               s["lost"][seat] - s["final"].get(seat, 0)}
             for e in fight.after:
@@ -545,9 +546,9 @@ def rule_taken(run):
             bad += differs(f"measured floor {floor} taken", row.get("taken"), sum(s["taken"]))
         if not partial or "enemyTurns" in row:
             bad += differs(f"measured floor {floor} enemyTurns", row.get("enemyTurns"), turns)
-        # The floor's figure as HP changes outside the fight account for it, not the fight's own loss alone.
-        outside = seen - {s["lost"][run.seat]} if size == 1 and type(seen) is set else set()
-        short = size == 1 and breakdown_short(run, fight, floor, row.get("taken"), outside)
+        # Only the HP lost outside the fight comes off the gap: a floor total the HP changes add up to says nothing
+        # about the hits the breakdown is built from.
+        short = size == 1 and breakdown_short(run, fight, floor, row.get("taken"), opening)
         if short and "arrived" not in row:
             pass
         elif short and row.get("taken") == sum(s["taken"]):  # a wrong `taken` is reported as that instead
@@ -1764,7 +1765,40 @@ def rule_help(run):
     return n, bad, unjudged
 
 
+# -- log_unsettled ---------------------------------------------------------------
+
+def rule_unsettled(run):
+    """Every floor listed in logUnsettled is a fight floor with no measured row whose log leaves a doubt: the
+    encounter was logged more or less often than the run file met it, or one of its logged fights has an undone
+    turn or a recorder fault, was cut off, or ran another number of rounds than the run file's turns_taken."""
+    listed = run.pub.get("logUnsettled") or []
+    if not listed:
+        return 0, []
+    if run.log is None:
+        return 0, [], ["the run has no log here"]
+    run = page_run(run)
+    shown = {row.get("floor") for row in run.pub.get("measured") or []}
+    bad = []
+    for floor in listed:
+        enc = floor_encounter(run, floor)
+        if enc is None or floor in shown:
+            bad.append((f"logUnsettled floor {floor}", "listed",
+                        "has a measured row" if floor in shown else "not a fight floor"))
+            continue
+        logged = [f for f in fights_of(run) if f.enc == enc]
+        rounds = {room.get("turns_taken") for n in range(1, len(run.nodes) + 1) if floor_encounter(run, n) == enc
+                  for room in run.nodes[n - 1].get("rooms") or [] if room.get("model_id") == enc}
+        met = sum(floor_encounter(run, n) == enc for n in range(1, len(run.nodes) + 1))
+        if len(logged) == met and not any(
+                why_not(run, f) or not f.closed or (f.events[-1].get("a") or {}).get("round") not in rounds
+                for f in logged):
+            bad.append((f"logUnsettled floor {floor}", "listed", "the log settles this fight"))
+    return len(listed), bad
+
+
 RULES = [
+    Rule("log_unsettled", "logUnsettled[]", "log fight, turn and error events; the run file's fights",
+         rule_unsettled, log=True, needs=_NEEDS + _MEASURED),
     Rule("log_taken", "measured[].taken, arrived, enemyTurns, incomingBySlot",
          "log hit and hp events; the run file's damage_taken", rule_taken, log=True, least=1600, needs=_NEEDS + _MEASURED,
          faults=TAKEN_FAULTS),

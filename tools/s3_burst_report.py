@@ -28,7 +28,7 @@ nothing new. No address, Steam ID or player name is printed.
     $env:AWS_PROFILE = 'sms-claude'
     infra\\.venv\\Scripts\\python.exe tools/s3_burst_report.py --site prod                       # yesterday
     infra\\.venv\\Scripts\\python.exe tools/s3_burst_report.py --site prod --day 2026-12-19 --day 2026-12-18
-    infra\\.venv\\Scripts\\python.exe tools/s3_burst_report.py --site gamma --since-first --yes
+    infra\\.venv\\Scripts\\python.exe tools/s3_burst_report.py --site prod --since-first --yes
 
 Exit code 0 unless the logs cannot be read (2 when --yes is needed and missing).
 """
@@ -49,7 +49,6 @@ import s3_cache  # noqa: E402
 # site -> (access-log bucket, key prefix of the data bucket's logs)
 SITES = {
     "prod": ("slay-my-stats-access-logs", "s3-data/prod-data/"),
-    "gamma": ("slay-my-stats-gamma-access-logs", "s3-data/gamma-data/"),
 }
 LOG_DAYS = 14                  # the log bucket expires s3-data/ after this many days
 MAX_FILES = 1500               # files read per day unless --full

@@ -16,10 +16,10 @@ This is its own result, not part of the test suite.
 Results go to the repo folder's local_data/daily_data_check/: a log per day (the last 14), last.json and
 input_hashes.json (the ignored files the rules read, so check_published --changed can tell they changed).
 The rules share a time budget; one that takes long is named as slow without an alert.
-warning_line() reads it for release.py run. An alert is shown when a rule fails for a run that
+An alert is shown when a rule fails for a run that
 is not one of the rule's known mistakes and that tools/daily_data_check_accepted.json does not account for, when a rule checked nothing, was
 skipped, raised or ran out of time, or when the check
-could not finish. It also fails when the upload check's test account (TEST_SLUG), which belongs on gamma only, is
+could not finish. It also fails when the old upload check's test account (TEST_SLUG) is
 in the live data; nothing of that account is excepted here. The same set of failures is shown once. Only the tool's own messages are logged: any
 other exception may name an account, so its type and place only.
 
@@ -49,7 +49,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import run_lock  # noqa: E402
 from daily_tests import default_popup, previous_result, write_json  # noqa: E402
-from upload_check import TEST_SLUG  # noqa: E402
 
 cp = None  # check_published, imported only once the daily tests and any deploy are done with the worktree
 
@@ -73,6 +72,7 @@ class Failure(Exception):
     """A reason the check could not finish. Its text is logged: it must never hold a key or a path."""
 
 
+TEST_SLUG = "uploadchecktest"   # the retired upload check's test account: never expected in live data
 ROUNDS = 5  # downloads of a published folder that keeps changing
 TOTALS_RETRIES, TOTALS_WAIT_S = 3, 60
 POLL_S, WAIT_S = 30, 90 * 60  # for the daily tests and a deploy
@@ -265,17 +265,19 @@ def synced(cache, prefix: str) -> dict:
 
 
 def download(s3, cache_root: Path, data: Path, started: dt.datetime, bucket: str = BUCKET,
-             stage: str = "prod") -> set:
+             stage: str = "prod", want=published, place=None) -> set:
     """users/, mod/, ids/ and then raw/ into `data`, with listing.json. Returns {(slug, start_time)} of the
-    runs set aside."""
+    runs set aside. `want` picks the users/ and mod/ keys; `place` puts a cached file into `data` (a hard link
+    unless given: a caller that writes over `data` must copy)."""
+    place = place or link
     import s3_cache
     cache = s3_cache.ObjectCache(bucket, stage, prefixes=("raw/", "users/", "mod/", "ids/"), root=cache_root,
                                  s3=s3, workers=FETCHERS)
     s3.modified.clear()
     # users/ and mod/ before raw/, so the page is never newer than the uploads
-    for key, path in {**settled(s3, cache, "users/", published), **settled(s3, cache, "mod/", published),
+    for key, path in {**settled(s3, cache, "users/", want), **settled(s3, cache, "mod/", want),
                       **synced(cache, "ids/")}.items():
-        link(path, data.joinpath(*key.split("/")))
+        place(path, data.joinpath(*key.split("/")))
     cutoff = started.astimezone(dt.timezone.utc) - MARGIN
     aside, held = set(), {}
     for key, path in synced(cache, "raw/").items():
@@ -288,7 +290,7 @@ def download(s3, cache_root: Path, data: Path, started: dt.datetime, bucket: str
             aside |= {(slug or "no-profile", ts) for ts in runs}
             held[key] = [ts for ts in runs if ts is not None]
         else:
-            link(path, data / "raw" / account / name)
+            place(path, data / "raw" / account / name)
     data.mkdir(parents=True, exist_ok=True)
     (data / "listing.json").write_text(
         json.dumps({k: at for k, at in s3.modified.items() if k.startswith(LISTED)}), encoding="utf-8")

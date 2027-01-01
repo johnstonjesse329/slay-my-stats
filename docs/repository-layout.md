@@ -50,7 +50,6 @@ slay-my-stats/
 │   ├── feedback.js          feedback panel on every page (talks to /auth/feedback)
 │   ├── tips.js              Tips page: filters, counts, address state (loaded on /tips only)
 │   └── whats-new.js         What's new reactions and requests, and the site bar's new-post dot (talks to /auth/reactions)
-├── intent-checks/           one spec per UI branch (what it is meant to change, as assertions); see its README
 ├── infra/                   CDK app
 │   ├── app.py
 │   ├── slay_my_stats/slay_my_stats_stack.py   every AWS resource (see "AWS resources")
@@ -72,15 +71,12 @@ slay-my-stats/
 │   ├── preview.py           build + restart the local preview and prove it serves the fresh build (worktree-safe)
 │   ├── test_preview.py      preview.py's port ownership and hash proof, with fakes
 │   ├── test_command_contract.py  `--help` of ship/preview/deploy has no side effect, from a clean checkout
-│   ├── deploy.py            pre-push validation and the deploy ship.py runs (see "Deploying")
-│   ├── ship.py              the one way to deploy: plan, pin, push, watch (see "Deploying")
-│   ├── release.py           ready queue and one release per merge onto gamma; ship.py refuses anything else (see "Releases")
-│   ├── work_status.py       what the release and test runs are doing right now, in words for a phone (`--watch`)
-│   ├── intent_check.py      the intent-check runner: validates a spec, serves a worktree, asserts on the page (see "Releases")
-│   ├── test_intent_check.py intent_check.py's spec rules, UI classification and runner, on a tiny local page
+│   ├── deploy.py            pre-push validation and the deploy golive.py runs (see "Deploying")
+│   ├── golive.py            the release: merge, build, go live, upload check, put back (see "Releasing")
+│   ├── ship.py              the deploy profile, golive's usage line and the push guard installer
 │   ├── whats_at.py          what origin/<branch> or the live site holds right now, from a fresh fetch or the served build.json
 │   ├── s3_burst_report.py   what drove S3 request cost on a day: the data bucket's access logs, next to Cost Explorer with `--cost-explorer` (read-only, sampled; see "Health" in architecture.md)
-│   ├── claude_push_guard.py Claude Code hook that blocks raw pushes to gamma/main and direct deploys
+│   ├── claude_push_guard.py Claude Code hook that blocks raw pushes to main or gamma and direct deploys
 │   ├── install_shared_hooks.py installs the pushed-history guard and pull-main hook for every worktree (core.hooksPath)
 │   ├── test_deploy_lock.py  the deploy lock and commit export, on a throwaway repo
 │   ├── browser_checks/      Playwright scripts to run by hand against a local preview (test_whatif.py, test_roster.py, ...); pytest does not collect them
@@ -89,8 +85,7 @@ slay-my-stats/
 │   ├── speed_section.py     the page speed section of the digest
 │   ├── stall_server.mjs     the local HTTP/2 server that check puts in front of the preview
 │   ├── check_run_link.py    browser check: repeat visits to a run link download only the months that changed
-│   ├── smoke_site.py        loads the deployed site as a visitor would (on gamma, also one /auth/upload); deploy.py runs it last
-│   ├── upload_check.py      gamma-only end-to-end check of the signed-in upload (minted test cookie, upload, replay, refusals)
+│   ├── smoke_site.py        loads the deployed site as a visitor would; deploy.py runs it last
 │   ├── build_user_blob.py   local history -> local_data/, as an upload would
 │   ├── rebuild.py           rebuild profiles and recount the stats in AWS (the normal way)
 │   ├── rebuild_profiles.py  re-parse kept uploads into profiles (offline; after a parser fix)
@@ -102,7 +97,7 @@ slay-my-stats/
 │   │                          shelf relic was affordable); checks the file against the source
 │   ├── derive_card_shop.py  card_shop.json: the cards a shop sells, with rarity and type now and in earlier
 │   │                          versions (run.py splits a shop visit by it); --write regenerates it
-│   ├── build_mod_pack.py    builds the mod's snapshot locally, or publishes gamma's
+│   ├── build_mod_pack.py    builds the mod's snapshot locally
 │   ├── rebuild_stats.py     recount users/_stats.json.gz and each player's _seeds.json.gz
 │   ├── relic_rolls_replay.py  the multiplayer relic rolls replayed from a run's seed, counted by check_published.py
 │   ├── check_ending_fight.py page, fight_demand.py and run_db.py ratings held together over downloaded runs
@@ -115,6 +110,10 @@ slay-my-stats/
 │   ├── build_measured_cards.py  card costs and junk per game build for the ingest Lambda, cut from game_builds/ at bundle time
 │   ├── build_known_ids.py   the game's characters, cards and relics for the ingest Lambda, cut at bundle time
 │   ├── retired_ids.json     content the game has since removed, still in older runs
+│   ├── extract_game_ids.py  every content ID in the game source, into the ignored game_ids.json
+│   ├── build_run_ids.py     the second table of real content (run_ids.json), cut at bundle time
+│   ├── unsettled_ids.json   IDs seen in runs, not shown to be a mod's, that count as real
+│   ├── modded_ids_dry_run.py what the off-game content check would catch in a local site copy
 │   ├── find_unknown_ids.py  lists what held runs name, from raw/
 │   ├── remove_profile.py    take a profile off the site
 │   ├── remove_runs.py       take single runs (by ts) off a profile
@@ -126,10 +125,8 @@ slay-my-stats/
 │   ├── game_builds.py       per-build game data: snapshots (art by content hash + catalog), the index, the guard
 │   ├── game_builds_policy.json  owner-approved build -> build mappings and the beta builds
 │   ├── data_only_snapshot.py  writes one data-only snapshot through game_builds.snapshot_data_only (the step `auto_snapshot.py` runs)
-│   ├── build_watch.py       hourly: spots a new game build, archives its files, compiles the mod, takes the data-only snapshot itself via `auto_snapshot.py` and queues the card_versions data branch via `auto_queue.py`, local only (`--prod` is a manual scan of held BUILD.* runs on prod) (see docs/game-patch-update.md); install_build_watch.ps1 registers the task
+│   ├── build_watch.py       hourly: spots a new game build, archives its files, compiles the mod, takes the data-only snapshot itself via `auto_snapshot.py` and pushes the card_versions data branch via `auto_queue.py`, local only (`--prod` is a manual scan of held BUILD.* runs on prod) (see docs/game-patch-update.md); install_build_watch.ps1 registers the task
 │   ├── daily_tests.py       every test on the latest origin/main once a day, silent unless it fails; install_daily_tests.ps1 registers the task
-│   ├── number_check.py      rebuilds a copy of gamma's data with this code and checks it, before a number release ships
-│   ├── release_data_check.py the published-number rules on gamma's data during a release; release_data_check_accepted.json beside it
 │   ├── daily_data_check.py  the live data against the raw uploads once a day; answer_key.json and daily_data_check_accepted.json beside it, install_daily_data_check.ps1 registers the task
 │   ├── extract_power_data.py  power_data.json, from the game DLL
 │   ├── derive_encounter_slots.py  encounter_slots.json: which monster stands in each encounter slot, from the game code
@@ -137,7 +134,7 @@ slay-my-stats/
 │   ├── check_styles.py      fails on a font size off the type scale (run by the pre-commit hook)
 │   ├── power_curve/         offline deck-strength tools: the sim, the formula and its fit (see its README)
 │   └── requirements.txt     pipeline requirements
-├── githooks/pre-push        validates a push of main or gamma (tools/deploy.py --pre-push); only ship.py gets past it.
+├── githooks/pre-push        validates a push of main or gamma (tools/deploy.py --pre-push); releases go through tools/golive.py.
 │                            Every push first runs tools/check_pushed_history.py (see below)
 ├── docs/                    architecture diagram source (draw.io)
 └── images/                  README screenshots and the architecture diagram

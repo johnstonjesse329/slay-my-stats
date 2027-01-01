@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_rating_cuts as check  # noqa: E402
 
 # A stored run whose whole-run guard is exactly on the Hype cut, with that day's winners' figures (the ones its
-# branch's intent check serves): 2.99 + 1.53 + 1.91 is 6.430000000000001 added one at a time, as the page adds, and
+# test_data file holds): 2.99 + 1.53 + 1.91 is 6.430000000000001 added one at a time, as the page adds, and
 # 6.43 to Python's compensated sum(). It took 4 damage and the cut is 1.486.
 ON_CUT_RUN = {"ts": 1797737564, "won": False, "asc": 10, "mp": False, "mode": "standard", "char": "REGENT",
               "end": {"abandoned": True}, "timeline": [
@@ -24,8 +24,7 @@ ON_CUT_RUN = {"ts": 1797737564, "won": False, "asc": 10, "mp": False, "mode": "s
 
 class RunOnTheCut(unittest.TestCase):
     def test_the_page_and_python_both_read_mid(self):
-        spec = json.loads((check.ROOT / "intent-checks" / "claude-rating-cut-rounding.json").read_text(encoding="utf-8"))
-        demand = spec["checks"][0]["fight_demand_stub"]
+        demand = json.loads((check.ROOT / "tools" / "test_data" / "rating_cut_demand.json").read_text(encoding="utf-8"))
         winners = [demand["encounters"][n["enc"]]["tiers"][1]["taken"] for n in ON_CUT_RUN["timeline"]]
         one_at_a_time = 0
         for x in winners:

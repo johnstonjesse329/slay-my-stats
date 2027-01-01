@@ -1,4 +1,4 @@
-"""Run a long command so that killing whoever called it does not stop it (`release.py run`, a direct `ship.py`).
+"""Run a long command so that killing whoever called it does not stop it (`golive.py`).
 
 The caller starts a launcher, which starts a supervisor and exits. That breaks the parent chain, which is what a
 tool timeout walks to kill a command's process tree. The supervisor runs the command with its output in a log; the
@@ -14,6 +14,8 @@ Ctrl+C is passed on to the command through a stop file (it has a console of its 
 following it. Everything the command starts inherits SMS_DETACHED, so nothing detaches twice.
 """
 import codecs
+import contextlib
+import datetime
 import json
 import os
 import signal
@@ -23,7 +25,13 @@ import time
 import uuid
 from pathlib import Path
 
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
+
 MARK = "SMS_DETACHED"
+LOCK_OFFSET = 1 << 20   # the byte the OS lock covers; the file stays empty
 NO_WINDOW, BREAKAWAY = 0x08000000, 0x01000000
 ACCESS_DENIED = 5
 POLL_S = 0.3
@@ -57,20 +65,52 @@ def _write(path: Path, doc: dict) -> None:
             time.sleep(0.05)
 
 
+def now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _git(repo, *args) -> str:
+    p = subprocess.run(["git", *args], cwd=repo, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    if p.returncode:
+        raise OSError(f"git {' '.join(args)} failed: {(p.stderr or p.stdout).strip()[:300]}")
+    return p.stdout.strip()
+
+
+def common_dir(repo) -> Path:
+    d = Path(_git(repo, "rev-parse", "--git-common-dir"))
+    return d if d.is_absolute() else (Path(repo) / d).resolve()
+
+
 def commits(repo) -> dict:
-    """What the work was about: this checkout's HEAD, the release's tip and the commit each stage last passed."""
-    import release
-    out = {}
+    """What the work was about: this checkout's HEAD."""
     try:
-        out["head"] = release.rev(repo, "HEAD")
-        record = release.read_state(repo).get("release") or {}
-        out["tip"], out["state"] = record.get("tip"), record.get("state")
-        for stage, name in (("gamma", release.GAMMA_OK_FILE), ("prod", "slay-my-stats-prod-ok")):
-            f = release.common_dir(repo) / name
-            out[stage] = f.read_text(encoding="utf-8").strip() if f.is_file() else None
-    except (release.Refused, OSError):
-        pass
-    return out
+        return {"head": _git(repo, "rev-parse", "--verify", "HEAD^{commit}")}
+    except OSError:
+        return {}
+
+
+@contextlib.contextmanager
+def _lock(path: Path, wait: float = 90):
+    """An OS lock on a sibling file; OSError when it stays taken for `wait` seconds."""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT)
+    try:
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                if os.name == "nt":
+                    os.lseek(fd, LOCK_OFFSET, 0)
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                else:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise OSError(f"{path} is still locked after {wait:g} s")
+                time.sleep(POLL_S)
+        yield   # closing the file releases the lock
+    finally:
+        os.close(fd)
 
 
 def _files(state: dict) -> tuple[Path, Path, Path, Path]:
@@ -161,23 +201,22 @@ def _spawn(state_path: Path, cwd: str) -> dict:
         raise OSError(f"the launcher exited {p.returncode}: {(p.stderr or p.stdout).strip()[-500:]}")
 
 
-def run(repo, key: str, cmd: list, argv: list, *, cwd=None, about: str = "tip", bare: bool = False, out=None) -> int:
+def run(repo, key: str, cmd: list, argv: list, *, cwd=None, about: str = "head", bare: bool = False, out=None) -> int:
     """Run `cmd` detached and follow it. `key` is the kind of work; only one run of a key goes at a time. A call with
     the same `argv` (or a `bare` one, meaning "carry on") attaches to it. `about` names the commit in commits() that a
-    finished result is about: once it, a stage's last passed commit or the release's state has changed, the result
+    finished result is about: once it has changed, the result
     is old and a new run starts. A ship-* run also has to come from the same folder and HEAD."""
-    import release
     out = sys.stdout if out is None else out
     cwd = str(cwd or os.getcwd())
-    folder = release.common_dir(repo).parent / "local_data" / "detached"
+    folder = common_dir(repo).parent / "local_data" / "detached"
     folder.mkdir(parents=True, exist_ok=True)
     state_path = folder / f"{key}.json"
-    with release.FileLock(folder / f"{key}.lock", wait=90, what=f"starting {key}"):
+    with _lock(folder / f"{key}.lock"):
         state = _read(state_path)
-        now = commits(cwd)
+        head = commits(cwd)
         same = bool(state) and (bare or state["argv"] == argv)
         if same and key.startswith("ship-"):
-            same = _folder(state["cwd"]) == _folder(cwd) and state.get("head") == now.get("head")
+            same = _folder(state["cwd"]) == _folder(cwd) and state.get("head") == head.get("head")
         if state and _running(state):
             # "process" is missing when the first caller died while starting it
             pid = (state.get("process") or _read(_files(state)[3]) or {}).get("pid")
@@ -190,7 +229,7 @@ def run(repo, key: str, cmd: list, argv: list, *, cwd=None, about: str = "tip", 
         else:
             old = _read(_files(state)[1]) if state else None
             if same and old and not old.get("delivered") and all(
-                    old["commits"].get(k) == now.get(k) for k in (about, "gamma", "prod", "state")):
+                    old["commits"].get(k) == head.get(k) for k in (about,)):
                 print(f"detach: this is the result of the run that finished {old['at']}, whose caller was gone. "
                       "Run the command again to start a new one.", file=out)
             else:
@@ -198,7 +237,7 @@ def run(repo, key: str, cmd: list, argv: list, *, cwd=None, about: str = "tip", 
                     print(f"detach: the earlier run ended without recording a result. Log: {state['log']}", file=out)
                 # unique per run: two runs in one second from one process shared a log and a result file
                 stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
-                state = {"argv": argv, "cmd": cmd, "cwd": cwd, "head": now.get("head"), "at": release.now(),
+                state = {"argv": argv, "cmd": cmd, "cwd": cwd, "head": head.get("head"), "at": now(),
                          "log": str(folder / f"{key}-{stamp}.log")}
                 _write(state_path, state)
                 try:
@@ -275,9 +314,7 @@ def supervise(state_path: str) -> int:
                     interrupt(p, f)
                 time.sleep(POLL_S)
             rc = p.returncode
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import release
-    _write(result, {"rc": rc, "at": release.now(), "commits": commits(state["cwd"]), "delivered": False})
+    _write(result, {"rc": rc, "at": now(), "commits": commits(state["cwd"]), "delivered": False})
     return 0
 
 

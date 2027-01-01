@@ -3,20 +3,15 @@ tools/build_showcase.py — Build the home page's showcase (users/_showcase.json
 and the fight benchmark now, instead of waiting for the daily job.
 
 The daily Benchmark Lambda (infra/lambda/ingest/benchmark.py) builds both from every
-published run, but only prod has it; gamma has no such job, and prod's copy is
-what the nightly seed would bring over once prod ships it. This runs the very same
-refresh from this checkout against any data bucket.
+published run. This runs the very same refresh from this checkout against a data bucket.
 
 Usage:
-    python tools/build_showcase.py
-        Gamma bucket, dry run: reads the bucket, writes nothing, prints what would be
-        written and the showcase's contents.
-    python tools/build_showcase.py --write
+    python tools/build_showcase.py --bucket slay-my-stats-data
+        Dry run: reads the bucket, writes nothing, prints what would be written and the showcase's contents.
+    python tools/build_showcase.py --bucket slay-my-stats-data --write
         Same, then writes what the job publishes: users/_fight-demand.json.gz, users/_showcase.json.gz,
         users/_op-runs.json.gz, users/_hall.json.gz and the mod's snapshot (mod/v1/pack.json.gz). Exits
-        non-zero unless all five were written. release.py run does this after a release rebuilds gamma's runs.
-    python tools/build_showcase.py --bucket slay-my-stats-data --write
-        Another bucket (prod's is refused unless you pass it explicitly).
+        non-zero unless all five were written.
 
     python tools/build_showcase.py --local
         No AWS: reads this checkout's local_data/ (the runs you uploaded or ran the
@@ -50,9 +45,6 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_REPO_ROOT))  # tools.power_curve, run.py
 sys.path.insert(0, str(_REPO_ROOT / "infra" / "lambda" / "ingest"))
 sys.path.append(str(_REPO_ROOT / "tools"))  # blob_cache
-
-GAMMA = "slay-my-stats-gamma-data"
-
 
 class _ReadOnly:
     """A store that reads through and only reports what a put would have written."""
@@ -144,14 +136,16 @@ class _LocalTelemetry:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--bucket", default=GAMMA)
+    ap.add_argument("--bucket", help="the data bucket (required without --local)")
     ap.add_argument("--write", action="store_true", help="write the results (default: dry run)")
     ap.add_argument("--local", action="store_true",
                     help="build from local_data/ instead of a bucket, and write it there")
     ap.add_argument("--to-local", action="store_true",
                     help="read the bucket, write the results and the upload cache under local_data/")
     args = ap.parse_args()
-    os.environ["DATA_BUCKET"] = args.bucket
+    if not args.local and not args.bucket:
+        ap.error("--bucket or --local is required")
+    os.environ["DATA_BUCKET"] = args.bucket or ""
     import benchmark
     import handler
     if args.local:

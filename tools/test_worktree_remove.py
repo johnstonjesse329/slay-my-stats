@@ -39,7 +39,7 @@ class WorktreeRemoveTests(unittest.TestCase):
         notpl = tpl / "no-template"
         notpl.mkdir()
         sh("git", "init", f"--template={notpl}", "--bare", str(origin), cwd=tpl)
-        sh("git", "init", f"--template={notpl}", "-b", "gamma", str(main), cwd=tpl)
+        sh("git", "init", f"--template={notpl}", "-b", "main", str(main), cwd=tpl)
         for k, v in (("user.email", "t@t"), ("user.name", "t")):
             sh("git", "config", k, v, cwd=main)
         (main / "a.txt").write_text("a")
@@ -50,13 +50,13 @@ class WorktreeRemoveTests(unittest.TestCase):
         sh("git", "add", ".", cwd=main)
         sh("git", "commit", "-m", "init", cwd=main)
         sh("git", "remote", "add", "origin", str(origin), cwd=main)
-        sh("git", "push", "origin", "gamma", cwd=main)
+        sh("git", "push", "origin", "main", cwd=main)
         sh("git", "fetch", "origin", cwd=main)
         art = main / "card_final"
         art.mkdir()
         for i in range(5):
             (art / f"{i}.png").write_text("x")
-        sh("git", "worktree", "add", "-b", "topic", str(wt), "origin/gamma", cwd=main)
+        sh("git", "worktree", "add", "-b", "topic", str(wt), "origin/main", cwd=main)
         cls._tpl = tpl
 
     def setUp(self):
@@ -83,10 +83,10 @@ class WorktreeRemoveTests(unittest.TestCase):
         self.tmp = tmp
 
     def set_base_deploy(self, text):
-        """Commit a new tools/deploy.py to origin/gamma (the base ref)."""
+        """Commit a new tools/deploy.py to origin/main (the base ref)."""
         (self.main / "tools" / "deploy.py").write_text(text, encoding="utf-8")
         sh("git", "commit", "-am", "deploy", cwd=self.main)
-        sh("git", "push", "origin", "gamma", cwd=self.main)
+        sh("git", "push", "origin", "main", cwd=self.main)
 
     def run_capture(self, *a):
         out, err = io.StringIO(), io.StringIO()
@@ -277,7 +277,7 @@ class WorktreeRemoveTests(unittest.TestCase):
 
     def test_subprocess_script_from_other_worktree_removes_cleanly(self):
         other = self.tmp / "wt-other"
-        sh("git", "worktree", "add", "-b", "topic4", str(other), "origin/gamma", cwd=self.main)
+        sh("git", "worktree", "add", "-b", "topic4", str(other), "origin/main", cwd=self.main)
         script = other / "tools" / "worktree_remove.py"
         r = subprocess.run([sys.executable, str(script), str(self.wt)], cwd=self.main,
                            capture_output=True, text=True)
@@ -288,7 +288,7 @@ class WorktreeRemoveTests(unittest.TestCase):
 
     def test_multiple_targets_script_outside_both(self):
         wt2 = self.tmp / "wt2"
-        sh("git", "worktree", "add", "-b", "topic2", str(wt2), "origin/gamma", cwd=self.main)
+        sh("git", "worktree", "add", "-b", "topic2", str(wt2), "origin/main", cwd=self.main)
         script = self.main / "tools" / "worktree_remove.py"
         r = subprocess.run([sys.executable, str(script), str(self.wt), str(wt2)],
                            cwd=self.main, capture_output=True, text=True)
@@ -313,7 +313,7 @@ class WorktreeRemoveTests(unittest.TestCase):
     def test_missing_deploy_file_at_base_refuses(self):
         sh("git", "rm", "-q", "tools/deploy.py", cwd=self.main)
         sh("git", "commit", "-m", "rm", cwd=self.main)
-        sh("git", "push", "origin", "gamma", cwd=self.main)
+        sh("git", "push", "origin", "main", cwd=self.main)
         rc, out, err = self.run_capture(self.wt)
         self.assertEqual(rc, wr.EXIT_REFUSED)
         self.assertTrue(self.wt.exists())
@@ -388,7 +388,7 @@ class WorktreeRemoveTests(unittest.TestCase):
 
     def test_cwd_in_other_worktree_with_shared_prefix_is_not_refused(self):
         other = self.tmp / "wt-other"
-        sh("git", "worktree", "add", "-b", "topic3", str(other), "origin/gamma", cwd=self.main)
+        sh("git", "worktree", "add", "-b", "topic3", str(other), "origin/main", cwd=self.main)
         os.chdir(other)
         rc, out, err = self.run_capture(self.wt, "--dry-run")
         self.assertEqual(rc, 0, out + err)
@@ -464,7 +464,7 @@ class WorktreeRemoveTests(unittest.TestCase):
         nested = self.main / "local_data" / "feedback" / "worktrees" / "wt"
         nested.parent.mkdir(parents=True)
         (self.main / "local_data" / "feedback" / "keep.txt").write_text("k")
-        sh("git", "worktree", "add", "-b", "nested", str(nested), "origin/gamma", cwd=self.main)
+        sh("git", "worktree", "add", "-b", "nested", str(nested), "origin/main", cwd=self.main)
         rc, out, err = self.run_capture(nested)
         self.assertEqual(rc, 0, out + err)
         self.assertNotIn("!!!!!!", err)
@@ -505,7 +505,7 @@ class WorktreeRemoveTests(unittest.TestCase):
 
     def test_target_inside_protected_root_refused(self):
         nested = self.main / "card_final" / "wt"
-        sh("git", "worktree", "add", "-b", "nested2", str(nested), "origin/gamma", cwd=self.main)
+        sh("git", "worktree", "add", "-b", "nested2", str(nested), "origin/main", cwd=self.main)
         rc, out, err = self.run_capture(nested)
         self.assertEqual(rc, wr.EXIT_REFUSED, out + err)
         self.assertIn("protected", out)

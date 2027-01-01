@@ -21,6 +21,8 @@ Rebuild a profile when:
     this run knows the contents of                           -> "catalog"
   * the change was additive and the profile's held IDs meet the added ones (or its held list
     hit its cap)                                              -> "ids"
+  * an ID runs are held off-game for (built["offgame"]) is now in the known-ID or the
+    run-ID table                                              -> "ids"
 Every other profile is skipped: its stamp is moved to the target (parser, table digest) with
 the same conditional write an upload's summary write races with, so a profile that changed
 since it was read is rebuilt instead. A profile already at the target is left alone.
@@ -248,6 +250,7 @@ class Context:
     old_hash: str | None = None  # the table the sidecar says the stamps last moved to
     old_ids: frozenset | None = None
     scopes: dict = field(default_factory=lambda: PARSER_SCOPES)
+    run_ids: frozenset = frozenset()  # the second table of real content (modded.run_ids)
 
 
 def stamp_of(doc) -> tuple[int, dict] | None:
@@ -281,6 +284,8 @@ def decide(store, steam_id: str, slug: str | None, ctx: Context) -> Decision:
         if found and raw_matches(store, steam_id, found):
             return Decision(action="rebuild", reason="parser", labels=tuple(s.get("label", "?") for s in found), **base)
         labels = tuple(s.get("label", "?") for s in found)
+    if any(i in ctx.run_ids or i in (ctx.new_ids or ()) for i in built.get("offgame") or ()):
+        return Decision(action="rebuild", reason="ids", **base)
     if built["known"] != ctx.new_hash:
         added = catalog_added(ctx.old_ids, ctx.new_ids) if built["known"] == ctx.old_hash else None
         if added is None:

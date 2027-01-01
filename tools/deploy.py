@@ -8,7 +8,7 @@ ingest tests, feedback-table and gamma gates, `cdk diff`, art check, site build,
 site lane, since gamma passed the same commit and the live phase rebuilds the site), records
 `<stage> <sha>` in `slay-my-stats-validated` in the git directory, and exits 0 so git updates the ref. A
 plain `git push` to main or gamma, not started by ship.py (which sets SHIP_ORCHESTRATED=1), is refused
-with `use: python tools/ship.py gamma|prod`. Nothing live is written before git has taken the ref, so a
+with `use: python tools/golive.py <branch>`. Nothing live is written before git has taken the ref, so a
 rejected push (the remote moved, "cannot lock ref") can no longer leave a stage serving a commit that never
 landed. ship.py then runs `deploy.py --stage <stage> --ref <sha> --shipped`: it takes the deploy lock,
 re-reads the branch with `git ls-remote`, and if it no longer points at the sha prints
@@ -63,11 +63,8 @@ Neither upload re-sends a file whose bytes didn't change, so a new
 Cache-Control value won't reach what's already up there. Push it to the whole
 bucket by hand, once, with `tools/deploy.py --reheader`.
 
-`--stage gamma` deploys the same checkout to gamma.slay-my-stats.com instead: a
-separate copy of the stack for trying a change against real CloudFront first.
-Pushing the gamma branch does the same; pushing main always deploys production.
-
-    infra\\.venv\\Scripts\\python.exe tools/deploy.py --stage gamma
+There is no test site: `--stage` takes only `prod`, and any other value (`--stage=gamma` included) is refused
+before anything runs.
 
 `--reheader` takes `--stage` too. `DEPLOY_YES=1` skips the y/N on gamma's stack changes, so
 it can run with nobody at the terminal. Production only skips it for `DEPLOY_YES=prod`, a
@@ -103,7 +100,7 @@ checkout's ignored inputs (the infra venv, `infra/cdk.context.json`, the game ar
 can go from any worktree, and no checkout has to be clean or on that commit. By hand, `--ref <commit>`
 does the same; without `--ref` the working tree is deployed as it is, uncommitted changes and all.
 
-    infra\\.venv\\Scripts\\python.exe tools/deploy.py --stage gamma --ref origin/gamma
+    infra\\.venv\\Scripts\\python.exe tools/deploy.py --stage prod --ref origin/main
 
 Only one deploy runs at a time, of any stage or stack, across every checkout and worktree: each takes
 `slay-my-stats-deploy.lock` in the git directory first, and a second one stops, saying who holds it,
@@ -251,7 +248,8 @@ BAKED_ART_DIRS = ("card_final", "card_portraits", "node_icons", "relic_images", 
 GAME_DATA_DIRS = ("game_builds",)
 # Ignored inputs an export must hold, or the build fails far from the cause: (path, what reads it).
 REQUIRED_INPUTS = (("infra/cdk.context.json", "cdk"), ("card_data.json", "build_site.py"),
-                   ("card_final", "build_site.py"), ("game_builds", "IngestFunction bundling, build_site.py"))
+                   ("card_final", "build_site.py"), ("game_builds", "IngestFunction bundling, build_site.py"),
+                   ("game_ids.json", "IngestFunction bundling (tools/build_run_ids.py)"))
 COMMITTED_ART_DIRS = ("encounter_art",)
 ART_DIRS = (*BAKED_ART_DIRS, *COMMITTED_ART_DIRS)
 ZERO_SHA = "0" * 40
@@ -627,13 +625,31 @@ def set_stage(stage: str) -> None:
     SITE_BUCKET, DOMAIN_NAME, STACK_NAME = STAGES[stage]
 
 
+# Every argument deploy.py reads, besides --stage, --ref and --allow-rebuild, which take a value.
+PLAIN_FLAGS = frozenset(("-h", "--help", "--pre-push", "--lock-status", "--break-lock", "--live-check", "--preflight",
+                         "--feedback-table", "--edge-alarms", "--reheader", "--shipped", "--rollback",
+                         "--allow-unfinished-rebuild"))
+
+
 def use_stage(argv) -> str:
-    """Point the deploy at the stage named by `--stage <name>` (default prod)."""
-    stage = argv[argv.index("--stage") + 1] if "--stage" in argv[:-1] else "prod"
-    if "--stage" in argv[-1:] or stage not in STAGES:
-        raise DeployError(f"--stage takes one of: {', '.join(STAGES)}")
-    set_stage(stage)
-    return stage
+    """Point the deploy at prod, the only stage there is, after reading every argument. Anything not recognised
+    (`gamma`, `-stage`, `--ref=<sha>`) is refused: ignored, it would leave a prod deploy of the working tree.
+    Positionals pass only with --pre-push, where the hook gives the remote's name and URL."""
+    args = iter(enumerate(argv[1:], 1))
+    for i, arg in args:
+        value = argv[i + 1] if i + 1 < len(argv) else ""
+        if arg == "--stage" or arg.startswith("--stage="):
+            ok = (value if arg == "--stage" else arg.partition("=")[2]) == "prod"
+        elif arg in ("--ref", "--allow-rebuild"):
+            ok = True   # use_ref and rebuild_reason judge the value
+        else:
+            ok = arg in PLAIN_FLAGS or ("--pre-push" in argv and not arg.startswith("-"))
+        if not ok:
+            raise DeployError(f"--stage takes only prod; there is no test site (not accepted: {arg})")
+        if arg in ("--stage", "--ref", "--allow-rebuild") and value and not value.startswith("--"):
+            next(args)
+    set_stage("prod")
+    return "prod"
 
 
 _SECRET_KEY = re.compile(r"key|secret|token|password", re.I)
@@ -923,12 +939,17 @@ def remove_export(out: Path) -> None:
     shutil.rmtree(out)
 
 
-def _borrowed_candidates(local: Path):
+def _reads_game_ids(out: Path) -> bool:
+    """Whether the exported revision cuts run_ids.json, and so needs game_ids.json."""
+    return (out / "tools" / "build_run_ids.py").is_file()
+
+
+def _borrowed_candidates(local: Path, needed: tuple = ()):
     """The top-level names of the main checkout's ignored inputs an export borrows (art folders, the game
     data JSONs, game_builds, infra/cdk.context.json); the export links or copies those that exist."""
     listed = git("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", cwd=local)
     # An older main checkout may lack the commit's ignore rule for a new art folder.
-    for entry in (*listed.split("\0"), *BAKED_ART_DIRS, *GAME_DATA_DIRS):
+    for entry in (*listed.split("\0"), *BAKED_ART_DIRS, *GAME_DATA_DIRS, *needed):
         if not entry:
             continue
         name = entry.rstrip("/")
@@ -955,7 +976,7 @@ def export_commit(commit: str) -> Path:
         t.extractall(out, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
 
     borrowed = []
-    for name in _borrowed_candidates(LOCAL):
+    for name in _borrowed_candidates(LOCAL, ("game_ids.json",) if _reads_game_ids(out) else ()):
         src, dst = LOCAL / name, out / name
         if dst.exists() or not src.exists():
             continue
@@ -974,7 +995,8 @@ def export_commit(commit: str) -> Path:
 
 def check_export_inputs(out: Path) -> None:
     """Fail loudly, naming each one, when an ignored input the build reads is missing from the export."""
-    missing = [f"{name} (read by {who})" for name, who in REQUIRED_INPUTS if not (out / name).exists()]
+    missing = [f"{name} (read by {who})" for name, who in REQUIRED_INPUTS if not (out / name).exists()
+               and (name != "game_ids.json" or _reads_game_ids(out))]
     games = out / "game_builds"
     if games.is_dir() and not any(games.glob("*.json")):
         missing.append("game_builds/*.json (no snapshots; read by IngestFunction bundling)")
@@ -1026,10 +1048,9 @@ def note_synth_time(output: str, within: str) -> None:
 
 
 def _infra_rerun() -> str:
-    """The command that answers the infra y/N for the stage being deployed."""
-    if STACK_NAME == STAGES["prod"][2]:
-        return f"tools/ship.py prod --confirm-prod {(CURRENT_COMMIT or '<sha7>')[:7]}"
-    return "tools/ship.py gamma"
+    """The command that answers the infra y/N."""
+    from ship import SHIP_USAGE
+    return SHIP_USAGE
 
 
 # ---- the validation's diff, kept for the live phase ----
@@ -3085,6 +3106,7 @@ def main() -> int:
     TIMINGS = Timings()
     pre_push = "--pre-push" in sys.argv
     try:
+        stage = use_stage(sys.argv)   # first: a refused --stage must not reach anything below
         if "--lock-status" in sys.argv or "--break-lock" in sys.argv:
             lock_status(break_it="--break-lock" in sys.argv)
             return 0
@@ -3113,7 +3135,6 @@ def main() -> int:
             stage, commit = pushed
             set_stage(stage)
         else:
-            stage = use_stage(sys.argv)
             commit = use_ref(sys.argv)
         if stage != "prod":
             print(f"Deploying to {stage}: {DOMAIN_NAME}")

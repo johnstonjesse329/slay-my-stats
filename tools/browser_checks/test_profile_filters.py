@@ -1,7 +1,7 @@
 """Playwright regression checks for Overview scope and saved/shared filters.
 
     infra/.venv/Scripts/python tools/browser_checks/test_profile_filters.py --local-assets
-    infra/.venv/Scripts/python tools/browser_checks/test_profile_filters.py --base https://gamma.slay-my-stats.com
+    infra/.venv/Scripts/python tools/browser_checks/test_profile_filters.py --base http://localhost:8095
 
 Read-only against the site: changes only isolated browser storage. --local-assets
 serves the built HTML/JS/CSS from dist while reading public profile data remotely.

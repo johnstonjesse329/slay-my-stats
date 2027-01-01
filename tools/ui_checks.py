@@ -38,10 +38,10 @@ weighted slot cap (a job that runs two browsers at once weighs 2), each with a h
 is killed (counted as "could not run", printed loudly). All jobs finish, then their output prints in table
 order. Exit codes of a check: 0 clean, 1 failed, anything else (2 is its own "could not run") could not run.
 
-tools/deploy.py calls this for a gamma deploy. By hand, with infra\\.venv\\Scripts\\python.exe (it has
+tools/deploy.py calls this. By hand, with infra\\.venv\\Scripts\\python.exe (it has
 Playwright) after `python build_site.py`:
 
-    python tools/ui_checks.py --changed origin/gamma     # what this checkout changed since that ref
+    python tools/ui_checks.py --changed origin/main     # what this checkout changed since that ref
                                                          # (commits and uncommitted work), same selection
     python tools/ui_checks.py --changed HEAD --dry-run   # only say which jobs it would run, and why
     python tools/ui_checks.py --all [--full-cls]         # everything (nightly sweep); --full-cls adds the

@@ -22,8 +22,6 @@ The checks:
   rebuild_rows      the last profile rebuild (handler.rebuild_handler keeps its record).
   digest_missed     the digest keeps the time of each run; the next one notices a missed day.
   freshness_rows    a job that writes a timestamped file the digest can see (the pick model).
-  gamma_rows        the test site's throttled calls and function errors; flagged only if
-                    the read fails.
 The digest adds one row of its own: spirenet.py (is the mod's shipped spirenet version behind).
 
 No new alarms: this is read in the digest, not reacted to.
@@ -488,57 +486,7 @@ def rebuild_rows(record: dict | None) -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
-# 5. The test site's Lambda metrics
-# ---------------------------------------------------------------------------
-
-GAMMA_THROTTLES_WARN = 10   # a few throttled calls on the test site are routine
-METRICS_BUDGET_S = 25  # the gamma reads stop here
-
-
-def _day_sum(client, metric: str, name: str, now: float) -> int:
-    """One function's Sum of an AWS/Lambda metric over the last day."""
-    points = client.get_metric_statistics(
-        Namespace="AWS/Lambda", MetricName=metric, Dimensions=[{"Name": "FunctionName", "Value": name}],
-        StartTime=datetime.fromtimestamp(now - DAY_S, timezone.utc),
-        EndTime=datetime.fromtimestamp(now, timezone.utc), Period=DAY_S, Statistics=["Sum"])["Datapoints"]
-    return int(sum(p["Sum"] for p in points))
-
-
-def gamma_rows(client, prefix: str, now: float, budget_s: float = METRICS_BUDGET_S,
-               clock=time.monotonic) -> list[dict]:
-    """One line: the test site's throttled calls and function errors over the last day, summed over
-    the functions whose names start with `prefix`. The counts are never flagged and nothing emails
-    about them; a read that fails or runs past `budget_s` raises, which run_check flags."""
-    deadline = clock() + budget_s
-    totals = {}
-    for metric in ("Throttles", "Errors"):
-        names, token = set(), None
-        while True:
-            if clock() > deadline:
-                raise TimeoutError("gamma metrics took too long")
-            args = {"Namespace": "AWS/Lambda", "MetricName": metric}
-            if token:
-                args["NextToken"] = token
-            page = client.list_metrics(**args)
-            for m in page.get("Metrics", []):
-                dims = m.get("Dimensions", [])
-                # FunctionName alone: the per-version and per-alias series repeat the same calls
-                if len(dims) == 1 and dims[0]["Name"] == "FunctionName" and dims[0]["Value"].startswith(prefix):
-                    names.add(dims[0]["Value"])
-            token = page.get("NextToken")
-            if not token:
-                break
-        totals[metric] = 0
-        for name in sorted(names):
-            if clock() > deadline:
-                raise TimeoutError("gamma metrics took too long")
-            totals[metric] += _day_sum(client, metric, name, now)
-    return [row("Test site (gamma)", f"{_n(totals['Throttles'])} throttled calls, "
-                                     f"{_n(totals['Errors'])} function errors in the last 24 hours", warn=totals["Errors"] > 0 or totals["Throttles"] >= GAMMA_THROTTLES_WARN)]
-
-
-# ---------------------------------------------------------------------------
-# 6. Scheduled jobs
+# 5. Scheduled jobs
 # ---------------------------------------------------------------------------
 
 def digest_missed(record: dict | None, now: float) -> list[dict]:
