@@ -114,6 +114,7 @@ NOT_TREE_SCAN = {
     "tools/test_derive_card_shop.py": "globs the untracked game_builds snapshots",
     "tools/test_release_run.py": "globs the git folder's pass files and temp throwaway repos",
     "tools/test_run_tests.py": "globs its temp folders",
+    "tools/test_golive.py": "ls-tree on its temp git repos",
 }
 
 # Full suite even though some could be traced: everything depends on them, or they decide what runs.

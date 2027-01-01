@@ -287,7 +287,9 @@ class PatchRuns(unittest.TestCase):
         manifest = patch_runs.plan(store, self.items(), "test", OLD, self.baseline, compared)
         patch_runs.apply(store, manifest, self.journal)
         self.assertEqual(patch_runs.verify(store, manifest), [])
-        self.assertEqual(patch_runs.undo(store, manifest, self.journal), [])
+        # the fake's errors stand in for botocore's, which the undo's rebuild-marker read catches
+        with patch("botocore.exceptions.ClientError", test_blob_cache._ClientError):
+            self.assertEqual(patch_runs.undo(store, manifest, self.journal), [])
         said = io.StringIO()
         with patch.object(patch_runs.handler, "S3Store", side_effect=AssertionError("opened")), \
                 redirect_stderr(said), self.assertRaises(SystemExit):
@@ -434,7 +436,7 @@ class PatchRuns(unittest.TestCase):
         self.store.put(key, handler._pack({"v": 3, "log": [{"k": "x"}]}), {}, None)
         cut = self.record(A)
         self.edit(A, logCut={"floor": 1, "reason": "planted"})
-        figures = ([{"floor": 1}], {"most": 2}, {})
+        figures = ([{"floor": 1}], {"most": 2}, {}, [])
         items = [{"slug": self.slug, "ts": A, "set": {"planted": 1, "measured": figures[0], "records": figures[1]},
                   "unset": ["logCut"]}, *self.set_items(B)]
         self.assertNotIn("logCut", cut)
