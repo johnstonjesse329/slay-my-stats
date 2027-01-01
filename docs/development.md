@@ -239,7 +239,10 @@ new or changed since the last passing check, and does not open the files of othe
 - Site totals, the pick and event totals, the player list, the co-op copies and the build-wide shop figures are
   checked by difference: stored per-run counts, less a changed run's old ones, plus its new ones.
 - Rules with no scoped form are printed on every run as `not run in scoped mode` with the time they took in the
-  last full check. Only `--all` runs them.
+  last full check. Only `--all` runs them. One that failed is the exception: it stays failing, listed with its
+  finding count and the date it was last judged, and is run over every run again only when its code, its inputs or
+  any downloaded file (or vote count) changes, or with `--all`.
+- A `--runs --stage gamma` check has no stored counts, so the totals are reported as out of scope.
 - When a rule's own code changes, the output names it: older runs have not been checked by it until
   `--all --rules NAME` passes.
 - Under pytest the check refuses to start without a made-up client and temporary folders.

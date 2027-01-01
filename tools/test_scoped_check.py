@@ -403,15 +403,65 @@ def test_a_failed_whole_site_rule_fails_every_check_until_it_passes(tmp_path, mo
     baseline(tmp_path, bucket())
     state[0] = "bad"
     assert run(tmp_path, bucket(), *argv)[0] == 1
-    for now in ("bad", "crash"):
+    for n, now in enumerate(("bad", "crash")):
         state[0] = now
-        rc, result, _, text, _ = run(tmp_path, bucket())
+        rc, result, _, text, _ = run(tmp_path, site_file(n))
         assert (rc, result["verdict"], list(result["failures_by_rule"])) == (1, "failed", ["whole_thing"]), text
     assert run(tmp_path, bucket(), "--all")[1]["verdict"] == "failed"  # a full run that crashed keeps it
     assert run(tmp_path, bucket())[0] == 1
     state[0] = "ok"
-    assert run(tmp_path, bucket())[1]["verdict"] == "passed"
-    assert "running again" not in run(tmp_path, bucket())[3]
+    assert run(tmp_path, site_file(2))[1]["verdict"] == "passed"
+    assert "running again" not in run(tmp_path, site_file(2))[3]
+
+
+def site_file(n):
+    """The old run's files, and a site-wide one that holds `n`."""
+    return {**bucket(), "users/_index.json.gz": packed({"n": n})}
+
+
+def test_a_failed_whole_site_rule_is_judged_again_only_when_something_it_could_read_changed(tmp_path, monkeypatch):
+    state = ["bad"]
+    whole_rule(monkeypatch, state)
+    assert run(tmp_path, site_file(0), "--all")[1]["verdict"] == "failed"
+    state[0] = "ok"  # unseen until the rule runs
+    popups: list = []
+    rc, result, _, text, opened = run(tmp_path, site_file(0), popups=popups)
+    assert (rc, result["verdict"], result["failures_by_rule"], opened) == (1, "failed", {"whole_thing": 1}, []), text
+    assert "still failing, not judged again: whole_thing: 1 findings, last judged " in text
+    assert "last judged unknown" not in text and "read 0 runs from" in text, text
+    assert "running again" not in text
+    rc, result, _, text, _ = run(tmp_path, site_file(1))  # only a site-wide file changed
+    assert (rc, result["verdict"]) == (0, "passed") and "running again" in text, text
+
+
+@pytest.mark.parametrize("wrong, rule", [(lambda: bucket(second()), "site_totals"),
+                                         (lambda: bucket(second()), "hp_entering")])
+def test_a_failed_named_rule_is_not_forgotten_by_the_next_scoped_check(tmp_path, monkeypatch, wrong, rule):
+    baseline(tmp_path, wrong())
+    broken = [True]
+    if rule == "site_totals":
+        real = cp.compare_totals
+        monkeypatch.setattr(cp, "compare_totals", lambda *a: (
+            [("made up", 1, 2)] if broken[0] else real(*a)[0], []))
+    else:
+        real = cp.BY_NAME[rule]
+        bad = replace(real, fn=lambda run: (1, cp.differs("x", 1, 2)) if broken[0] else real.fn(run))
+        monkeypatch.setattr(cp, "RULES", [bad if r.name == rule else r for r in cp.RULES])
+        monkeypatch.setitem(cp.BY_NAME, rule, bad)
+    assert run(tmp_path, wrong(), "--all", "--rules", rule)[0] == 1
+    rc, result, _, text, _ = run(tmp_path, wrong())
+    assert rc == 1 and set(result["failures_by_rule"]) == {rule}, text
+    broken[0] = False
+    assert run(tmp_path, wrong())[0] == 0
+
+
+def test_a_right_listed_gamma_run_passes(tmp_path, monkeypatch):
+    import deploy
+    monkeypatch.setitem(deploy.DATA_BUCKETS, "gamma", "made-up")
+    rc, result, _, text, _ = run(tmp_path, bucket(second()), "--runs", f"{made.SLUG}:{made.TS + 1}",
+                                 "--stage", "gamma")
+    assert (rc, result["verdict"], result["not_checked"]) == (0, "passed", []), text
+    assert "out of scope on gamma: site_totals" in text
 
 
 def test_a_full_check_keeps_the_failure_of_a_run_whose_files_are_gone(tmp_path):

@@ -16,7 +16,8 @@ How each rule is run:
   run, plus its new one;
 - the build-wide shop figures (TALLIED) are the stored per-run tallies, changed the same way;
 - every other rule is not run, and is named with the time it took in the last full check. One that did not pass
-  the last time it ran is the exception: it is run over every run until it passes (see remember).
+  the last time it ran is the exception: it stays failing, and is run over every run again when its code or
+  anything it could read changes (see remember and data_stamp).
 """
 from __future__ import annotations
 
@@ -367,8 +368,33 @@ def settle(index: dict, chosen: dict, bad: list, broken: set) -> None:
     are the failing findings, `broken` the rules that crashed, skipped or ran out of time: a run they did not
     judge has not passed. A failing total sets recheck_totals. A failing run's findings are kept in `pending`,
     whatever files hold it, until it is judged again from an upload and passes."""
-    per, sums = per_run_rules(), {*STORED, *TALLIED}
     everything = {(k, ts) for k, runs in chosen.items() for ts in runs}
+    held, failing, recheck = _failing(index, everything, bad, broken)
+    pending = index.setdefault("pending", {})
+    for pkey, ts in everything - held:
+        if uploaded(index, pkey, ts):
+            pending.pop((pkey, ts), None)
+    pending.update(failing)
+    _unrecord(index, held)
+    index["recheck_totals"] = recheck
+
+
+def hold(index: dict, bad: list, broken: set) -> None:
+    """The failures of a check that stores no baseline (--all --rules that did not pass), added to the stored one:
+    as settle, but nothing passes, so what other rules left to be judged again stays."""
+    per, sums = per_run_rules(), {*STORED, *TALLIED}
+    everything = {(k, ts) for k, info in index["players"].items() for ts in all_runs(info)}
+    held, failing, recheck = _failing(index, everything, [f for f in bad if f["rule"] in per | sums], broken)
+    pending = index.setdefault("pending", {})
+    for x, findings in failing.items():
+        pending[x] = pending.get(x, []) + [f for f in findings if f not in pending.get(x, [])]
+    _unrecord(index, held)
+    index["recheck_totals"] = bool(index.get("recheck_totals")) or recheck
+
+
+def _failing(index: dict, everything: set, bad: list, broken: set) -> tuple:
+    """(the runs not to record, {run: its findings}, whether the totals have to be compared again)."""
+    per, sums = per_run_rules(), {*STORED, *TALLIED}
     held = set(everything) if broken & per else set()
     recheck = bool(broken & sums)
     failing: dict = {}
@@ -384,11 +410,11 @@ def settle(index: dict, chosen: dict, bad: list, broken: set) -> None:
         held |= mine
         for x in mine:
             failing.setdefault(x, []).append(f)
-    pending = index.setdefault("pending", {})
-    for pkey, ts in everything - held:
-        if uploaded(index, pkey, ts):
-            pending.pop((pkey, ts), None)
-    pending.update(failing)
+    return held, failing, recheck
+
+
+def _unrecord(index: dict, held: set) -> None:
+    """Gives the runs a hash and a file ETag that match nothing."""
     for pkey, ts in held:
         info = index["players"].get(pkey) or {"months": {}, "raw": {}}
         months = [key for key, runs in info["months"].items() if ts in runs]
@@ -396,7 +422,6 @@ def settle(index: dict, chosen: dict, bad: list, broken: set) -> None:
             info["months"][key][ts] = ""
         for key in months or [key for key, runs in info["raw"].items() if ts in runs]:
             index["keys"][key] = ""
-    index["recheck_totals"] = recheck
 
 
 def remember(failed: dict, ran: set, checked, bad: list, broken: set, skipped: set) -> dict:
@@ -569,6 +594,33 @@ def rule_hashes(names) -> dict:
     return {n: rule_hash(cp.BY_NAME[n]) for n in sorted(names)}
 
 
+# -- rules not judged again ---------------------------------------------------
+
+def data_stamp(data: Path) -> dict:
+    """What a rule run over every run could read of the downloaded `data`: the ETag of every file, the upload
+    times (listing.json) and the vote counts."""
+    read = lambda name: (data / name).read_text(encoding="utf-8") if (data / name).is_file() else None
+    import check_published as cp
+    votes = read("votes.json") if "votes" in cp.BY_NAME else None  # only --all writes it for no such rule
+    return {"data": _short([sorted(json.loads(read("etags.json")).items()), read("listing.json")]),
+            "votes": None if votes is None else _short(votes)}
+
+
+def judged_as(rules, ran, checked, hashes: dict, stamp: dict, date: str) -> dict:
+    """{rule: what it was judged on} of those of `ran` that gave an answer."""
+    import check_published as cp
+    lost = {k[1] for k in checked if isinstance(k, tuple) and k[0] in (cp.SKIPPED, cp.CRASHED, cp.UNFINISHED)}
+    out = {n: v for n, v in rules.items() if n not in ran}
+    out.update({n: {"hash": hashes[n], **stamp, "date": date} for n in ran if n in hashes and n not in lost})
+    return out
+
+
+def _same_answer(was, code: str, stamp: dict, listed: bool) -> bool:
+    """A listed check counts no votes, so it goes by everything else."""
+    return bool(was) and was["hash"] == code and was["data"] == stamp["data"] and (
+        listed or was["votes"] == stamp["votes"])
+
+
 # -- judging ------------------------------------------------------------------
 
 def per_run_rules() -> set:
@@ -685,10 +737,14 @@ def judge(folder: Path, work: Path, data: Path, etags: dict, baseline, explicit:
         for (pkey, ts), findings in sorted(index.get("pending", {}).items(), key=repr):
             if not uploaded(index, pkey, ts):
                 found = [*found, *(f for f in findings if f not in found)]
-    # a rule scoped mode does not run, not passed since it failed: run over every run until it passes
-    again, unpassed = set(index.get("failed_rules", {})) & set(cp.BY_NAME), set()
+    # a rule scoped mode does not run, not passed since it failed: run over every run again once its code or
+    # anything it could read changed. Until then it would give the same answer, so its stored failure stands
+    hashes, stamp = rule_hashes(cp.BY_NAME), data_stamp(data)
+    failed = set(index.get("failed_rules", {})) & set(cp.BY_NAME)
+    again, unpassed = {n for n in failed if not _same_answer(
+        index.get("judged", {}).get(n), hashes[n], stamp, explicit is not None)}, set()
     if again:
-        say(f"running again, over every run, until they pass: {', '.join(sorted(again))}")
+        say(f"running again, over every run, as their code or data changed: {', '.join(sorted(again))}")
         c, p, f = cp.check(data, None, again, None, workers)
         unpassed = set(cp.unchecked(again, c, check_least=True))
         mine = lambda k: (k[1] if isinstance(k, tuple) else k) in again
@@ -703,7 +759,6 @@ def judge(folder: Path, work: Path, data: Path, etags: dict, baseline, explicit:
     for k, v in chosen.items():
         moved.setdefault(k, set()).update(v)
     contribs, agg = {}, copy.deepcopy(before["agg"])
-    hashes = rule_hashes(cp.BY_NAME)
     stored = set()
     if baseline is not None:
         stored = {n for n in (*STORED, *TALLIED) if n in cp.BY_NAME and before["hashes"].get(n) == hashes[n]}
@@ -737,8 +792,16 @@ def judge(folder: Path, work: Path, data: Path, etags: dict, baseline, explicit:
             _stored_findings(data, index, agg, stored & set(STORED), checked, passed, found)
             found += _tally_findings(agg, touched, stored, checked)
     index["agg"] = agg
+    files = set(etags) & {k for k, tag in etags.items() if before["keys"].get(k) != tag}
+    for part in (scoped, work / "diff"):
+        files |= {p.relative_to(part).as_posix() for p in part.rglob("*") if p.is_file()}
+    runs = {(k, ts) for k, v in chosen.items() for ts in v}
+    if again:
+        files |= {p.relative_to(data).as_posix() for p in data.rglob("*") if p.is_file()}
+        runs |= {(k, ts) for k, info in index["players"].items() for ts in all_runs(info)}
     return {"checked": checked, "passed": passed, "found": found, "chosen": chosen, "index": index,
             "contribs": contribs, "hashes": hashes, "again": again, "unpassed": unpassed,
+            "kept": failed - again, "stamp": stamp, "read": (len(runs), len(files)),
             "stale_stored": sorted({n for n in (*STORED, *TALLIED) if n in cp.BY_NAME} - stored)}
 
 
