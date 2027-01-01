@@ -6,6 +6,7 @@ The round-trip test uses real .run files from this machine's STS2 history
 when there are any, and is skipped otherwise.
 """
 import hashlib
+import ast
 import contextlib
 import gzip
 import io
@@ -33,6 +34,8 @@ import handler  # noqa: E402
 import run  # noqa: E402
 import validate_parser  # noqa: E402
 import digest_html  # noqa: E402
+import known_mods  # noqa: E402
+import rejects  # noqa: E402
 import snapshots  # noqa: E402
 import health  # noqa: E402
 import feedback  # noqa: E402
@@ -2637,7 +2640,7 @@ class HoldTests(Uploads, unittest.TestCase):
         subject, body = handler.build_digest(self.store, NOW + 3600)
         self.assertEqual(subject, "Slay My Stats: 0 new run(s) from 0 player(s) yesterday")
         self.assertIn("Players with no profile yet: 1 run(s), all held", body)
-        self.assertIn("CHARACTER.CLOUD-CLOUD", body)
+        self.assertIn("From mods we know: 1 run(s) held (CLOUD).", body)
 
     def test_once_the_game_data_catches_up_a_rebuild_adds_them(self):
         self.ingest(body_of(self.run_with(1700000002, character="CHARACTER.CLOUD-CLOUD")))
@@ -2867,7 +2870,7 @@ class HoldTests(Uploads, unittest.TestCase):
                             self.run_with(1700000002, character="CHARACTER.CLOUD-CLOUD")))
         _, body = handler.build_digest(self.store, NOW + 3600)
         self.assertIn("1 new run(s) from 1 upload(s), via ? - new player, 1 held", body)
-        self.assertIn("(a mod, or a newer patch):\n  CHARACTER.CLOUD-CLOUD", body)
+        self.assertIn("From mods we know: 1 run(s) held (CLOUD).", body)
 
 
 
@@ -3199,9 +3202,11 @@ class DigestTests(Uploads, unittest.TestCase):
         data = {}
         _, body = handler.build_digest(self.store, NOW + 3600, data=data)
         self.assertIn("1 new run(s) from 1 upload(s), via ? - new player, 2 rejected", body)
-        self.assertIn("Rejected because of: char", body)
+        self.assertIn("Mr. Bean!: 2 runs refused. A character that isn't allowed in the character (char). "
+                      "Refused value: bad value.", body)
+        self.assertNotIn("Rejected because of", body)
         self.assertEqual(data["players"][0]["rejected"], 2)
-        self.assertEqual((data["rejected_unnamed"], data["rejected_why"]), (0, ["char"]))
+        self.assertEqual((data["rejected_unnamed"], data["rejected_why"]), (0, []))
 
     def test_rejected_runs_from_someone_with_no_profile_still_show(self):
         self.ingest(body_of(self._bad_run(1700000100)))
@@ -3217,15 +3222,231 @@ class DigestTests(Uploads, unittest.TestCase):
         self.assertEqual(subject, "Slay My Stats: no uploads yesterday")
 
 
+class DigestDiagnostics(HoldTests):
+    """The digest names known mods in one line, lists every other held ID and says why runs were refused.
+    None of it may change which runs are held or rejected."""
+    # HoldTests's own tests run once, under that name.
+    locals().update({n: None for n in vars(HoldTests) if n.startswith("test_")})
+
+    def hextech(self, ts, **extra):
+        extra.setdefault("slay_my_stats_mod", {"mods": [{"id": "HextechRunes", "affects_gameplay": True}]})
+        return self.run_with(ts, relics=["RELIC.LOOP_RUNE"], **extra)
+
+    def digest(self):
+        data = {}
+        _, body = handler.build_digest(self.store, self.store.clock + 3600, data=data)
+        return body, data, digest_html.render(data, [], None, "slay.test")
+
+    def result(self):
+        [key] = self.store.list("users/_uploads/")
+        return handler._unpack(self.store.get(key)[0])
+
+    def test_mods_are_one_line_and_unknown_ids_are_listed_in_full(self):
+        self.store.clock = NOW
+        self.ingest(body_of(self.run_with(1700000001, cards=["CARD.ACME-ZAP"]), self.hextech(1700000002),
+                            self.run_with(1700000003, cards=["CARD.ACME-ZAP"], relics=["RELIC.NEWTHING"])))
+        res = self.result()
+        self.assertEqual((res["held"], res["heldOther"], res["heldMods"], res["heldByModsOnly"]),
+                         (3, ["RELIC.NEWTHING"], ["ACME", "HextechRunes"], 2))
+        self.assertEqual(res["heldIds"], ["CARD.ACME-ZAP", "RELIC.LOOP_RUNE", "RELIC.NEWTHING"])
+        body, data, html = self.digest()
+        line = "From mods we know: 2 run(s) held (ACME, HextechRunes)."
+        for out in (body, html):
+            self.assertIn(line, out)
+            self.assertIn("RELIC.NEWTHING", out)
+            self.assertNotIn("ACME-ZAP", out)
+            self.assertNotIn("LOOP_RUNE", out)
+        self.assertEqual(colour_of(html, line), digest_html.MUTED)
+
+    def test_only_mod_content_has_no_warning_heading(self):
+        self.store.clock = NOW
+        self.ingest(body_of(self.run_with(1700000001, cards=["CARD.ACME-ZAP"])))
+        body, _, html = self.digest()
+        self.assertNotIn("content the game data", body + html)
+        self.assertIn("From mods we know: 1 run(s) held (ACME).", html)
+
+    def test_a_new_game_id_survives_a_crowd_of_mod_ids(self):
+        self.store.clock = NOW
+        runs = [self.run_with(1700000000 + i, cards=[f"CARD.ACME-{i}_{j}" for j in range(50)]) for i in range(6)]
+        runs.append(self.run_with(1700000100, cards=["CARD.ZZZ_NEW_PATCH_CARD"]))
+        self.ingest(body_of(*runs))
+        self.assertNotIn("CARD.ZZZ_NEW_PATCH_CARD", self.result()["heldIds"])  # the old list does crowd it out
+        body, _, html = self.digest()
+        self.assertIn("CARD.ZZZ_NEW_PATCH_CARD", body)
+        self.assertIn("CARD.ZZZ_NEW_PATCH_CARD", html)
+
+    def test_capped_lists_say_so(self):
+        self.store.clock = NOW
+        self.ingest(body_of(self.run_with(1700000001, cards=[f"CARD.NEW_{i}" for i in range(101)]),
+                            self.run_with(1700000002, cards=[f"CARD.MOD{i}-A" for i in range(51)])))
+        res = self.result()
+        self.assertEqual((len(res["heldOther"]), len(res["heldMods"]), res["heldOtherMore"], res["heldModsMore"]),
+                         (100, 50, True, True))
+        body, _, html = self.digest()
+        for out in (body, html):
+            self.assertEqual([i for i in res["heldOther"] if i not in out], [])  # all of them, no shorter cut
+            self.assertIn("The list is cut off; there are more.", out)
+            self.assertIn(", and more).", out)
+
+    def test_hextech_ids_need_the_run_to_show_hextech(self):
+        by_modifier = {"modifiers": [{"id": "MODIFIER.HEXTECH_MAYHEM_MODIFIER"}]}
+        self.assertEqual(known_mods.source("RELIC.LOOP_RUNE", by_modifier), "HextechRunes")
+        for data in (None, {}, {"modifiers": "x"}, {"slay_my_stats_mod": {"mods": [{"id": "Other"}]}}):
+            self.assertIsNone(known_mods.source("RELIC.LOOP_RUNE", data))
+        self.assertIsNone(known_mods.source("RELIC.NEW_RUNE", by_modifier))
+        self.assertIsNone(known_mods.source("CARD.-X"))
+        self.assertEqual(known_mods.source("CARD.ACME-X"), "ACME")
+
+    def test_an_older_result_is_split_by_prefix_without_a_run_count(self):
+        self.store.clock = NOW
+        self.store.put("users/_uploads/aaaaaaaaaaaaaaaa.json.gz", handler._pack(
+            {"status": "done", "slug": None, "held": 3, "heldIds": ["CARD.ACME-ZAP", "RELIC.THREAD"]}), {}, None)
+        self.ingest(body_of(self.run_with(1700000001, cards=["CARD.OTHER-A"])))
+        body, data, _ = self.digest()
+        self.assertEqual(data["held_ids"], ["RELIC.THREAD"])
+        self.assertIn("From mods we know: runs held (ACME, OTHER).", body)
+
+    def test_the_rebuild_summary_and_stamp_are_as_before(self):
+        self.ingest(body_of(self.run_with(1700000000)))
+        self.ingest(body_of(self.run_with(1700000001, cards=["CARD.ACME-ZAP"]),
+                            self.run_with(1700000002, relics=["RELIC.THREAD"])), now=NOW + 120)
+        s = handler.rebuild_profile(self.store, STEAM_ID, NOW + 240)
+        self.assertEqual(s["heldIds"], ["CARD.ACME-ZAP", "RELIC.THREAD"])
+        self.assertFalse({"heldOther", "heldMods", "heldByModsOnly"} & set(s))
+        self.assertEqual(self.store.profile()["built"]["held"], ["CARD.ACME-ZAP", "RELIC.THREAD"])
+
+    def test_rejected_runs_count_once_and_their_detail_is_owner_only(self):
+        self.store.clock = NOW
+        bad = self.run_with(1700000001, slay_my_stats_mod={"mods": [{"id": "Acme", "affects_gameplay": True}]})
+        bad["seed"] = "<b>\nx" + "y" * 100
+        res = self.ingest(body_of(bad, bad))
+        self.assertEqual((res["added"], res["rejected"], res["rejectedWhy"]), (0, 2, ["seed"]))
+        public = json.dumps(self.result())
+        self.assertNotIn("<b>", public)
+        self.assertNotIn("Acme", public)
+        [key] = self.store.list(rejects.PREFIX)
+        [entry] = handler._unpack(self.store.get(key)[0])["rejects"]
+        self.assertEqual((entry["n"], entry["where"], entry["why"], entry["mod"]), (2, "seed", "bad_chars", "Acme"))
+        self.assertEqual(entry["value"], "<b>?x" + "y" * 75)
+        body, _, html = self.digest()
+        self.assertIn("Players with no profile yet: 1 run refused (sent 2 times). A character that isn't allowed "
+                      "in the seed (seed). Refused value: <b>?x", body)
+        self.assertIn("Mod: Acme.", body)
+        self.assertIn("&lt;b&gt;?x", html)
+        self.assertNotIn("<b>", html)
+        self.assertNotIn("Rejected because of", body)
+
+    def test_a_long_mod_list_is_cut_between_names(self):
+        mods = [{"id": f"SomeModName{i}", "affects_gameplay": True} for i in range(20)]
+        entries = []
+        rejects.add(entries, 1, "bad_chars", "seed", "a b", {"slay_my_stats_mod": {"mods": mods}})
+        shown = entries[0]["mod"]
+        self.assertLessEqual(len(shown), rejects.MAX_CHARS)
+        self.assertTrue(shown.endswith(", ..."))
+        self.assertTrue(set(shown[:-5].split(", ")) <= {m["id"] for m in mods})
+
+    def test_the_same_run_in_two_uploads_counts_once(self):
+        self.store.clock = NOW
+        bad = self.run_with(1700000001, seed="a b")
+        self.ingest(body_of(bad))
+        self.ingest(body_of(bad), now=NOW + 120)
+        body, _, _ = self.digest()
+        self.assertIn(": 1 run refused (sent 2 times).", body)
+
+    def test_detail_is_capped_and_says_so(self):
+        self.store.clock = NOW
+        self.ingest(body_of(*(self.run_with(1700000000 + i, seed="a b") for i in range(12))))
+        body, _, _ = self.digest()
+        self.assertIn(": 10 runs refused.", body)
+        self.assertIn(": details for 10 of 12 shown.", body)
+
+    def test_a_failed_diagnostic_changes_nothing(self):
+        runs = body_of(self.run_with(1700000001, seed="a b"), self.run_with(1700000002))
+        clean = self.ingest(runs)
+        self.store.objects.clear()
+        real = self.store.put
+
+        def put(key, *args):
+            if key.startswith(rejects.PREFIX):
+                raise RuntimeError("denied")
+            return real(key, *args)
+        with patch.object(self.store, "put", put):
+            self.assertEqual(self.ingest(runs), clean)
+        self.store.objects.clear()
+        with patch.object(rejects, "add", side_effect=RuntimeError("x")):
+            self.assertEqual(self.ingest(runs), clean)
+
+    def test_every_reason_code_is_reachable(self):
+        deep = 1
+        for _ in range(handler.MAX_DEPTH + 2):
+            deep = [deep]
+        walked = {"bad_chars": "a b", "too_long": "a" * 200, "bad_key": {"a b": 1}, "big_number": 2 ** 60,
+                  "not_finite": float("inf"), "too_deep": deep, "bad_type": object()}
+        for code, value in walked.items():
+            self.assertEqual(handler.unsafe_part({"x": value})[1], code)
+        notes = []
+        no_asc = minimal_run(1700000001)
+        del no_asc["ascension"]
+        lines = [json.dumps(r) for r in (no_asc, minimal_run(1700000002, ascension="3"), minimal_run(12),
+                                         minimal_run(1700000003, players=5), [1])] + ["{not json"]
+        with handler.Spool() as spool:
+            handler.spool_upload(gzip.compress("\n".join(lines).encode()), STEAM_ID, spool, reject_notes=notes)
+        self.assertEqual([e["why"] for e in notes], ["ascension_missing", "ascension_not_int", "bad_start_time",
+                                                     "crash", "unreadable", "unreadable"])
+        self.assertEqual(set(walked) | {e["why"] for e in notes}, set(rejects.REASONS))
+
+    def test_check_safe_fails_exactly_when_a_code_comes_back(self):
+        nested = []
+        for depth in range(handler.MAX_DEPTH + 3):
+            nested = [nested] if depth % 2 else {"k": nested}
+            for value in (nested, None, True, 0, 1.5, "", "a" * 81, "ok\n", {1: 2}, {True: 1}, {2 ** 60: 1}, (1,)):
+                wrapped = value
+                for _ in range(depth):
+                    wrapped = [wrapped]
+                for v in (value, wrapped):
+                    self.assertEqual(handler.unsafe_part(v) is None, handler.check_safe(v), repr(v))
+
+    def test_every_place_in_a_parsed_run_has_a_phrase(self):
+        tree = ast.parse(Path(run.__file__).read_text(encoding="utf-8"))
+        [parser] = [f for f in tree.body if isinstance(f, ast.FunctionDef) and f.name == "parse_run_data"]
+        [record] = [n.value for n in parser.body if isinstance(n, ast.Return)]
+        keys = set()
+        for k, v in zip(record.keys, record.values):
+            if k is not None:
+                keys.add(k.value)
+            elif isinstance(v, ast.IfExp):  # **({...} if x else {})
+                keys |= {key.value for key in v.body.keys}
+        keys |= set(run.extract_deck_history({}, {})) | {"relicRolls", "multiplayerIdsShared"}
+        self.assertGreater(len(keys), 40)
+        self.assertEqual(keys - set(rejects.PLACES), set())
+
+
+class HeldIdTables(unittest.TestCase):
+    """What known_mods.py relies on, checked against every game ID list we have."""
+
+    def known(self):
+        import build_known_ids
+        if not build_known_ids.CARDS.is_file():
+            self.skipTest("no game data")
+        ids = set(build_known_ids.load(with_builds=True))
+        for table in (handler.modded.run_ids(), ):
+            ids |= set(table or ())
+        game = Path(build_known_ids.CARDS).with_name("game_ids.json")
+        if game.is_file():
+            ids |= {i for v in json.loads(game.read_text(encoding="utf-8"))["ids"].values() for i in v}
+        return ids
+
+    def test_no_game_id_holds_a_dash(self):
+        self.assertEqual([i for i in self.known() if not i.startswith("BUILD.") and "-" in i], [])
+
+    def test_no_listed_hextech_id_is_a_game_id(self):
+        self.assertEqual(known_mods.HEXTECH_IDS & self.known(), set())
+
+
 class DigestHtmlTests(Uploads, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self.store.clock = NOW
-
-    def test_held_ids_group_by_mod(self):
-        ids = ["CARD.ACME-ZAP", "CARD.NEWCARD", "RELIC.ACME-ORB", "CARD.SOLO-ONE", "CARD.OTHER-TWO"]
-        self.assertEqual(digest_html.held_groups(ids), [
-            ("ACME", "ZAP, ORB"), ("Other mods", "SOLO-ONE, OTHER-TWO"), ("No mod prefix", "NEWCARD")])
 
     def test_the_email_renders_from_the_digest_data(self):
         self.ingest(body_of(minimal_run(1700000000), minimal_run(1700000100)))
@@ -3254,9 +3475,9 @@ class DigestHtmlTests(Uploads, unittest.TestCase):
         html = digest_html.render(data, [], None, "slay.test")
         self.assertIn(">Rejected<", html)
         self.assertIn("Runs rejected", html)
-        self.assertIn("Rejected because of: char", html)
-        quiet = dict(data, players=[], rejected_why=[], rejected_unnamed=0)
-        self.assertNotIn("Rejected because of", digest_html.render(quiet, [], None, "slay.test"))
+        self.assertIn("1 run refused. A character that isn&#x27;t allowed in the character (char).", html)
+        quiet = dict(data, players=[], reject_lines=[], rejected_unnamed=0)
+        self.assertNotIn("refused", digest_html.render(quiet, [], None, "slay.test"))
 
     def test_only_rejections_still_render_the_uploads(self):
         bad = minimal_run(1700000100)

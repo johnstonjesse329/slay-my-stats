@@ -149,6 +149,7 @@ then waits 2 s, reads the summary again and loads what it now lists, at most twi
 | `cache/pick-models/<built>.json.gz` | no | a private copy of each published pick model, so a suggestion the mod recorded (with that `built`) can be re-scored with the exact model |
 | `mod/v1/pack.meta.json.gz` | yes, at `/mod/` | `{"built", "id"}` of the snapshot above (both already in it), so the ingest can check an uploaded run's snapshot without downloading the pack |
 | `analytics/snapshots/<upload id>.json.gz` | no | per mod upload, which snapshot its runs were rated on; reported for trends. The digest's alert (subject, banner, first text line) covers only the newest published mod version (`version` in the mod's `SlayMyStats.json` on `raw.githubusercontent.com`, fetched only when there is trouble), or every version when that can't be read (the alert line then says so); its listed cases put the alerting version first |
+| `analytics/snapshots/rejects/<upload id>.json.gz` | no | per upload that refused runs, up to 10 distinct runs with why, where, the refused value (80 characters) and the mod, for the morning digest. Kept apart from the upload result, which the uploader's browser reads; not expired |
 | `mod/v1/synergy.<hash>.json` | yes, at `/mod/` | the synergy tables the snapshot names; named by content, kept a year |
 | `mod/v1/advice.<hash>.json` | yes, at `/mod/` | the mod's card-suggestion data the snapshot names (`mod_advice.json` at the repo root); named by content, kept a year, never deleted |
 | `mod/v1/picks.json.gz` | yes, at `/mod/` | the mod's pick model: decision trees trained daily on winning OP, Hype and Mid runs' card rewards; kept an hour |
@@ -436,6 +437,17 @@ the OP runs file and the rating cutoffs follow at the next nightly benchmark run
 its own last successful rebuild in its private data bucket. The first deploy without a record rebuilds once.
 A failed rebuild leaves the previous record in place so the next deploy can retry. Runs that the updated list
 accepts become visible, including when a player had no profile because every run was held.
+
+The morning digest lists the held IDs no known mod accounts for, in full, and names the known mods in one line
+(`known_mods.py`). A known mod's ID carries the mod's name before a `-` (`CARD.<MOD>-<NAME>`; a game ID never holds
+one). Hextech Runes has no prefix, so its relic IDs are listed one by one and count as its own only in a run that
+shows the mod or its modifier. The upload result carries `heldOther` (at most 100 IDs), `heldMods` (at most 50 names)
+and `heldByModsOnly` (runs held for mod content only), with `heldOtherMore` or `heldModsMore` when a list was cut.
+This changes only what the email says, not which runs are held.
+
+For refused runs the email gives each player the reason, the place in the run, the refused value and the mod
+(`rejects.py`), with a run sent twice counted once. Writing that detail is best effort and never changes an upload's
+outcome.
 
 ### Site-wide stats
 

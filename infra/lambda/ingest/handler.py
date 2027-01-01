@@ -89,6 +89,9 @@ Storage (the data bucket; CloudFront serves users/* only):
                             private: per mod upload, which stats snapshot its runs were
                             rated on, checked against the current pack (snapshots.py);
                             read by the morning digest only.
+    analytics/snapshots/rejects/<id>.json.gz
+                            private: why an upload's runs were refused (rejects.py);
+                            read by the morning digest only.
     limits/steam/<steamid>.json.gz, limits/ip/<hash>.json.gz,
     limits/mod/<steamid>.json.gz
                             private: when upload URLs were last handed out.
@@ -128,9 +131,11 @@ from pathlib import Path
 # on the dev server the repo root is on sys.path instead.
 import digest_html
 import health
+import known_mods
 import measured
 import modded
 import records as run_records
+import rejects
 import snapshots
 import speed
 import spirenet
@@ -200,6 +205,7 @@ MERGE_RETRIES = 5
 # browsers when they view a profile.
 SAFE_STRING_RE = re.compile(r"^[A-Za-z0-9_.\-]{0,80}$")
 MAX_DEPTH = 12
+_SAFE_CHARS_RE = re.compile(r"[A-Za-z0-9_.\-]*")  # SAFE_STRING_RE's characters at any length
 MAX_ABS_INT = 2 ** 53
 # Plausible run start times: 2020-01-01 .. 2100-01-01.
 TS_MIN, TS_MAX = 1577836800, 4102444800
@@ -471,30 +477,69 @@ def check_safe(value, depth: int = 0) -> bool:
     return False
 
 
-def unsafe_path(value, path: str = "", depth: int = 0) -> str | None:
-    """Where check_safe refuses a value: the path to the first part it fails, list
-    positions as "[]" and a refused key's unsafe characters as "?" (e.g. "help[].rules"),
-    at most 80 characters of [A-Za-z0-9_.\\[\\]-]; None if it passes. Never holds a value."""
+def unsafe_part(value, path: str = "", depth: int = 0) -> tuple[str, str, object] | None:
+    """The first part of a value check_safe refuses, as (path, reason code, refused value), or None
+    if it passes. In the path, list positions are "[]" and a refused key's unsafe characters "?"
+    (e.g. "help[].rules"), at most 80 characters of [A-Za-z0-9_.\\[\\]-]. The codes are rejects.REASONS."""
     def child(name):
         return f"{path}.{name}" if path else name
+    def text_code(s):
+        return "too_long" if len(s) > 80 and _SAFE_CHARS_RE.fullmatch(s) else "bad_chars"
     if check_safe(value, depth):
         return None
     if isinstance(value, list):
         for v in value:
-            found = unsafe_path(v, path + "[]", depth + 1)
+            found = unsafe_part(v, path + "[]", depth + 1)
             if found is not None:
                 return found
     elif isinstance(value, dict) and depth <= MAX_DEPTH:
         for k, v in value.items():
             name = k if isinstance(k, str) and SAFE_STRING_RE.match(k) else \
                 re.sub(r"[^A-Za-z0-9_\-]", "?", str(k))
-            found = unsafe_path(v, child(name), depth + 1)
+            found = unsafe_part(v, child(name), depth + 1)
             if found is not None:
                 return found
             if not (isinstance(k, int) and not isinstance(k, bool) and abs(k) <= MAX_ABS_INT
                     or isinstance(k, str) and SAFE_STRING_RE.match(k) is not None):
-                return child(name)[:80]
-    return path[:80] or "run"
+                return child(name)[:80], "bad_key", k
+    if depth > MAX_DEPTH or isinstance(value, (list, dict)):
+        code = "too_deep"
+    elif isinstance(value, str):
+        code = text_code(value)
+    elif isinstance(value, int):
+        code = "big_number"
+    elif isinstance(value, float):
+        code = "not_finite"
+    else:
+        code = "bad_type"
+    return path[:80] or "run", code, value
+
+
+def unsafe_path(value, path: str = "", depth: int = 0) -> str | None:
+    """Where check_safe refuses a value (see unsafe_part), or None if it passes. Never holds a value."""
+    found = unsafe_part(value, path, depth)
+    return found[0] if found else None
+
+
+def _start_time(value) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and abs(value) <= MAX_ABS_INT else None
+
+
+def _note_reject(entries: list, data, parsed, error) -> None:
+    """Add one refused line to `entries` (rejects.add): what stopped it, as far as can be told."""
+    ts = _start_time(parsed.get("ts") if isinstance(parsed, dict)
+                     else data.get("start_time") if isinstance(data, dict) else None)
+    where = value = None
+    if isinstance(error, run.RunRejected):
+        why = error.reason
+    elif error is not None:
+        why = "crash" if isinstance(data, dict) else "unreadable"
+        value = type(error).__name__ if why == "crash" else None
+    elif ts is None or not TS_MIN <= ts <= TS_MAX:
+        why, value = "bad_start_time", parsed.get("ts")
+    else:
+        where, why, value = unsafe_part(parsed)
+    rejects.add(entries, ts, why, where, value, data)
 
 
 def month_of(ts: int) -> str:
@@ -794,6 +839,8 @@ def _run_badges(data: dict, steam_id: str) -> list | None:
 
 _KNOWN_IDS = Path(__file__).with_name("known_ids.json")
 MAX_HELD_IDS = 200  # distinct IDs an upload's held runs are tallied by
+MAX_HELD_OTHER = 100  # distinct held IDs no known mod accounts for
+MAX_HELD_MODS = 50
 _known = None
 # A character, card or relic as a run names it, for instance "CARD.STRIKE_IRONCLAD".
 # Mods name theirs in their own ways ("CHARACTER.CLOUD-CLOUD"), so anything up to the quote.
@@ -886,6 +933,25 @@ def _no_snapshot(build, known: frozenset) -> bool:
 _gameplay_mod = modded.gameplay_mod
 
 
+def _tally_sources(held: dict, unknown: set, data) -> None:
+    """One held run's IDs split for the digest (known_mods.py): the mods named, the IDs no mod
+    accounts for (their own cap, so mod IDs can't crowd them out) and the runs held for mod
+    content only."""
+    other, mods = held.setdefault("other", {}), held.setdefault("mods", set())
+    sources = {i: known_mods.source(i, data) for i in unknown}
+    for i, mod in sorted(sources.items()):
+        if mod is None:
+            if i in other or len(other) < MAX_HELD_OTHER:
+                other[i] = other.get(i, 0) + 1
+            else:
+                held["otherMore"] = True
+        elif mod in mods or len(mods) < MAX_HELD_MODS:
+            mods.add(mod)
+        else:
+            held["modsMore"] = True
+    held["modRuns"] = held.get("modRuns", 0) + all(sources.values())
+
+
 def _ends_before_floor_three(parsed: dict) -> bool:
     return parsed.get("floor") in (0, 1, 2)
 
@@ -896,12 +962,14 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
                  rejected_why: list | None = None,
                  guarded: set | None = None,
                  versions=None,
-                 crashed: list | None = None) -> tuple[int, int, int, int]:
+                 crashed: list | None = None,
+                 reject_notes: list | None = None) -> tuple[int, int, int, int]:
     """Parse every run in the upload into the spool; returns (count good,
     count rejected, count that looked like .run files at all -- rejected ones
     included, since a run the parser can't handle yet may be the parser's
     fault). A `rejected_why` list, when given, gets the unsafe_path of each
-    parsed run check_safe refused (never a value). A run naming a character, card or relic the game data doesn't know
+    parsed run check_safe refused (never a value). A `reject_notes` list, when given, gets the
+    owner-only detail of rejected runs (rejects.py). A run naming a character, card or relic the game data doesn't know
     is held (also a build between two game-data snapshots with no mapping): left out, counted in
     `held` ({"runs": n, "ids": {id: runs}, "ts": {start times}}; it adds up across calls and counts
     a start time once), and kept in raw/ for a rebuild once the game data has it. `keep_telemetry` False
@@ -930,6 +998,7 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
             raise IngestError(413, "too_many_runs", f"At most {MAX_RUNS_PER_UPLOAD} runs per upload.")
         parsed = None
         data = None
+        error = None
         try:
             data = json.loads(line, parse_constant=lambda c: None)
             if not isinstance(data, dict):
@@ -954,14 +1023,14 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
             ok = (isinstance(ts, int) and not isinstance(ts, bool) and TS_MIN <= ts <= TS_MAX
                   and check_safe(parsed))
         except run.RunRejected as e:
-            ok = False
+            ok, error = False, e
             start = data.get("start_time") if isinstance(data, dict) else None
             start = start if isinstance(start, int) and not isinstance(start, bool) else None
             print(json.dumps({"run_rejected": start, "reason": e.reason}))
             if guarded is not None and start is not None:
                 guarded.add(start)
         except (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError) as e:
-            ok = False
+            ok, error = False, e
             if crashed is not None:
                 crashed.append(type(e).__name__)
         if ok and _ends_before_floor_three(parsed):
@@ -986,6 +1055,7 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
                         # already held every string to SAFE_STRING_RE; this caps how many.
                         if i in ids or len(ids) < MAX_HELD_IDS:
                             ids[i] = ids.get(i, 0) + 1
+                    _tally_sources(held, unknown, data)
             continue
         if ok:
             if versions is not None:
@@ -1030,6 +1100,11 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
             good += 1
         else:
             rejected += 1
+            if reject_notes is not None:
+                try:  # diagnostics only: never changes what the upload does
+                    _note_reject(reject_notes, data, parsed, error)
+                except Exception as e:  # noqa: BLE001
+                    print(json.dumps({"reject_note_failed": type(e).__name__}))
             if rejected_why is not None and isinstance(parsed, dict):
                 try:
                     why = unsafe_path(parsed)
@@ -2637,7 +2712,7 @@ def new_registry(store, now: float | None = None) -> "game_builds.Registry":
 
 def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
                    snap_runs: list | None = None, crashed: list | None = None,
-                   accepted: list | None = None) -> dict:
+                   accepted: list | None = None, reject_notes: list | None = None) -> dict:
     """Merge one upload into the player's profile. A `snap_runs` list, when given, gets
     (ended, mod version, snapshot record) of each run this upload added that the mod reported
     on, for snapshots.upload_note; nothing of it goes into the result or the profile.
@@ -2648,7 +2723,7 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
         versions = new_registry(store, now)
         good, rejected, run_shaped, skipped_early = spool_upload(body, steam_id, spool, held,
                                                                  rejected_why=why, versions=versions,
-                                                                 crashed=crashed)
+                                                                 crashed=crashed, reject_notes=reject_notes)
         versions.save()
         if not run_shaped:
             raise IngestError(400, "no_runs", "None of those files could be read as runs.")
@@ -2673,6 +2748,12 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
             # them once the game data has what they name (see known_ids()).
             result["held"] = held["runs"]
             result["heldIds"] = sorted(held["ids"], key=lambda i: (-held["ids"][i], i))[:20]
+            result["heldOther"] = sorted(held["other"], key=lambda i: (-held["other"][i], i))
+            result["heldMods"] = sorted(held["mods"])
+            result["heldByModsOnly"] = held["modRuns"]
+            for flag, name in (("otherMore", "heldOtherMore"), ("modsMore", "heldModsMore")):
+                if held.get(flag):
+                    result[name] = True
             print(json.dumps({"held": held["runs"], "steamId": steam_id, "ids": result["heldIds"]}))
         if held and doc is not None:
             _stamp_held(store, slug, held, spool.offgame())
@@ -2867,9 +2948,10 @@ def process_upload(key: str, store, now: float | None = None, lookup_name=None) 
         return None
     steam_id, _, upload_id = m.groups()
     now = time.time() if now is None else now
-    snap_runs = []
+    snap_runs, reject_notes = [], []
     try:
-        result = _merge_upload(store, steam_id, got[0], now, lookup_name or lookup_steam_name, snap_runs)
+        result = _merge_upload(store, steam_id, got[0], now, lookup_name or lookup_steam_name, snap_runs,
+                               reject_notes=reject_notes)
     except IngestError as e:
         if e.status >= 500:
             raise
@@ -2878,6 +2960,11 @@ def process_upload(key: str, store, now: float | None = None, lookup_name=None) 
             store.delete(key)
         result = {"status": "failed", "error": e.code, "message": e.message}
     _put_over(store, result_key(upload_id), _pack(result))
+    if reject_notes and result.get("rejected"):
+        try:  # owner-only note for the digest; never costs the player their upload
+            _put_over(store, rejects.key(upload_id), _pack({"rejects": reject_notes}))
+        except Exception as e:  # noqa: BLE001
+            print(json.dumps({"reject_note_failed": type(e).__name__}))
     if snap_runs and key.endswith(".mod.ndjson.gz"):
         try:  # owner-only note for the digest; never costs the player their upload
             snapshots.put_note(store, upload_id, snapshots.upload_note(
@@ -4126,15 +4213,16 @@ def _upload_via(store, upload_id: str, at: float) -> str:
 def build_digest(store, now: float, tally: dict | None = None,
                  data: dict | None = None) -> tuple[str, str]:
     """The subject and plain-text body of the email covering the day before `now`:
-    each player's new runs, new players, held runs, rejected runs (and where check_safe
-    refused them), runs from a game build newer than
-    our card data, failed uploads and the site's totals. Reads the upload results (kept 7 days), so it needs no record
+    each player's new runs, new players, held runs, rejected runs (and why, rejects.py),
+    runs from a game build newer than our card data, failed uploads and the site's totals. Reads the upload results (kept 7 days), so it needs no record
     of its own. A `tally` dict, when given, is filled with the day's adoption
     numbers (see record_adoption); a `data` dict with the same as rows, for
     digest_html."""
     since = now - DIGEST_WINDOW_S
     players, failed, held_ids, held_unnamed = {}, [], {}, 0
     rejected_unnamed, rejected_why = 0, set()
+    held_mods, held_mod_runs, held_more, mods_more, uncounted = set(), 0, False, False, False
+    refused = {}  # slug (None: no profile) -> [name, entries, copies refused], for uploads with detail
     builds = {}
     unverified, conflicts = {}, []
     log_health = {}  # mod version -> health.LOG_FIELDS counts, for the Health section
@@ -4157,7 +4245,18 @@ def build_digest(store, now: float, tally: dict | None = None,
         for b, n in (res.get("builds") or {}).items():
             if isinstance(n, int):
                 builds[b] = builds.get(b, 0) + n
-        for i in res.get("heldIds", []):
+        if "heldOther" in res:
+            other = res["heldOther"]
+            held_mods.update(res.get("heldMods", []))
+            held_mod_runs += res.get("heldByModsOnly", 0)
+            held_more |= bool(res.get("heldOtherMore"))
+            mods_more |= bool(res.get("heldModsMore"))
+        else:  # a result from before the split: only the ID's own prefix tells, and no run count
+            other = [i for i in res.get("heldIds", []) if not known_mods.prefix(i)]
+            legacy = {known_mods.prefix(i) for i in res.get("heldIds", [])} - {None}
+            held_mods |= legacy
+            uncounted |= bool(legacy)
+        for i in other:
             held_ids[i] = held_ids.get(i, 0) + 1
         for v, n in (res.get("unverified") or {}).items():
             if isinstance(n, int):
@@ -4166,7 +4265,14 @@ def build_digest(store, now: float, tally: dict | None = None,
         for c in res.get("versionConflicts") or []:
             if isinstance(c, dict) and c not in conflicts:
                 conflicts.append(c)
-        rejected_why.update(res.get("rejectedWhy", []))
+        notes = _reject_notes(store, upload_id) if res.get("rejected") else []
+        if notes:
+            who = refused.setdefault(res.get("slug"), [res.get("name") or res.get("slug")
+                                                       or "Players with no profile yet", [], 0])
+            who[1] += notes
+            who[2] += res["rejected"]
+        else:
+            rejected_why.update(res.get("rejectedWhy", []))
         if not res.get("slug"):
             # Every run held or rejected, from someone with no profile yet: no page to link.
             held_unnamed += res.get("held", 0)
@@ -4206,11 +4312,17 @@ def build_digest(store, now: float, tally: dict | None = None,
         lines.append(f"Players with no profile yet: {held_unnamed} run(s), all held")
     if rejected_unnamed:
         lines.append(f"Players with no profile yet: {rejected_unnamed} run(s) rejected")
+    reject_lines = [line for name, notes, total in refused.values() for line in rejects.lines(name, notes, total)]
+    if reject_lines:
+        lines.append("\n" + "\n".join(reject_lines))
     if rejected_why:
         lines.append("\nRejected because of: " + ", ".join(sorted(rejected_why)))
     if held_ids:
         lines.append("\nHeld runs name content the game data doesn't have (a mod, or a newer patch):\n  "
-                     + ", ".join(held_ranked[:15]))
+                     + ", ".join(held_ranked) + ("\n  The list is cut off; there are more." if held_more else ""))
+    mod_line = known_mods.digest_line(sorted(held_mods), None if uncounted else held_mod_runs, mods_more)
+    if mod_line:
+        lines.append("\n" + mod_line)
     if ours:
         where = f"stable {ours}" + (f", newest snapshot {newest_snap}" if newest_snap and newest_snap != ours else "")
         if newer:
@@ -4236,6 +4348,7 @@ def build_digest(store, now: float, tally: dict | None = None,
         data.update({
             "day": day, "added": added, "total_runs": total_runs, "total_players": total_players,
             "held_unnamed": held_unnamed, "failed": failed, "held_ids": held_ranked,
+            "held_more": held_more, "held_mod_line": mod_line, "reject_lines": reject_lines,
             "rejected_unnamed": rejected_unnamed, "rejected_why": sorted(rejected_why),
             "newer_builds": newer, "card_data_version": ours, "log_health": log_health,
             "unverified": sorted(unverified.items(), key=lambda vn: -vn[1]), "version_conflicts": conflicts[:10],
@@ -4261,6 +4374,16 @@ def build_digest(store, now: float, tally: dict | None = None,
         return "Slay My Stats: no uploads yesterday", "No uploads yesterday." + footer
     subject = f"Slay My Stats: {added} new run(s) from {len(players)} player(s) yesterday"
     return subject, "\n".join(lines) + "\n" + footer
+
+
+def _reject_notes(store, upload_id: str) -> list:
+    """The owner-only reject detail of one upload, [] when there is none or it can't be read."""
+    try:
+        got = store.get(rejects.key(upload_id))
+        return _unpack(got[0])["rejects"] if got else []
+    except Exception as e:  # noqa: BLE001 -- the email still goes
+        print(json.dumps({"reject_note_unread": type(e).__name__}))
+        return []
 
 
 FEEDBACK_PREVIEW = {"prod": 10}  # Monday's open notes shown per site; the rest are counted

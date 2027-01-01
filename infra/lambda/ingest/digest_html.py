@@ -20,8 +20,6 @@ BADGES = {"new": ("#e3f1e3", "#2a7a2a"), "Bug": ("#fbe3e3", "#a12a2a"),
           "Feature request": ("#e3ecfb", "#2a4fa1"), "Improvement idea": ("#f1ecdf", "#7a6630"),
           "Kudos": ("#efe3fb", "#6a2aa1")}
 SHORT = {"Feature request": "Feature", "Improvement idea": "Idea"}
-# Held IDs are TYPE.MODNAME-ID for modded content, TYPE.ID for anything else.
-HELD_SHOWN = 15
 NOTE_CHARS = 140
 
 
@@ -86,29 +84,6 @@ def _tiles(tiles) -> str:
     return '<div style="height:8px;line-height:8px">&nbsp;</div>'.join(out)
 
 
-def held_groups(ids: list[str]) -> list[tuple[str, str]]:
-    """Held IDs (most held first) grouped by the mod in their name, as (source, IDs) rows:
-    a mod with two or more IDs gets its own row with the prefix dropped from each; mods
-    named once share "Other mods"; IDs naming no mod (a newer patch) go under "No mod
-    prefix". Each row keeps the order of its first ID."""
-    by_mod = {}  # insertion order: each mod where its first ID came
-    for full in ids:
-        name = full.split(".", 1)[-1]
-        mod, _, rest = name.partition("-") if "-" in name else ("", "", name)
-        by_mod.setdefault(mod, []).append((rest, name))
-    rows, others = [], []
-    for mod in by_mod:
-        if mod and len(by_mod[mod]) == 1:
-            others.append(by_mod[mod][0][1])
-        elif mod:
-            rows.append((mod, ", ".join(r for r, _ in by_mod[mod])))
-    if others:
-        rows.append(("Other mods", ", ".join(others)))
-    if "" in by_mod:
-        rows.append(("No mod prefix", ", ".join(r for r, _ in by_mod[""])))
-    return rows
-
-
 def _uploads(up: dict, domain: str) -> str:
     out = []
     if up["players"]:
@@ -134,13 +109,18 @@ def _uploads(up: dict, domain: str) -> str:
                            f'({escape(", ".join(sorted(set(up["failed"]))))})'))
     if extra:
         out.append(_block(f'<div style="font-size:12px;padding-top:8px">{"<br>".join(extra)}</div>'))
+    if up.get("reject_lines"):  # one paragraph each: they are long
+        out.append(_block("".join(f'<div style="font-size:12px;padding-top:8px;overflow-wrap:anywhere;'
+                                  f'word-break:break-word">{_warn(escape(line))}</div>' for line in up["reject_lines"])))
     if up["held_ids"]:
-        rows = [[escape(src), f'<span style="font-family:Consolas,Menlo,monospace">{escape(ids)}</span>']
-                for src, ids in held_groups(up["held_ids"][:HELD_SHOWN])]
-        more = len(up["held_ids"]) - HELD_SHOWN
-        sub = "A mod, or a newer patch. Most held first." + (f" {more} more not shown." if more > 0 else "")
+        sub = "A mod, or a newer patch. Most held first." + (
+            " The list is cut off; there are more." if up.get("held_more") else "")
         out.append(_section(_warn("Held: content the game data doesn't have"), sub)
-                   + _block(_table(["Source", "IDs"], rows, size=12)))
+                   + _block(f'<div style="font-family:Consolas,Menlo,monospace;font-size:12px;overflow-wrap:anywhere;'
+                            f'word-break:break-word">{"<br>".join(escape(i) for i in up["held_ids"])}</div>'))
+    if up.get("held_mod_line"):
+        out.append(_block(f'<div style="font-size:12px;color:{MUTED};padding-top:8px">'
+                          f'{escape(up["held_mod_line"])}</div>'))
     ours = up.get("card_data_version")
     if ours:
         newest = up.get("newest_snapshot")
