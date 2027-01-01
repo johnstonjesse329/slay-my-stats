@@ -1,5 +1,6 @@
 """The PC does not download an S3 object it already has unchanged: one cache folder for every
 checkout, the two caches read each other, and tools/s3_ledger.py records what was downloaded."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -158,6 +159,22 @@ class MirrorFillsTheBlobCacheTests(Base):
         self.assertEqual(blobs.row(BUCKET, USER)[4], {"ContentType": "application/json", "CacheControl": "no-cache"})
         data_backup.take("prod", self.tmp / "snapshot", s3=self.s3, cache=blobs)
         self.assertEqual(self.s3.gets, 2)
+
+    def test_a_key_gone_from_the_bucket_leaves_the_blob_cache(self):
+        twin = "telemetry/1/6.json.gz"  # the same bytes as LOG, so one blob file for both
+        self.s3.put(twin, b"log-one")
+        cache = s3_cache.ObjectCache(BUCKET, "prod", root=self.tmp, s3=self.s3)
+        cache.sync("telemetry/")
+        blobs = blob_cache.BlobCache(self.tmp / "blobs")
+        blob = blobs._blob(hashlib.sha256(b"log-one").hexdigest())
+        del self.s3.objects[LOG]
+        cache.sync("telemetry/")
+        self.assertIsNone(blobs.row(BUCKET, LOG))
+        self.assertEqual((blobs.row(BUCKET, twin)[0], blob.is_file()), (b"log-one", True))
+        del self.s3.objects[twin]
+        cache.sync("telemetry/")
+        self.assertIsNone(blobs.row(BUCKET, twin))
+        self.assertFalse(blob.exists())
 
 
 class ToolTests(Base):

@@ -183,6 +183,17 @@ class BlobCache:
         finally:
             part.unlink(missing_ok=True)
 
+    def erase(self, bucket, key):
+        """drop(), and the blob file too when no other row points at it: for a key gone from the bucket."""
+        try:
+            db = self._db()
+            row = db.execute("SELECT sha256 FROM objects WHERE bucket = ? AND key = ?", (bucket, key)).fetchone()
+            self.drop(bucket, key)
+            if row and not db.execute("SELECT 1 FROM objects WHERE sha256 = ?", row).fetchone():
+                self._blob(row[0]).unlink(missing_ok=True)
+        except (OSError, sqlite3.Error) as exc:
+            self._warn(exc)
+
     def drop(self, bucket, key):
         try:
             self._db().execute("DELETE FROM objects WHERE bucket = ? AND key = ?", (bucket, key))

@@ -425,7 +425,9 @@ GET conditional on its ETag says so (no download).
 The two caches share downloads. `s3_cache.py` copies an object the blob cache holds at the listed ETag
 and size, and what it downloads from a data bucket it also keeps in the blob cache, with headers and
 metadata. A store behind `blob_cache.attach` without `revalidate` also reads `raw/` and `telemetry/` from
-the `<stage>` folder; with `revalidate` it asks S3 about every read.
+the `<stage>` folder; with `revalidate` it asks S3 about every read, except that a folder passed in
+explicitly (`patch_runs.py`) is still read. A key a sync finds gone from the bucket is removed from the
+blob cache too.
 
 `python tools/install_s3_ledger.py` puts `tools/s3_ledger.py` into `infra\.venv`. Each whole GetObject on
 the two data buckets is then recorded (time, script, bucket, key, ETag, LastModified, size; no contents)

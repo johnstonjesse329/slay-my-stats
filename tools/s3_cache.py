@@ -223,6 +223,8 @@ class ObjectCache:
                 pass
             except ValueError:
                 pass
+            if self.bucket in blob_cache.STAGES and self.blobs.has_index():
+                self.blobs.erase(self.bucket, key)  # an erased upload leaves this PC
             del manifest[key]
             deleted += 1
         if todo or deleted:
