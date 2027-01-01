@@ -359,3 +359,9 @@ def test_a_rule_hash_moves_with_the_content_of_an_input_file(tmp_path, monkeypat
         (tmp_path / name).write_text("2" * n, encoding="utf-8")
         seen.add(scoped_check.rule_hash(rule))
     assert len(seen) == 4
+
+
+def test_a_record_listed_twice_counts_as_a_change(tmp_path):
+    baseline(tmp_path, bucket())
+    twice = {**bucket(), OLD_MONTH: packed({"runs": [made.page(), made.page()]})}
+    assert "judged 1 runs" in run(tmp_path, twice)[3]

@@ -105,6 +105,14 @@ def record_hash(run: dict) -> str:
     return hashlib.sha256(json.dumps(run, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:20]
 
 
+def month_hashes(records: list) -> dict:
+    """{ts: hash} of every record at each ts, so one listed twice is a change."""
+    at: dict = {}
+    for r in records:
+        at.setdefault(r.get("ts"), []).append(record_hash(r))
+    return {ts: "+".join(sorted(found)) for ts, found in at.items()}
+
+
 def read_gz(path: Path):
     with gzip.open(path, "rt", encoding="utf-8") as f:
         return json.load(f)
@@ -202,7 +210,7 @@ def update(before: dict, data: Path, etags: dict, workers: int = 0) -> tuple[dic
             continue
         info = _player(index, slug, slug)
         was = info["months"].pop(key, {})
-        now = {r.get("ts"): record_hash(r) for r in read_gz(data / key)["runs"]} if key in etags else {}
+        now = month_hashes(read_gz(data / key)["runs"]) if key in etags else {}
         if now:
             info["months"][key] = now
         mark(slug, {ts for ts in {*was, *now} if was.get(ts) != now.get(ts) and ts is not None})
