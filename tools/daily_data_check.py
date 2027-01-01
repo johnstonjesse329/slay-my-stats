@@ -639,7 +639,8 @@ def scoped(s3, db, work: Path, cache_root: Path, started: dt.datetime, say, work
 
 def full_baseline(folder: Path, data: Path, checked, keep: dict, rules: set | None, workers: int,
                   bad: list = (), broken: set = frozenset(), failed: dict | None = None,
-                  judged: dict | None = None, failed_stored: dict | None = None) -> None:
+                  judged: dict | None = None, failed_stored: dict | None = None,
+                  failed_nameless: dict | None = None) -> None:
     """Stores the baseline of an --all check, less its failing runs (scoped_check.settle). With `rules`, which
     the caller gives only for a passing check, moves only those rules' hashes and counts."""
     before = scoped_check.load_baseline(folder)
@@ -660,6 +661,7 @@ def full_baseline(folder: Path, data: Path, checked, keep: dict, rules: set | No
         index.update(agg=scoped_check.aggregate(contribs), hashes=scoped_check.rule_hashes(names),
                      sources=scoped_check.rule_sources(names), seconds=seconds, failed_rules=failed or {},
                      judged=judged or {}, failed_stored=failed_stored or {},
+                     failed_nameless=failed_nameless or {},
                      pending=dict((before or {}).get("pending", {})))  # only judged and passed leaves it
         aside = {(index["accounts"].get(a) or f"account:{a}", ts)
                  for a, runs in json.loads((data / "aside.json").read_text(encoding="utf-8")).items() for ts in runs}
@@ -685,6 +687,7 @@ def full_baseline(folder: Path, data: Path, checked, keep: dict, rules: set | No
     before["failed_rules"] = failed or {}
     before["judged"] = judged or {}
     before["failed_stored"] = failed_stored or {}
+    before["failed_nameless"] = failed_nameless or {}
     before["seconds"].update(seconds)
     scoped_check.save_baseline(folder, before, merged)
 
@@ -809,12 +812,23 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
             failed_stored = scoped_check.remember_stored(
                 stored_before, checked, bad, unpassed | {*crashed, *unfinished_rules}, set(skipped),
                 started.date().isoformat())
+            if judged:
+                players = set(judged["index"]["players"])
+            else:
+                data = sorted(work.glob("first-*"))[-1]
+                players = {p.name.removesuffix(".json.gz") for p in data.glob("users/[!_]*.json.gz")}
+                players |= {f"account:{p.name}" for p in data.glob("raw/*")}
+            failed_nameless = scoped_check.remember_nameless(
+                (judged["index"] if judged else baseline or {}).get("failed_nameless", {}), players,
+                set() if judged else ran, checked, bad, unpassed | {*crashed, *unfinished_rules}, set(skipped),
+                started.date().isoformat())
             # rules not judged again still fail; their findings hold no run back (settle below takes `bad`)
             remembered = []
             kept_as = (judged["index"] if judged else baseline or {}).get("judged", {})
             kept = {n: (failed_rules[n], kept_as.get(n, {}).get("date", "unknown"))
                     for n in (judged["kept"] if judged else set(failed_rules) - ran)}
             kept.update({n: (v["findings"], v["date"]) for n, v in failed_stored.items() if not checked[n]})
+            kept.update({n: (v["findings"], v["date"]) for n, v in failed_nameless.items() if judged or n not in ran})
             for name, (findings, date) in sorted(kept.items()):
                 mine = [f for f in findings if not accepted(f, entries)]
                 remembered_lines.append(f"still failing, not judged again: {name}: {len(mine)} findings, "
@@ -866,10 +880,12 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
                     scoped_check.data_stamp(full), started.date().isoformat())
             if mode == "all" and (passing or not rules):
                 full_baseline(folder, sorted(work.glob("first-*"))[-1], checked, keep, rules, workers, bad, broken,
-                              failed_rules, judged_on, failed_stored)
+                              failed_rules, judged_on, failed_stored,
+                              failed_nameless)
                 say("baseline stored" if rules is None else "baseline moved for these rules")
             elif mode == "all" and baseline is not None:  # --rules that did not pass moves nothing else
-                baseline.update(failed_rules=failed_rules, judged=judged_on, failed_stored=failed_stored)
+                baseline.update(failed_rules=failed_rules, judged=judged_on, failed_stored=failed_stored,
+                                failed_nameless=failed_nameless)
                 scoped_check.hold(baseline, bad, broken | (set(empty) & {*scoped_check.STORED, *scoped_check.TALLIED}))
                 scoped_check.save_baseline(folder, baseline, {})
             elif mode == "scoped":
@@ -885,6 +901,7 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
                 index["hashes"] = baseline["hashes"]
                 index["failed_rules"] = failed_rules
                 index["failed_stored"] = failed_stored
+                index["failed_nameless"] = failed_nameless
                 index["judged"] = scoped_check.judged_as(index.get("judged", {}), judged["again"], checked,
                                                          judged["hashes"], judged["stamp"], started.date().isoformat())
                 scoped_check.settle(index, {k: {ts for ts in v if (k, ts) not in aside}

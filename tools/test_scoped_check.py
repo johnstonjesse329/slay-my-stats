@@ -495,6 +495,38 @@ def test_totals_skipped_after_an_input_file_changed_are_not_checked_not_passed(t
     assert run(tmp_path, bucket())[1]["verdict"] == "passed"
 
 
+def test_a_failure_naming_no_run_holds_no_run_and_stays_until_a_full_check_passes(tmp_path, monkeypatch):
+    state = ["bad"]
+    extra = cp.Rule("field_coverage", "x", "y", partial=lambda player: 1,
+                    finish=lambda data, parts: (1, [("x", 1, 2)] if state[0] == "bad" else [], []))
+    monkeypatch.setattr(cp, "RULES", [*cp.RULES, extra])
+    monkeypatch.setitem(cp.BY_NAME, extra.name, extra)
+    assert run(tmp_path, bucket(), "--all")[1]["verdict"] == "failed"
+    for now in ("bad", "ok"):  # put right, but not run over every run: still failing
+        state[0] = now
+        rc, result, _, text, opened = run(tmp_path, bucket())
+        assert (rc, result["verdict"], result["failures_by_rule"], opened) == (1, "failed", {"field_coverage": 1}, [])
+        assert "read 0 runs from" in text, text
+        assert "still failing, not judged again: field_coverage: 1 findings, last judged 2" in text, text
+    rc, result, _, text, _ = run(tmp_path, bucket(second()))  # a scoped pass over a new run does not clear it
+    assert result["verdict"] == "failed" and "judged 1 runs" in text, text
+    assert "judged 0 runs" in run(tmp_path, bucket(second()))[3]  # and the new run was recorded
+    assert run(tmp_path, bucket(second()), "--all")[1]["verdict"] == "passed"
+    rc, result, _, text, _ = run(tmp_path, bucket(second()))
+    assert (rc, result["verdict"]) == (0, "passed") and "still failing" not in text, text
+
+
+def test_the_source_stamp_moves_with_the_wording_files(tmp_path, monkeypatch):
+    from number_checks import game_data
+    wording = tmp_path / "localization" / "eng"
+    wording.mkdir(parents=True)
+    monkeypatch.setattr(game_data, "SOURCE", str(tmp_path))
+    for name in ("relics.json", "potions.json"):
+        before = scoped_check.source_stamp()
+        (wording / name).write_text("{}", encoding="utf-8")
+        assert scoped_check.source_stamp() != before, name
+
+
 def test_a_changed_game_source_file_reruns_a_failed_source_rule(tmp_path, monkeypatch):
     from number_checks import game_data
     source = tmp_path / "pck" / "src" / "Core" / "Models" / "Cards"

@@ -241,7 +241,10 @@ the files of other runs.
   checked by difference: stored per-run counts, less a changed run's old ones, plus its new ones.
 - Every scoped report names the site-wide rules it did not check (`site-wide rules not checked:`), those run again
   and those carried as still failing, on a pass too.
-- A failed total whose stored counts are out of date stays failing until it is compared and passes.
+- A failed stored total (not the shop figures `shop_replay`, `card_replay`, `shop_log` and `card_verdict`, which
+  show as `not checked`) whose stored counts are out of date stays failing until it is compared and passes.
+- A failure of a per-run rule that names no run and no known player holds no run back. It is listed on every scoped
+  report with its count and date, and only an `--all` check that runs the rule and passes clears it.
 - Rules with no scoped form are printed on every scoped run as `not run in scoped mode` with the time they took in the
   last full check. Only `--all` runs them. One that failed is the exception: it stays failing, listed with its
   finding count and the date it was last judged, and is run over every run again only when its code, its inputs or

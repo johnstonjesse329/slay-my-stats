@@ -407,12 +407,37 @@ def _failing(index: dict, everything: set, bad: list, broken: set) -> tuple:
                     if k == f["run"] or (f["run"] == "no-profile" and k.startswith("account:"))}
         elif f["rule"] in sums:
             recheck = True
-        elif f["rule"] in per:  # names no run: the player's, or else every run this check judged
+        elif f["rule"] in per and not nameless(index["players"], f):  # a player's: every run of theirs
             mine = {x for x in everything if x[0] == f["run"]} or everything
         held |= mine
         for x in mine:
             failing.setdefault(x, []).append(f)
     return held, failing, recheck
+
+
+def nameless(players, f: dict) -> bool:
+    """A per-run rule's failure that names no run and no known player. It holds no run: remember_nameless keeps it."""
+    if f["ts"] is not None or f["rule"] not in per_run_rules() or f["run"] in players:
+        return False
+    return not (f["run"] == "no-profile" and any(k.startswith("account:") for k in players))
+
+
+def remember_nameless(failed: dict, players, ran_full: set, checked, bad: list, broken: set, skipped: set,
+                      date: str) -> dict:
+    """{rule: {"findings", "date"}} of the nameless failures. `ran_full` are the rules this check ran over every
+    run: only such a run, passing, removes one. What a check of some runs finds is added to what is stored."""
+    out = dict(failed)
+    for name in {*out, *(f["rule"] for f in bad if nameless(players, f))}:
+        mine = [f for f in bad if f["rule"] == name and nameless(players, f)]
+        if mine:
+            same = lambda f: (f["run"], f["field"], f["version"])
+            old = [] if name in ran_full else out.get(name, {}).get("findings", [])
+            new = {same(f) for f in mine}
+            out[name] = {"findings": [*(f for f in old if same(f) not in new), *mine], "date": date}
+        elif (name in ran_full and checked[name] and name not in broken and name not in skipped
+              and not any(f["rule"] == name for f in bad)):
+            out.pop(name, None)
+    return out
 
 
 def _unrecord(index: dict, held: set) -> None:
@@ -618,7 +643,8 @@ def source_stamp() -> str:
     pck = Path(game_data.SOURCE) if game_data.SOURCE else game_data.find_pck_root()
     log = pck / "gdre_export.log"
     files = [*(pck / "src" / "Core" / "Models").rglob("*.cs"), pck / "release_info.json", log,
-             game_data.ROOT / "local_data" / "refresh_state.json"]
+             game_data.ROOT / "local_data" / "refresh_state.json",
+             *(pck / "localization" / "eng" / f"{name}.json" for name in ("relics", "potions"))]
     if log.is_file():  # the installed game the log names
         opened = re.search(r"^Opening file: (.+\.pck)\s*$", log.read_text(encoding="utf-8", errors="replace"), re.M)
         if opened:
