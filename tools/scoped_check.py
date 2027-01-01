@@ -3,7 +3,8 @@
 daily_data_check.py is the command; this is what it runs unless --all is given. Nothing here has its own
 rules: it hands check_published and tools/number_checks the files of the chosen runs only.
 
-The baseline (local_data/daily_data_check/baseline/) is what the last passing check saw: the ETag of every
+The baseline (local_data/daily_data_check/baseline/) is what the last check saw of the runs that passed it
+(a failing run is marked to be judged again, see settle): the ETag of every
 users/, raw/ and ids/ key, which runs each file holds, a hash of each published record, what each run adds to
 the totals, and a hash of each rule's code. A run is chosen when a file that holds it changed. A file of
 unchanged runs only is never opened.
@@ -351,6 +352,33 @@ def aggregate(contribs: dict) -> dict:
     return agg
 
 
+def settle(index: dict, chosen: dict, bad: list, broken: set) -> None:
+    """Records the passing runs only. A failing run keeps its counts in the totals but gets a hash and a file
+    ETag that match nothing, so the next check judges it again; a deleted one is still seen as removed. `bad`
+    are the failing findings, `broken` the rules that crashed, skipped or ran out of time: a run they did not
+    judge has not passed. A failing total sets recheck_totals."""
+    per, sums = per_run_rules(), {*STORED, *TALLIED}
+    everything = {(k, ts) for k, runs in chosen.items() for ts in runs}
+    held = set(everything) if broken & per else set()
+    recheck = bool(broken & sums)
+    for f in bad:
+        if f["ts"] is not None:
+            held |= {(k, f["ts"]) for k in index["players"]
+                     if k == f["run"] or (f["run"] == "no-profile" and k.startswith("account:"))}
+        elif f["rule"] in sums:
+            recheck = True
+        elif f["rule"] in per:  # names no run: the player's, or else every run this check judged
+            held |= {x for x in everything if x[0] == f["run"]} or everything
+    for pkey, ts in held:
+        info = index["players"].get(pkey) or {"months": {}, "raw": {}}
+        months = [key for key, runs in info["months"].items() if ts in runs]
+        for key in months:
+            info["months"][key][ts] = ""
+        for key in months or [key for key, runs in info["raw"].items() if ts in runs]:
+            index["keys"][key] = ""
+    index["recheck_totals"] = recheck
+
+
 # -- rule code ----------------------------------------------------------------
 
 @functools.lru_cache(maxsize=None)
@@ -612,10 +640,12 @@ def judge(folder: Path, work: Path, data: Path, etags: dict, baseline, explicit:
                     mine[ts] = {**stale, **value}
             contribs[pkey] = mine
         totals_file_moved = any(before["keys"].get(k) != etags.get(k) for k in TOTALS_FILES)
-        if moved or totals_file_moved:
-            every = not moved  # a recount with no run changed: compare every figure
+        recheck = before.get("recheck_totals", False)  # a total failed last time: compare it again
+        if moved or totals_file_moved or recheck:
+            every = not moved or recheck  # a recount with no run changed: compare every figure
             if every:
                 games = set(agg.get("party_copies", {}))
+                touched.append(agg.get("tally", {}))
             _stored_findings(data, index, agg, stored & set(STORED), None if every else fed, games,
                              checked, passed, found)
             found += _tally_findings(agg, touched, stored, checked)

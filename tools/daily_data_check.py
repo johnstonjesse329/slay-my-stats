@@ -5,8 +5,9 @@
     python tools/daily_data_check.py --runs slug:ts ... | --runs-file F [--stage gamma]    those runs
 
 The default and --runs are scoped (tools/scoped_check.py): the files of other runs are not opened, and a rule
-that cannot be scoped is named as not run. A passing default or --all check moves the baseline; a failing one
-and a --runs one do not. With no baseline the default does nothing and fails, asking for one --all. --runs
+that cannot be scoped is named as not run. A default or --all check records in the baseline each run that
+passed; a failing run is judged again next time. --all --rules moves its rules only when it passes, and a
+--runs check moves nothing. With no baseline the default does one --all check and records what passed. --runs
 writes last_runs.json, leaving the daily result alone. No rule in a scoped check has a time budget.
 
 Read only on AWS (list, get and a DynamoDB scan, profile AWS_PROFILE, default sms-claude). Only what
@@ -603,8 +604,7 @@ def follow_main(root: Path, home: Path) -> None:
         daily_tests.refresh_data(Path(root), home)
 
 
-NO_BASELINE = ("no baseline: nothing was checked. Run python tools/daily_data_check.py --all once; "
-               "a pass stores the baseline")
+FIRST_RUN = "no baseline: checking every run this once, and recording the runs that pass"
 
 
 def scoped(s3, db, work: Path, cache_root: Path, started: dt.datetime, say, workers: int, wait, sleep,
@@ -628,8 +628,10 @@ def scoped(s3, db, work: Path, cache_root: Path, started: dt.datetime, say, work
         sleep(TOTALS_WAIT_S)
 
 
-def full_baseline(folder: Path, data: Path, checked, keep: dict, rules: set | None, workers: int) -> None:
-    """Stores the baseline of a passing --all check. With `rules`, moves only those rules' hashes and counts."""
+def full_baseline(folder: Path, data: Path, checked, keep: dict, rules: set | None, workers: int,
+                  bad: list = (), broken: set = frozenset()) -> None:
+    """Stores the baseline of an --all check, less its failing runs (scoped_check.settle). With `rules`, which
+    the caller gives only for a passing check, moves only those rules' hashes and counts."""
     before = scoped_check.load_baseline(folder)
     names = set(cp.BY_NAME) if rules is None else rules
     seconds = {k[1]: v / max(workers, 1) for k, v in checked.items() if isinstance(k, tuple) and k[0] == cp.SECONDS}
@@ -647,6 +649,8 @@ def full_baseline(folder: Path, data: Path, checked, keep: dict, rules: set | No
     if rules is None:
         index.update(agg=scoped_check.aggregate(contribs), hashes=scoped_check.rule_hashes(names),
                      seconds=seconds)
+        scoped_check.settle(index, {k: scoped_check.all_runs(v) for k, v in index["players"].items()},
+                            bad, broken)
         scoped_check.save_baseline(folder, index, contribs, fresh=True)
         return
     if before is None:
@@ -717,7 +721,8 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
             hashes = registry.ignored_hashes(root, cp.RULES)
             baseline = scoped_check.load_baseline(folder) if args.stage == "prod" else None
             if mode == "scoped" and baseline is None:
-                raise Failure(NO_BASELINE)
+                mode = "all"
+                say(FIRST_RUN)
             shutil.rmtree(scratch, ignore_errors=True)  # a run that died left its folder
             s3 = Watched(client or connect(), deploy_lock)
             work = scratch / f"{started:%Y%m%d-%H%M%S}"
@@ -781,10 +786,11 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
             if mode == "all" and not rules and not crashed and not unfinished_rules:
                 write_json(folder / Path(registry.HASHES).name, hashes)
             passing = not (failing or empty or skipped or crashed or unfinished_rules or test_here)
-            if passing and mode == "all":
-                full_baseline(folder, sorted(work.glob("first-*"))[-1], checked, keep, rules, workers)
+            broken = {*skipped, *crashed, *unfinished_rules}
+            if mode == "all" and (passing or not rules):
+                full_baseline(folder, sorted(work.glob("first-*"))[-1], checked, keep, rules, workers, bad, broken)
                 say("baseline stored" if rules is None else "baseline moved for these rules")
-            elif passing and mode == "scoped":
+            elif mode == "scoped":
                 index = judged["index"]
                 contribs = judged["contribs"]
                 for name, ts in aside:  # set aside: not judged, so not part of the baseline
@@ -795,10 +801,13 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
                 index["seconds"] = baseline["seconds"]
                 # a rule's hash moves only with --all: until then older runs are not checked by it
                 index["hashes"] = baseline["hashes"]
+                scoped_check.settle(index, judged["chosen"], bad, broken)
+                # a total this check could not compare stays to be compared
+                index["recheck_totals"] |= bool(baseline.get("recheck_totals") and judged["stale_stored"])
                 scoped_check.save_baseline(folder, index, contribs)
                 say("baseline stored")
         except BaseException as e:  # noqa: BLE001 - SystemExit too: check_published raises it
-            problem = f"could not finish: {e}" if str(e) == NO_BASELINE else f"could not finish: {describe(e)}"
+            problem = f"could not finish: {describe(e)}"
             say(problem)
         finally:
             shutil.rmtree(scratch, ignore_errors=True)

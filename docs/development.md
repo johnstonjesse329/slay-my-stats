@@ -227,13 +227,13 @@ new or changed since the last passing check, and does not open the files of othe
 | Command | Checks |
 | --- | --- |
 | `python tools/daily_data_check.py` | new and changed runs |
-| `... --all` | every run; a pass stores the baseline the default needs |
+| `... --all` | every run; stores the baseline of the runs that pass |
 | `... --all --rules NAME ...` | every run, those rules only |
 | `... --runs SLUG:TS ...` or `--runs-file FILE` (`--stage gamma`) | those runs |
 
-- With no baseline the default checks nothing and fails, asking for one `--all`.
-- A failing check leaves the baseline alone, so its runs are judged again. `--runs` also leaves it alone and writes
-  `last_runs.json`, not `last.json`.
+- With no baseline the default checks every run once and records the runs that pass.
+- The baseline records each passing run. A failing run, and a failing total, is judged again next time. `--runs`
+  leaves the baseline alone and writes `last_runs.json`, not `last.json`.
 - `tools/patch_runs.py` `apply`, `stamp` and `undo` with `--bucket` start a `--runs` check of the runs they touched
   and do not wait for it. Any other tool that changes numbers can run the same command.
 - Site totals, the pick and event totals, the player list, the co-op copies and the build-wide shop figures are

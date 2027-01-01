@@ -2,6 +2,7 @@
 import gzip
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -85,14 +86,14 @@ def folder(tmp_path):
     return tmp_path / "home" / "local_data" / "daily_data_check"
 
 
-def run(tmp_path, objects, *argv):
+def run(tmp_path, objects, *argv, popups=None):
     """(exit code, that check's result, the fake S3, its log lines, the run files it opened)."""
     s3 = FakeS3(objects)
     clock = Clock()
     log_dir = folder(tmp_path)
     before = sum(len(p.read_text(encoding="utf-8")) for p in log_dir.glob("*.log"))
     OPENED.clear()
-    rc = ddc.main(list(argv), client=s3, popup=lambda *a: None, workers=0, home=tmp_path / "home",
+    rc = ddc.main(list(argv), client=s3, popup=lambda *a: None if popups is None else popups.append(a), workers=0, home=tmp_path / "home",
                   cache_root=tmp_path / "cache", sleep=clock.sleep, clock=clock,
                   deploy_lock=tmp_path / "deploy.lock", db=FakeDB())
     opened = [p for p in OPENED if Path(p).name.startswith(UNTOUCHED)]
@@ -113,10 +114,75 @@ def test_the_read_detector_sees_the_old_runs_files_when_they_are_read(tmp_path):
     assert {name for name in UNTOUCHED if any(Path(p).name == name for p in opened)} == set(UNTOUCHED)
 
 
-def test_without_a_baseline_nothing_is_fetched_or_checked(tmp_path):
-    rc, result, s3, _, _ = run(tmp_path, bucket())
-    assert (rc, result["verdict"]) == (1, "error") and "no baseline" in result["reason"] and "--all" in result["reason"]
-    assert s3.got == [] and s3.listed == []
+def test_without_a_baseline_the_first_run_checks_everything_and_records_what_passed(tmp_path):
+    rc, result, _, text, _ = run(tmp_path, bucket(second(wrong=True)))
+    assert (rc, result["mode"], result["failures_by_rule"]) == (1, "all", {"hp_entering": 1}), text
+    assert ddc.FIRST_RUN in text and "baseline stored" in text
+    rc, result, _, text, _ = run(tmp_path, bucket(second(wrong=True)))
+    assert (rc, result["mode"], result["failures_by_rule"]) == (1, "scoped", {"hp_entering": 1}), text
+    assert "judged 1 runs" in text  # the failing run only: the passing one was recorded
+
+
+def third(wrong=False):
+    pub = second(wrong, ts=made.TS + 2)
+    raw = packed({**made.run_file(), "start_time": made.TS + 2})
+    return {f"raw/{made.ACCOUNT}/20200103T000000Z-c.ndjson.gz": raw,
+            f"users/{made.SLUG}/2026-07.json.gz": packed({"runs": [pub]})}
+
+
+def test_a_failing_run_does_not_stop_passing_ones_and_a_new_failure_alerts(tmp_path):
+    baseline(tmp_path, bucket())
+    popups: list = []
+    old_bad = bucket(second(wrong=True))
+    assert run(tmp_path, old_bad, popups=popups)[0] == 1 and len(popups) == 1
+    assert run(tmp_path, old_bad, popups=popups)[0] == 1 and len(popups) == 1  # the same failure: said once
+    both = {**bucket(second(wrong=True), counted=3), **third()}
+    rc, result, _, text, _ = run(tmp_path, both, popups=popups)
+    assert result["failures_by_rule"] == {"hp_entering": 1} and "judged 2 runs" in text, text
+    assert "judged 1 runs" in run(tmp_path, both)[3]  # the third run passed and was recorded
+    worse = {**both, **third(wrong=True)}
+    rc, result, *_ = run(tmp_path, worse, popups=popups)
+    assert result["failures_by_rule"] == {"hp_entering": 2} and len(popups) == 2
+    assert run(tmp_path, bucket(second(), counted=3) | third())[0] == 0  # both put right
+
+
+def test_a_failing_total_is_compared_again_until_it_is_right(tmp_path):
+    baseline(tmp_path, bucket())
+    for _ in range(2):
+        rc, result, _, text, _ = run(tmp_path, bucket(second(), counted=1))
+        assert rc == 1 and set(result["failures_by_rule"]) == {"site_totals"}, text
+    assert run(tmp_path, bucket(second()))[0] == 0
+
+
+@pytest.mark.parametrize("now, expected", [
+    (lambda: bucket(second()), {}),
+    (lambda: bucket(second(wrong=True)), {"hp_entering"}),
+    (lambda: bucket(second(), counted=1), {"site_totals"}),
+], ids=["passing", "failing run", "failing total"])
+def test_a_scoped_check_gives_what_a_full_one_gives(tmp_path, now, expected):
+    baseline(tmp_path, bucket())
+    scoped = run(tmp_path, now())[1]
+    full = run(tmp_path / "full", now(), "--all")[1]
+    assert set(full["failures_by_rule"]) == set(expected)
+    assert (scoped["mode"], full["mode"]) == ("scoped", "all")
+    assert (scoped["verdict"], scoped["failures_by_rule"]) == (full["verdict"], full["failures_by_rule"])
+
+
+def wrong_hp_rule(run):
+    return 1, cp.differs("timeline[1].hpBefore", run.timeline[1].get("hpBefore"), -1)
+
+
+def test_a_rule_made_wrong_is_named_and_the_named_command_fails(tmp_path, monkeypatch):
+    baseline(tmp_path, bucket())
+    wrong = replace(cp.BY_NAME["hp_entering"], fn=wrong_hp_rule)
+    monkeypatch.setattr(cp, "RULES", [wrong if r.name == wrong.name else r for r in cp.RULES])
+    monkeypatch.setitem(cp.BY_NAME, wrong.name, wrong)
+    rc, _, _, text, opened = run(tmp_path, bucket())
+    assert rc == 0 and opened == [] and "--all --rules hp_entering" in text, text
+    rc, result, *_ = run(tmp_path, bucket(), "--all", "--rules", "hp_entering")
+    assert rc == 1 and set(json.loads((folder(tmp_path) / "last_runs.json").read_text())["failures_by_rule"]) == {
+        "hp_entering"}
+    assert "--all --rules hp_entering" in run(tmp_path, bucket())[3]  # a failure leaves it said
 
 
 def test_nothing_changed_opens_no_run_file(tmp_path):
@@ -130,7 +196,7 @@ def test_a_mistake_in_a_new_run_fails_without_reading_the_old_one(tmp_path):
     rc, result, _, text, opened = run(tmp_path, bucket(second(wrong=True)))
     assert (rc, result["failures_by_rule"], opened) == (1, {"hp_entering": 1}, [])
     assert "judged 1 runs" in text
-    # a failure moves nothing: the run is judged again, the same way
+    # a failing run is not recorded: it is judged again, the same way
     again = run(tmp_path, bucket(second(wrong=True)))
     assert again[1]["failures_by_rule"] == {"hp_entering": 1} and "judged 1 runs" in again[3]
 
