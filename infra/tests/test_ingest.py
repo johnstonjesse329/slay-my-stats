@@ -14,6 +14,7 @@ import json
 import logging
 from unittest import mock
 import os
+import random
 import re
 import subprocess
 import sys
@@ -2640,7 +2641,7 @@ class HoldTests(Uploads, unittest.TestCase):
         subject, body = handler.build_digest(self.store, NOW + 3600)
         self.assertEqual(subject, "Slay My Stats: 0 new run(s) from 0 player(s) yesterday")
         self.assertIn("Players with no profile yet: 1 run(s), all held", body)
-        self.assertIn("From modded runs: 1 run(s) held (CLOUD).", body)
+        self.assertIn("From modded runs: 1 run held (CLOUD).", body)
 
     def test_once_the_game_data_catches_up_a_rebuild_adds_them(self):
         self.ingest(body_of(self.run_with(1700000002, character="CHARACTER.CLOUD-CLOUD")))
@@ -2870,7 +2871,7 @@ class HoldTests(Uploads, unittest.TestCase):
                             self.run_with(1700000002, character="CHARACTER.CLOUD-CLOUD")))
         _, body = handler.build_digest(self.store, NOW + 3600)
         self.assertIn("1 new run(s) from 1 upload(s), via ? - new player, 1 held", body)
-        self.assertIn("From modded runs: 1 run(s) held (CLOUD).", body)
+        self.assertIn("From modded runs: 1 run held (CLOUD).", body)
 
 
 
@@ -3202,8 +3203,8 @@ class DigestTests(Uploads, unittest.TestCase):
         data = {}
         _, body = handler.build_digest(self.store, NOW + 3600, data=data)
         self.assertIn("1 new run(s) from 1 upload(s), via ? - new player, 2 rejected", body)
-        self.assertIn("Mr. Bean!: 2 runs refused. A symbol that isn't allowed in the character (char). "
-                      "Refused value: bad value.", body)
+        self.assertIn("Mr. Bean!: 2 runs rejected. The character had a symbol we don't allow (U+0020). "
+                      "Value: bad value.", body)
         self.assertNotIn("Rejected because of", body)
         self.assertEqual(data["players"][0]["rejected"], 2)
         self.assertEqual((data["rejected_unnamed"], data["rejected_why"]), (0, []))
@@ -3213,7 +3214,7 @@ class DigestTests(Uploads, unittest.TestCase):
         data = {}
         subject, body = handler.build_digest(self.store, NOW + 3600, data=data)
         self.assertEqual(subject, "Slay My Stats: 0 new run(s) from 0 player(s) yesterday")
-        self.assertIn("Players with no profile yet: 1 run(s) rejected", body)
+        self.assertIn("Players with no profile yet: 1 run rejected", body)
         self.assertEqual(data["rejected_unnamed"], 1)
 
     def test_uploads_older_than_a_day_are_left_out(self):
@@ -3223,7 +3224,7 @@ class DigestTests(Uploads, unittest.TestCase):
 
 
 class DigestDiagnostics(HoldTests):
-    """The digest names known mods in one line, lists every other held ID and says why runs were refused.
+    """The digest names known mods in one line, lists every other held ID and says why runs were rejected.
     None of it may change which runs are held or rejected."""
     # HoldTests's own tests run once, under that name.
     locals().update({n: None for n in vars(HoldTests) if n.startswith("test_")})
@@ -3250,7 +3251,7 @@ class DigestDiagnostics(HoldTests):
                          (3, ["RELIC.NEWTHING"], ["ACME", "HextechRunes"], 2))
         self.assertEqual(res["heldIds"], ["CARD.ACME-ZAP", "RELIC.LOOP_RUNE", "RELIC.NEWTHING"])
         body, data, html = self.digest()
-        line = "From modded runs: 2 run(s) held (ACME, HextechRunes)."
+        line = "From modded runs: 2 runs held (ACME, HextechRunes)."
         for out in (body, html):
             self.assertIn(line, out)
             self.assertIn("RELIC.NEWTHING", out)
@@ -3263,7 +3264,7 @@ class DigestDiagnostics(HoldTests):
         self.ingest(body_of(self.run_with(1700000001, cards=["CARD.ACME-ZAP"])))
         body, _, html = self.digest()
         self.assertNotIn("content the game data", body + html)
-        self.assertIn("From modded runs: 1 run(s) held (ACME).", html)
+        self.assertIn("From modded runs: 1 run held (ACME).", html)
 
     def test_a_new_game_id_survives_a_crowd_of_mod_ids(self):
         self.store.clock = NOW
@@ -3332,7 +3333,7 @@ class DigestDiagnostics(HoldTests):
 
     def test_other_mods_are_named_last(self):
         self.assertEqual(known_mods.digest_line(["other mods", "zed", "ACME"], 2),
-                         "From modded runs: 2 run(s) held (ACME, zed, other mods).")
+                         "From modded runs: 2 runs held (ACME, zed, other mods).")
 
     def test_the_mod_is_read_from_the_refused_value(self):
         value = "COLORFUL_PHILOSOPHERS.pages.INITIAL.options.CARD_POOL\u2234AWAKENED-AWAKENED_CARD_POOL.title"
@@ -3376,9 +3377,8 @@ class DigestDiagnostics(HoldTests):
         self.assertEqual((entry["n"], entry["where"], entry["why"], entry["mod"]), (2, "seed", "bad_chars", "Acme"))
         self.assertEqual(entry["value"], "<b>?x" + "y" * 72 + "...")
         body, _, html = self.digest()
-        self.assertIn("Players with no profile yet: 1 run refused (sent 2 times). A symbol that isn't allowed "
-                      "in the seed (seed). Refused value: <b>?x", body)
-        self.assertIn("Mod: Acme.", body)
+        self.assertIn("Players with no profile yet: 1 run rejected, sent twice. It's from the Acme mod. "
+                      "The seed had symbols we don't allow (<, >, U+000A). Value: <b>?x", body)
         self.assertIn("&lt;b&gt;?x", html)
         self.assertNotIn("<b>", html)
         self.assertNotIn("Rejected because of", body)
@@ -3398,13 +3398,13 @@ class DigestDiagnostics(HoldTests):
         self.ingest(body_of(bad))
         self.ingest(body_of(bad), now=NOW + 120)
         body, _, _ = self.digest()
-        self.assertIn(": 1 run refused (sent 2 times).", body)
+        self.assertIn(": 1 run rejected, sent twice.", body)
 
     def test_detail_is_capped_and_says_so(self):
         self.store.clock = NOW
         self.ingest(body_of(*(self.run_with(1700000000 + i, seed="a b") for i in range(12))))
         body, _, _ = self.digest()
-        self.assertIn(": 10 runs refused.", body)
+        self.assertIn(": 10 runs rejected.", body)
         self.assertIn(": details for 10 of 12 shown.", body)
 
     def test_a_failed_diagnostic_changes_nothing(self):
@@ -3443,7 +3443,7 @@ class DigestDiagnostics(HoldTests):
         for notes, shown in ((bad + [good], True), (bad, False), (5, False)):
             handler._put_over(self.store, key, handler._pack({"rejects": notes}))
             body, _, _ = self.digest()
-            self.assertEqual(": 1 run refused." in body, shown)
+            self.assertEqual(": 1 run rejected." in body, shown)
             self.assertEqual("Rejected because of:" in body, not shown)
 
     def test_every_reason_code_is_reachable(self):
@@ -3489,6 +3489,74 @@ class DigestDiagnostics(HoldTests):
         keys |= set(run.extract_deck_history({}, {})) | {"relicRolls", "multiplayerIdsShared"}
         self.assertGreater(len(keys), 40)
         self.assertEqual(keys - set(rejects.PLACES), set())
+
+
+    PHILOSOPHERS = ("COLORFUL_PHILOSOPHERS.pages.INITIAL.options."
+                    "CARD_POOL\u2234AWAKENED-AWAKENED_CARD_POOL.title")
+
+    def line(self, why, where, value, mod=None, copies=1, runs=1):
+        entries = []
+        for ts in range(runs):
+            for _ in range(copies):
+                rejects.add(entries, ts, why, where, value,
+                            {"slay_my_stats_mod": {"mods": [{"id": mod, "affects_gameplay": True}]}} if mod else {})
+        [out] = rejects.lines("roemerkoppes", entries, runs * copies)
+        return out
+
+    def test_the_event_case_reads_in_words(self):
+        self.assertGreater(len(self.PHILOSOPHERS), rejects.MAX_CHARS)
+        self.assertEqual(self.line("bad_chars", "events[][]", self.PHILOSOPHERS, copies=2),
+                         "roemerkoppes: 1 run rejected, sent twice. It's from the Awakened mod. The Colorful "
+                         "Philosophers event had a choice with a symbol we don't allow (\u2234).")
+
+    def test_a_symbol_past_the_cut_and_a_mod_setting_are_named(self):
+        self.assertEqual(self.line("bad_chars", "finalDeck[].props.Holocards", "a" * 90 + "\u2234", copies=3),
+                         "roemerkoppes: 1 run rejected, sent 3 times. The Holocards setting in the final deck "
+                         "had a symbol we don't allow (\u2234).")
+
+    def test_every_reason_and_place_renders_without_paths(self):
+        outs = []
+        for why in rejects.REASONS:
+            for top in [*rejects.PLACES, "somethingNew"]:
+                for runs in (1, 2):
+                    outs.append(self.line(why, f"{top}[][].x", "a b", mod="AWAKENED", runs=runs))
+            outs.append(self.line(why, None, None))
+        outs += [rejects.place(w) for w in ("events[][]", "finalDeck[].props.Holocards", "run", "help[].rules")]
+        outs.append(known_mods.digest_line(["ACME"], 31))
+        for out in outs:
+            for banned in ("[]", "refused", "Refused", "(s)", "finalDeck", "somethingNew"):
+                self.assertNotIn(banned, out)
+
+    def test_the_fallback_names_places_not_paths(self):
+        self.store.clock = NOW
+        self.store.put("users/_uploads/aaaaaaaaaaaaaaaa.json.gz", handler._pack(
+            {"status": "done", "slug": None, "rejected": 2, "rejectedWhy": ["events[][]", "run"]}), {}, None)
+        body, data, html = self.digest()
+        self.assertEqual(data["rejected_why"], ["an event choice", "the run"])
+        for out in (body, html):
+            self.assertIn("Rejected because of: an event choice, the run", out)
+            self.assertNotIn("[]", out)
+
+    def test_the_largest_note_is_bounded(self):
+        pick = random.Random(1)
+        def text(n):  # printable, four bytes each, hard to compress
+            return "".join(chr(pick.randrange(0x1F300, 0x1F5FF)) for _ in range(n))
+        entries = []
+        for i in range(rejects.MAX_ENTRIES + 5):
+            mods = [{"id": text(200), "affects_gameplay": True}]
+            rejects.add(entries, handler.MAX_ABS_INT - i, text(200), text(200), text(200),
+                        {"slay_my_stats_mod": {"mods": mods}})
+            entries[-1].update(symbols=rejects._symbols(text(200)), n=handler.MAX_ABS_INT)
+        self.assertEqual(len(entries), rejects.MAX_ENTRIES)
+        for e in entries:
+            for k, v in e.items():
+                if isinstance(v, str):
+                    self.assertLessEqual(len(v), rejects.MAX_CHARS, k)
+        packed = handler._pack({"rejects": entries})
+        unpacked = len(gzip.decompress(packed))
+        print(f"largest reject note: {len(packed)} bytes packed, {unpacked} unpacked")
+        self.assertLess(len(packed), 16 * 1024)
+        self.assertLess(unpacked, 64 * 1024)
 
 
 class HeldIdTables(unittest.TestCase):
@@ -3542,9 +3610,9 @@ class DigestHtmlTests(Uploads, unittest.TestCase):
         html = digest_html.render(data, [], None, "slay.test")
         self.assertIn(">Rejected<", html)
         self.assertIn("Runs rejected", html)
-        self.assertIn("1 run refused. A symbol that isn&#x27;t allowed in the character (char).", html)
+        self.assertIn("1 run rejected. The character had a symbol we don&#x27;t allow (U+0020).", html)
         quiet = dict(data, players=[], reject_lines=[], rejected_unnamed=0)
-        self.assertNotIn("refused", digest_html.render(quiet, [], None, "slay.test"))
+        self.assertNotIn("rejected.", digest_html.render(quiet, [], None, "slay.test"))
 
     def test_only_rejections_still_render_the_uploads(self):
         bad = minimal_run(1700000100)
@@ -3553,7 +3621,7 @@ class DigestHtmlTests(Uploads, unittest.TestCase):
         data = {}
         handler.build_digest(self.store, NOW + 3600, data=data)
         html = digest_html.render(data, [], None, "slay.test")
-        self.assertIn("Players with no profile yet: 1 run(s) rejected.", html)
+        self.assertIn("Players with no profile yet: 1 run rejected.", html)
         self.assertNotIn("No uploads yesterday", html)
 
     def test_the_newer_builds_get_a_table(self):
@@ -6577,7 +6645,7 @@ class WarningColourTests(unittest.TestCase):
         views_ = {"day": "2026-12-30", "views": 1, "visitors": 1, "loads": 1, "pages": {"/": 1}, "partial": "partial: stopped"}
         html = digest_html.render(up, [], (views_, []), "slay.test", alerts=["ALERT LINE"], health=rows)
         for text in ("ALERT LINE", "Players with no profile yet: 1 run(s), all held.",
-                     "Players with no profile yet: 3 run(s) rejected.", "Rejected because of: modded",
+                     "Players with no profile yet: 3 runs rejected.", "Rejected because of: modded",
                      "Failed uploads: 1 (process_failed)", "Held: content the game data doesn't have",
                      "Card data NOT current", "These builds have no snapshot (stable v1).", "1 to check",
                      "Kill-switch budget", "check this - over", "Spirenet", "behind", "4", "2",

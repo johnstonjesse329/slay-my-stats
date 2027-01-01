@@ -90,7 +90,7 @@ Storage (the data bucket; CloudFront serves users/* only):
                             rated on, checked against the current pack (snapshots.py);
                             read by the morning digest only.
     analytics/snapshots/rejects/<id>.json.gz
-                            private: why an upload's runs were refused (rejects.py);
+                            private: why an upload's runs were rejected (rejects.py);
                             read by the morning digest only.
     limits/steam/<steamid>.json.gz, limits/ip/<hash>.json.gz,
     limits/mod/<steamid>.json.gz
@@ -526,7 +526,7 @@ def _start_time(value) -> int | None:
 
 
 def _note_reject(entries: list, data, parsed, error) -> None:
-    """Add one refused line to `entries` (rejects.add): what stopped it, as far as can be told."""
+    """Add one rejected line to `entries` (rejects.add): what stopped it, as far as can be told."""
     ts = _start_time(parsed.get("ts") if isinstance(parsed, dict)
                      else data.get("start_time") if isinstance(data, dict) else None)
     where = value = None
@@ -4316,7 +4316,8 @@ def build_digest(store, now: float, tally: dict | None = None,
     if held_unnamed:
         lines.append(f"Players with no profile yet: {held_unnamed} run(s), all held")
     if rejected_unnamed:
-        lines.append(f"Players with no profile yet: {rejected_unnamed} run(s) rejected")
+        lines.append(f"Players with no profile yet: {rejects.count(rejected_unnamed)} rejected")
+    rejected_why = {rejects.place(w) for w in rejected_why}  # words, never field paths
     reject_lines = [line for name, notes, total in refused.values() for line in rejects.lines(name, notes, total)]
     if reject_lines:
         lines.append("\n" + "\n".join(reject_lines))

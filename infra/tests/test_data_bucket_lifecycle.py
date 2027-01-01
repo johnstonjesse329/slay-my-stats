@@ -1,5 +1,5 @@
 """The data bucket's lifecycle rules and size alarm: rebuildable files keep one day of old
-versions, player data keeps thirty, and only upload results expire while current."""
+versions, player data keeps thirty, and only upload results and rejected-run notes expire while current."""
 import sys
 import unittest
 from pathlib import Path
@@ -45,19 +45,26 @@ class DataBucketLifecycle(unittest.TestCase):
                        "cache/", "telemetry/", "builds/"):
             self.assertEqual(by_prefix[prefix]["NoncurrentVersionExpiration"]["NoncurrentDays"], 30, prefix)
 
-    def test_only_upload_results_expire_while_current(self):
+    def test_only_upload_results_and_reject_notes_expire_while_current(self):
         current = [r["Prefix"] for r in self.rules("prod") if "ExpirationInDays" in r]
-        self.assertEqual(current, ["users/_uploads/"])
+        self.assertEqual(current, ["users/_uploads/", "analytics/snapshots/rejects/"])
+
+    def test_reject_notes_expire(self):
+        import rejects
+        by_prefix = {r["Prefix"]: r for r in self.rules("prod")}
+        rule = by_prefix[rejects.PREFIX]
+        self.assertEqual((rule["ExpirationInDays"], rule["NoncurrentVersionExpiration"]["NoncurrentDays"]), (7, 1))
 
     def test_every_prod_rule_has_the_expected_noncurrent_days(self):
         rules = self.rules("prod")
         prefixes = [r["Prefix"] for r in rules]
         self.assertEqual(len(prefixes), len(set(prefixes)))
-        self.assertEqual(len(rules), 15)
+        self.assertEqual(len(rules), 16)
         self.assertIn("users/_uploads/", prefixes)
         expected = dict.fromkeys(ONE_DAY, 1)
         expected.update(dict.fromkeys(("users/", "mod/", "ids/", "coop/", "limits/", "analytics/",
                                        "raw/", "cache/", "telemetry/", "builds/"), 30))
+        expected["analytics/snapshots/rejects/"] = 1
         actual = {r["Prefix"]: r["NoncurrentVersionExpiration"]["NoncurrentDays"]
                   for r in rules if "NoncurrentVersionExpiration" in r}
         self.assertEqual(actual, expected)

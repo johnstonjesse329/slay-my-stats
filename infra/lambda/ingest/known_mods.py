@@ -59,6 +59,6 @@ def digest_line(mods: list[str], runs: int | None, more: bool = False) -> str | 
     runs held for mod content only, None (or 0) when that number isn't known."""
     if not mods:
         return None
-    count = f"{runs:,} run(s) held" if runs else "runs held"
+    count = f"{runs:,} {'run' if runs == 1 else 'runs'} held" if runs else "runs held"
     names = sorted(mods, key=lambda m: (m == OTHER_MODS, m))
     return f"From modded runs: {count} ({', '.join(names)}{', and more' if more else ''})."

@@ -635,10 +635,13 @@ class SlayMyStatsStack(Stack):
                 allowed_headers=["*"],
             )],
             # Upload results are only read while the page waits for them.
-            # No current object but these expires: raw/, telemetry/ and analytics/ are kept for good;
-            # only old versions go (rules below).
+            # No current object but these and the digest's rejected-run notes expires: raw/, telemetry/
+            # and the rest of analytics/ are kept for good; only old versions go (rules below).
             lifecycle_rules=[
                 s3.LifecycleRule(prefix="users/_uploads/", expiration=Duration.days(7)),
+                # Why runs were rejected (rejects.PREFIX): only the next digest reads it.
+                s3.LifecycleRule(prefix="analytics/snapshots/rejects/", expiration=Duration.days(7),
+                                 noncurrent_version_expiration=Duration.days(1)),
             ] + [
                 # A month of old versions, except the rebuildable files in the rules below.
                 s3.LifecycleRule(

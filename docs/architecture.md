@@ -64,7 +64,7 @@ own, `SlayMyStatsFeedbackStack` (`infra/slay_my_stats/feedback_stack.py`), which
 | Resource | Configuration | Why |
 |----------|---------------|-----|
 | **Site bucket** `slay-my-stats-site` | Private (CloudFront OAC only). Destroyed with the stack. | The built `dist/` plus game art. Rebuildable from the repo at any time. |
-| **Data bucket** `slay-my-stats-data` | Private (CloudFront OAC for `users/*` and `mod/*` only). **Retained** if the stack is deleted (gamma too). Production's is versioned (gamma's is suspended): old versions outside `feedback/` expire after 30 days, or 1 day for the site-wide stats, the nightly caches and the temporary recount files (`rebuild-tmp/`), which can be rebuilt. CORS for `https://slay-my-stats.com` POSTs, since uploads go straight here. Upload results expire after 7 days. | Players' uploads live only here. Standing the stack up again needs the old bucket imported, or emptied and deleted by hand, first. |
+| **Data bucket** `slay-my-stats-data` | Private (CloudFront OAC for `users/*` and `mod/*` only). **Retained** if the stack is deleted (gamma too). Production's is versioned (gamma's is suspended): old versions outside `feedback/` expire after 30 days, or 1 day for the site-wide stats, the nightly caches and the temporary recount files (`rebuild-tmp/`), which can be rebuilt. CORS for `https://slay-my-stats.com` POSTs, since uploads go straight here. Upload results and the digest's rejected-run notes (`analytics/snapshots/rejects/`) expire after 7 days. | Players' uploads live only here. Standing the stack up again needs the old bucket imported, or emptied and deleted by hand, first. |
 | **CloudFront distribution** | `slay-my-stats.com`, HTTP redirects to HTTPS, default root `index.html`. Behaviors below; `auth/*` goes to the ingest Lambda's Function URL. | One domain for the site, the profile data and the sign-in, so the browser needs no CORS and the session cookie stays on the site. |
 | **CloudFront Function** (`ProfileUrlRewriteFunction`) | Viewer request, JS 2.0. Sets the URI to `/index.html`. | Page URLs like `/u/<slug>` have no S3 object. Rewriting at the edge keeps the shareable URL in the address bar. Attached only to page behaviors, so asset requests never pay for it. |
 | **Route 53 A record** | Alias to the distribution, in an existing hosted zone. | The domain. The hosted zone is created outside CDK. |
@@ -149,7 +149,7 @@ then waits 2 s, reads the summary again and loads what it now lists, at most twi
 | `cache/pick-models/<built>.json.gz` | no | a private copy of each published pick model, so a suggestion the mod recorded (with that `built`) can be re-scored with the exact model |
 | `mod/v1/pack.meta.json.gz` | yes, at `/mod/` | `{"built", "id"}` of the snapshot above (both already in it), so the ingest can check an uploaded run's snapshot without downloading the pack |
 | `analytics/snapshots/<upload id>.json.gz` | no | per mod upload, which snapshot its runs were rated on; reported for trends. The digest's alert (subject, banner, first text line) covers only the newest published mod version (`version` in the mod's `SlayMyStats.json` on `raw.githubusercontent.com`, fetched only when there is trouble), or every version when that can't be read (the alert line then says so); its listed cases put the alerting version first |
-| `analytics/snapshots/rejects/<upload id>.json.gz` | no | per upload that refused runs, up to 10 distinct runs with why, where, the refused value (80 characters) and the mod, for the morning digest. Kept apart from the upload result, which the uploader's browser reads; not expired |
+| `analytics/snapshots/rejects/<upload id>.json.gz` | no | per upload that rejected runs, up to 10 distinct runs with why, where, the rejected value, the disallowed symbols and the mod (each at most 80 characters), for the morning digest. Kept apart from the upload result, which the uploader's browser reads; expires after 7 days |
 | `mod/v1/synergy.<hash>.json` | yes, at `/mod/` | the synergy tables the snapshot names; named by content, kept a year |
 | `mod/v1/advice.<hash>.json` | yes, at `/mod/` | the mod's card-suggestion data the snapshot names (`mod_advice.json` at the repo root); named by content, kept a year, never deleted |
 | `mod/v1/picks.json.gz` | yes, at `/mod/` | the mod's pick model: decision trees trained daily on winning OP, Hype and Mid runs' card rewards; kept an hour |
@@ -446,8 +446,9 @@ mod or its modifier, otherwise `other mods`. On a build newer than our data it i
 and `heldByModsOnly` (runs held for mod content only), with `heldOtherMore` or `heldModsMore` when a list was cut.
 This changes only what the email says, not which runs are held.
 
-For refused runs the email gives each player the reason, the place in the run, the refused value and the mod
-(`rejects.py`), with a run sent twice counted once. Writing that detail is best effort and never changes an upload's
+For rejected runs the email gives each player the mod and, in words, the place in the run and what was wrong,
+naming any disallowed symbol (`rejects.py`). It shows the raw value only when there is no readable name, never
+a field path, and counts a run sent twice once. Writing that detail is best effort and never changes an upload's
 outcome.
 
 ### Site-wide stats

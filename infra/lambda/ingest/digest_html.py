@@ -11,6 +11,7 @@ from html import escape
 from datetime import datetime, timezone
 
 import health as health_checks
+import rejects
 import views
 
 INK, MUTED, LINK, RULE, SOFT_RULE = "#222", "#888", "#1a5fb4", "#ddd", "#eee"
@@ -101,7 +102,7 @@ def _uploads(up: dict, domain: str) -> str:
     if up["held_unnamed"]:
         extra.append(_warn(f"Players with no profile yet: {_n(up['held_unnamed'])} run(s), all held."))
     if up["rejected_unnamed"]:
-        extra.append(_warn(f"Players with no profile yet: {_n(up['rejected_unnamed'])} run(s) rejected."))
+        extra.append(_warn(f"Players with no profile yet: {rejects.count(up['rejected_unnamed'])} rejected."))
     if up["rejected_why"]:
         extra.append(_warn("Rejected because of: " + escape(", ".join(up["rejected_why"]))))
     if up["failed"]:
