@@ -739,3 +739,22 @@ def test_known_map_changed_by_a_mod(gameplay, reason):
     assert known("act_maps", pub, doc) == [reason]
     pub["maps"][1]["bossEnc"] = "ENCOUNTER.THIRD"  # not what the mod captured: the site's own mistake
     assert known("act_maps", pub, doc) == [None, None]
+
+
+def test_an_act_map_an_earlier_upload_of_the_same_floors_holds_is_right():
+    pub, full = published(), game()
+    later = copy.deepcopy(full)
+    later["slay_my_stats_mod"]["maps"] = later["slay_my_stats_mod"]["maps"][-1:]
+    run = made_run(pub, later)
+    run.copies = [copy.deepcopy(full), run.doc]
+    assert RULES["act_maps"].fn(run)[1] == []
+    other = copy.deepcopy(full)  # the same floor numbers, another play: it lends nothing
+    other["map_point_history"][0][0]["player_stats"][0]["current_hp"] += 1
+    run = made_run(pub, later)
+    run.copies = [other, run.doc]
+    assert [f for f, _, _ in RULES["act_maps"].fn(run)[1]] == ["maps (acts)"]
+    wrong = copy.deepcopy(pub)
+    wrong["maps"][0]["w"] += 1
+    run = made_run(wrong, later)
+    run.copies = [copy.deepcopy(full), run.doc]
+    assert [f for f, _, _ in RULES["act_maps"].fn(run)[1]] == ["maps[act 0].size"]

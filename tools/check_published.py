@@ -1194,6 +1194,35 @@ class Run:
         self.timeline = pub.get("timeline") or []
         self.fight_nodes = [i for i, n in enumerate(self.nodes) if n.get("map_point_type") in ("elite", "boss")]
 
+    def same_play_copies(self):
+        """The copies of this run the page can draw on, in upload order: publishable, the published copy's
+        floors or the first of them (and then the same result where equally long), and no older snapshot
+        sent after the published copy, which changes nothing."""
+        mine = floors_played(self.doc)
+        result = lambda doc: (bool(doc.get("win")), bool(doc.get("was_abandoned")))
+        at = self.copies.index(self.doc) if self.doc in self.copies else len(self.copies)
+        late = [d for d in self.copies[at + 1:] if stops_short(d, self.doc)]
+        out = []
+        for doc in self.copies:
+            floors = floors_played(doc)
+            if doc == self.doc or (not why_unpublishable(doc) and doc not in late and floors == mine[:len(floors)]
+                                   and (len(floors) < len(mine) or result(doc) == result(self.doc))):
+                out.append(doc)
+        return out
+
+    def carried(self, name, ids):
+        """{entry id: the entries} of one of the mod's lists over same_play_copies, as the site keeps them
+        (handler._union): for each id, the copy with the most entries, the later upload on a tie."""
+        out = {}
+        for doc in self.same_play_copies():
+            grouped = defaultdict(list)
+            for e in _mod_list(doc, name):
+                grouped[tuple(e.get(k) for k in ids)].append(e)
+            for key, entries in grouped.items():
+                if len(entries) >= len(out.get(key, ())):
+                    out[key] = entries
+        return out
+
     def peak_unjudged(self):
         """Why this run's damageInTurn and overkillTotal cannot be judged by their parser 36 meaning, or None."""
         needed = int(os.environ.get("CHECK_PEAK_PARSER") or PEAK_PARSER)
@@ -2661,19 +2690,11 @@ def _finished_fight(log):
 
 def rule_copies_kept(run):
     """A poorer copy of a run removed nothing: what a copy with the same floors gives is on the page."""
-    mine = floors_played(run.doc)  # judged on every run: one owed nothing passes
-    result = lambda doc: (bool(doc.get("win")), bool(doc.get("was_abandoned")))
-    # a snapshot sent after the published copy changed nothing, so it owes the page nothing
-    at = run.copies.index(run.doc) if run.doc in run.copies else len(run.copies)
-    late = [d for d in run.copies[at + 1:] if stops_short(d, run.doc)]
-
-    def same(doc):
-        floors = floors_played(doc)
-        return (not why_unpublishable(doc) and doc not in late and floors == mine[:len(floors)]
-                and (len(floors) < len(mine) or result(doc) == result(run.doc)))
+    copies = run.same_play_copies()  # judged on every run: one owed nothing passes
+    same = lambda doc: doc in copies and not why_unpublishable(doc)
     bad = [(field, "none", "a copy of this run lists them")
            for field, gives in (("help", _gives_help), ("maps", _gives_map))
-           if not run.pub.get(field) and any(gives(d) and same(d) for d in run.copies)]
+           if not run.pub.get(field) and any(gives(d) for d in copies if same(d))]
     if not any(run.pub.get(k) for k in ("measured", "records", "logCut", "logUnsettled")) \
             and any(same(doc) and _finished_fight(packed.unpack()) for doc, packed in run.uploaded):
         bad.append(("measured, records, logCut", "none", "a log of this run has a finished fight"))
