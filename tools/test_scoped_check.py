@@ -828,3 +828,21 @@ def test_page_run_sees_every_run_of_a_touched_player(tmp_path, monkeypatch, bare
     seen.clear()
     rc, result, _, text, _ = run(tmp_path, bucket(second()), bare=bare)
     assert (rc, seen) == (0, [[made.TS, made.TS + 1]]), text
+
+
+def test_a_rule_that_checked_too_little_in_a_full_check_stays_failing(tmp_path, monkeypatch):
+    def least(n):
+        rule = replace(cp.BY_NAME["hp_entering"], least=n)
+        monkeypatch.setattr(cp, "RULES", [rule if r.name == rule.name else r for r in cp.RULES])
+        monkeypatch.setitem(cp.BY_NAME, rule.name, rule)
+
+    least(100)
+    rc, result, _, text, _ = run(tmp_path, bucket(), "--all")
+    assert rc == 1 and "nothing checked: hp_entering" in result["reason"], text
+    for _ in range(2):
+        rc, result, _, text, _ = run(tmp_path, bucket(), bare=True)
+        assert (rc, result["mode"], result["verdict"]) == (1, "daily", "failed"), text
+        assert "nothing checked: hp_entering" in result["reason"], text
+    least(0)
+    assert run(tmp_path, bucket(), "--all")[0] == 0
+    assert run(tmp_path, bucket(), bare=True)[0] == 0
