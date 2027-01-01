@@ -24,6 +24,7 @@ How each rule is run:
 from __future__ import annotations
 
 import ast
+import builtins
 import functools
 import gzip
 import hashlib
@@ -555,65 +556,227 @@ def _stamp(path) -> list:
     return [stat.st_mtime_ns, stat.st_size]
 
 
+DYNAMIC = ("import_module", "__import__", "spec_from_file_location", "run_path", "run_module")
+
+
+def _file_of(path: Path, dotted: str, level: int = 0):
+    """The repo file `dotted` names when imported by `path`, or None."""
+    bases = (path.parents[level - 1],) if level else (
+        path.parent, TOOLS, ROOT, TOOLS / "power_curve", ROOT / "infra" / "lambda" / "ingest")
+    for base in bases:
+        found = base.joinpath(*filter(None, dotted.split(".")))
+        if dotted and found.with_suffix(".py").is_file():
+            return found.with_suffix(".py")
+        if (found / "__init__.py").is_file():
+            return found / "__init__.py"
+    return None
+
+
+def _imported(path: Path, node) -> dict:
+    """{name: (file, name or None)} of the repo imports one import statement makes."""
+    out = {}
+    if isinstance(node, ast.Import):
+        for a in node.names:
+            if found := _file_of(path, a.name):
+                out[a.asname or a.name.split(".")[0]] = (found, None)
+    elif isinstance(node, ast.ImportFrom):
+        module = node.module or ""
+        for a in node.names:
+            if found := _file_of(path, ".".join(filter(None, (module, a.name))), node.level):
+                out[a.asname or a.name] = (found, None)
+            elif found := _file_of(path, module, node.level):
+                out[a.asname or a.name] = (found, a.name)
+    return out
+
+
+def _top(body: list):
+    """Module-level statements, those inside a top-level if, try or with included."""
+    for node in body:
+        if isinstance(node, (ast.If, ast.Try, ast.With)):
+            if isinstance(node, ast.If) and "__name__" in ast.dump(node.test):
+                continue
+            for field in ("body", "orelse", "finalbody"):
+                yield from _top(getattr(node, field, []))
+            for handler in getattr(node, "handlers", []):
+                yield from _top(handler.body)
+        else:
+            yield node
+
+
 @functools.lru_cache(maxsize=None)
 def _module(path: Path, stamp: tuple = ()):
-    """(top-level definitions {name: source}, their nodes, imports {name: (file, name or None)}). `stamp` is the
-    file's, so a changed file is read again."""
+    """(top-level definitions {name: source}, their nodes, imports {name: (file, name or None)}, the statements
+    that run on import, the files importing it runs). `stamp` is the file's, so a changed file is read again."""
     source = path.read_text(encoding="utf-8-sig")
-    defs, nodes, imports = {}, {}, {}
-
-    def file_of(dotted):
-        for base in (path.parent, TOOLS, ROOT, TOOLS / "power_curve", ROOT / "infra" / "lambda" / "ingest"):
-            found = base.joinpath(*dotted.split("."))
-            if found.with_suffix(".py").is_file():
-                return found.with_suffix(".py")
-        return None
-
-    for node in ast.parse(source).body:
-        if isinstance(node, ast.Import):
-            for a in node.names:
-                if found := file_of(a.name):
-                    imports[a.asname or a.name] = (found, None)
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            for a in node.names:
-                if found := file_of(f"{node.module}.{a.name}"):
-                    imports[a.asname or a.name] = (found, None)
-                elif found := file_of(node.module):
-                    imports[a.asname or a.name] = (found, a.name)
-        else:
-            targets = node.targets if isinstance(node, ast.Assign) else [getattr(node, "target", None)]
-            names = [node.name] if hasattr(node, "name") else [t.id for t in targets if isinstance(t, ast.Name)]
-            for name in names:
-                defs[name] = ast.get_source_segment(source, node)
-                nodes[name] = node
-    return defs, nodes, imports
+    defs, nodes, imports, effects, loads = {}, {}, {}, [], []
+    for node in _top(ast.parse(source).body):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            found = _imported(path, node)
+            imports.update(found)
+            loads += [file for file, _ in found.values()]
+            continue
+        targets = node.targets if isinstance(node, ast.Assign) else [getattr(node, "target", None)]
+        names = [node.name] if hasattr(node, "name") else [
+            n.id for t in targets if t is not None for n in ast.walk(t)
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
+        for name in names:
+            defs[name] = ast.get_source_segment(source, node)
+            nodes[name] = node
+        into = [t for t in targets if isinstance(t, (ast.Subscript, ast.Attribute)) and isinstance(t.value, ast.Name)
+                and t.value.id in defs]
+        if not names and into:  # it fills a constant of this file: part of that constant
+            defs[into[0].value.id] += "\n" + ast.get_source_segment(source, node)
+            nodes[into[0].value.id] = ast.Module(body=[nodes[into[0].value.id], node], type_ignores=[])
+            continue
+        if not names and not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)):
+            effects.append(node)
+    return defs, nodes, imports, effects, loads
 
 
-def closure(path: Path, names: list) -> dict:
-    """{(file, name): source} of the named definitions and everything of the repo they use."""
+@functools.lru_cache(maxsize=None)
+def _named(filename: str, root: Path) -> tuple:
+    """The repo's Python files of one name."""
+    found = [*root.glob("*.py"), *(root / "tools").rglob("*.py"), *(root / "infra" / "lambda").rglob("*.py")]
+    return tuple(f for f in found if f.name == filename)
+
+
+@functools.lru_cache(maxsize=None)
+def _refs(file: Path, stamp: tuple, name) -> tuple:
+    """(source or None, [(file, name)] it uses, [(file or None, why)] the scan cannot tell about) of one thing in a
+    file: a definition, a node, or with None the whole file. Worked out once however many rules use it."""
+    defs, nodes, imports, _effects, _loads = _module(file, stamp)
+    todo, unsure = [], []
+
+    def whole(target, why):
+        unsure.append((target, why))
+        if target is not None:
+            todo.append((target, None))
+
+    if isinstance(name, ast.AST):
+        node, source = name, ast.unparse(name)
+    elif name is None:
+        source = file.read_text(encoding="utf-8-sig")
+        node = ast.parse(source)
+    elif name in defs:
+        node, source = nodes[name], defs[name]
+    else:
+        return None, (), ()
+    inner, words, everything = [], set(), list(ast.walk(node))
+    # getattr(sys.modules.get(..), "BY_NAME" or "RULES") asks only which rules there are
+    listing = {id(n.args[0].func.value) for n in everything
+               if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "getattr" and len(n.args) > 1
+               and isinstance(n.args[1], ast.Constant) and n.args[1].value in ("RULES", "BY_NAME")
+               and isinstance(n.args[0], ast.Call) and isinstance(n.args[0].func, ast.Attribute)}
+    for n in everything:
+        if isinstance(n, (ast.Import, ast.ImportFrom)):
+            inner.append(n)
+        elif isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant):
+            words.add(id(n.value))  # a docstring names nothing
+    if inner:
+        imports = dict(imports)
+        for n in inner:
+            found = _imported(file, n)
+            imports.update(found)
+            # a module is only imported here: what is used of it is seen at each use
+            todo.extend(x for x in found.values() if x[1] is not None)
+            todo.extend((f, "<module>") for f, _ in found.values())
+    attributed = set()
+    for n in everything:  # breadth first: an attribute or call is seen before the names inside it
+        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id in imports \
+                and imports[n.value.id][1] is None:
+            attributed.add(id(n.value))
+            todo.append((imports[n.value.id][0], n.attr))
+        elif isinstance(n, ast.Attribute) and n.attr == "modules" and getattr(n.value, "id", "") == "sys" \
+                and id(n) not in listing:
+            unsure.append((None, f"sys.modules is read in {file.name}"))
+        elif isinstance(n, ast.Call):
+            called = getattr(n.func, "id", getattr(n.func, "attr", ""))
+            first = n.args[0] if n.args else None
+            if called == "getattr" and len(n.args) > 1 and isinstance(first, ast.Name) and first.id in imports \
+                    and imports[first.id][1] is None:
+                attributed.add(id(first))
+                target, what = imports[first.id][0], n.args[1]
+                if isinstance(what, ast.Constant):
+                    todo.append((target, what.value))
+                else:
+                    whole(target, f"getattr with a computed name in {file.name}")
+            elif called in DYNAMIC:
+                literal = isinstance(first, ast.Constant) and isinstance(first.value, str)
+                found = _file_of(file, first.value) if literal and called in DYNAMIC[:2] else None
+                if found:
+                    whole(found, f"{called} in {file.name}")
+                elif not (literal and called in DYNAMIC[:2]):
+                    unsure.append((None, f"{called} of a computed target in {file.name}"))
+        elif isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in words \
+                and n.value.endswith(".py") and "*" not in n.value and " " not in n.value:
+            for found in _named(re.split(r"[\\/]", n.value)[-1], ROOT):
+                whole(found, f"named by path in {file.name}")
+        elif isinstance(n, ast.Name) and id(n) not in attributed:
+            todo.append(imports[n.id] if n.id in imports else (file, n.id))
+    return source, tuple(dict.fromkeys(todo)), tuple(dict.fromkeys(unsure))
+
+
+def closure(path: Path, names: list, unsure: dict | None = None) -> dict:
+    """{(file, name): source} of the named definitions and everything of the repo they use. A name is a
+    definition, None (the whole file) or a function node inside a file. Where the scan cannot tell what is used,
+    `unsure` gets {file: why}; a None file stands for any file."""
     out, todo = {}, [(path, n) for n in names]
+    unsure = {} if unsure is None else unsure
+    seen, loaded = set(), {}  # loaded: {file: (stamp, defs, imports)}
     while todo:
-        file, name = todo.pop()
-        if (file, name) in out or name in ("RULES", "BY_NAME"):
+        item = todo.pop()
+        if item in seen or item[1] in ("RULES", "BY_NAME"):
             continue
-        if name is None:
-            out[file, name] = file.read_text(encoding="utf-8-sig")
+        seen.add(item)
+        file, name = item
+        if file not in loaded:  # importing it runs these
+            stamp = tuple(_stamp(file))
+            defs, _, imports, effects, loads = _module(file, stamp)
+            loaded[file] = stamp, defs, imports
+            todo.extend((file, effect) for effect in effects)
+            todo.extend((f, "<module>") for f in loads)
+        stamp, defs, imports = loaded[file]
+        if name == "<module>":
             continue
-        defs, nodes, imports = _module(file, tuple(_stamp(file)))
+        if name is None or isinstance(name, ast.AST) or name in defs:
+            source, more, doubts = _refs(file, stamp, name)
+            key = f"<line {name.lineno}:{name.col_offset}>" if isinstance(name, ast.AST) else name
+            out[file, key] = source
+            todo.extend(more)
+            for target, why in doubts:
+                unsure.setdefault(target, why)
         if name in imports:
             todo.append(imports[name])
-            continue
-        if name not in defs:
-            continue
-        out[file, name] = defs[name]
-        attributed = set()
-        for node in ast.walk(nodes[name]):
-            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in imports \
-                    and imports[node.value.id][1] is None:
-                attributed.add(id(node.value))
-                todo.append((imports[node.value.id][0], node.attr))
-        todo += [(file, n.id) for n in ast.walk(nodes[name]) if isinstance(n, ast.Name) and id(n) not in attributed]
+        elif not (name is None or isinstance(name, ast.AST) or name in defs) and file != path \
+                and not name.startswith("__") and name not in _BUILTIN and name not in _bound(file, stamp):
+            unsure.setdefault(file, f"{name} is not a plain definition there")
+            todo.append((file, None))
     return out
+
+
+_BUILTIN = frozenset(dir(builtins))
+
+
+@functools.lru_cache(maxsize=None)
+def _bound(path: Path, stamp: tuple) -> frozenset:
+    """The names bound inside a file's functions and classes: locals, which a walk passes back as names."""
+    tree = ast.parse(path.read_text(encoding="utf-8-sig"))
+    found = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.arg):
+            found.add(n.arg)
+        elif isinstance(n, ast.ExceptHandler) and n.name:
+            found.add(n.name)
+        elif isinstance(n, (ast.FunctionDef, ast.ClassDef, ast.AsyncFunctionDef)):
+            found.add(n.name)
+        elif isinstance(n, (ast.Import, ast.ImportFrom)):
+            found.update((a.asname or a.name).split(".")[0] for a in n.names)
+    return frozenset(found)
+
+
+@functools.lru_cache(maxsize=None)
+def _tree_nodes(path: Path, stamp: tuple) -> tuple:
+    return tuple(ast.walk(ast.parse(path.read_text(encoding="utf-8-sig"))))
 
 
 def _functions(rule) -> list:
@@ -625,13 +788,39 @@ def _functions(rule) -> list:
     if rule.name in own:
         return [(Path(cp.__file__), n) for n in own[rule.name]]
     found = [rule.fn, rule.partial, rule.finish, *(f for _, f in (*rule.exceptions, *rule.faults))]
-    out = []
-    for fn in filter(None, found):
-        code = getattr(fn, "__code__", None)
-        if code is None:
+    out, seen = [], set()
+    while found:
+        fn = found.pop()
+        if isinstance(fn, functools.partial):
+            found += [fn.func, *fn.args, *fn.keywords.values()]
             continue
-        name = None if fn.__name__ == "<lambda>" or "<locals>" in fn.__qualname__ else fn.__name__
-        out.append((Path(code.co_filename), name))
+        code = getattr(fn, "__code__", None)
+        if code is None or id(fn) in seen:
+            continue
+        seen.add(id(fn))
+        found += [c.cell_contents for c in fn.__closure__ or () if callable(c.cell_contents)]
+        path = Path(code.co_filename)
+        if fn.__name__ != "<lambda>" and "<locals>" not in fn.__qualname__:
+            out.append((path, fn.__name__))
+            continue
+        kinds = (ast.Lambda,) if fn.__name__ == "<lambda>" else (ast.FunctionDef,)
+        nodes = [n for n in _tree_nodes(path, tuple(_stamp(path))) if isinstance(n, kinds) and code.co_firstlineno in
+                 (n.lineno, *(d.lineno for d in getattr(n, "decorator_list", [])))]
+        out += [(path, n) for n in nodes] or [(path, None)]
+        outer = fn.__qualname__.split(".")[0]
+        if "<locals>" in fn.__qualname__:
+            out.append((path, outer))
+    return out
+
+
+def _harness(rule) -> list:
+    """(file, name) of the shared code every rule goes through, and for a stored or tallied one the code that
+    works out and compares its stored figures."""
+    import check_published as cp
+    out = [(Path(cp.__file__), "check")]
+    if rule.name in (*STORED, *TALLIED):
+        out += [(Path(__file__), n) for n in ("_contribute", "move", "build_contribs", "aggregate", "tallies",
+                                              "_stored_findings", "_tally_findings")]
     return out
 
 
@@ -642,7 +831,8 @@ def _file_hash(path: Path, changed_ns: int, size: int) -> str:
 
 # The walk over a rule's code is the slow part, so its result is kept, in this process and in a file, under the
 # stamps of everything it could have read: any Python file of the repo and each input file.
-_parts: dict = {}  # {key: [code hash, {input: content hash}, rule hash, {code file: stamp}]}
+_parts: dict = {}  # {key: [code hash, {input: content hash}, rule hash, {code file: stamp}, [[file, why]]]}
+_unsure: dict = {}  # {(rule, file): why} of the counts made because the scan could not tell
 _used: set = set()
 _parts_file: Path | None = None
 
@@ -653,6 +843,7 @@ def open_rule_cache(folder: Path, read: bool) -> None:
     _parts_file = folder / "rule_parts.json"
     _parts.clear()
     _used.clear()
+    _unsure.clear()
     if read:
         try:
             _parts.update(json.loads(_parts_file.read_text(encoding="utf-8")))
@@ -682,30 +873,53 @@ def _code_stamp() -> str:
 def _rule_parts(rule, code_stamp: str = "") -> list:
     """[hash of its list of inputs and the code it runs, {input file: content hash}, the rule's hash, ...]."""
     from number_checks.registry import needs_of
-    functions = [(path.resolve(), name) for path, name in _functions(rule) if path.is_file()]
+    functions = [(path.resolve(), name) for path, name in (*_functions(rule), *_harness(rule)) if path.is_file()]
     needs, found = list(needs_of(rule)), []
     for pattern in needs:
         for file in ROOT.glob(pattern + "/*" if pattern.endswith("**") else pattern):
             if file.is_file():
                 found.append((file, _stamp(file)))
     key = _short([code_stamp or _code_stamp(), str(ROOT), rule.name, needs,
-                  [(str(path), name, _stamp(path)) for path, name in functions],
+                  [(str(path), ast.dump(name) if isinstance(name, ast.AST) else name, _stamp(path))
+                   for path, name in functions],
                   sorted((str(file), stamp) for file, stamp in found)])
     held = _parts.get(key)
     if held is None or not all(os.path.isfile(f) and _stamp(f) == stamp for f, stamp in held[3].items()):
+        unsure: dict = {}
         parts, code = {}, set()
-        for path, name in functions:
-            for (file, what), source in closure(path, [name]).items():
-                parts[file.name, what or ""] = source
-                code.add(file)
-        # Python the closure holds counts by what is used of it; run.py builds pages, so it counts whole
+        for (file, what), source in _together(functions, unsure).items():
+            parts[_short_name(file), "" if what is None or what.startswith("<line") else what,
+                  _short(source)] = source
+            code.add(file)
+        # Python counts by what is used of it; run.py builds pages, so it counts whole. A file the scan cannot
+        # tell about counts whole too
+        whole = {f.resolve() for f in unsure if f is not None}
         inputs = {file.relative_to(ROOT).as_posix(): _file_hash(file, *stamp) for file, stamp in found
-                  if file.suffix != ".py" or file.name == "run.py" or file.resolve() not in code}
+                  if file.suffix != ".py" or file.name == "run.py" or None in unsure or file.resolve() in whole}
         source = sorted((*k, v) for k, v in parts.items())
+        notes = sorted([_short_name(f) if f is not None else "every file it lists", why]
+                       for f, why in unsure.items())
         held = _parts[key] = [_short([needs, source]), inputs, _short([needs, source, sorted(inputs.items())]),
-                              {str(file): _stamp(file) for file in code}]
+                              {str(file): _stamp(file) for file in code}, notes]
     _used.add(key)
+    _unsure.update({(rule.name, file): why for file, why in held[4]})
     return held
+
+
+def _together(functions: list, unsure: dict) -> dict:
+    out = {}
+    for path, name in functions:
+        out.update(closure(path, [name], unsure))
+    return out
+
+
+def _short_name(file: Path) -> str:
+    return file.relative_to(ROOT).as_posix() if file.is_relative_to(ROOT) else file.name
+
+
+def unsure_lines() -> list:
+    """One line for each file counted for a rule because the scan could not tell whether it uses it."""
+    return [f"counted whole for {rule}: {file} ({why})" for (rule, file), why in sorted(_unsure.items())]
 
 
 def _short(doc) -> str:
@@ -920,7 +1134,14 @@ def judge(folder: Path, work: Path, data: Path, etags: dict, baseline, explicit:
                 raise ValueError(f"no published or uploaded run {slug}:{sorted(runs - known)[0]}")
     whole = set(SUBSET_PARTIAL) & set(cp.BY_NAME)
     wide = set() if daily else set(PLAYER_WIDE) & set(cp.BY_NAME)
-    names = per_run_rules() - wide - (whole if daily else set())
+    hashes = rule_hashes(cp.BY_NAME)
+    # the daily check: a rule whose hash moved is run over every run, and its stored figures are worked out again
+    changed_rules = moved_rules(baseline, hashes) if daily else set()
+    rebuild, retally = changed_rules & set(STORED), set()
+    if changed_rules & set(TALLIED):  # their counts are stored as one tally
+        retally = set(TALLIED) & set(cp.BY_NAME)
+        changed_rules |= retally
+    names = per_run_rules() - wide - (whole if daily else set()) - changed_rules
     checked, passed, found, keep = Counter(), Counter(), [], {}
     scoped = work / "scoped"
     place_scoped(index, data, scoped, chosen, link)
@@ -939,16 +1160,19 @@ def judge(folder: Path, work: Path, data: Path, etags: dict, baseline, explicit:
                 found = [*found, *(f for f in findings if f not in found)]
     # a rule scoped mode does not run, not passed since it failed: run over every run again once its code or
     # anything it could read changed. Until then it would give the same answer, so its stored failure stands
-    hashes, stamp = rule_hashes(cp.BY_NAME), data_stamp(data)
+    stamp = data_stamp(data)
     failed = set(index.get("failed_rules", {})) & set(cp.BY_NAME)
     again, unpassed = {n for n in failed if not _same_answer(
         n, index.get("judged", {}).get(n), hashes[n], stamp, explicit is not None)}, set()
     if daily:
-        again = set(unscoped_rules()) | whole
+        again = set(unscoped_rules()) | whole | (changed_rules - set(STORED))
+    full_keep: dict = {}
     if again:
         why = "site-wide rules, over every run" if daily else "again, over every run, as their code or data changed"
         say(f"running {why}: {', '.join(sorted(again))}")
-        c, p, f = cp.check(data, None, again, None, workers)
+        c, p, f = cp.check(data, None, again, None, workers, keep=full_keep)
+        if any(isinstance(k, tuple) and k[0] in (cp.SKIPPED, cp.CRASHED, cp.UNFINISHED) and k[1] in retally for k in c):
+            retally = set()  # not every run was tallied: the stored tallies stay
         unpassed = set(cp.unchecked(again, c, check_least=True))
         mine = lambda k: (k[1] if isinstance(k, tuple) else k) in again
         checked.update({k: v for k, v in c.items() if mine(k)})
@@ -964,7 +1188,7 @@ def judge(folder: Path, work: Path, data: Path, etags: dict, baseline, explicit:
     contribs, agg, owned = {}, dict(before["agg"]), {}
     stored = set()
     if baseline is not None:
-        stored = {n for n in (*STORED, *TALLIED) if n in cp.BY_NAME and before["hashes"].get(n) == hashes[n]}
+        stored = {n for n in (*STORED, *TALLIED) if n in cp.BY_NAME and before["hashes"].get(n) == hashes[n]} | rebuild | retally
         diff = work / "diff"
         place_scoped(index, data, diff, moved, link)
         new = contributions(index, diff, moved, stored & set(STORED), workers)
@@ -987,10 +1211,13 @@ def judge(folder: Path, work: Path, data: Path, etags: dict, baseline, explicit:
                 if value or stale:
                     mine[ts] = {**stale, **value}
             contribs[pkey] = mine
+        if rebuild or retally:
+            _redo(folder, data, index, contribs, agg, owned, rebuild, tallies(full_keep) if retally else None,
+                  workers)
         totals_file_moved = any(before["keys"].get(k) != etags.get(k) for k in TOTALS_FILES)
         recheck = before.get("recheck_totals", False)  # a total failed last time: compare it again
         if daily or moved or totals_file_moved or recheck:
-            if daily or not moved or recheck:  # a recount with no run changed: every stored tally
+            if daily or not moved or recheck or retally:  # a recount with no run changed: every stored tally
                 touched.append(agg.get("tally", {}))
             _stored_findings(data, index, agg, stored & set(STORED), checked, passed, found)
             found += _tally_findings(agg, touched, stored, checked)
@@ -1004,8 +1231,33 @@ def judge(folder: Path, work: Path, data: Path, etags: dict, baseline, explicit:
         runs |= {(k, ts) for k, info in index["players"].items() for ts in all_runs(info)}
     return {"checked": checked, "passed": passed, "found": found, "chosen": chosen, "index": index,
             "contribs": contribs, "owned": owned, "hashes": hashes, "again": again, "unpassed": unpassed,
-            "kept": failed - again, "stamp": stamp, "read": (len(runs), len(files)),
+            "kept": failed - again, "stamp": stamp, "changed_rules": changed_rules, "read": (len(runs), len(files)),
             "stale_stored": sorted({n for n in (*STORED, *TALLIED) if n in cp.BY_NAME} - stored)}
+
+
+def moved_rules(baseline, hashes: dict) -> set:
+    """The rules whose hash is not the baseline's, new ones included."""
+    return set() if baseline is None else {n for n, h in hashes.items() if baseline["hashes"].get(n) != h}
+
+
+def _redo(folder, data, index, contribs, agg, owned, rules: set, per_run_tallies, workers: int) -> None:
+    """Replaces what every run adds for `rules`, and its tally when `per_run_tallies` is given."""
+    everything = {k: all_runs(v) for k, v in index["players"].items()}
+    new = contributions(index, data, everything, rules, workers) if rules else {}
+    for (pkey, ts), value in (per_run_tallies or {}).items():
+        new.setdefault(pkey, {}).setdefault(ts, {})["tally"] = value
+    redone = rules | (set() if per_run_tallies is None else {"tally"})
+    for name in redone:
+        agg.pop(name, None)
+    for pkey, runs in sorted(everything.items()):
+        mine = contribs[pkey] if pkey in contribs else load_contrib(folder, pkey)
+        for ts in sorted(runs | set(mine), key=str):
+            value = {k: v for k, v in new.get(pkey, {}).get(ts, {}).items() if k in redone}
+            kept = {k: v for k, v in mine.pop(ts, {}).items() if k not in redone}
+            move(agg, pkey, ts, value, 1, owned)
+            if kept or value:
+                mine[ts] = {**kept, **value}
+        contribs[pkey] = mine
 
 
 def site_wide_lines(checked, again: set, carried: set, stale: list) -> list:
@@ -1032,7 +1284,7 @@ def report_lines(result: dict, baseline, daily: bool = False) -> list:
     for name in result["stale_stored"]:
         lines.append(f"not checked: {name}, totals over all runs: {why_stale(name, baseline)} ({took(name)}). "
                      f"To check: {command}")
-    if baseline is not None:
+    if baseline is not None and not daily:
         moved = sorted(n for n, h in result["hashes"].items() if baseline["hashes"].get(n) != h)
         if moved:
             lines.append(f"rules changed since older runs were checked, and older runs have not been checked by "
