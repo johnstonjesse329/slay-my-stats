@@ -1397,6 +1397,19 @@ class PatchGate(unittest.TestCase):
         self.release(self.other)
         deploy.run.assert_not_called()
 
+    def test_a_newly_known_id_rebuilds_even_with_a_newer_parser(self):
+        inputs = {**self.new, "known_ids_sha256": "n"}
+        store = self.store(self.old)
+        self.release(inputs)
+        self.assertTrue(self.scripts())
+        self.assertEqual(store.marker, inputs)
+
+    def test_a_revert_to_a_lower_owed_parser_rebuilds(self):
+        store = self.store({**self.old, "patch_owed": self.other})
+        self.release(self.new)
+        self.assertTrue(self.scripts())
+        self.assertEqual(store.marker, self.new)
+
     def test_an_allowed_rebuild_runs_and_is_logged(self):
         store = self.store(self.old)
         self.release(self.new, allow_rebuild="card rework")
