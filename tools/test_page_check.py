@@ -1,9 +1,13 @@
 """tools/page_check.py: which pages it picks, and that each kind of planted fault fails it (a small local server
 stands in for the site)."""
 import asyncio
+import contextlib
+import io
+import sys
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 
 import page_check
 
@@ -17,8 +21,13 @@ FAULTS = {
     "dropped request": (GOOD + "<script>fetch('/drop').catch(() => {})</script>", "request failed: /drop"),
     "no main content": ('<div class="site-links">bar only</div>', "main content never showed"),
     "sideways overflow": (GOOD + '<div style="width:2500px">wide</div>', "scrolls sideways"),
-    "waits for another host": ('<script src="http://localhost:1/x.js"></script>' + GOOD, "did not load"),
+    "waits for another host": ('<script src="http://localhost:1/x.js"></script>' + GOOD, "main content never showed"),
 }
+
+
+class Out(io.StringIO):
+    def reconfigure(self, **kwargs):   # main() sets the console streams up
+        pass
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -31,7 +40,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/drop":
             self.close_connection = True
             return
-        page = self.path == "/about"
+        page = self.path in ("/", "/about", "/feedback")
         status = (500 if type(self).body is None else 200) if page else 404 if self.path == "/gone.js" else 204
         self.send_response(status)
         self.send_header("Content-Type", "text/html")
@@ -49,9 +58,59 @@ class Faults(unittest.TestCase):
         cls.addClassCleanup(cls.server.shutdown)
         cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
 
-    def run_page(self, body):
+    def run_page(self, body, page="about"):
         Handler.body = body
-        return asyncio.run(page_check.check(self.base, "", ["about"], 2000))
+        with contextlib.redirect_stdout(io.StringIO()):
+            return asyncio.run(page_check.check(self.base, "", [page], 2000))[0]
+
+    def run_main(self, *argv):
+        out = Out()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(Out()):
+            return page_check.main(["--base", self.base, *argv]), out.getvalue()
+
+    def test_a_held_deferred_script_does_not_fail_a_page_that_shows(self):
+        self.assertEqual(self.run_page('<script defer src="http://localhost:1/x.js"></script>' + GOOD), [])
+
+    def test_content_that_never_arrives_after_the_page_fails(self):
+        hero = '<div class="hero-copy">hero</div>'
+        board = '<div id="feedback-board"><div id="feedback-board-host">empty</div></div>'
+        for page, body in (("home", hero), ("feedback", board)):
+            with self.subTest(page):
+                self.assertTrue(any("never showed" in f for f in self.run_page(body, page)))
+
+    def test_the_old_version_is_not_checked_as_the_new_one(self):
+        Handler.body = '<meta name="site-code" content="01d00000">' + GOOD
+        self.assertIsNone(page_check.wait_for_version(self.base, "01d00000", 2, 0.2))
+        self.assertEqual(page_check.wait_for_version(self.base, "abcd1234", 1, 0.2), "01d00000")
+        with mock.patch.object(page_check, "local_code", return_value="abcd1234"), \
+                mock.patch.object(page_check, "wait_for_version", return_value="01d00000"):
+            rc, out = self.run_main("--live", "--range", "a..b", "--pages", "about")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("new version could not be checked", out)
+
+    def test_the_deadline_leaves_the_rest_not_checked_after_printing_what_failed(self):
+        Handler.body = GOOD + "<script>console.error('boom')</script>"
+        real = page_check.check_one
+
+        async def slow_on_desktop(browser, base, slug, name, size, wait_ms):
+            if size == "desktop":
+                await asyncio.sleep(60)
+            return await real(browser, base, slug, name, size, wait_ms)
+        out = io.StringIO()
+        with mock.patch.object(page_check, "check_one", slow_on_desktop), contextlib.redirect_stdout(out):
+            fails, late = asyncio.run(page_check.check(self.base, "", ["about"], 2000, 8))
+        self.assertEqual(late, ["desktop about"])
+        self.assertEqual(len(fails), 1, fails)
+        self.assertLess(out.getvalue().index("FAIL phone about"), out.getvalue().index("not checked: desktop about"))
+
+    def test_no_player_index_still_checks_the_site_pages(self):
+        Handler.body = GOOD
+        for broken in (OSError("down"), IndexError("empty")):
+            with mock.patch.object(page_check, "profile_slug", side_effect=broken):
+                rc, out = self.run_main("--pages", "about,cards")
+            self.assertEqual(rc, 2, out)
+            self.assertIn("not checked: cards", out)
+            self.assertIn("page check: about at", out)
 
     def test_a_good_page_passes(self):
         self.assertEqual(self.run_page(GOOD), [])
@@ -72,6 +131,7 @@ class Pages(unittest.TestCase):
     def test_the_fallback_when_it_cannot_be_told(self):
         for changed in (None, [], ["dashboard.css"], ["infra/lambda/ingest/handler.py"]):
             self.assertEqual(page_check.pages_for(changed), list(page_check.FALLBACK), changed)
+        self.assertEqual(page_check.pages_for(["site/players.css"]), list(page_check.FALLBACK))
 
     def test_a_handful_at_most_and_the_narrow_file_first(self):
         pages = page_check.pages_for(["js/run-detail.js", "js/partners.js", "dashboard.css"])

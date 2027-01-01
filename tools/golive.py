@@ -61,7 +61,7 @@ class Live:
     def page_check(self, before: str, sha: str) -> int:
         """tools/page_check.py on live, for the pages this release's files touch."""
         return subprocess.run([self.py, str(self.wt / "tools" / "page_check.py"), "--live", "--range", f"{before}..{sha}"],
-                              cwd=self.wt, stdin=subprocess.DEVNULL, timeout=90).returncode
+                              cwd=self.wt, stdin=subprocess.DEVNULL, timeout=120).returncode
 
     # ---- steps ----
     def step(self, name: str, fn):
@@ -158,7 +158,7 @@ class Live:
             self.say("golive: a PAGE CHECK FAILED on live. Nothing was undone. To take it out: tools/golive.py undo")
         try:   # it only reports: nothing here changes the release or its exit code
             rc = self.step("page check", lambda: self.page_check(before, sha))
-        except Exception as e:  # noqa: BLE001
+        except (Exception, KeyboardInterrupt) as e:  # noqa: BLE001 -- the release is already live
             self.say(f"golive: the page check did not finish ({type(e).__name__}).")
             rc = 2
         if rc == 1:

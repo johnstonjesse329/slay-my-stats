@@ -29,7 +29,7 @@ class Fake(golive.Live):
 
     def page_check(self, before, sha):
         self.page_ranges += (f"{before}..{sha}",)
-        if isinstance(self.page_rc, Exception):
+        if isinstance(self.page_rc, BaseException):
             raise self.page_rc
         return self.page_rc
 
@@ -88,12 +88,13 @@ class GoLive(unittest.TestCase):
     def test_the_page_check_runs_on_the_release_and_only_reports(self):
         before = self.live.before
         for i, (rc, words) in enumerate(((1, "BROWSER PAGE CHECK found problems"), (2, "could not run"),
-                                         (subprocess.TimeoutExpired("page_check", 90), "did not finish"))):
+                                         (subprocess.TimeoutExpired("page_check", 120), "did not finish"),
+                                         (KeyboardInterrupt(), "did not finish (KeyboardInterrupt)"))):
             self.commit(f"p{i}", {f"p{i}.txt": "p"}, "origin/main")
             self.live.page_rc = rc
             self.assertEqual(self.live.main([f"p{i}"]), 0, self.said_all())
             self.assertIn(words, self.said_all())
-        self.assertEqual(len(self.live.calls), 3)   # no put back
+        self.assertEqual(len(self.live.calls), 4)   # no put back
         self.assertTrue(self.live.page_ranges[0].startswith(before + ".."), self.live.page_ranges)
 
     def test_a_conflict_ships_nothing(self):
