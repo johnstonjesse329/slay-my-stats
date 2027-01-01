@@ -1,5 +1,5 @@
 """The data bucket's lifecycle rules and size alarm: rebuildable files keep one day of old
-versions, player data keeps thirty, and only upload results expire while current."""
+versions, player data keeps thirty, and only upload results and rejected-run notes expire while current."""
 import sys
 import unittest
 from pathlib import Path
@@ -45,19 +45,52 @@ class DataBucketLifecycle(unittest.TestCase):
                        "cache/", "telemetry/", "builds/"):
             self.assertEqual(by_prefix[prefix]["NoncurrentVersionExpiration"]["NoncurrentDays"], 30, prefix)
 
-    def test_only_upload_results_expire_while_current(self):
+    def test_only_upload_results_and_reject_notes_expire_while_current(self):
         current = [r["Prefix"] for r in self.rules("prod") if "ExpirationInDays" in r]
-        self.assertEqual(current, ["users/_uploads/"])
+        self.assertEqual(current, ["users/_uploads/", "analytics/snapshots/rejects/"])
+
+    def test_current_objects_expire_only_under_two_prefixes_in_every_stage(self):
+        import rejects
+        self.assertEqual(rejects.PREFIX, "analytics/snapshots/rejects/")
+        self.assertTrue(rejects.PREFIX.endswith("/"))
+        checked = []
+        for label, template in self.templates.items():
+            # Found by logical ID, not by its rules, so a changed prefix cannot hide the bucket.
+            buckets = [r["Properties"] for k, r in template["Resources"].items()
+                       if r["Type"] == "AWS::S3::Bucket" and k.startswith("DataBucket")]
+            if not buckets:
+                continue
+            self.assertEqual(len(buckets), 1, label)
+            checked.append(label)
+            prefixes = []
+            for rule in buckets[0]["LifecycleConfiguration"]["Rules"]:
+                if "ExpirationInDays" not in rule and "ExpirationDate" not in rule:
+                    continue
+                self.assertTrue(rule.get("Prefix"),
+                                f"{label}: a rule with no Prefix expires every current object: {rule}")
+                for key in ("Filter", "TagFilters", "ObjectSizeGreaterThan", "ObjectSizeLessThan"):
+                    self.assertNotIn(key, rule, f"{label}: unexpected {key} on an expiring rule: {rule}")
+                prefixes.append(rule["Prefix"])
+            self.assertEqual(sorted(prefixes), sorted(["users/_uploads/", rejects.PREFIX]), label)
+        self.assertIn("prod", checked)
+        self.assertIn("gamma", checked)
+
+    def test_reject_notes_expire(self):
+        import rejects
+        by_prefix = {r["Prefix"]: r for r in self.rules("prod")}
+        rule = by_prefix[rejects.PREFIX]
+        self.assertEqual((rule["ExpirationInDays"], rule["NoncurrentVersionExpiration"]["NoncurrentDays"]), (7, 1))
 
     def test_every_prod_rule_has_the_expected_noncurrent_days(self):
         rules = self.rules("prod")
         prefixes = [r["Prefix"] for r in rules]
         self.assertEqual(len(prefixes), len(set(prefixes)))
-        self.assertEqual(len(rules), 15)
+        self.assertEqual(len(rules), 16)
         self.assertIn("users/_uploads/", prefixes)
         expected = dict.fromkeys(ONE_DAY, 1)
         expected.update(dict.fromkeys(("users/", "mod/", "ids/", "coop/", "limits/", "analytics/",
                                        "raw/", "cache/", "telemetry/", "builds/"), 30))
+        expected["analytics/snapshots/rejects/"] = 1
         actual = {r["Prefix"]: r["NoncurrentVersionExpiration"]["NoncurrentDays"]
                   for r in rules if "NoncurrentVersionExpiration" in r}
         self.assertEqual(actual, expected)
