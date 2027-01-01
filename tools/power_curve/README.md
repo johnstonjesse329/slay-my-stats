@@ -33,8 +33,8 @@ Needs `power_data.json` at the repo root (`python tools/extract_power_data.py`).
 
 ```
 cd tools/power_curve
-aws s3 sync s3://slay-my-stats-gamma-data/raw/ gamma_raw/
-aws s3 sync s3://slay-my-stats-gamma-data/telemetry/ telemetry_raw/
+aws s3 sync s3://slay-my-stats-data/raw/ gamma_raw/
+aws s3 sync s3://slay-my-stats-data/telemetry/ telemetry_raw/
 python telemetry_report.py        # per-turn telemetry beside the projection
 python -m unittest test_derive_telemetry   # the deriver's own tests
 python -m unittest test_data_coverage      # no data flag the formula never reads

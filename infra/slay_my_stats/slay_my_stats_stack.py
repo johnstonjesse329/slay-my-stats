@@ -419,7 +419,6 @@ PROD_ERRORS_METRIC = "ProdLambdaErrors"
 PROD_THROTTLES_KEY = "prod_throttles"
 PROD_THROTTLES_METRIC = "ProdThrottles"
 THROTTLE_WATCH_PARAM_NAME = "/slay-my-stats/throttle-watch/watermark"
-GAMMA_FUNCTION_PREFIX = "SlayMyStatsGammaStack-"  # what CloudFormation names gamma's functions
 
 # Monthly runaway guard on Lambda + CloudWatch + S3 spend, per stage. Both budgets read the same
 # account-wide figure. S3 request bursts and data rebuilds took a month near $3 while normal months
@@ -911,7 +910,7 @@ class SlayMyStatsStack(Stack):
         )
         data_bucket.grant_read_write(process_fn)  # and delete: junk uploads aren't kept
         # Uploads arrive as form POSTs (presign_post); PUT is kept for writing
-        # one by hand. A bucket-to-bucket copy (tools/seed_gamma.py) is neither,
+        # one by hand. A bucket-to-bucket copy is neither,
         # so copying uploads that were already processed doesn't run them again.
         for event in (s3.EventType.OBJECT_CREATED_POST, s3.EventType.OBJECT_CREATED_PUT):
             data_bucket.add_event_notification(
@@ -1181,13 +1180,11 @@ class SlayMyStatsStack(Stack):
                 log_group=digest_log_group,
                 environment={"DATA_BUCKET": data_bucket.bucket_name, "SITE_DOMAIN": domain_name,
                              "ALERT_TOPIC_ARN": alert_topic.topic_arn, "FEEDBACK_TABLE": FEEDBACK_TABLE,
-                             "FEEDBACK_DIGEST_SITES": f"prod=https://{DOMAIN_NAME},gamma=https://gamma.{DOMAIN_NAME}",
+                             "FEEDBACK_DIGEST_SITES": f"prod=https://{DOMAIN_NAME}",
                              "ADOPTION_TABLE": adoption_table.table_name,
                              # Page views (views.py): the site's access logs, one day's at a time.
                              "ACCESS_LOG_BUCKET": log_bucket.bucket_name,
                              "ACCESS_LOG_PREFIX": f"site/{distribution.distribution_id}.",
-                             # The test site's line in the Health section (health.py).
-                             "HEALTH_GAMMA_PREFIX": GAMMA_FUNCTION_PREFIX,
                              # The Health section (health.py): the burst alarm is the kill-switch budget's spend.
                              "KILL_SWITCH_BUDGET_NAME": budget_name,
                              # The HTML email (digest_html.py); SNS text if SES refuses.
@@ -1206,11 +1203,7 @@ class SlayMyStatsStack(Stack):
                 actions=["cloudwatch:PutMetricData"], resources=["*"],  # it takes no resource
                 conditions={"StringEquals": {"cloudwatch:namespace": name_prefix}},
             ))
-            feedback_access(self, digest_fn.role, read=("prod", "gamma"))
-            digest_fn.add_to_role_policy(iam.PolicyStatement(
-                actions=["cloudwatch:GetMetricStatistics", "cloudwatch:ListMetrics"],
-                resources=["*"],  # neither takes a resource
-            ))
+            feedback_access(self, digest_fn.role, read=("prod",))
             data_bucket.grant_read(digest_fn, "users/*")
             data_bucket.grant_read(digest_fn, "analytics/*")
             data_bucket.grant_put(digest_fn, "analytics/views/*")

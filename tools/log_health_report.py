@@ -10,7 +10,7 @@ their cut-off logs are still found from the log itself.
 
     $env:AWS_PROFILE = 'sms-claude'
     infra\\.venv\\Scripts\\python.exe tools/log_health_report.py --site prod --days 14
-    infra\\.venv\\Scripts\\python.exe tools/log_health_report.py --site gamma --days 30 --json --show-runs
+    infra\\.venv\\Scripts\\python.exe tools/log_health_report.py --site prod --days 30 --json --show-runs
 
 No Steam ID or player name is ever printed (counts only); --show-runs adds each affected run's start time.
 Exit code 0 unless AWS cannot be read. The last line is `SUMMARY: ...`.
@@ -238,7 +238,7 @@ def collect(cache, days: float, now: datetime.datetime | None = None, workers: i
 
 def main(argv=None, cache_root=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--site", choices=sorted(DATA_BUCKETS), required=True)
+    ap.add_argument("--site", choices=["prod"], required=True)
     ap.add_argument("--days", type=float, required=True, help="runs started in the last N days")
     ap.add_argument("--json", action="store_true", help="print the numbers as JSON (then the SUMMARY line)")
     ap.add_argument("--explain", action="store_true", help="debug: per cut-off run, the facts behind the verdict (no ids)")

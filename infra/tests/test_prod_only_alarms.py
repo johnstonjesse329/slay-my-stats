@@ -186,15 +186,17 @@ class Templates(unittest.TestCase):
         for action in ("ssm:GetParameter", "ssm:PutParameter"):
             self.assertTrue(json.dumps(found[action]).endswith(':parameter%s"]]}' % PARAM), found[action])
 
-    def test_the_digests_grants_and_gamma_line(self):
+    def test_the_digest_reads_nothing_of_the_test_site(self):
         [(digest_id, digest)] = [(k, r["Properties"]) for k, r in resources(self.prod, "AWS::Lambda::Function").items()
                                  if r["Properties"].get("Handler") == "handler.digest_handler"]
-        self.assertEqual(digest["Environment"]["Variables"]["HEALTH_GAMMA_PREFIX"], "SlayMyStatsGammaStack-")
-        actions = json.dumps([s["Action"] for s in self.statements(self.prod, digest_id)])
-        self.assertIn("cloudwatch:GetMetricStatistics", actions)
-        self.assertIn("cloudwatch:ListMetrics", actions)
-        app = (HERE.parent / "app.py").read_text(encoding="utf-8")
-        self.assertIn('"SlayMyStatsGammaStack"', app)  # the prefix is that stack's name
+        variables = digest["Environment"]["Variables"]
+        self.assertNotIn("HEALTH_GAMMA_PREFIX", variables)
+        self.assertNotIn("gamma", json.dumps(variables["FEEDBACK_DIGEST_SITES"]))
+        statements = self.statements(self.prod, digest_id)
+        self.assertNotIn("cloudwatch:ListMetrics", json.dumps(statements))
+        partitions = [s["Condition"]["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"] for s in statements
+                      if "dynamodb:LeadingKeys" in json.dumps(s)]
+        self.assertEqual(partitions, [["prod"]])
 
 
 class Watch(unittest.TestCase):
@@ -289,54 +291,6 @@ class Watch(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             throttle_watch.lambda_handler({"self_test": True}, None)
         self.assertEqual(json.loads(out.getvalue())["prod_throttles"], 1)
-
-
-class FakeMetrics:
-    def __init__(self, sums):
-        self.sums = sums  # {(metric, function): sum}
-
-    def list_metrics(self, Namespace, MetricName, NextToken=None):
-        found = [{"Dimensions": [{"Name": "FunctionName", "Value": f}]} for m, f in self.sums if m == MetricName]
-        if found:  # an alias series of the same function, which must not count twice
-            found.append({"Dimensions": found[0]["Dimensions"] + [{"Name": "Resource", "Value": "x"}]})
-        if NextToken is None and len(found) > 1:
-            return {"Metrics": found[:1], "NextToken": "1"}
-        return {"Metrics": found[1:] if NextToken else found}
-
-    def get_metric_statistics(self, MetricName, Dimensions, **kw):
-        return {"Datapoints": [{"Sum": float(self.sums[MetricName, Dimensions[0]["Value"]])}]}
-
-
-class DigestGammaLine(unittest.TestCase):
-    def test_sums_gamma_functions_only_across_pages_and_is_not_flagged(self):
-        g = "SlayMyStatsGammaStack-"
-        client = FakeMetrics({("Throttles", g + "a"): 2, ("Throttles", g + "b"): 1,
-                              ("Throttles", "SlayMyStatsStack-a"): 50, ("Errors", g + "a"): 4,
-                              ("Errors", "SlayMyStatsStack-a"): 60})
-        self.assertEqual(health.gamma_rows(client, g, NOW), [health.row(
-            "Test site (gamma)", "3 throttled calls, 4 function errors in the last 24 hours",
-            warn=True)])  # any error on the test site is shown in the warning colour, never flagged
-
-    def test_a_failure_is_its_own_row(self):
-        class Broken:
-            def list_metrics(self, **kw):
-                raise OSError("no")
-        [row] = health.run_check("Test site (gamma)", lambda: health.gamma_rows(Broken(), "x", NOW))
-        self.assertEqual((row["text"], row["flag"]), ("could not run: OSError", True))
-
-    def test_the_email_shows_the_line(self):
-        import os
-        from unittest.mock import patch
-        import handler
-
-        class Empty:
-            def get(self, key):
-                return None
-        client = FakeMetrics({("Errors", "SlayMyStatsGammaStack-a"): 1})
-        with patch.dict(os.environ, {"HEALTH_GAMMA_PREFIX": "SlayMyStatsGammaStack-"}):
-            rows = handler.health_section(Empty(), NOW, "2026-01-01", {}, metrics_client=client)["rows"]
-        self.assertIn("0 throttled calls, 1 function errors in the last 24 hours",
-                      [r["text"] for r in rows])
 
 
 if __name__ == "__main__":

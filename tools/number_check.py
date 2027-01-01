@@ -2,9 +2,10 @@
 
     python tools/number_check.py [--data COPY] [--workers N] [--budget SECONDS]
 
-Run it from the worktree holding the commit that will ship (the release worktree). It takes a copy of gamma's stored
-data (read only; --data copies a folder already downloaded instead, with no AWS), rebuilds that copy with this
-checkout's code, runs release_data_check.py on it and records the verdict with a digest of the code and data inputs
+Run it from the worktree holding the commit that will ship (the release worktree). It takes a copy of the live site's
+stored data (read only, through the prod cache the nightly check uses, so nothing already on this PC is downloaded
+again; --data copies a folder already downloaded instead, with no AWS), rebuilds that copy with this checkout's code,
+runs release_data_check.py --live on it and records the verdict with a digest of the code and data inputs
 in the git common dir. release.py run refuses a number release with no record, a failed one, or another digest.
 """
 from __future__ import annotations
@@ -41,7 +42,8 @@ def makes_numbers(path: str, rules) -> bool:
     from number_checks import registry
     if registry.irrelevant(path) or path in ORCHESTRATION:
         return False
-    if registry.checks_changed(path) or path.startswith(("tools/number_check", "tools/release_data_check")):
+    if registry.checks_changed(path) or path.startswith(("tools/number_check", "tools/release_data_check",
+                                                         "tools/daily_data_check_accepted")):
         return True
     needs = [n for rule in rules for n in rule.needs] + [n for wanted in registry.NEEDS.values() for n in wanted]
     return any(PurePosixPath(path).full_match(n) for n in needs)
@@ -85,9 +87,9 @@ def wanted(key: str) -> bool:
     return not key.startswith("users/_uploads/")  # upload receipts: the read role is denied them
 
 
-def download(data: Path, root: Path, client=None, cache_root: Path | None = None) -> None:
-    """Gamma's stored data into `data`, as plain copies (the rebuild writes over them), with the listing.json
-    release_data_check.py --data reads."""
+def download(data: Path, root: Path, client=None, cache_root: Path | None = None, db=None) -> None:
+    """The live site's stored data into `data`, as plain copies (the rebuild writes over them), with the listing.json
+    release_data_check.py --data reads and the vote counts (votes.json) its live rules compare."""
     import daily_data_check as ddc
     import deploy
     import s3_cache
@@ -95,7 +97,7 @@ def download(data: Path, root: Path, client=None, cache_root: Path | None = None
     cache_root = Path(cache_root or os.environ.get("SMST_S3_CACHE")
                       or worktree_setup.main_checkout(root).parent / "smst-s3-cache")
     s3 = ddc.Counted(client or ddc.connect())
-    cache = s3_cache.ObjectCache(deploy.DATA_BUCKETS["gamma"], "gamma", prefixes=PREFIXES, root=cache_root,
+    cache = s3_cache.ObjectCache(deploy.DATA_BUCKETS["prod"], "prod", prefixes=PREFIXES, root=cache_root,
                                  s3=s3, workers=ddc.FETCHERS)
     for prefix in PREFIXES:
         for key, path in ddc.settled(s3, cache, prefix, wanted).items():
@@ -105,6 +107,10 @@ def download(data: Path, root: Path, client=None, cache_root: Path | None = None
     data.mkdir(parents=True, exist_ok=True)
     (data / "listing.json").write_text(json.dumps(
         {k: at for k, at in s3.modified.items() if k.startswith(ddc.LISTED) and wanted(k)}), encoding="utf-8")
+    if db is None and client is None:
+        db = ddc.connect_votes()
+    if db is not None:
+        ddc.write_votes(db, data, print)
 
 
 def rebuild_inputs(root: Path) -> dict:
@@ -135,13 +141,13 @@ def steps(data: Path, workers: int, budget: float, previous: dict | None, inputs
         if "derivation" in changed:
             out.append(("rebuild_profiles.py", "--measured", "--all", *at, "--workers", str(workers)))
         out.append(("rebuild_stats.py", *at))
-    return out + [("release_data_check.py", "--all", "--data", str(data), "--workers", str(workers),
+    return out + [("release_data_check.py", "--all", "--live", "--data", str(data), "--workers", str(workers),
                    "--budget", str(budget))]
 
 
 def main(argv=None, root: Path = ROOT, run=subprocess.call, inputs=rebuild_inputs, fetch=download) -> int:
     ap = argparse.ArgumentParser(description="The local number check before a number release goes to gamma")
-    ap.add_argument("--data", type=Path, help="copy this downloaded data folder instead of gamma's bucket")
+    ap.add_argument("--data", type=Path, help="copy this downloaded copy of the live data instead of reading the bucket")
     ap.add_argument("--workers", type=int, default=5)
     ap.add_argument("--budget", type=float, default=3600)
     args = ap.parse_args(argv)

@@ -153,10 +153,6 @@ The mod downloads it daily beside the snapshot; a mod release carries a starter 
 To rebuild only that snapshot from the saved benchmark and totals, invoke the benchmark Lambda with
 `aws lambda invoke --function-name <benchmark fn> --payload '{"only":"mod_pack"}' --cli-binary-format raw-in-base64-out out.json`.
 Profile pages use those results when available.
-Gamma can preview the same aggregate at that path in its own data bucket. Its benchmark
-stays at the last preview until it is refreshed manually. `python tools/build_mod_pack.py --gamma`
-publishes gamma's mod snapshot from its own data.
-
 The site build also carries a fallback benchmark (`fight_demand.json`). Pull the live one with `python tools/refresh_fight_demand.py` (read-only S3; `tools/preview.py` and `tools/deploy.py` do it for you, and `build_site.py` refuses a copy older than 3 days unless `SMS_ALLOW_STALE_CUTOFFS=1`). To recompute it from the runs instead, after the game-data refresh:
 `python tools/power_curve/fight_demand.py` (writes `fight_demand.json` without the `fetched` stamp, so the build then needs `SMS_ALLOW_STALE_CUTOFFS=1`), which also reads the runs in
 `tools/power_curve/gamma_raw/`. Without it the charts are hidden. It also records how many enemies each

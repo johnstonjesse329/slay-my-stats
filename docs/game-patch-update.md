@@ -146,7 +146,8 @@ commit than its snapshot is flagged as a collision for the owner.
 
 - [ ] Mod: version push to gamma, install locally, play a run on the new build, then ask the owner
       about a Workshop release (with the change note in the same message).
-- [ ] Site: gamma, check in a browser, then prod.
+- [ ] Site: check a local preview (`python build_site.py`, then `python tools/serve_site.py`) in a browser,
+      then release.
 
 ## Lessons log
 

@@ -38,7 +38,7 @@ def fake(tmp_path, capsys):
 def test_high_spend_stops(fake):
     rc, ran, out = fake(2.57, "merge", "a")
     assert (rc, ran) == (1, [])
-    assert "$2.57" in out and "$3.00" in out and "ESTIMATE this release: $0.39" in out and "STOP" in out
+    assert "$2.57" in out and "$3.00" in out and "ESTIMATE this release: $0.20" in out and "STOP" in out
 
 
 def test_unreadable_stops(fake):

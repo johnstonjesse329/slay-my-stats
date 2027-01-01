@@ -373,7 +373,7 @@ The rebuild tools and data snapshots use a second cache, `tools/blob_cache.py` (
 download and what they write. An object is served from it when a listing shows it unchanged, or a
 GET conditional on its ETag says so (no download).
 
-`tools/data_backup.py take <gamma|prod>` snapshots a data bucket (`raw/` listed only) under
+`tools/data_backup.py take prod` snapshots a data bucket (`raw/` listed only) under
 `D:\SlayMyStats\backups`, downloading only what changed since the cache saw it. `verify <snapshot>`
 re-hashes it and `export <snapshot> --to <folder>` copies it out. Read-only on S3.
 
@@ -550,12 +550,11 @@ Set up once, outside CDK:
     infra\.venv\Scripts\python.exe tools/prod_check.py --against before.json [--json]
 
 One read-only command, ten fixed numbered checks, each with PASS / FAIL / SKIP and one line of evidence:
-deployed versions against `origin/main` and `origin/gamma`, the site, alarm states, alarm history
+the deployed version against `origin/main`, the site, alarm states, alarm history
 (every move to ALARM and every SNS action, sent or failed), the SNS alert topic's counts, Lambda
 errors and throttles, a scan of every log group for failures, upload stall reports, mod and site upload
 counts against the refusal alarms' thresholds, and the hourly build watch's last run. It uses profile
-`sms-claude` (`AWS_PROFILE` overrides; credentials in the environment win over the profile) and exits 0 only when nothing failed. Prod problems fail the
-run; gamma's are notes. The summary says how many checks ran of the ten expected, and a dropped check
+`sms-claude` (`AWS_PROFILE` overrides; credentials in the environment win over the profile) and exits 0 only when nothing failed. Only the live site is checked. The summary says how many checks ran of the ten expected, and a dropped check
 fails the run. A check that crashes is that check's FAIL. Tests: `tools/test_prod_check.py`.
 
 `--against` compares with an earlier `--json` report (save one before a release); the window starts at that

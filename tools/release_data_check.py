@@ -7,7 +7,10 @@ the check. The download, the rules and the accepted-list format are daily_data_c
 local_data/, no popup is shown, and the scratch folder under the S3 cache root is removed at the end.
 NOT_ON_GAMMA names the rules that cannot work there.
 Findings about the upload check's test account (TEST_SLUG) are left out, and each run of this tool says how many
-runs the account has. --data takes gamma's data only, so the same holds there. tools/release_data_check_accepted.json holds gamma's own
+runs the account has. --data takes gamma's data unless --live is given. --live (tools/number_check.py) says the
+--data folder is a copy of the live site's data and judges it as the nightly check does: its accepted list
+(tools/daily_data_check_accepted.json), every rule, no account left out, no gamma exception and each rule's full `least`.
+tools/release_data_check_accepted.json holds gamma's own
 test data: {"rule", "version", "field", "reason"}, never runs or players.
 
 With --all each rule's `least` (sized for prod's PROD_RUNS runs) is scaled to the runs gamma holds; with --rules
@@ -196,11 +199,15 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, served=served
     which.add_argument("--rules")
     ap.add_argument("--expect-commit", help="required unless --data is given")
     ap.add_argument("--data", type=Path, help="judge this downloaded data folder instead of gamma's bucket")
+    ap.add_argument("--live", action="store_true", help="the --data folder holds live data: use the live rules")
     ap.add_argument("--workers", type=int, required=True)
     ap.add_argument("--budget", type=float, required=True)
     args = ap.parse_args(argv)
     if not (args.expect_commit or args.data):
         ap.error("--expect-commit is required")
+    if args.live and not args.data:
+        ap.error("--live needs --data")
+    not_here = {} if args.live else NOT_ON_GAMMA
     began = time.monotonic()
     ran, runs, by_rule, timings, note, unproved = 0, 0, {}, Counter(), "", None
     try:
@@ -212,11 +219,11 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, served=served
         unknown = asked - set(cp.BY_NAME)
         if unknown or not asked:
             raise ddc.Failure(f"no such rule: {', '.join(sorted(unknown)) or 'none was named'}")
-        for name in sorted(asked & set(NOT_ON_GAMMA)):
-            print(f"not run on gamma, {name}: {NOT_ON_GAMMA[name]}")
-        names = cp.with_relied(asked - set(NOT_ON_GAMMA), cp.RULES) - set(NOT_ON_GAMMA)
+        for name in sorted(asked & set(not_here)):
+            print(f"not run on gamma, {name}: {not_here[name]}")
+        names = cp.with_relied(asked - set(not_here), cp.RULES) - set(not_here)
         ran = len(names)
-        entries = ddc.load_accepted(ACCEPTED)
+        entries = ddc.load_accepted(ddc.ACCEPTED if args.live else ACCEPTED)
         allowed = load_unjudged(ACCEPTED)
 
         def same_commit():
@@ -261,9 +268,13 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, served=served
                 shutil.rmtree(scratch, ignore_errors=True)
                 lock.drop()
 
-        kept = [f for f in found if not of_upload_tester(f)]
-        print(f"written exception, gamma only, account {ddc.TEST_SLUG}: made-up uploads of the upload check: "
-              f"{test_runs} runs left out of the number checks")
+        kept = found if args.live else [f for f in found if not of_upload_tester(f)]
+        if not args.live:
+            print(f"written exception, gamma only, account {ddc.TEST_SLUG}: made-up uploads of the upload check: "
+                  f"{test_runs} runs left out of the number checks")
+
+        def gamma_exception(f):
+            return None if args.live else excepted(f)
         over = judge_unjudged(kept, checked, allowed)
         unproven = cp.stale(kept)
         for f in unproven:
@@ -271,17 +282,17 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, served=served
             print(f"{word}, could not judge ({cp.STALE_WHY}), {f['rule']}: {short(f['field'])}: "
                   f"shown {short(f['published'])}, expected {short(f['expected'])}")
         unaccepted = [f for f in cp.failures(kept) if not ddc.accepted(f, entries)]
-        bad = [f for f in unaccepted if not excepted(f)]
+        bad = [f for f in unaccepted if not gamma_exception(f)]
         for e in EXCEPTIONS:
-            skips = [f for f in unaccepted if excepted(f) is e]
+            skips = [f for f in unaccepted if gamma_exception(f) is e]
             if skips:
                 print(f"written exception, gamma only, {e['player']}: {e['reason']}: skipped {len(skips)} failures "
                       f"of {len({(f['run'], f['ts']) for f in skips})} runs")
-        scale = min(1, runs / PROD_RUNS) * 0.9 if args.all else 1
+        scale = min(1, runs / PROD_RUNS) * 0.9 if args.all and not args.live else 1
         # A rule whose every row is excepted in writing did check: those rows are not counted as checked.
         written = {}
         for f in kept:
-            ok = ddc.accepted(f, entries) or not f.get("stale") and excepted(f)
+            ok = ddc.accepted(f, entries) or not f.get("stale") and gamma_exception(f)
             written[f["rule"]] = written.get(f["rule"], True) and bool(ok)
         empty = [rule for rule in cp.unchecked(names, checked, check_least=args.all, scale=scale)
                  if checked[rule] or not written.get(rule)]

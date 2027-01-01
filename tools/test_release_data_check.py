@@ -322,6 +322,25 @@ def test_a_data_folder_is_judged_without_aws(tmp_path, capsys):
     assert (rc, t.failed_rules(out)) == (t.FAILED, ["gold_gained"]), out
 
 
+def test_live_data_is_judged_with_the_live_rules(tmp_path, capsys, monkeypatch):
+    folder = tmp_path / "data"
+    for key, body in stranger("jessejustfixit").items():
+        path = folder.joinpath(*key.split("/"))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body)
+    accepted = tmp_path / "live.json"
+    accepted.write_text('{"accepted": []}', encoding="utf-8")
+    monkeypatch.setattr(ddc, "ACCEPTED", accepted)
+    args = ["--rules", "gold_gained", "--data", str(folder), "--workers", "0", "--budget", "600"]
+    assert t.main(args) == t.PASSED     # gamma's written exception covers this profile
+    assert "gamma only" in capsys.readouterr().out
+    rc = t.main([*args, "--live"])
+    out = capsys.readouterr().out
+    assert (rc, t.failed_rules(out)) == (t.FAILED, ["gold_gained"]) and "gamma only" not in out, out
+    with pytest.raises(SystemExit):
+        t.main(["--rules", "gold_gained", "--live", "--expect-commit", SHA, "--workers", "0", "--budget", "1"])
+
+
 class Bucket:
     def __init__(self, refuse=""):
         self.refuse, self.keys = refuse, []

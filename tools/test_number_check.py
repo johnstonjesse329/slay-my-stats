@@ -19,14 +19,21 @@ class FakeS3:
     KEYS = ("users/a.json.gz", "users/_uploads/x.json.gz", "raw/1/u.ndjson.gz", "mod/v1/pack.json.gz",
             "analytics/deploy/profile-rebuild.json")
 
+    def __init__(self):
+        self.buckets = set()
+
     def get_paginator(self, name):
+        seen = self.buckets
+
         class Pages:
             def paginate(self, Bucket, Prefix):
+                seen.add(Bucket)
                 yield {"Contents": [{"Key": k, "ETag": "e", "Size": 1, "LastModified": datetime(2026, 1, 1)}
                                     for k in FakeS3.KEYS if k.startswith(Prefix)]}
         return Pages()
 
     def get_object(self, Bucket, Key):
+        self.buckets.add(Bucket)
         if Key.startswith("users/_uploads/"):
             raise PermissionError("AccessDenied")
         return {"Body": io.BytesIO(b"x")}
@@ -41,6 +48,17 @@ class Download(unittest.TestCase):
             self.assertTrue((data / "analytics" / "deploy" / "profile-rebuild.json").is_file())
             listing = json.loads((data / "listing.json").read_text(encoding="utf-8"))
             self.assertEqual(sorted(listing), ["mod/v1/pack.json.gz", "raw/1/u.ndjson.gz", "users/a.json.gz"])
+
+
+    def test_the_live_bucket_and_the_prod_cache_are_read_never_gammas(self):
+        s3 = FakeS3()
+        with tempfile.TemporaryDirectory() as tmp:
+            number_check.download(Path(tmp) / "data", Path(tmp), client=s3, cache_root=Path(tmp) / "cache")
+            self.assertEqual(s3.buckets, {"slay-my-stats-data"})
+            self.assertEqual([p.name for p in (Path(tmp) / "cache").iterdir()], ["prod"])
+
+    def test_the_rules_are_the_live_ones(self):
+        self.assertIn("--live", number_check.steps(Path("d"), 1, 1, None, INPUTS)[-1])
 
 
 class NumberCheck(unittest.TestCase):

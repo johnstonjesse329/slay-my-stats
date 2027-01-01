@@ -54,6 +54,21 @@ class FeedbackBatchTest(unittest.TestCase):
         self.assertIn("verification pending: FB-1 [prod]", output.getvalue())
         self.assertNotIn("FB-2", output.getvalue())
 
+    def test_pull_reads_production_unless_told_and_still_reaches_old_gamma_notes(self):
+        batch._save({"entries": []})
+        with patch.object(batch, "_db"), patch.object(batch.feedback, "all_notes", return_value=[]) as notes:
+            batch.pull()
+            self.assertEqual([c.args[2] for c in notes.call_args_list], ["prod"])
+            notes.reset_mock()
+            batch.pull("gamma")
+            self.assertEqual([c.args[2] for c in notes.call_args_list], ["gamma"])
+
+    def test_a_previewed_fix_waits_for_the_owner_then_for_production(self):
+        entry = {"env": "prod", "status": "built", "preview_commit": "abc"}
+        self.assertEqual(batch._queue_checkpoint(entry), "waiting for owner")
+        entry["owner_decision"] = {"action": "ok", "preview_commit": "abc"}
+        self.assertEqual(batch._queue_checkpoint(entry), "waiting for production")
+
     def test_two_failures_across_revisions_defer_only_affected_report(self):
         self.record_candidate(self.initial)
         first = self.handoff("first-review")
@@ -267,9 +282,16 @@ class ResolveEnvTest(FeedbackBatchTest):
         self.assertEqual(args[1:5], (batch.TABLE, "prod", "note-1", "76561198000000001"))
         self.assertIn("FB-2 skipped", self.out.getvalue())
 
-    def test_gamma_default_skips_prod(self):
+    def test_prod_is_the_default_and_skips_gamma(self):
         self.approve()
         batch.resolve(True)
+        self.assertEqual(self.change.call_args.args[2:4], ("prod", "note-1"))
+        self.assertEqual(self.change.call_count, 1)
+        self.assertIn("FB-2 skipped", self.out.getvalue())
+
+    def test_old_gamma_notes_still_close_when_named(self):
+        self.approve()
+        batch.resolve(True, env="gamma")
         self.assertEqual(self.change.call_args.args[2:4], ("gamma", GAMMA_ID))
         self.assertEqual(self.change.call_count, 1)
         self.assertIn("FB-1 skipped", self.out.getvalue())
@@ -297,7 +319,7 @@ class ResolveEnvTest(FeedbackBatchTest):
         batch.resolve(False, ["FB-1"], env="prod")
         self.assertIn("rerun with --env prod --id FB-1 --apply", self.out.getvalue())
         batch.resolve(False)
-        self.assertIn("rerun with --env gamma --apply", self.out.getvalue())
+        self.assertIn("rerun with --env prod --apply", self.out.getvalue())
 
     def test_steam_id_never_printed(self):
         self.approve()

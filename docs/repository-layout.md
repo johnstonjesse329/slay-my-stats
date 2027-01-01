@@ -102,7 +102,7 @@ slay-my-stats/
 │   │                          shelf relic was affordable); checks the file against the source
 │   ├── derive_card_shop.py  card_shop.json: the cards a shop sells, with rarity and type now and in earlier
 │   │                          versions (run.py splits a shop visit by it); --write regenerates it
-│   ├── build_mod_pack.py    builds the mod's snapshot locally, or publishes gamma's
+│   ├── build_mod_pack.py    builds the mod's snapshot locally
 │   ├── rebuild_stats.py     recount users/_stats.json.gz and each player's _seeds.json.gz
 │   ├── relic_rolls_replay.py  the multiplayer relic rolls replayed from a run's seed, counted by check_published.py
 │   ├── check_ending_fight.py page, fight_demand.py and run_db.py ratings held together over downloaded runs
@@ -126,8 +126,8 @@ slay-my-stats/
 │   ├── data_only_snapshot.py  writes one data-only snapshot through game_builds.snapshot_data_only (the step `auto_snapshot.py` runs)
 │   ├── build_watch.py       hourly: spots a new game build, archives its files, compiles the mod, takes the data-only snapshot itself via `auto_snapshot.py` and queues the card_versions data branch via `auto_queue.py`, local only (`--prod` is a manual scan of held BUILD.* runs on prod) (see docs/game-patch-update.md); install_build_watch.ps1 registers the task
 │   ├── daily_tests.py       every test on the latest origin/main once a day, silent unless it fails; install_daily_tests.ps1 registers the task
-│   ├── number_check.py      rebuilds a copy of gamma's data with this code and checks it, before a number release ships
-│   ├── release_data_check.py the published-number rules on gamma's data during a release; release_data_check_accepted.json beside it
+│   ├── number_check.py      rebuilds a copy of the live data with this code and checks it, before a number release ships
+│   ├── release_data_check.py the published-number rules on gamma's data during a release (on the live copy for number_check.py); release_data_check_accepted.json beside it
 │   ├── daily_data_check.py  the live data against the raw uploads once a day; answer_key.json and daily_data_check_accepted.json beside it, install_daily_data_check.ps1 registers the task
 │   ├── extract_power_data.py  power_data.json, from the game DLL
 │   ├── derive_encounter_slots.py  encounter_slots.json: which monster stands in each encounter slot, from the game code

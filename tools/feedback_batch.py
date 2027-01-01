@@ -1,6 +1,6 @@
-"""Work through site feedback in batches: pull, triage, then resolve approved Gamma notes.
+"""Work through site feedback in batches: pull, triage, then resolve approved notes once the fix is live.
 
-    python tools/feedback_batch.py pull --env both   # open Gamma and production notes -> batch.json
+    python tools/feedback_batch.py pull              # open production notes -> batch.json (--env gamma|both for old gamma notes)
     python tools/feedback_batch.py queue             # active counts and group checkpoints
     python tools/feedback_batch.py queue --group charts  # IDs and status for one group
     python tools/feedback_batch.py queue --env prod --ids  # scoped IDs without report text
@@ -12,33 +12,35 @@
     python tools/feedback_batch.py review            # per-page checklist: where to look, how to answer
     python tools/feedback_batch.py resolve           # dry run: what approved entries would close
     python tools/feedback_batch.py resolve --apply   # write the resolutions to the feedback table
-    python tools/feedback_batch.py resolve --env prod [--apply]  # same for production notes (dry run prints each full close note)
+    python tools/feedback_batch.py resolve --env gamma [--apply] # old gamma notes (dry run prints each full close note)
     python tools/feedback_batch.py link              # dry run: the mainline commit each approved note shipped in
     python tools/feedback_batch.py link --apply      # record those commits (resolve then files them as resolved_in)
     python tools/feedback_batch.py link --set FB-42=abc1234 --apply  # name the commit yourself
     python tools/feedback_batch.py backlog --id FB-42 --reason "..."  # dry run: put a note in the backlog
     python tools/feedback_batch.py backlog --id FB-42 --off --apply   # take it back out
-    python tools/feedback_batch.py reply --env gamma --id FB-42 --text "..."  # dry run; --apply posts as the admin
-    python tools/feedback_batch.py replies --env gamma --id FB-42             # list a note's replies
-    python tools/feedback_batch.py hide --env gamma --reply <reply id> [--off] [--apply]   # hiding also clears its reports
-    python tools/feedback_batch.py ask --env gamma --id FB-42 --text "..." [--apply]       # ask the author for more info (Needs info)
-    python tools/feedback_batch.py ask --env gamma --id FB-42 --off [--apply]              # take Needs info off, no reply
+    python tools/feedback_batch.py reply --env prod --id FB-42 --text "..."  # dry run; --apply posts as the admin
+    python tools/feedback_batch.py replies --env prod --id FB-42             # list a note's replies
+    python tools/feedback_batch.py hide --env prod --reply <reply id> [--off] [--apply]   # hiding also clears its reports
+    python tools/feedback_batch.py ask --env prod --id FB-42 --text "..." [--apply]       # ask the author for more info (Needs info)
+    python tools/feedback_batch.py ask --env prod --id FB-42 --off [--apply]              # take Needs info off, no reply
     python tools/feedback_batch.py reports --env prod                                      # notes with reported replies
     python tools/feedback_batch.py clear-reports --env prod --reply <reply id> [--apply]   # reports dealt with
     python tools/feedback_batch.py follow-backfill --env prod [--apply]       # counts first, then write
-    (reply/hide/ask/clear-reports and resolve --env prod act as ownerSteamId from cdk.context.json, or --as <steam id>; --env is always required)
+    (reply/hide/ask/clear-reports and production resolve act as ownerSteamId from cdk.context.json, or --as <steam id>; --env is always required)
 
-Needs AWS credentials for intake and resolution. Pull defaults to Gamma for
-existing callers. It keeps triage fields when rerun and records each note's
-source. Resolution defaults to Gamma; production needs `resolve --env prod` once the fix is live there and the close note is approved. Backlog works on both,
-like the inbox's Backlog button, since it ships nothing.
+Needs AWS credentials for intake and resolution. Pull and resolve default to production;
+the feedback table still holds the old gamma notes, reached with --env gamma. Pull keeps triage
+fields when rerun and records each note's source. Check a fix on a local preview
+(python build_site.py, then python tools/serve_site.py). Resolve a production note only once the
+fix is live and the close note is approved; nothing is written without --apply. Backlog works on
+both, like the inbox's Backlog button, since it ships nothing.
 
 Each entry carries triage fields to fill in:
     group      theme the note belongs to ("mobile charts", "fool missing", ...)
     plan       one line on what the fix is
     status     new -> planned -> built -> approved   (or declined / duplicate)
     commit     the commit that shipped it (outcome done, optional)
-    close_note what changed, or why not -- visible to every gamma reviewer
+    close_note what changed, or why not -- visible to everyone who can read the note
     duplicate_of  id of the note it repeats (outcome duplicate)
 
 `resolve` closes only entries whose status is approved/declined/duplicate, through the same
@@ -59,7 +61,8 @@ sys.path.insert(0, str(ROOT / "infra" / "lambda" / "ingest"))
 import feedback  # noqa: E402
 
 TABLE = "slay-my-stats-feedback"
-ENV = "gamma"
+ENV = "prod"  # the default: the live site's notes
+OLD_ENV = "gamma"  # the retired test site's notes, still in the table
 BATCH = ROOT / "local_data" / "feedback" / "batch.json"
 STATUS_OUTCOME = {"approved": "done", "declined": "declined", "duplicate": "duplicate"}
 DETAIL_FIELDS = ("comment", "url", "target", "group", "status", "plan", "acceptance")
@@ -95,7 +98,7 @@ def tag(e):
 
 def _source(entry):
     # Batch files created before production intake only contained Gamma notes.
-    return entry.get("env", ENV)
+    return entry.get("env", OLD_ENV)
 
 
 def pull(source=ENV):
@@ -104,7 +107,7 @@ def pull(source=ENV):
     next_number = max((e["n"] for e in batch["entries"]), default=0) + 1
     added = 0
     db = _db()
-    sources = (ENV, "prod") if source == "both" else (source,)
+    sources = (OLD_ENV, ENV) if source == "both" else (source,)
     for env in sources:
         for note in feedback.all_notes(db, TABLE, env):
             inbox_status = "resolved" if note.get("resolved") else "backlog" if note.get("backlog") else "open"
@@ -135,13 +138,14 @@ def _queue_checkpoint(entry):
     status = entry.get("status")
     if status == "blocked":
         return "blocked"
-    if _source(entry) == ENV and status in STATUS_OUTCOME:
+    if _source(entry) == OLD_ENV and status in STATUS_OUTCOME:
         return "ready to close"
     decision = entry.get("owner_decision")
     # Older batch records may contain an informal owner decision.
     decision = decision if isinstance(decision, dict) else {}
-    deployed = entry.get("gamma_commit")
-    if deployed and decision.get("gamma_commit") == deployed:
+    # "gamma_commit" is what records written before local previews called the reviewed commit.
+    deployed = entry.get("preview_commit") or entry.get("gamma_commit")
+    if deployed and (decision.get("preview_commit") or decision.get("gamma_commit")) == deployed:
         if decision.get("action") == "change":
             return "reopened"
         if _source(entry) == "prod" and decision.get("action") == "ok":
@@ -235,7 +239,7 @@ def _pending_entries(batch, tags):
     entries = _select_entries(batch, tags)
     for entry in entries:
         if (not _is_open(entry) or entry.get("status") in (*STATUS_OUTCOME, "blocked")
-                or entry.get("gamma_commit") or entry.get("integration_commit")):
+                or entry.get("preview_commit") or entry.get("gamma_commit") or entry.get("integration_commit")):
             sys.exit(f"{tag(entry)} has a later checkpoint or is outside the active fix scope.")
     return entries
 
@@ -317,8 +321,8 @@ def _commit_exists(sha):
 
 
 def resolve(apply, tags=(), env=ENV, admin=None):
-    """Close approved/declined/duplicate entries of one env. Gamma is the default for existing callers;
-    prod closes act as the admin (--as, else ownerSteamId), the same as reply."""
+    """Close approved/declined/duplicate entries of one env (production unless named). Nothing is written
+    without apply, and a production note is closed only once its fix is live. Prod closes act as the admin (--as, else ownerSteamId), the same as reply."""
     batch, closed = _load(), 0
     actor = _admin_id(admin) if apply and env == "prod" else None
     db = _db() if apply else None
@@ -420,7 +424,7 @@ def link(tags, sets, ref, apply):
 def backlog(tags, reason="", on=True, apply=False):
     """Put open notes in the backlog (or take them out), as the inbox's Backlog button does.
 
-    Uses the Lambda's own _backlog and conditional write, on Gamma or production. The reason is
+    Uses the Lambda's own _backlog and conditional write, on either env. The reason is
     optional and shown publicly on the note, like the inbox's. A resolved note is left alone.
     """
     reason = (reason or "").strip()
@@ -629,12 +633,12 @@ if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
     if cmd == "pull":
         parser = argparse.ArgumentParser(prog="feedback_batch.py pull")
-        parser.add_argument("--env", choices=(ENV, "prod", "both"), default=ENV)
+        parser.add_argument("--env", choices=(ENV, OLD_ENV, "both"), default=ENV)
         pull(parser.parse_args(sys.argv[2:]).env)
     elif cmd == "queue":
         parser = argparse.ArgumentParser(prog="feedback_batch.py queue")
         parser.add_argument("--group", help="Show report IDs for this group. Use --group= for untriaged.")
-        parser.add_argument("--env", choices=(ENV, "prod", "both"), default="both")
+        parser.add_argument("--env", choices=(ENV, OLD_ENV, "both"), default="both")
         parser.add_argument("--ids", action="store_true", help="Include report IDs in the grouped summary.")
         options = parser.parse_args(sys.argv[2:])
         queue(options.group, options.env, options.ids)
@@ -668,8 +672,7 @@ if __name__ == "__main__":
     elif cmd == "resolve":
         parser = argparse.ArgumentParser(prog="feedback_batch.py resolve")
         parser.add_argument("--id", action="append", default=[], help="Limit resolution to this FB-n. Repeat as needed.")
-        parser.add_argument("--env", choices=(ENV, "prod"), default=ENV,
-                            help="Which notes to close (default gamma; prod must be named).")
+        parser.add_argument("--env", choices=(ENV, OLD_ENV), default=ENV, help="Which notes to close (default prod).")
         parser.add_argument("--as", dest="admin", help="Acting Steam id for prod (default: ownerSteamId in cdk.context.json).")
         parser.add_argument("--apply", action="store_true")
         options = parser.parse_args(sys.argv[2:])
@@ -692,7 +695,7 @@ if __name__ == "__main__":
         backlog(options.id, options.reason, not options.off, options.apply)
     elif cmd in ("reply", "replies", "hide", "ask", "reports", "clear-reports", "follow-backfill"):
         parser = argparse.ArgumentParser(prog=f"feedback_batch.py {cmd}")
-        parser.add_argument("--env", choices=(ENV, "prod"), required=True)
+        parser.add_argument("--env", choices=(ENV, OLD_ENV), required=True)
         if cmd in ("reply", "replies", "ask"):
             parser.add_argument("--id", required=True, help="Note FB-n (from the pulled batch) or raw note id.")
         if cmd == "reply":

@@ -92,8 +92,6 @@ ALLOWED = {
         "one object per bucket, a permission check",
     ("blob_cache.py", "_Reads", "get_object"):
         "the cache itself",
-    ("build_mod_pack.py", "publish_gamma", "S3Store"):
-        "reads three summary objects",
     ("daily_data_check.py", "Counted", "get_object"):
         "counting wrapper under tools/s3_cache.py, which fetches only changed objects",
     ("daily_data_check.py", "Watched", "get_object"):
@@ -130,10 +128,6 @@ ALLOWED = {
         "hand-run removal from one player",
     ("s3_cache.py", "ObjectCache", "get_object"):
         "the other cache",
-    ("seed_gamma.py", "main", "S3Store"):
-        "the profile index only",
-    ("seed_gamma.py", "main", "aws s3"):
-        "bucket-to-bucket copy on S3's side, nothing downloaded",
     ("ship.py", "read_rebuild_marker", "aws s3"):
         "one marker object",
     ("smoke_site.py", "read_upload_note", "get_object"):

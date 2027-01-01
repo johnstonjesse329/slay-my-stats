@@ -16,7 +16,7 @@ import ship
 BUDGET = "slay-my-stats-kill-switch"
 LIMIT = 3.00
 STOP_AT = 2.10   # 70% of LIMIT
-STAGES = ("gamma", "prod")
+STAGES = ("prod",)
 BACKUP_GETS, REBUILD_GETS = 5_500, 10_000
 USD_PER_1000_GETS = 0.0004
 BACKUP_GB, REBUILD_GB = 0.7, 1.4

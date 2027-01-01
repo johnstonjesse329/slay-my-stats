@@ -4,8 +4,8 @@ Reads the mod's raw event logs (one gzipped object per run, as the ingest Lambda
 stores them), derives the numbers with `derive_telemetry`, and sets them against
 the deck that walked into each fight.
 
-    aws s3 sync s3://slay-my-stats-gamma-data/telemetry/ telemetry_raw/
-    aws s3 sync s3://slay-my-stats-gamma-data/raw/ gamma_raw/
+    aws s3 sync s3://slay-my-stats-data/telemetry/ telemetry_raw/
+    aws s3 sync s3://slay-my-stats-data/raw/ gamma_raw/
     python telemetry_report.py [--run <start time>]
 
 Three sections:
