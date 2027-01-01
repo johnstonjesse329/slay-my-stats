@@ -5,8 +5,10 @@ import gzip
 import hashlib
 import io
 import json
+import os
 import re
 import shutil
+import subprocess
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -16,9 +18,11 @@ import pytest
 import check_published as cp
 import daily_data_check as ddc
 import install_s3_ledger
+import local_game_data
 import run as site_parser
 import run_lock
 import test_check_published as made
+import whats_at
 from number_checks.registry import all_rules
 from test_check_published import made_up_key  # noqa: F401  (autouse)
 
@@ -790,3 +794,238 @@ def test_a_scheduled_check_waits_for_a_listed_one_only(tmp_path, holder, rc_want
         if left:
             other.drop()
     assert (folder / "check.holder").read_text(encoding="utf-8") == ("daily" if rc_wanted == 0 else holder)
+
+
+# --- the scheduled check runs the code that is live on prod
+
+def sh(cwd, *args):
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
+                          cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+# what a second start is here: it records how it was started, whether the lock was free, and exits 7
+SECOND = f"""import json, os, sys
+sys.path.insert(0, {str(Path(ddc.__file__).parent)!r})
+import run_lock
+from pathlib import Path
+home = Path.cwd().parent / "repo"
+results = home / "local_data" / "daily_data_check"
+free = run_lock._Lock(results / "check.lock").try_take()
+last = results / "last.json"
+saw = json.loads(last.read_text()) if last.is_file() else None
+(Path.cwd().parent / "second.json").write_text(json.dumps(
+    {{"argv": sys.argv[1:], "free": free, "saw": saw, "handed": json.loads(os.environ["{ddc.RESTARTED}"])}}))
+last.write_text('{{"status": "finished", "verdict": "failed"}}')  # as a real check writes its result
+sys.exit(7)
+"""
+
+
+class Repos:
+    """An origin, the repo folder and the daily worktree at `first`; `live` is what the faked build stamp says."""
+
+    def __init__(self, base):
+        self.base, self.main, self.wt = base, base / "repo", base / "smst-daily-tests"
+        sh(base, "init", "-q", "--bare", "-b", "main", "origin.git")
+        sh(base, "clone", "-q", "origin.git", "repo")
+        (self.main / "tools").mkdir()
+        (self.main / "tools" / "worktree_setup.py").write_text("")
+        (self.main / "tools" / "daily_data_check.py").write_text(SECOND)
+        (self.main / ".gitignore").write_text("local_data/\n" + "".join(
+            f"{d}/\n" for d in local_game_data.RUN_LOG_DIRS))
+        self.first = self.commit("one")
+        sh(self.main, "worktree", "add", "-q", "--detach", str(self.wt))
+        self.live, self.reads = self.first, 0
+        for folder in local_game_data.RUN_LOG_DIRS:  # ignored data the move copies in
+            (self.main / folder / "1").mkdir(parents=True)
+            (self.main / folder / "1" / "r.json").write_text("{}")
+
+    def commit(self, text, repo=None):
+        repo = repo or self.main
+        (repo / "a.txt").write_text(text)
+        sh(repo, "add", "-A")
+        sh(repo, "commit", "-qm", text)
+        sh(repo, "push", "-q", "origin", "HEAD:main")
+        return sh(repo, "rev-parse", "HEAD")
+
+    def pushed_elsewhere(self):
+        sh(self.base, "clone", "-q", "origin.git", "other")
+        return self.commit("from elsewhere", self.base / "other")
+
+    def stamp(self, stage):
+        assert stage == "prod"
+        self.reads += 1
+        if self.live is None:
+            raise whats_at.Unverified("the stamp did not answer")
+        return {"commit": self.live}
+
+    def head(self):
+        return sh(self.wt, "rev-parse", "HEAD")
+
+    def check(self, argv=("--all",), root=None, objects=None):
+        shown = []
+        rc = ddc.main(list(argv), root=root or self.wt, client=FakeS3(objects or bucket()),
+                      popup=lambda *a: shown.append(a[1]), workers=0, home=self.main, cache_root=self.base / "cache",
+                      sleep=lambda s: None, deploy_lock=self.base / "deploy.lock", db=FakeDB())
+        return rc, shown
+
+    def file(self, name):
+        return ddc.results_dir(self.main) / name
+
+    def last(self):
+        return json.loads(self.file("last.json").read_text(encoding="utf-8"))
+
+    def log(self):
+        return "".join(p.read_text(encoding="utf-8") for p in ddc.results_dir(self.main).glob("*.log"))
+
+
+@pytest.fixture
+def repos(tmp_path, monkeypatch):
+    monkeypatch.delenv(ddc.RESTARTED, raising=False)
+    made_repos = Repos(tmp_path)
+    monkeypatch.setattr(whats_at, "read_stamp", made_repos.stamp)
+    return made_repos
+
+
+def test_it_moves_to_the_live_commit_fetching_it_not_to_main(repos):
+    live = repos.pushed_elsewhere()
+    newer = repos.commit("newer than live", repos.base / "other")
+    repos.live = live
+    assert ddc.follow_live(repos.wt, repos.main) == ddc.Followed(live, "", True)
+    assert repos.head() == live != newer
+
+
+def test_an_unchanged_head_does_not_start_again(repos):
+    repos.commit("main is ahead of live")
+    rc, shown = repos.check()
+    assert (rc, shown, repos.head()) == (0, [], repos.first)
+    assert not (repos.base / "second.json").exists()
+    assert repos.last()["commit"] == repos.first and f"Commit: {repos.first[:7]}\n" in repos.log()
+
+
+def test_a_moved_head_starts_the_check_again_once_with_the_lock_free(repos):
+    repos.live = repos.commit("two")
+    folder = ddc.results_dir(repos.main)
+    folder.mkdir(parents=True)
+    repos.file("last.json").write_text('{"status": "finished", "verdict": "passed"}', encoding="utf-8")
+    rc, shown = repos.check(("--all", "--no-popup"))
+    assert (rc, shown, repos.head()) == (7, [], repos.live)
+    second = json.loads((repos.base / "second.json").read_text())
+    assert second == {"argv": ["--all", "--no-popup"], "free": True, "handed": {"stuck": "", "told": False},
+                      "saw": {"status": "finished", "verdict": "passed"}}  # the first start left it as it was
+
+
+def test_the_second_start_neither_moves_nor_starts_another(repos, monkeypatch):
+    repos.live = repos.commit("live moved again")
+    monkeypatch.setenv(ddc.RESTARTED, json.dumps({"stuck": "", "told": False}))
+    rc, shown = repos.check()
+    assert (rc, shown, repos.head(), repos.reads) == (0, [], repos.first, 0)
+    assert not (repos.base / "second.json").exists() and ddc.RESTARTED not in os.environ
+
+
+def test_an_unfinished_previous_check_is_said_once_over_both_starts(repos, monkeypatch):
+    repos.live = repos.commit("two")
+    ddc.results_dir(repos.main).mkdir(parents=True)
+    repos.file("last.json").write_text('{"status": "running", "started": "2026-01-01T00:00:00+00:00"}',
+                                       encoding="utf-8")
+    rc, shown = repos.check()
+    handed = json.loads((repos.base / "second.json").read_text())["handed"]
+    assert len(shown) == 1 and "did not finish" in shown[0] and handed["told"] is True
+    monkeypatch.setenv(ddc.RESTARTED, json.dumps(handed))
+    assert repos.check()[1] == []
+
+
+def test_a_second_start_that_dies_at_once_pops_up(repos):
+    repos.live = repos.commit("two")
+    (repos.main / "tools" / "daily_data_check.py").write_text("import no_such_module\n")
+    repos.live = repos.commit("broken")
+    rc, shown = repos.check()
+    assert rc == 1 and len(shown) == 1 and f"Commit: {repos.live[:7]}" in shown[0]
+
+
+def test_a_start_that_cannot_be_made_checks_here_and_says_so(repos, monkeypatch):
+    repos.live = repos.commit("two")
+
+    def broken(*a):
+        raise OSError("no")
+
+    monkeypatch.setattr(ddc, "restart", broken)
+    rc, shown = repos.check()
+    assert rc == 0 and len(shown) == 1 and repos.last()["verdict"] == "passed"
+    assert "could not start again" in repos.log()
+
+
+def no_stamp(repos):
+    repos.live = None
+
+
+def unknown_commit(repos):
+    repos.live = "0" * 40
+
+
+def dirty(repos):
+    repos.live = repos.commit("two")
+    (repos.wt / "a.txt").write_text("changed")
+
+
+def on_a_branch(repos):
+    repos.live = repos.commit("two")
+    sh(repos.wt, "checkout", "-q", "-b", "mine")
+
+
+def no_origin(repos):
+    repos.live = repos.commit("two")
+    (repos.base / "origin.git").rename(repos.base / "gone.git")
+
+
+@pytest.mark.parametrize("break_it", [no_stamp, unknown_commit, dirty, on_a_branch, no_origin])
+def test_a_check_that_cannot_move_still_runs_and_always_pops_up(repos, break_it):
+    break_it(repos)
+    for _ in range(2):  # shown every time, not once
+        rc, shown = repos.check()
+        assert (rc, repos.head(), repos.last()["verdict"]) == (0, repos.first, "passed")
+        assert [x.splitlines()[:2] for x in shown] == [["Daily data check: passed", f"Commit: {repos.first[:7]}"]]
+        assert len(shown[0].splitlines()) == 3
+    assert "WARNING: COULD NOT MOVE TO THE LIVE COMMIT" in repos.log()
+    assert f"RUNNING THE CHECK AT COMMIT {repos.first[:7]}" in repos.log()
+    assert not (repos.base / "second.json").exists()
+
+
+def test_a_failed_setup_after_the_move_is_handed_to_the_second_start(repos, monkeypatch):
+    (repos.main / "tools" / "worktree_setup.py").write_text("raise SystemExit(1)\n")
+    repos.live = repos.commit("setup breaks")
+    assert repos.check()[0] == 7
+    handed = json.loads((repos.base / "second.json").read_text())["handed"]
+    assert "CalledProcessError" in handed["stuck"]
+    monkeypatch.setenv(ddc.RESTARTED, json.dumps(handed))
+    rc, shown = repos.check()
+    assert rc == 0 and f"Commit: {repos.live[:7]}" in shown[0]
+    assert f"RUNNING THE CHECK AT COMMIT {repos.live[:7]}" in repos.log()
+
+
+@pytest.mark.parametrize("where", ["repo", "another"])
+def test_another_folder_is_not_moved_and_that_is_not_a_failure(repos, where):
+    root = repos.main
+    if where == "another":
+        root = repos.base / "another"
+        sh(repos.main, "worktree", "add", "-q", "--detach", str(root))
+    at = sh(root, "rev-parse", "HEAD")
+    repos.live = repos.pushed_elsewhere()
+    rc, shown = repos.check(root=root)
+    assert (rc, shown, repos.reads, sh(root, "rev-parse", "HEAD")) == (0, [], 0, at)
+    assert repos.last()["commit"] == at
+
+
+@pytest.mark.parametrize("how", ["--runs", "--runs-file"])
+def test_a_listed_check_moves_nothing(repos, how):
+    repos.live = repos.commit("two")
+    named = f"{made.SLUG}:{made.TS}"
+    if how == "--runs-file":
+        (repos.base / "runs.txt").write_text(named)
+        named = str(repos.base / "runs.txt")
+    repos.check((how, named))
+    assert (repos.head(), repos.reads) == (repos.first, 0) and not (repos.base / "second.json").exists()
+
+
+def test_a_failure_popup_names_the_commit(repos):
+    rc, shown = repos.check(objects=bucket(wrong_page()))
+    assert rc == 1 and len(shown) == 1 and f"\nCommit: {repos.first[:7]}\nLog: " in shown[0]

@@ -352,7 +352,7 @@ def run_once(data: Path, aside: set, home: Path, cache: Path, daily: bool, patch
         return item(f)
 
     mine = [(ddc, "fetch_data", fetch_data), (ddc, "write_votes", lambda *a: None), (ddc, "connect", no_aws),
-            (ddc, "connect_votes", no_aws), (ddc, "follow_main", lambda *a: None), (ddc, "check", full),
+            (ddc, "connect_votes", no_aws), (ddc, "follow_live", lambda *a: ddc.Followed()), (ddc, "check", full),
             (ddc, "item", noted), (scoped_check, "judge", scoped)]
     said = io.StringIO()
     with patched([*patches, *mine]), contextlib.redirect_stdout(said):
