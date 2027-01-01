@@ -36,6 +36,18 @@ import digest_html  # noqa: E402
 import snapshots  # noqa: E402
 import health  # noqa: E402
 import feedback  # noqa: E402
+import fixture_ids  # noqa: E402
+
+_IDS = fixture_ids.table("ENCOUNTER.SHOP", "ENCOUNTER.TOAD", "ENCOUNTER.X", "EVENT.BUTT_WALL")  # made-up IDs of these fixtures
+
+
+def setUpModule():
+    _IDS.start()
+
+
+def tearDownModule():
+    _IDS.stop()
+
 
 STEAM_ID = "76561198000000001"
 NOW = 1_800_000_000.0
@@ -2143,11 +2155,13 @@ class ShorterCopyTests(Uploads, unittest.TestCase):
                 self.assertEqual(bool(got.get("measured")), not full_health)
 
     def rebuilt_after(self, full):
+        self.ingest(body_of(self.copy(self.LOG[:4])))  # what the shorter copy gives on its own
+        newest = self.figures()
+        self.assertTrue(newest["measured"] and newest["records"])
+        self.store = MemStore()
         self.ingest(body_of(full))
         fuller = self.figures()
         self.ingest(body_of(self.copy(self.LOG[:4])), now=NOW + 120)
-        newest = self.figures()
-        self.assertTrue(newest["measured"] and newest["records"])
         handler.rebuild_profile(self.store, STEAM_ID)
         return fuller, newest, self.figures()
 
@@ -2155,6 +2169,16 @@ class ShorterCopyTests(Uploads, unittest.TestCase):
         _, newest, got = self.rebuilt_after(self.copy([("turn0", {})] * 6))  # a fuller log without the fight
         self.assertEqual(got["measured"], newest["measured"])
         self.assertLessEqual(set(newest["records"]), set(got["records"] or {}))
+
+    def test_a_rebuild_keeps_a_row_only_the_stored_log_has(self):
+        self.ingest(body_of(self.copy(self.LOG)))
+        full = self.figures()
+        self.assertTrue(full["measured"])
+        self.store.delete(self.last_key)  # the stored log is now fuller than every raw copy
+        for n, events in enumerate((self.LOG[:2], self.LOG[:1]), 1):
+            self.ingest(body_of(self.copy(events)), now=NOW + 120 * n)
+        handler.rebuild_profile(self.store, STEAM_ID)
+        self.assertEqual(self.figures(), full)
 
     def test_a_fight_the_fuller_log_calls_incomplete_is_not_published(self):
         full = self.copy(self.LOG)
@@ -2182,7 +2206,6 @@ class ShorterCopyTests(Uploads, unittest.TestCase):
         self.assertTrue(handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 240, lookup_name=named("Mr. Bean!"))["new"])
         self.assertEqual(self.figures(), full)
 
-    @unittest.expectedFailure  # open gap: an upload replaces the run with its own parse; a rebuild brings them back
     def test_an_upload_without_the_log_keeps_the_published_figures(self):
         self.ingest(body_of(self.copy(self.LOG)))
         full = self.figures()

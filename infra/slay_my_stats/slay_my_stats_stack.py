@@ -73,6 +73,14 @@ RESOLVER_PY = Path(__file__).resolve().parents[2] / "tools" / "game_data_resolve
 # newer patch are held back (tools/build_known_ids.py).
 IDS_PY = Path(__file__).resolve().parents[2] / "tools" / "build_known_ids.py"
 RELIC_DATA = Path(__file__).resolve().parents[2] / "relic_data.json"
+# The second table of real content, run_ids.json (tools/build_run_ids.py), and what only it is cut from.
+RUN_IDS_PY = Path(__file__).resolve().parents[2] / "tools" / "build_run_ids.py"
+EXTRACT_IDS_PY = Path(__file__).resolve().parents[2] / "tools" / "extract_game_ids.py"
+GAME_IDS = Path(__file__).resolve().parents[2] / "game_ids.json"
+UNSETTLED_IDS = Path(__file__).resolve().parents[2] / "tools" / "unsettled_ids.json"
+POTION_DATA = Path(__file__).resolve().parents[2] / "potion_data.json"
+ENCHANTMENT_DATA = Path(__file__).resolve().parents[2] / "enchantments_data.json"
+ENCOUNTER_SLOTS = Path(__file__).resolve().parents[2] / "encounter_slots.json"
 # The game version the card data is from (gitignored, written by tools/refresh_game_data.py);
 # the digest flags uploads from a newer build.
 PROVENANCE = Path(__file__).resolve().parents[2] / "data_provenance.json"
@@ -152,6 +160,13 @@ class _CopyIngestSources:
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
             mod.write(Path(output_dir) / "known_ids.json")
+            # Raises on a missing or empty kind, or an extraction older than the newest snapshot: the
+            # bundle then fails rather than ship a partial table.
+            sys.path.insert(0, str(RUN_IDS_PY.parent))
+            spec = importlib.util.spec_from_file_location("build_run_ids", RUN_IDS_PY)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            mod.write(Path(output_dir) / "run_ids.json")
         # The game version the digest compares uploads' builds with; null when unknown.
         version = None
         try:
@@ -364,6 +379,7 @@ def _ingest_asset_hash() -> str:
     for p in (*sorted(INGEST_DIR.glob("*.py")), *INGEST_COPIED_REQUIRED, *INGEST_COPIED_OPTIONAL,
               *INGEST_COPIED_TOOLS, CARDS_PY, CARD_DATA,
               IDS_PY, RELIC_DATA, RETIRED_IDS, EVENT_CATALOG, PROVENANCE,
+              RUN_IDS_PY, EXTRACT_IDS_PY, GAME_IDS, UNSETTLED_IDS, POTION_DATA, ENCHANTMENT_DATA, ENCOUNTER_SLOTS,
               PICK_CARDS_PY, PICK_SOLVES, RESOLVER_PY,
               *sorted((RESOLVER_PY.parents[1] / "game_builds").glob("*.json")),  # the per-build card tables
               *SYNERGY_SOURCES):

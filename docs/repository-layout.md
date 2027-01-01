@@ -110,6 +110,10 @@ slay-my-stats/
 │   ├── build_measured_cards.py  card costs and junk per game build for the ingest Lambda, cut from game_builds/ at bundle time
 │   ├── build_known_ids.py   the game's characters, cards and relics for the ingest Lambda, cut at bundle time
 │   ├── retired_ids.json     content the game has since removed, still in older runs
+│   ├── extract_game_ids.py  every content ID in the game source, into the ignored game_ids.json
+│   ├── build_run_ids.py     the second table of real content (run_ids.json), cut at bundle time
+│   ├── unsettled_ids.json   IDs seen in runs, not shown to be a mod's, that count as real
+│   ├── modded_ids_dry_run.py what the off-game content check would catch in a local site copy
 │   ├── find_unknown_ids.py  lists what held runs name, from raw/
 │   ├── remove_profile.py    take a profile off the site
 │   ├── remove_runs.py       take single runs (by ts) off a profile

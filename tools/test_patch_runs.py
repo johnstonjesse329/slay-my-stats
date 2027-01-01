@@ -287,7 +287,9 @@ class PatchRuns(unittest.TestCase):
         manifest = patch_runs.plan(store, self.items(), "test", OLD, self.baseline, compared)
         patch_runs.apply(store, manifest, self.journal)
         self.assertEqual(patch_runs.verify(store, manifest), [])
-        self.assertEqual(patch_runs.undo(store, manifest, self.journal), [])
+        # the fake's errors stand in for botocore's, which the undo's rebuild-marker read catches
+        with patch("botocore.exceptions.ClientError", test_blob_cache._ClientError):
+            self.assertEqual(patch_runs.undo(store, manifest, self.journal), [])
         said = io.StringIO()
         with patch.object(patch_runs.handler, "S3Store", side_effect=AssertionError("opened")), \
                 redirect_stderr(said), self.assertRaises(SystemExit):
@@ -434,7 +436,7 @@ class PatchRuns(unittest.TestCase):
         self.store.put(key, handler._pack({"v": 3, "log": [{"k": "x"}]}), {}, None)
         cut = self.record(A)
         self.edit(A, logCut={"floor": 1, "reason": "planted"})
-        figures = ([{"floor": 1}], {"most": 2}, {})
+        figures = ([{"floor": 1}], {"most": 2}, {}, [])
         items = [{"slug": self.slug, "ts": A, "set": {"planted": 1, "measured": figures[0], "records": figures[1]},
                   "unset": ["logCut"]}, *self.set_items(B)]
         self.assertNotIn("logCut", cut)
@@ -734,6 +736,54 @@ class PatchRuns(unittest.TestCase):
         live._s3, live._bucket = s3, "bucket"
         cache = patch_runs.blob_cache.BlobCache(self.folder / "cache")
         return s3, patch_runs.blob_cache.attach(live, cache, revalidate=True)
+
+    def synced_bucket(self):
+        """(fake S3, attach function) with a synced folder holding the bucket as it is now."""
+        s3, _ = self.bucket()
+        copy = self.folder / "synced"
+        for key, (body, _, _) in s3.objects.items():
+            (copy / key).parent.mkdir(parents=True, exist_ok=True)
+            (copy / key).write_bytes(body)
+
+        def attach():
+            live = handler.S3Store.__new__(handler.S3Store)
+            live._s3, live._bucket = s3, "bucket"
+            cache = patch_runs.blob_cache.BlobCache(self.folder / "empty-cache")
+            return patch_runs.blob_cache.attach(live, cache, revalidate=True, synced=copy)
+
+        return s3, attach
+
+    def test_an_unchanged_object_is_read_from_the_synced_copy_and_a_changed_one_is_fetched(self):
+        s3, attach = self.synced_bucket()
+        compared = self.compare()
+        s3.gets, s3.fetched = 0, []
+        manifest = patch_runs.plan(attach(), self.items(), "test", OLD, self.baseline, compared)
+        self.assertEqual(s3.fetched, [])
+        key = handler.blob_key(self.slug)
+        s3.set(key, handler._pack({**handler._unpack(s3.objects[key][0]), "name": "renamed"}))
+        store = attach()
+        self.assertEqual(handler._unpack(store.get(key)[0])["name"], "renamed")
+        self.assertEqual(s3.fetched, [key])
+        s3.set(key, (self.folder / "synced" / key).read_bytes())  # back as planned
+        store = attach()
+        patch_runs.apply(store, manifest, self.journal)
+        self.assertEqual(patch_runs.verify(attach(), manifest), [])
+        self.assertEqual(patch_runs.undo(attach(), manifest, self.journal), [])
+
+    def test_a_record_changed_since_the_synced_copy_is_still_refused(self):
+        s3, attach = self.synced_bucket()
+        compared = self.compare()
+        manifest = patch_runs.plan(attach(), self.items(), "test", OLD, self.baseline, compared)
+        key = handler.month_key(self.slug, handler.month_of(A))
+        doc = handler._unpack(s3.objects[key][0])
+        doc["runs"][0]["drifted"] = 1
+        s3.set(key, handler._pack(doc))
+        with self.assertRaisesRegex(patch_runs.Stop, "changed since the comparison"):
+            patch_runs.plan(attach(), self.items(), "test", OLD, self.baseline, compared)
+        before = dict(s3.objects)
+        with self.assertRaisesRegex(patch_runs.Stop, "neither old nor new"):
+            patch_runs.apply(attach(), manifest, self.journal)
+        self.assertEqual(s3.objects, before)
 
     def test_stamp_writes_the_deploy_marker_only_when_nothing_is_owed(self):
         deploy = patch_runs.compare_runs.deploy

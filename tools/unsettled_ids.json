@@ -1,0 +1,22 @@
+{
+  "_about": "IDs seen in runs that no game file we have names, and that nothing shows come from a mod. They count as real game content (tools/build_run_ids.py). Take one out only once an older game build shows it was never in the game, or add its source.",
+  "ENCOUNTER.DOORMAKER_BOSS": "in many runs without gameplay mods",
+  "MONSTER.DOORMAKER": "the monster of ENCOUNTER.DOORMAKER_BOSS",
+  "ACT.THE_ENDING": "not shown to be a mod's",
+  "CARD.CARVE_REALITY": "not shown to be a mod's",
+  "MODIFIER.SHOOTING_STAR_MODIFIER": "not shown to be a mod's",
+  "ACT.SHAME_ACT": "no '-' namespace and no gameplay mod shared by the runs that name it",
+  "ACT.TREASURE_VAULT": "no '-' namespace and no gameplay mod shared by the runs that name it",
+  "CARD.WATCHER_SASH_WHIP": "no '-' namespace and no gameplay mod shared by the runs that name it",
+  "CARD.YUI_CARD_EXPANSION_CARD_AMULET": "no '-' namespace and no gameplay mod shared by the runs that name it",
+  "CARD.YUI_CARD_EXPANSION_CARD_ELEGANT_MOOD": "no '-' namespace and no gameplay mod shared by the runs that name it",
+  "CARD.YUI_CARD_EXPANSION_CARD_LANTERN_BEARER": "no '-' namespace and no gameplay mod shared by the runs that name it",
+  "CARD.YUI_CARD_EXPANSION_CARD_SLAP": "no '-' namespace and no gameplay mod shared by the runs that name it",
+  "MODIFIER.HARD_CARRY_MODIFIER": "no '-' namespace and no gameplay mod shared by the runs that name it",
+  "MODIFIER.THINGS_CROSSROADS": "no '-' namespace and no gameplay mod shared by the runs that name it",
+  "MODIFIER.ULTIMATE_FORM_MODIFIER": "no '-' namespace and no gameplay mod shared by the runs that name it",
+  "POTION.YUI_SPIRE_EXPANSION_POTION_LEMONADE": "no '-' namespace and no gameplay mod shared by the runs that name it",
+  "RELIC.RANDOM_FORGE_SHOP_RELIC": "no '-' namespace and no gameplay mod shared by the runs that name it",
+  "RELIC.UNDYING_UPGRADE_RUNE": "no '-' namespace and no gameplay mod shared by the runs that name it",
+  "RELIC.VAMPIRE_CRAWLERS_QUICK_DRAW_GEM_RELIC": "no '-' namespace and no gameplay mod shared by the runs that name it"
+}

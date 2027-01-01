@@ -112,6 +112,7 @@ NOT_TREE_SCAN = {
     "tools/test_game_builds.py": "lists temp folders",
     "tools/test_derive_card_shop.py": "globs the untracked game_builds snapshots",
     "tools/test_run_tests.py": "globs its temp folders",
+    "tools/test_golive.py": "ls-tree on its temp git repos",
 }
 
 # Full suite even though some could be traced: everything depends on them, or they decide what runs.
@@ -148,6 +149,7 @@ WORKFLOW = (
         "auto_queue",
         "auto_snapshot",
         "blob_cache",
+        "build_run_ids",
         "build_showcase",
         "build_watch",
         "check_domains",
@@ -165,6 +167,7 @@ WORKFLOW = (
         "deploy",
         "detach",
         "diff_game_data",
+        "extract_game_ids",
         "game_builds",
         "game_data_resolver",
         "golive",

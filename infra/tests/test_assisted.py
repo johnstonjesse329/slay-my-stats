@@ -20,6 +20,18 @@ import benchmark  # noqa: E402
 import handler  # noqa: E402
 import run  # noqa: E402
 import test_benchmark as tb  # noqa: E402
+import fixture_ids  # noqa: E402
+
+_IDS = fixture_ids.table("CARD.A", "ENCOUNTER.A", "MONSTER.X", unknown_too=True)  # made-up IDs of these fixtures
+
+
+def setUpModule():
+    _IDS.start()
+
+
+def tearDownModule():
+    _IDS.stop()
+
 from test_ingest import (ATK_ID, NOW, PAL_ID, STEAM_ID, Uploads, body_of, coop_copy, fake_presign,  # noqa: E402
                          minimal_run)
 

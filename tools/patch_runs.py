@@ -15,7 +15,9 @@ manifest (_version_one). The code for them stays, switched off by FULL_VERSION, 
 is said of them below applies to that code.
 
 F is a folder copy of the data store; --bucket NAME instead of --data works on S3 (reads go through
-tools/blob_cache.py; apply, stamp and undo then also need --confirm-write). ops.json is the --out of
+tools/blob_cache.py; apply, stamp and undo then also need --confirm-write). An object the synced copy of the
+bucket (smst-s3-cache/<stage> beside the repo folder, or SMST_S3_CACHE) holds at the listed ETag is read from
+there and not downloaded. ops.json is the --out of
 tools/compare_runs.py; then --compare is not needed. The full version also takes a reviewed list of
 {"slug", "ts", "set": {...}} / {"slug", "ts", "remove": true}, each with an optional "old_hash" and "unset":
 [fields to drop], and then --compare gives the comparison. The tool never picks runs. A listed record the raw
@@ -75,6 +77,7 @@ import handler  # noqa: E402
 import rebuild_profiles  # noqa: E402
 import rebuild_scope  # noqa: E402
 import shared_dir_store  # noqa: E402
+import worktree_setup  # noqa: E402
 
 FULL_VERSION = False  # test-only switch; see _version_one
 TRIES = 5
@@ -134,8 +137,11 @@ class _Tracked(compare_runs.Overlay):
             self.seen[key] = self.base.etag(key)
 
     def get(self, key):
-        self._note(key)
-        return super().get(key)
+        if key in self.written or key in self.gone:
+            return super().get(key)
+        got = super().get(key)
+        self.seen.setdefault(key, got[2] if got else None)  # of what was read: no second request
+        return got
 
     def etag(self, key):
         self._note(key)
@@ -144,6 +150,7 @@ class _Tracked(compare_runs.Overlay):
 
 def _changes(store, work) -> tuple[_Tracked, list]:
     """(overlay after work(overlay), keys whose content would differ from the store)."""
+    _scope(store)  # listings no older than what work reads first
     over = _Tracked(store)
     with contextlib.redirect_stdout(io.StringIO()):
         work(over)
@@ -1027,7 +1034,7 @@ def _marker_gate(store, manifest, known: str) -> tuple | None:
         return s3, etag, None
     old = previous if isinstance(previous, dict) else {}
     owed = (old.get("patch_owed") == inputs and old.get("parser_version") == manifest["old_parser"]
-            and all(old.get(k) == inputs[k] for k in ("derivation", "stats_layout")))
+            and all(old.get(k) == inputs.get(k) for k in ("derivation", "stats_layout")))
     rolled = bool(old.get("rolled_back")) and all(old.get(k) == v for k, v in inputs.items())
     if not mine or old.get("reason") == deploy.UNFINISHED or not (owed or rolled):
         raise Stop("not stamped: the deploy's rebuild marker does not show this code as deployed "
@@ -1063,7 +1070,7 @@ def stamp(store, manifest, journal=None) -> tuple[int, int, bool]:
     if manifest["parser"] != handler.run.PARSER_VERSION:
         raise Stop("the manifest was planned with another parser")
     marker = store.etag(rebuild_scope.SIDECAR_KEY)
-    ctx = rebuild_scope.Context(manifest["parser"], handler.known_ids_digest(), handler.known_ids())
+    ctx = rebuild_scope.Context(manifest["parser"], handler.known_ids_digest(), handler.table_ids())
     if ctx.new_hash is None:
         raise Stop("no known-ID table here, so nothing can be stamped")
     gate = _marker_gate(store, manifest, ctx.new_hash)
@@ -1126,6 +1133,20 @@ def stamp(store, manifest, journal=None) -> tuple[int, int, bool]:
     return moved, left, True
 
 
+def synced_folder(bucket: str) -> Path | None:
+    """The synced copy of a stage's data bucket (tools/s3_cache.py), which may be out of date."""
+    stage = next((s for s, b in compare_runs.deploy.DATA_BUCKETS.items() if b == bucket), None)
+    root = os.environ.get("SMST_S3_CACHE") or worktree_setup.main_checkout(_ROOT).parent / "smst-s3-cache"
+    return Path(root) / stage if stage else None
+
+
+def _report_reads(store) -> None:
+    reads = getattr(store, "reads", None)
+    if reads:
+        print(f"objects from the synced copy {len(reads.from_synced)}, downloaded {len(reads.fetched)}",
+              file=sys.stderr)
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("command", choices=("seed-baseline", "plan", "apply", "undo", "verify", "stamp"))
@@ -1161,9 +1182,11 @@ def main(argv=None) -> int:
         return 2
     cpu_affinity.avoid_cpu0()
     read = lambda path: json.loads(path.read_text(encoding="utf-8"))
+    store = None
     try:
         if args.bucket:
-            store = blob_cache.attach(handler.S3Store(args.bucket), revalidate=writes)
+            store = blob_cache.attach(handler.S3Store(args.bucket), revalidate=writes,
+                                      synced=synced_folder(args.bucket))
         else:
             store = shared_dir_store.SharedDirStore(handler.DirStore(args.data), args.data)
         if args.command == "seed-baseline":
@@ -1203,6 +1226,8 @@ def main(argv=None) -> int:
     except Exception as e:  # noqa: BLE001 -- the type only: a message or key can hold a Steam ID
         print(f"Cannot run: {type(e).__name__}")
         return 2
+    finally:
+        _report_reads(store)
     return 0
 
 

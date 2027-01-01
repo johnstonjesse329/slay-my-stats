@@ -375,6 +375,33 @@ flag (`merge_runs` writes `assisted`; `run.run_is_assisted` is the one reader). 
 a recount (`OFFERS_VERSION` makes the deploy run one; no parser bump), and `tools/run_db.py` marks them with
 `runs.assisted` and leaves them out of `solo_standard`.
 
+### Runs naming content the game doesn't have
+
+A second check (`modded.py`) reads every ID a run file names, wherever it is: every player's deck, relics and
+potions, everything offered, bought or removed, encounters, monsters, modifiers, acts, enchantments and
+afflictions. The mod's own `slay_my_stats_*` report is not read, and `NONE` and `DEPRECATED` placeholders pass. An ID
+is real when it is in the known list below or in `run_ids.json`, a second table bundled with the Lambda
+(`tools/build_run_ids.py`: the game source's IDs in `game_ids.json`, from `tools/extract_game_ids.py`, the game data files,
+every build snapshot, `tools/retired_ids.json` and `tools/unsettled_ids.json`, IDs not shown to be a mod's). The
+bundle build fails when a kind is missing or the extraction is older than the newest snapshot. If the table is missing
+or unreadable while running, nothing is flagged and a `run_ids_failed` line is logged. As with held runs, a build with
+no game data and no gameplay mod holds nothing ("no coverage"). Ancient options that are not relics (Blitz, Neow's
+modifier options, Orobas's locked option) are not read as relic offers.
+Known gap: a card named only in the mod's combat event log (`telemetry.log[].a.card`) is not caught, because catching
+it would take a new read of the log (the nightly benchmark does not read a lost run's log).
+
+A run only this check catches is held, like the runs below: not on the profile, in no figure or link, kept in `raw/`.
+The IDs go in the summary's `built.offgame` (and `built.held`), written by every upload that holds something, also one
+that adds no run. A deploy that changes the known list rebuilds the profiles it affects. A change to `run_ids.json` alone makes a
+deploy rebuild nothing: runs held for an ID added there are published by a scoped rebuild run by hand
+(`tools/rebuild_profiles.py --scoped`) or by a later deploy that rebuilds for another reason (`tools/patch_runs.py`
+cannot add a run). A record already published stays published, as with any held run. `check_published.py`'s
+`modded_content` rule, in the daily data check, fails on a counted run with an ID in neither table. `python
+tools/modded_ids_dry_run.py <site copy> --out <folder>` lists those runs (`patch-list.json`).
+
+Release step, once: after the first ship, take the published runs on that list down with the separate patch tool
+(a rebuild then keeps them held). The daily data check stays red until then.
+
 ### Held runs
 
 A reference for investigated missing IDs is kept in [tools/held-run-sources.md](../tools/held-run-sources.md).
@@ -572,10 +599,18 @@ with `--bucket slay-my-stats-data` (needs AWS credentials). Each has `--dry-run`
   carries `turnPeakBySlot` (per directed pair, the most damage and block one player added for another within one turn,
   with that turn) and `cardsGivenBySlot` (cards a seat
   generated into or handed to another seat, each card once); a turn is the number the `turn0` events carry. Old
-  logs have none of these keys. A full rebuild (`tools/rebuild.py`) re-reads each raw upload's own log. Where a run's
-  latest upload has a shorter log than an earlier one, or none, the figures are read from the stored log, which is the
-  fullest; runs with no raw copy need `--measured --all` to pick them up from the stored telemetry. An upload itself
-  does not do this yet: a run sent again without its log loses these figures until the next full rebuild.
+  logs have none of these keys. A full rebuild (`tools/rebuild.py`) re-reads each raw upload's own log. Copies of one
+  run are combined as uploads combine them (below). Where the latest copy's log is shorter than an earlier one's and
+  that earlier copy is the same play, the latest copy is first read from the stored log, which is the fullest, and then
+  does not count as a shorter log. Runs
+  with no raw copy need `--measured --all` to pick them up from the stored telemetry.
+- A run sent again (`handler.combine`, used by uploads and rebuilds) takes the newer copy, except that a poorer copy
+  removes nothing. An older snapshot of the run changes nothing. Where both copies played the same floors the same
+  way, a copy with no log, or a shorter log than one seen before, keeps the log figures already there (adding those of
+  floors only it reaches), and help, maps and mods list what either copy has. Copies that went different ways, or that
+  are equally long with a different result, carry nothing over. A multiplayer link is taken only from a copy with the
+  kept record's floor and result. The daily check (`copies_kept` in `tools/check_published.py`) fails a published run
+  that lacks what an uploaded copy gives.
 - Run records (`run.records`, peaks from the mod's event log) and win badges (`run.badges`, from the .run file) are
   worked out at upload by `infra/lambda/ingest/records.py` for every player whose mod sends its log. Runs from before
   that get them on the next `tools/rebuild_profiles.py --all` (the kept upload has both). The badge art and text are

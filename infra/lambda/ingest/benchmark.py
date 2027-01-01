@@ -69,6 +69,7 @@ from handler import (ACTS_KEY, RAW_KEY_RE, STATS_KEY, IngestError, StoreConflict
                      telemetry_key)
 import measured
 import mod_pack
+import modded
 import pick_screens
 import records as run_records
 import showcase
@@ -114,7 +115,7 @@ def _code_version():
     h = hashlib.sha256(b"upload-cache-1")
     for path in (__file__, fight_demand.__file__, showcase.__file__, run_module.__file__, showcase._SYNERGY_FILE,
                  pick_screens.__file__, PICK_CARDS_FILE, measured.dt.__file__, measured.dt.fight_hp.__file__, measured.dt.fight_hp.CHECKED_FILE, measured.kept_log.__file__, measured.__file__, run_records.__file__,
-                 hall.__file__):
+                 hall.__file__, modded.__file__):
         try:
             h.update(Path(path).read_bytes())
         except Exception:  # noqa: BLE001 -- a missing file must never stop the job
@@ -124,6 +125,8 @@ def _code_version():
             h.update(inspect.getsource(getattr(handler_module, name)).encode())
         except Exception:  # noqa: BLE001 -- as above
             h.update(b"?")
+    # the two content tables that decide which copies are held
+    h.update(repr((sorted(handler_module.known_ids() or ()), sorted(modded.run_ids() or ()))).encode())
     # the limits the cleaning reads, which are not part of any function's source
     h.update(repr(sorted((k, v) for k, v in vars(handler_module).items()
                          if k.startswith("TELEMETRY_MAX_") or k == "MAX_SAFE_INT")).encode())
@@ -391,6 +394,10 @@ def _parse_upload(key, body, showcase_since, shared):
             # Profile ingestion refuses a history without an integer ascension (run.RunRejected), so such
             # a copy leaves the streak record of an earlier good copy alone.
             refused = type(raw.get("ascension")) is not int
+            # A held copy (content the game does not have) replaces nothing: the latest copy that is not
+            # held decides. An auto-play copy is still read, for its mark.
+            if not run_module.is_assisted_upload(raw) and (handler_module.unknown_ids(raw) or modded.offgame_ids(raw)):
+                continue
             if not (raw.get("map_point_history") and raw.get("players")):
                 entry = runs.setdefault(raw["start_time"], {})
                 if not refused:
