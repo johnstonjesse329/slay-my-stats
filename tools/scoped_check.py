@@ -488,33 +488,18 @@ def unscoped_rules() -> list:
     return sorted({r.name for r in cp.RULES} - per_run_rules() - set(STORED))
 
 
-def _totals_findings(data: Path, agg: dict, fed: set | None) -> tuple[list, int]:
-    """(failures of the site totals the changed runs feed, figures compared). fed None: every figure."""
+def _totals_findings(data: Path, agg: dict) -> tuple[list, int]:
+    """(failures of the site totals, figures compared): every figure, whichever runs changed."""
     import check_published as cp
     stats = cp.read_gz(data / "users" / "_stats.json.gz")
     path = data / "users" / "_stats_acts.json.gz"
     acts = cp.read_gz(path) if path.is_file() else None
     counted = Counter(agg)
-    names, tables, modes = set(), set(), set()
-    for key in fed or ():
-        if not isinstance(key, tuple):
-            names.add(key)
-        elif key[0] == "fastestWin":
-            modes.add(f"{key[1]}.records.fastestWin")
-        elif key[0] != "ran":
-            tables.add(".".join((key[0], key[1], "cardsSince" if key[2] == "cardsSinceNewest" else key[2], key[3])))
-
-    def wanted(name):
-        return (fed is None or name in names or name in modes or name.rsplit(".", 1)[0] in tables
-                or name.removesuffix(" identities") in tables or name.startswith("_stats"))
-
     compared, notes = cp.compare_totals(stats, acts, counted)
     candidates = [k for k in counted if isinstance(k, tuple) and k[0] == "fastestWin"]
     found, n = [], 0
     for figures in (compared, cp.slot_identities(stats, acts), cp.fastest_wins(stats, candidates)):
         for key, got, want in figures:
-            if not wanted(key):
-                continue
             n += 1
             if got != want and not (key.endswith("minutes") and abs(got - want) <= 0.5):
                 found.append({"rule": "site_totals", "run": "_stats", "ts": None, "version": "all", "field": key,
@@ -522,12 +507,12 @@ def _totals_findings(data: Path, agg: dict, fed: set | None) -> tuple[list, int]
     return found + notes, n
 
 
-def _stored_findings(data, index, agg, rules, fed, games, checked, passed, found) -> None:
+def _stored_findings(data, index, agg, rules, checked, passed, found) -> None:
     """The STORED rules over the stored counts. Reads the published site files, and no run's files."""
     import check_published as cp
     if "site_totals" in rules:
         with cp._guarded(checked, "site_totals"):
-            bad, n = _totals_findings(data, agg.get("site_totals", {}), fed)
+            bad, n = _totals_findings(data, agg.get("site_totals", {}))
             checked["site_totals"] += n
             passed["site_totals"] += n - len([f for f in bad if not f["unjudged"]])
             found += bad
@@ -543,7 +528,7 @@ def _stored_findings(data, index, agg, rules, fed, games, checked, passed, found
                         for p, info in index["players"].items() if info["slug"] and (info["months"] or runs.get(p))}
         else:
             partials = {}
-            for game in sorted(games, key=repr):
+            for game in sorted(agg.get(name, {}), key=repr):
                 for (pkey, _), item in sorted(agg.get(name, {}).get(game, {}).items(), key=repr):
                     partials.setdefault(pkey, []).append(item)
         cp._finish(data, cp.BY_NAME[name], partials, checked, passed, found)
@@ -620,7 +605,7 @@ def judge(folder: Path, work: Path, data: Path, etags: dict, baseline, explicit:
         new = contributions(index, diff, moved, stored & set(STORED), workers)
         for (pkey, ts), value in tallies(keep).items():
             new.setdefault(pkey, {}).setdefault(ts, {})["tally"] = value
-        fed, games, touched = set(), set(), []
+        touched = []
         for pkey, runs in sorted(moved.items()):
             mine = load_contrib(folder, pkey)
             for ts in sorted(runs, key=str):
@@ -633,8 +618,6 @@ def judge(folder: Path, work: Path, data: Path, etags: dict, baseline, explicit:
                 move(agg, pkey, ts, old, -1)
                 move(agg, pkey, ts, value, 1)
                 for part in (old, value):
-                    fed.update(part.get("site_totals", {}))
-                    games.update(item[0] for item in part.get("party_copies", []))
                     touched.append(part.get("tally", {}))
                 if value or stale:
                     mine[ts] = {**stale, **value}
@@ -642,12 +625,9 @@ def judge(folder: Path, work: Path, data: Path, etags: dict, baseline, explicit:
         totals_file_moved = any(before["keys"].get(k) != etags.get(k) for k in TOTALS_FILES)
         recheck = before.get("recheck_totals", False)  # a total failed last time: compare it again
         if moved or totals_file_moved or recheck:
-            every = not moved or recheck  # a recount with no run changed: compare every figure
-            if every:
-                games = set(agg.get("party_copies", {}))
+            if not moved or recheck:  # a recount with no run changed: every stored tally
                 touched.append(agg.get("tally", {}))
-            _stored_findings(data, index, agg, stored & set(STORED), None if every else fed, games,
-                             checked, passed, found)
+            _stored_findings(data, index, agg, stored & set(STORED), checked, passed, found)
             found += _tally_findings(agg, touched, stored, checked)
     index["agg"] = agg
     return {"checked": checked, "passed": passed, "found": found, "chosen": chosen, "index": index,

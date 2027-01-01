@@ -319,3 +319,11 @@ def test_a_patch_checks_exactly_the_runs_it_touched(monkeypatch):
     assert seen == [([("a", 1), ("b", 2)], "prod")]
     source = Path(patch_runs.__file__).read_text(encoding="utf-8")
     assert source.count("_check_changed(args, manifest)") == 4  # the definition, apply, stamp and undo
+
+
+def test_a_wrong_total_of_an_item_no_new_run_feeds_fails(tmp_path):
+    baseline(tmp_path, bucket())
+    wrong = totals(2)
+    wrong["solo"]["killers"] = {**wrong["solo"].get("killers", {}), "ENCOUNTER.NOBODY": 3}
+    rc, result, _, text, _ = run(tmp_path, {**bucket(second()), "users/_stats.json.gz": packed(wrong)})
+    assert rc == 1 and result["failures_by_rule"] == {"site_totals": 1}, text
