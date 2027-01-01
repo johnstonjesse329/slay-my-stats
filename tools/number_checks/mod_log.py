@@ -1545,7 +1545,12 @@ def _bare(v):
     return str(v).split(".", 1)[-1]
 
 
-def room_agrees(run, kind, floor, taken):
+def _relic_names(keys):
+    """The option names at the end of run file event keys; an option offering a relic is the relic's id."""
+    return {k[:-len(".title")].rpartition(".options.")[2] for k in keys if ".options." in k and k.endswith(".title")}
+
+
+def room_agrees(run, kind, floor, taken, options=()):
     """Whether the run file shows what was taken on an ancient, rest, event, treasure, reward or
     card-choosing screen; None where its lists cannot say."""
     stats = run.stats[floor - 1] if type(floor) is int and 0 < floor <= len(run.stats) else {}
@@ -1556,13 +1561,24 @@ def room_agrees(run, kind, floor, taken):
     party = party_of(run) > 1
     if kind == "rest":
         listed = stats.get("rest_site_choices")
-        return None if not listed or "PROCEED" in taken else set(taken) <= set(listed)
+        if not listed or "PROCEED" in taken:
+            return None
+        # A floor can hold two rest screens (Miniature Tent): the choice must also be one this screen offered.
+        return set(taken) <= set(listed) and (not options or set(taken) <= set(options))
     if kind == "ancient":
-        chosen = {c.get("TextKey") for c in stats.get("ancient_choice") or [] if c.get("was_chosen")}
-        return None if not chosen else set(taken) <= chosen
+        chosen = set()
+        for c in stats.get("ancient_choice") or []:
+            if c.get("was_chosen"):
+                # a Sea Glass's TextKey is a character, its title names the relic
+                title = str((c.get("title") or {}).get("key") or "")
+                chosen.add(title.split(".")[0] if title.startswith("SEA_GLASS.") else _bare(c.get("TextKey")))
+        return None if not chosen else set(map(_bare, taken)) <= chosen
     if kind == "event":
         keys = {str((c.get("title") or {}).get("key")) for c in stats.get("event_choices") or []}
         pages = [t.rsplit(".", 1)[0] + "." for t in taken if ".options." in t]
+        names = _relic_names(keys)
+        if not party and not pages and names & set(map(_bare, options)):
+            return set(map(_bare, taken)) <= names
         # In multiplayer an event's result can be the party's vote, not this player's choice.
         if party or len(pages) != len(taken) or not all(any(k.startswith(p) for k in keys) for p in pages):
             return None
@@ -1594,8 +1610,9 @@ def _help_screen(run, field, ending):
 
 
 def first_click_kept(run, field, published, expected):
-    """A rest or event screen where the mod logged the option shown, and the run file says another
-    option of that same screen is what happened."""
+    """A rest or event screen where the mod logged the option shown, and the run file says other
+    options of that same screen are what happened, so the site cannot tell which to show. With exactly
+    one, the site takes it from the run file, and a row still showing the click is not excused."""
     screen = _help_screen(run, field, "taken")
     if not screen or screen[0] not in ("rest", "event") or expected is not None or len(published or []) != 1:
         return False
@@ -1605,14 +1622,15 @@ def first_click_kept(run, field, published, expected):
         happened = set(stats.get("rest_site_choices") or [])
     else:
         keys = {str((c.get("title") or {}).get("key")) for c in stats.get("event_choices") or []}
-        happened = {k[:-len(".title")] for k in keys if k.endswith(".title")}
+        happened = {k[:-len(".title")] for k in keys if k.endswith(".title")} | _relic_names(keys)
     for row in rows:
         taken = row.get("taken")
         if (taken if isinstance(taken, list) else [taken]) != published:
             continue
         offered = set(map(str, _ids(row.get("options"))))
-        other = happened & offered
-        if other and published[0] not in happened and any(
+        other = {o for o in offered if o in happened or _bare(o) in happened}
+        # one other option and a single clicked id is what the site overrides
+        if len(other) > (1 if isinstance(taken, str) else 0) and published[0] not in happened and any(
                 e.get("taken") in (published[0], published) and _same_screen(row, e) for e in logged):
             return True
     return False
@@ -1677,6 +1695,11 @@ def rule_help(run):
             continue
         own = {k: v for k, v in row.items() if k not in DERIVED}
         entry = min(same, key=lambda e: sum(not _kept(v, e.get(k)) for k, v in own.items()))
+        # A room screen whose "taken" the run file overrode keeps the mod's own, which must be as sent.
+        if kind in ("ancient", "rest", "event") and "modTaken" in row:
+            n += 1
+            if row["modTaken"] not in [e.get("taken") for e in same]:
+                bad.append((f"{at} modTaken", row["modTaken"], entry.get("taken")))
         for k, v in own.items():
             n += 1
             if not _kept(v, entry.get(k)):
@@ -1719,7 +1742,7 @@ def rule_help(run):
                 n += 1
                 want = bool({"SKIP", "PROCEED"} & set(listed)) if pick < 0 else str(ids[pick]) in listed
                 bad += differs(f"{at} followedCall", row["followedCall"], want)
-            agrees = room_agrees(run, kind, floor, [str(t) for t in listed])
+            agrees = room_agrees(run, kind, floor, [str(t) for t in listed], [str(i) for i in ids])
             if agrees is None:
                 unjudged.append(f"the run file does not list what was taken on the {kind} screen")
             else:

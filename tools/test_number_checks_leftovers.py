@@ -56,6 +56,16 @@ def test_marks_mistake(path, value):
     assert lo.rule_run_marks(run)[1]
 
 
+def test_a_room_screens_mod_taken_is_compared_whole():
+    run = upload_run()
+    entry = {"kind": "rest", "floor": 3, "options": ["HEAL", "SMITH"], "taken": "SMITH"}
+    run.doc["slay_my_stats_mod"]["help"] = [entry]
+    run.pub = {"help": [{**entry, "taken": "HEAL", "modTaken": "SMITH"}]}
+    assert lo.rule_upload_copy(run)[1] == []
+    run.pub["help"][0]["modTaken"] = "SMI"
+    assert lo.rule_upload_copy(run)[1]
+
+
 @pytest.mark.parametrize("path, value", [
     (("multiplayerIdsShared",), True), (("helpEvery",), False), (("records", "attributed"), False),
     *[(("logHealth", k), 7) for k in ("events", "fightsStarted", "fightsEnded", "lastFloor", "truncated", "v")],
