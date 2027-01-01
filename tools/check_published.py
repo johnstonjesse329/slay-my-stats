@@ -1195,33 +1195,46 @@ class Run:
         self.fight_nodes = [i for i, n in enumerate(self.nodes) if n.get("map_point_type") in ("elite", "boss")]
 
     def same_play_copies(self):
-        """The copies of this run the page can draw on, in upload order: publishable, the published copy's
-        floors or the first of them (and then the same result where equally long), and no older snapshot
-        sent after the published copy, which changes nothing."""
-        mine = floors_played(self.doc)
+        """The copies of this run the site's kept record can draw on, in upload order (handler.combine): an
+        older snapshot of what is kept changes nothing, whenever it came, and a copy that played another way
+        starts over."""
         result = lambda doc: (bool(doc.get("win")), bool(doc.get("was_abandoned")))
-        at = self.copies.index(self.doc) if self.doc in self.copies else len(self.copies)
-        late = [d for d in self.copies[at + 1:] if stops_short(d, self.doc)]
-        out = []
+        out, kept = [], None
         for doc in self.copies:
-            floors = floors_played(doc)
-            if doc == self.doc or (not why_unpublishable(doc) and doc not in late and floors == mine[:len(floors)]
-                                   and (len(floors) < len(mine) or result(doc) == result(self.doc))):
-                out.append(doc)
-        return out
+            if doc != self.doc and why_unpublishable(doc):
+                continue
+            if kept is not None:
+                old, new = floors_played(kept), floors_played(doc)
+                shared = min(len(old), len(new))
+                if old[:shared] != new[:shared] or len(old) == len(new) and result(kept) != result(doc):
+                    out = []
+                elif len(new) < len(old):
+                    continue
+            out.append(doc)
+            kept = doc
+        return out if self.doc in out else [self.doc]
 
     def carried(self, name, ids):
         """{entry id: the entries} of one of the mod's lists over same_play_copies, as the site keeps them
-        (handler._union): for each id, the copy with the most entries, the later upload on a tie."""
+        (handler._union): for each id, the copy with the most published rows, the later upload on a tie."""
         out = {}
         for doc in self.same_play_copies():
-            grouped = defaultdict(list)
-            for e in _mod_list(doc, name):
-                grouped[tuple(e.get(k) for k in ids)].append(e)
-            for key, entries in grouped.items():
-                if len(entries) >= len(out.get(key, ())):
+            for key, entries in _grouped(doc, name, ids).items():
+                if _published_rows(name, entries) >= _published_rows(name, out.get(key, ())):
                     out[key] = entries
         return out
+
+    def help_every(self, every):
+        """The page's helpEvery, where `every(doc)` is one copy's own: a copy without it keeps the earlier
+        one's only when it also takes help rows from it (handler.combine)."""
+        out, shown = {}, False
+        for doc in self.same_play_copies():
+            ours = _grouped(doc, "help", ("kind", "floor"))
+            taken = [k for k, v in out.items()
+                     if _published_rows("help", v) > _published_rows("help", ours.get(k, ()))]
+            shown = bool(every(doc) or taken and shown)
+            out = {**out, **ours, **{k: out[k] for k in taken}}
+        return shown
 
     def peak_unjudged(self):
         """Why this run's damageInTurn and overkillTotal cannot be judged by their parser 36 meaning, or None."""
@@ -2656,6 +2669,23 @@ def rule_damage_leader(run):
     expected = leader == me and len(acts[0]) >= LEADER_POINTS
     published = any(b.get("id") == DAMAGE_LEADER for b in badges)
     return 1, [] if published == expected else [(f"badges {DAMAGE_LEADER}", published, expected)]
+
+
+def _grouped(doc, name, ids):
+    out = defaultdict(list)
+    for e in _mod_list(doc, name):
+        out[tuple(e.get(k) for k in ids)].append(e)
+    return out
+
+
+def _published_rows(name, entries):
+    """How many rows the site makes of one id's logged entries: a shop visit is one row per screen asked on
+    that offered a card, at least one (run._merge_shop_repeats); the rest are counted as logged."""
+    if not entries or name != "help" or entries[0].get("kind") != "shop":
+        return len(entries)
+    offers = lambda e: any(re.fullmatch(r"CARD\.[A-Z0-9_]{1,60}", str(o.get("id") if isinstance(o, dict) else o))
+                           for o in (e.get("options") if isinstance(e.get("options"), list) else []))
+    return max(1, sum(e.get("asked") is not False and offers(e) for e in entries))
 
 
 def _mod_list(doc, key):

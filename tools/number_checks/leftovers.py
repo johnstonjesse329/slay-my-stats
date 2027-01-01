@@ -99,8 +99,7 @@ def _map_fields(run, row, entry):
     logged = entry.get("taken") if entry.get("taken") in _coords(entry) else None
     if "modTaken" in row:
         yield "modTaken", row["modTaken"], logged
-    path = next((m.get("path") for m in _mod(run.doc).get("maps") or []
-                 if isinstance(m, dict) and m.get("act") == row.get("act")), None) or []
+    path = next((m.get("path") for m in run.carried("maps", ("act",)).get((row.get("act"),), [])), None) or []
     walked = next((c for c in path if c in _coords(entry)), None)
     if "taken" in row:
         yield "taken", row["taken"], walked or logged
@@ -119,7 +118,7 @@ def rule_upload_copy(run):
         found.append(("multiplayerIdsShared", pub["multiplayerIdsShared"],
                       run.doc.get("multiplayerIdsShared") is not False))
     if pub.get("help"):
-        found.append(("helpEvery", pub.get("helpEvery") is True, _every(mod)))
+        found.append(("helpEvery", pub.get("helpEvery") is True, run.help_every(lambda d: _every(_mod(d)))))
     if pub.get("logHealth"):
         found += [(f"logHealth.{k}", a, b) for k, a, b in _health(pub["logHealth"], mod.get("logHealth"))]
     records = pub.get("records")
@@ -128,10 +127,7 @@ def rule_upload_copy(run):
         kinds = {e.get("k") for e in run.events}
         found.append(("records.attributed", records["attributed"],
                       "action0" in kinds and any(e.get("k") == "hit" and "card" in e.get("a", {}) for e in run.events)))
-    logged = {}
-    for e in mod.get("help") or []:
-        if isinstance(e, dict):
-            logged.setdefault((e.get("kind"), e.get("floor")), []).append(e)
+    logged = run.carried("help", ("kind", "floor"))  # an earlier upload of the same floors can hold a screen
     for row in pub.get("help") or []:
         entries = logged.get((row.get("kind"), row.get("floor")), [])
         same = [e for e in entries if _same_screen(row, e)]

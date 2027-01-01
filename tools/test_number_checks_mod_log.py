@@ -867,3 +867,16 @@ def test_help_an_earlier_upload_of_the_same_floors_holds_is_right(party, monkeyp
     wrong = MADE[party][1]()
     wrong["help"][0]["options"] = [{"id": "CARD.NOT_OFFERED"}]
     assert help_failures([full], wrong)
+
+
+def test_a_shop_visit_is_counted_in_published_rows(monkeypatch):
+    monkeypatch.setattr(cp, "why_unpublishable", lambda d: None)
+    shop = lambda mark, **more: {"kind": "shop", "floor": 3, "options": [{"id": "CARD.A", "mark": mark}], **more}
+    docs = [{"slay_my_stats_mod": {"help": entries}} for entries in
+            ([shop("green"), shop("green", asked=False)], [shop("red")])]
+    run = object.__new__(cp.Run)
+    run.__dict__.update(doc=docs[1], copies=docs)
+    assert run.carried("help", ("kind", "floor"))[("shop", 3)] == [shop("red")]  # a tie: the later upload
+    docs[0]["slay_my_stats_mod"]["help"][1]["asked"] = True  # two rows beat one
+    assert len(run.carried("help", ("kind", "floor"))[("shop", 3)]) == 2
+

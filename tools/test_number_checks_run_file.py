@@ -741,7 +741,8 @@ def test_known_map_changed_by_a_mod(gameplay, reason):
     assert known("act_maps", pub, doc) == [None, None]
 
 
-def test_an_act_map_an_earlier_upload_of_the_same_floors_holds_is_right():
+def test_an_act_map_an_earlier_upload_of_the_same_floors_holds_is_right(monkeypatch):
+    monkeypatch.setattr(cp, "why_unpublishable", lambda d: None)  # another test's game data can hold the run
     pub, full = published(), game()
     later = copy.deepcopy(full)
     later["slay_my_stats_mod"]["maps"] = later["slay_my_stats_mod"]["maps"][-1:]
@@ -758,3 +759,32 @@ def test_an_act_map_an_earlier_upload_of_the_same_floors_holds_is_right():
     run = made_run(wrong, later)
     run.copies = [copy.deepcopy(full), run.doc]
     assert [f for f, _, _ in RULES["act_maps"].fn(run)[1]] == ["maps[act 0].size"]
+
+
+def test_a_map_changed_by_a_mod_is_known_from_an_earlier_upload_too(monkeypatch):
+    monkeypatch.setattr(cp, "why_unpublishable", lambda d: None)
+    pub, doc = published(), game()
+    mod = doc["slay_my_stats_mod"]
+    mod["mods"] = [{"id": "Other", "affects_gameplay": True}]
+    mod["maps"][1]["boss_encounter"] = "ENCOUNTER.OTHER"
+    pub["maps"][1]["bossEnc"] = "ENCOUNTER.OTHER"
+    later = copy.deepcopy(doc)
+    del later["slay_my_stats_mod"]["maps"]
+    run = made_run(pub, later)
+    run.copies = [doc, run.doc]
+    assert cp._why(RULES["act_maps"], run, "maps[act 1].bossEnc fought", "ENCOUNTER.OTHER", None)[1]
+
+
+def test_a_shorter_upload_sent_after_a_fuller_one_lends_nothing(monkeypatch):
+    monkeypatch.setattr(cp, "why_unpublishable", lambda d: None)
+    pub, full = published(), game()
+    bare = copy.deepcopy(full)
+    del bare["slay_my_stats_mod"]["maps"]
+    short = copy.deepcopy(full)
+    short["map_point_history"] = short["map_point_history"][:1]
+    run = made_run(pub, bare)
+    run.copies = [{**copy.deepcopy(bare), "sent": 1}, short, run.doc]
+    assert RULES["act_maps"].fn(run)[1]
+    run.copies = [short, copy.deepcopy(bare), run.doc]  # sent first, the site keeps its maps
+    assert short in run.same_play_copies()
+

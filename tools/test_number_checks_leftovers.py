@@ -33,7 +33,10 @@ def upload_run():
                      "askedDiffers": {"pick": 1}, "callRaw": {"pick": 9},
                      "repeats": [{"options": [{"id": "CARD.A", "upgrade": 1}]}]}]}
     events = [{"k": "action0", "a": {}}, {"k": "hit", "a": {"card": "c"}}]
-    return NS(doc={"multiplayerIdsShared": False, "slay_my_stats_mod": mod}, pub=pub, log={}, events=events)
+    doc = {"multiplayerIdsShared": False, "slay_my_stats_mod": mod}
+    run = object.__new__(check_published.Run)
+    run.__dict__.update(doc=doc, copies=[doc], pub=pub, log={}, events=events)
+    return run
 
 
 def test_clean():
@@ -67,6 +70,33 @@ def test_upload_mistake(path, value):
         at = at[key]
     at[path[-1]] = value
     assert lo.rule_upload_copy(run)[1]
+
+
+@pytest.mark.parametrize("path, value", [
+    (None, None), (("help", 0, "modTaken"), [1, 2]), (("help", 0, "taken"), [1, 2]), (("help", 0, "warned"), []),
+    (("help", 1, "callRaw", "pick"), 8), (("help", 1, "askedDiffers", "pick"), 2), (("helpEvery",), False)])
+def test_upload_rows_carried_from_an_earlier_upload(path, value, monkeypatch):
+    monkeypatch.setattr(check_published, "why_unpublishable", lambda d: None)
+    run = upload_run()
+    later = copy.deepcopy(run.doc)
+    del later["slay_my_stats_mod"]["help"], later["slay_my_stats_mod"]["maps"]
+    run.copies, run.doc = [run.doc, later], later
+    if path:
+        at = run.pub
+        for key in path[:-1]:
+            at = at[key]
+        at[path[-1]] = value
+    assert bool(lo.rule_upload_copy(run)[1]) is bool(path)
+
+
+def test_help_every_is_not_kept_when_no_row_is():
+    run = upload_run()
+    old, new = run.doc, copy.deepcopy(run.doc)
+    for e in new["slay_my_stats_mod"]["help"]:
+        e.pop("asked", None)
+    run.copies, run.doc = [old, new], new
+    check = lambda d: lo._every(d["slay_my_stats_mod"])
+    assert run.help_every(check) is False
 
 
 def player():
