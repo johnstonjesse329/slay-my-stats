@@ -25,6 +25,8 @@ from pathlib import Path
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_REPO_ROOT))  # the handler imports run.py
 sys.path.insert(0, str(_REPO_ROOT / "infra" / "lambda" / "ingest"))
+sys.path.append(str(_REPO_ROOT / "tools"))
+import blob_cache
 import handler
 
 _DATA_DIR = _REPO_ROOT / "local_data"
@@ -38,7 +40,8 @@ def main():
     if not slug or not ts or not all(t.isdigit() for t in ts):
         sys.exit(__doc__)
     bucket = arg("--bucket")
-    store = handler.S3Store(bucket) if bucket else handler.DirStore(_DATA_DIR)
+    store = (blob_cache.attach(handler.S3Store(bucket), revalidate=True) if bucket
+             else handler.DirStore(_DATA_DIR))
     dry_run = "--dry-run" in args
 
     try:

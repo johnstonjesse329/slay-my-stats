@@ -412,15 +412,35 @@ uploads, and prints the cache's one-line count to stderr. Two processes may sync
 Windows refuses because the other process has it open is retried briefly. Frequently changing prefixes (`users/`,
 stats, indexes) are refused. `CachedStore` wraps `handler.S3Store` for tools written against it.
 
-The cache lives in `E:\GitHub repos\smst-s3-cache\<stage>\<key>` (a sibling of the repo, outside git;
-override with `SMST_S3_CACHE`). It is bulk data: keep it on E:, never C:. Deploy-time rebuild tools keep
+The cache lives in `E:\GitHub repos\smst-s3-cache\<stage>\<key>` (a sibling of the main checkout,
+whichever worktree or drive the tool runs from, outside git; override with `SMST_S3_CACHE`). It is bulk data: keep it on E:, never C:. Deploy-time rebuild tools keep
 reading live data, but `rebuild_profiles.py --measured` lists a player's `telemetry/<id>/` once and only
 fetches the logs that exist, instead of asking for one per stored run.
 
 The rebuild tools and data snapshots use a second cache, `tools/blob_cache.py` (default
-`smst-s3-cache\blobs` beside the checkout; override with `SMS_BLOB_CACHE`). It keeps what the tools
+`smst-s3-cache\blobs` beside the main checkout; override with `SMS_BLOB_CACHE`). It keeps what the tools
 download and what they write. An object is served from it when a listing shows it unchanged, or a
 GET conditional on its ETag says so (no download).
+
+The two caches share downloads. `s3_cache.py` copies an object the blob cache holds at the listed ETag
+and size, and what it downloads from a data bucket it also keeps in the blob cache, with headers and
+metadata. A store behind `blob_cache.attach` without `revalidate` also reads `raw/` and `telemetry/` from
+the `<stage>` folder; with `revalidate` it asks S3 about every read, except that a folder passed in
+explicitly (`patch_runs.py`) is still read. A key a sync finds gone from the bucket is removed from the
+blob cache too.
+
+`python tools/install_s3_ledger.py` puts `tools/s3_ledger.py` into `infra\.venv` (the daily data check
+does this itself when the copy is missing or differs). Each whole GetObject on
+the two data buckets is then recorded (time, script, bucket, key, ETag, LastModified, size; no contents)
+in `smst-s3-cache\s3_downloads.sqlite`. The daily data check fails when two or more downloads made in the
+last two days have the same bucket, key, ETag and LastModified, or when it cannot install the copy. Downloads older than that are not counted, and neither are
+`analytics/deploy/` markers, `builds/registry.json` or `users/_fight-demand.json.gz`.
+Tests: `infra/tests/test_pc_downloads.py`.
+
+`python tools/adopt_local_copies.py [--dry-run] [--from FOLDER ...]` puts files this PC already has
+into the blob cache without downloading any object: both data buckets are listed, a local file of the
+same size and MD5 is matched by content, and one HEAD supplies headers, metadata and LastModified. It
+prints per bucket what is held, adopted and still to fetch. Tests: `infra/tests/test_adopt_local_copies.py`.
 
 `tools/data_backup.py take prod` snapshots a data bucket (`raw/` listed only) under
 `D:\SlayMyStats\backups`, downloading only what changed since the cache saw it. `verify <snapshot>`

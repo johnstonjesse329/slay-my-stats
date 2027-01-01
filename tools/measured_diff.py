@@ -17,6 +17,8 @@ from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(_ROOT), str(_ROOT / "infra" / "lambda" / "ingest")]  # the handler imports run.py
+sys.path.append(str(_ROOT / "tools"))
+import blob_cache
 import handler
 
 MONTH_KEY_RE = re.compile(r"^users/([^/]+)/\d{4}-\d{2}\.json\.gz$")  # not _seeds or _coop beside them
@@ -25,7 +27,8 @@ FIELDS = ("measured", "records", "logCut", "logUnsettled")
 
 def _store(where: str):
     if where.startswith("s3://"):
-        return handler.S3Store(where[5:].strip("/"), config=handler.s3_client_config())
+        return blob_cache.attach(handler.S3Store(where[5:].strip("/"), config=handler.s3_client_config()),
+                                 revalidate=True)
     if not Path(where).is_dir():
         sys.exit(f"No folder {where}.")
     return handler.DirStore(where)

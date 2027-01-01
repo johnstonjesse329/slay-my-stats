@@ -85,9 +85,14 @@ def reads(folder):
             for where, kind in scan(path.read_text(encoding="utf-8-sig"))}
 
 
-# (file under tools/, top-level function or class, kind): why it may stay. BULK marks a known
-# bulk reader that does not use a cache yet.
+# (file under tools/, top-level function or class, kind): why it may stay.
 ALLOWED = {
+    ("adopt_local_copies.py", "listing", "list_objects"):
+        "names, sizes and ETags only; the tool matches local files and never gets an object",
+    ("patch_runs.py", "nightly", "list"):
+        "one listing per patched month file and per nightly file, for its last-modified time",
+    ("uploads_audit.py", "raw_listing", "list_objects"):
+        "names and upload times only",
     ("apply_agent_readonly.py", "check", "get_object"):
         "one object per bucket, a permission check",
     ("compare_runs.py", "Overlay", "list"):
@@ -129,9 +134,9 @@ ALLOWED = {
     ("feedback_migrate.py", "s3_notes", "get_object"):
         "one-off migration of the gamma feedback notes",
     ("find_unknown_ids.py", "main", "S3Store"):
-        "BULK, uncached: hand-run one-off scan of every raw upload",
+        "bulk, read through tools/blob_cache.py",
     ("measured_diff.py", "_store", "S3Store"):
-        "BULK, uncached: hand-run comparison of two buckets",
+        "bulk, read through tools/blob_cache.py",
     ("rebuild_profiles.py", "_s3_store", "S3Store"):
         "bulk, read through tools/blob_cache.py",
     ("rebuild_stats.py", "main", "S3Store"):
@@ -139,13 +144,13 @@ ALLOWED = {
     ("refresh_fight_demand.py", "refresh", "get_object"):
         "one object",
     ("remove_profile.py", "main", "S3Store"):
-        "hand-run removal of named players",
+        "hand-run removal of named players, through tools/blob_cache.py",
     ("remove_runs.py", "main", "S3Store"):
-        "hand-run removal from one player",
+        "hand-run removal from one player, through tools/blob_cache.py",
     ("s3_cache.py", "ObjectCache", "get_object"):
         "the other cache",
     ("validate_parser.py", "from_bucket", "S3Store"):
-        "BULK, uncached: hand-run parser check over every raw upload",
+        "bulk, read through tools/blob_cache.py",
     ("apply_agent_readonly.py", "check", "list_objects"):
         "one key per bucket, a permission check",
     ("blob_cache.py", "_Reads", "list_objects"):
@@ -161,9 +166,9 @@ ALLOWED = {
     ("feedback_migrate.py", "s3_notes", "list_objects"):
         "one-off migration of the gamma feedback notes",
     ("find_unknown_ids.py", "main", "list"):
-        "BULK, uncached: hand-run one-off scan of every raw upload",
+        "bulk, read through tools/blob_cache.py",
     ("measured_diff.py", "_keys", "list"):
-        "BULK, uncached: hand-run comparison of two buckets",
+        "bulk, read through tools/blob_cache.py",
     ("rebuild_profiles.py", "_players", "list"):
         "bulk, its store is read through tools/blob_cache.py",
     ("rebuild_profiles.py", "main", "list"):
@@ -181,7 +186,7 @@ ALLOWED = {
     ("shared_dir_store.py", "SharedDirStore", "list"):
         "passes listings on; reads nothing",
     ("validate_parser.py", "from_bucket", "list"):
-        "BULK, uncached: hand-run parser check over every raw upload",
+        "bulk, read through tools/blob_cache.py",
 }
 
 

@@ -14,7 +14,7 @@ import patch_runs
 import scoped_check
 import test_check_published as made
 from test_check_published import made_up_key  # noqa: F401  (autouse)
-from test_daily_data_check import Clock, FakeDB, FakeS3
+from test_daily_data_check import Clock, FakeDB, FakeS3, install_ledger
 
 RULES = ("completeness", "identity", "deck", "hp_entering", "site_totals")
 OLD_RAW = f"raw/{made.ACCOUNT}/20200101T000000Z-a.ndjson.gz"
@@ -82,6 +82,7 @@ def quiet(monkeypatch, tmp_path, made_up_key):
     accepted.write_text('{"accepted": []}', encoding="utf-8")
     monkeypatch.setattr(ddc, "ACCEPTED", accepted)
     monkeypatch.setattr(ddc, "free_commit_gb", lambda: 100.0)  # not this machine's
+    install_ledger(tmp_path)
 
 
 def folder(tmp_path):
@@ -166,6 +167,7 @@ def test_a_failing_total_is_compared_again_until_it_is_right(tmp_path):
 def test_a_scoped_check_gives_what_a_full_one_gives(tmp_path, now, expected):
     baseline(tmp_path, bucket())
     scoped = run(tmp_path, now())[1]
+    install_ledger(tmp_path / "full")
     full = run(tmp_path / "full", now(), "--all")[1]
     assert set(full["failures_by_rule"]) == set(expected)
     assert (scoped["mode"], full["mode"]) == ("scoped", "all")

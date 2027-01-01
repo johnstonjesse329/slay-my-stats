@@ -23,6 +23,10 @@ inside the same second as the cached one, or before a put's row has a LastModifi
 gives as its ETag is served from it, with or without `revalidate`, and with no metadata. Writes stay
 conditional against S3, and a key this process has written is never served from the copy.
 
+Without `synced` and without `revalidate`, raw/ and telemetry/ keys are read that way from
+<cache root>/<stage> of the two data buckets; other keys are not, since the copy carries no metadata.
+With `revalidate` only a folder that was passed in is read.
+
 `attach(store)` puts this behind a handler.S3Store. Call store.new_scope() before each player's work
 so the listings are fresh. coop/ writes and deletes are conditional (412), and coop/ is listed again
 after every links read, so a links file is never built from seeds older than itself.
@@ -40,6 +44,9 @@ import time
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
+sys.path.append(str(Path(__file__).resolve().parent))
+import cache_home  # noqa: E402
+
 ENV_ROOT = "SMS_BLOB_CACHE"  # tools/deploy.py sets it: a deploy runs from an export, not the checkout
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -47,11 +54,13 @@ CACHEABLE = re.compile(r"^(?:(?:raw|telemetry)/[^/]+/[^/]+|coop/[^/]+|users/[^/_
 _LINKS = re.compile(r"^users/[^/_][^/]*/_coop\.json\.gz$")
 _SUMMARY_OR_MONTH = re.compile(r"^users/[^/_][^/]*(?:\.json\.gz|/\d{4}-\d{2}\.json\.gz)$")
 _HEADERS = ("ContentType", "ContentEncoding", "CacheControl", "ContentDisposition", "ContentLanguage")
+STAGES = {"slay-my-stats-data": "prod", "slay-my-stats-gamma-data": "gamma"}
+_WRITE_ONCE = ("raw/", "telemetry/")  # read from the synced copy without being asked
 
 
 def default_root() -> Path:
     given = os.environ.get(ENV_ROOT)
-    return Path(given) if given else _REPO_ROOT.parent / "smst-s3-cache" / "blobs"
+    return Path(given) if given else cache_home.folder(_REPO_ROOT) / "blobs"
 
 
 class BlobCache:
@@ -112,6 +121,10 @@ class BlobCache:
             return None
         return body, modified, etag, metadata, headers
 
+    def has_index(self):
+        """Whether anything was ever kept here: row() would create the folder."""
+        return (self.root / "index.sqlite").is_file()
+
     def row(self, bucket, key):
         """(body, modified, etag, metadata, headers) of the copy, current or not, when it still
         hashes to its name. `modified` is None for a put no listing or response has shown yet."""
@@ -170,6 +183,17 @@ class BlobCache:
         finally:
             part.unlink(missing_ok=True)
 
+    def erase(self, bucket, key):
+        """drop(), and the blob file too when no other row points at it: for a key gone from the bucket."""
+        try:
+            db = self._db()
+            row = db.execute("SELECT sha256 FROM objects WHERE bucket = ? AND key = ?", (bucket, key)).fetchone()
+            self.drop(bucket, key)
+            if row and not db.execute("SELECT 1 FROM objects WHERE sha256 = ?", row).fetchone():
+                self._blob(row[0]).unlink(missing_ok=True)
+        except (OSError, sqlite3.Error) as exc:
+            self._warn(exc)
+
     def drop(self, bucket, key):
         try:
             self._db().execute("DELETE FROM objects WHERE bucket = ? AND key = ?", (bucket, key))
@@ -183,6 +207,13 @@ class _Reads:
     def __init__(self, store, cache, revalidate, synced=None):
         self.revalidate = revalidate
         self.synced = Path(synced) if synced else None
+        self.synced_keys = ("",)  # the key prefixes read from it
+        stage = STAGES.get(store._bucket)
+        if self.synced is None and stage and not revalidate:
+            # a deploy runs from an export, which is told only where the blobs are
+            beside = cache.root.parent if cache.root.name == "blobs" else cache_home.folder(_REPO_ROOT)
+            self.synced = Path(os.environ.get("SMST_S3_CACHE") or beside) / stage
+            self.synced_keys = _WRITE_ONCE
         self.wrote = set()
         self.from_synced, self.fetched = set(), set()  # keys, for the count a tool prints
         self.s3, self.bucket, self.cache = store._s3, store._bucket, cache
@@ -223,14 +254,14 @@ class _Reads:
 
     def _copy(self, key):
         """The synced folder's bytes, when they are the listed version."""
-        if self.synced is None or key in self.wrote:
-            return None
-        listed = self._listed(key)
-        if listed is None:
+        if self.synced is None or key in self.wrote or not key.startswith(self.synced_keys):
             return None
         try:
             body = (self.synced / key).read_bytes()
         except OSError:
+            return None
+        listed = self._listed(key)  # after the read: a key the copy lacks costs no listing
+        if listed is None:
             return None
         if f'"{hashlib.md5(body).hexdigest()}"' != listed[0]:
             return None

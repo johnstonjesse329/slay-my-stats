@@ -1,10 +1,13 @@
 """daily_data_check.py on made-up data and a made-up S3 client."""
+import time
 import datetime as dt
 import gzip
 import hashlib
 import io
 import json
 import re
+import shutil
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -12,6 +15,7 @@ import pytest
 
 import check_published as cp
 import daily_data_check as ddc
+import install_s3_ledger
 import run as site_parser
 import run_lock
 import test_check_published as made
@@ -209,6 +213,13 @@ def use_rules(monkeypatch, *without):
     monkeypatch.setattr(cp, "BY_NAME", {r.name: r for r in rules})
 
 
+def install_ledger(tmp_path):
+    """The download ledger in the made-up home, installed and clean: the check fails without it."""
+    site = tmp_path / "home" / install_s3_ledger.SITE_PACKAGES
+    site.mkdir(parents=True)
+    install_s3_ledger.install(site, tmp_path / "ledger")
+
+
 @pytest.fixture(autouse=True)
 def quiet(monkeypatch, tmp_path, made_up_key):
     made_up_key.write_text(json.dumps(key()), encoding="utf-8")
@@ -217,6 +228,7 @@ def quiet(monkeypatch, tmp_path, made_up_key):
     use_rules(monkeypatch, "choice_gain")  # the made-up run has no such screen
     accepted = tmp_path / "accepted.json"
     accepted.write_text('{"accepted": []}', encoding="utf-8")
+    install_ledger(tmp_path)
     monkeypatch.setattr(ddc, "ACCEPTED", accepted)
     monkeypatch.setattr(ddc, "free_commit_gb", lambda: 100.0)  # not this machine's
     return accepted
@@ -316,6 +328,47 @@ def test_a_rule_that_checked_nothing_is_never_excused(tmp_path, monkeypatch, qui
         {"rule": "choice_gain", "version": BUILD, "field": "x", "reason": "known"}]}), encoding="utf-8")
     rc, shown, last, _ = run(tmp_path, bucket())
     assert (rc, last["verdict"], last["reason"]) == (1, "failed", "nothing checked: choice_gain")
+    assert len(shown) == 1
+
+
+def test_a_repeated_download_fails_the_check(tmp_path):
+    site = tmp_path / "home" / install_s3_ledger.SITE_PACKAGES
+    import s3_ledger
+    db = s3_ledger._connect(str(tmp_path / "ledger" / s3_ledger.FILE))
+    with db:
+        db.executemany("INSERT INTO downloads VALUES (?, ?, ?, ?, ?, ?, ?)",
+                       [(time.time(), "one.py", ddc.BUCKET, "raw/k", "e", 1, 1.0)] * 2)
+    db.close()
+    rc, shown, last, _ = run(tmp_path, bucket())
+    assert (rc, last["verdict"]) == (1, "failed") and "downloaded more than once, by one.py" in last["reason"]
+    assert len(shown) == 1 and "raw/k" not in shown[0]
+
+
+def test_a_missing_or_different_ledger_is_installed_by_the_check(tmp_path, capsys):
+    site = tmp_path / "home" / install_s3_ledger.SITE_PACKAGES
+    for spoil, said in (((site / "s3_ledger.py").unlink, "installed the download ledger (it was missing)"),
+                        (lambda: (site / "s3_ledger.py").write_text("# old", encoding="utf-8"),
+                         "updated the installed download ledger")):
+        spoil()
+        rc, shown, last, _ = run(tmp_path, bucket())
+        assert (rc, shown, last["verdict"]) == (0, [], "passed") and said in capsys.readouterr().out
+        assert (site / "s3_ledger.py").read_bytes() == install_s3_ledger.SOURCE.read_bytes()
+
+
+def test_the_ledger_is_installed_before_the_check_downloads(tmp_path, capsys):
+    site = tmp_path / "home" / install_s3_ledger.SITE_PACKAGES
+    (site / "s3_ledger.py").unlink()
+    s3, there = FakeS3(bucket()), []
+    s3.on_get = lambda key: there.append((site / "s3_ledger.py").is_file())
+    assert run(tmp_path, None, s3=s3)[0] == 0 and there and all(there)
+    assert "were not recorded" in capsys.readouterr().out
+
+
+def test_a_ledger_that_cannot_be_installed_fails_the_check(tmp_path):
+    shutil.rmtree(tmp_path / "home" / install_s3_ledger.SITE_PACKAGES)
+    rc, shown, last, _ = run(tmp_path, bucket())
+    assert (rc, last["verdict"], last["reason"]) == (
+        1, "failed", "the download ledger could not be installed (FileNotFoundError)")
     assert len(shown) == 1
 
 

@@ -42,7 +42,10 @@ In a check of every run the rules share a time budget; one that takes long is na
 An alert is shown when a rule fails for a run that
 is not one of the rule's known mistakes and that tools/daily_data_check_accepted.json does not account for, when a rule checked nothing, was
 skipped, raised or ran out of time, or when the check
-could not finish. It also fails when the old upload check's test account (TEST_SLUG) is
+could not finish. The daily, --changed and --all checks install the download ledger (tools/s3_ledger.py)
+when it is missing or differs from the repo's, and fail when that install fails or the ledger shows an
+unchanged object downloaded twice within LEDGER_WINDOW.
+It also fails when the old upload check's test account (TEST_SLUG) is
 in the live data; nothing of that account is excepted here. The same set of failures is shown once. Only the tool's own messages are logged: any
 other exception may name an account, so its type and place only.
 
@@ -73,6 +76,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import cache_home  # noqa: E402
+import install_s3_ledger  # noqa: E402
 import run_lock  # noqa: E402
 import scoped_check  # noqa: E402
 from daily_tests import default_popup, previous_result, write_json  # noqa: E402
@@ -93,6 +98,7 @@ SLOW_S = 30  # a rule over this much wall time (worker seconds / workers) is nam
 MARGIN = dt.timedelta(minutes=15)  # an upload this close to the start may not be on the page yet
 STALE_AFTER = dt.timedelta(days=2)
 RUN_LIMIT = dt.timedelta(hours=2)  # the scheduled task's execution limit
+LEDGER_WINDOW = dt.timedelta(days=2)  # a repeated download this recent fails the check
 INSTALL_HINT = "install it with tools/install_daily_data_check.ps1"
 UPLOADED = re.compile(r"(\d{8}T\d{6})Z-")  # the start of a raw file's name
 
@@ -208,11 +214,12 @@ class Counted:
         return Noting()
 
     def get_object(self, **kw):
-        data = self._client.get_object(**kw)["Body"].read()
+        obj = self._client.get_object(**kw)
+        data = obj["Body"].read()
         with self._lock:
             self.objects += 1
             self.bytes += len(data)
-        return {"Body": io.BytesIO(data)}
+        return {**obj, "Body": io.BytesIO(data)}  # the caches keep the headers and metadata too
 
 
 def under_pytest() -> bool:
@@ -425,6 +432,26 @@ def item(finding: dict) -> tuple:
     return (finding["rule"], finding["run"], finding["ts"] if finding["ts"] is not None else finding["field"])
 
 
+def install_ledger(home: Path, say) -> str:
+    """Install the download ledger (tools/s3_ledger.py) when missing or out of date, before this check
+    downloads anything. Returns why it could not be, or ""."""
+    try:
+        done = install_s3_ledger.ensure(home / install_s3_ledger.SITE_PACKAGES, cache_home.folder(home))
+    except Exception as e:  # noqa: BLE001 - the message can name a path
+        return f"the download ledger could not be installed ({type(e).__name__})"
+    if done:
+        say(done)
+    return ""
+
+
+def download_problem(home: Path, at: dt.datetime) -> str:
+    """Repeated downloads in the ledger."""
+    try:
+        return install_s3_ledger.problem(home / install_s3_ledger.SITE_PACKAGES, (at - LEDGER_WINDOW).timestamp())
+    except Exception as e:  # noqa: BLE001 - the message can name a path
+        return f"the download ledger could not be read ({type(e).__name__})"
+
+
 # -- Waiting ------------------------------------------------------------------
 
 def held(path: Path) -> bool:
@@ -623,7 +650,7 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, popup=default
         try:
             holder.write_text("daily" if args.listed is None else "listed", encoding="utf-8")
             return run(folder, root, client, popup, workers, home,
-                       Path(cache_root or os.environ.get("SMST_S3_CACHE") or ROOT.parent / "smst-s3-cache"),
+                       Path(cache_root or os.environ.get("SMST_S3_CACHE") or cache_home.folder(ROOT)),
                        sleep, clock, deploy_lock or run_lock.lock_dir(root).parent / DEPLOY_LOCK, db, args)
         finally:
             lock.drop()
@@ -788,6 +815,7 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
         popup(TITLE, f"The previous daily data check did not finish.\nLog: {(previous or {}).get('log', 'none')}")
     scratch = cache_root / "data-check"
     failing, empty, problem, by_rule, note = [], [], "", {}, ""
+    repeated, uninstalled = "", ""
     known, test_here = {}, False
     skipped, crashed, unfinished_rules, slow_rules = {}, {}, [], {}
     rules = set(args.rules) if args.rules else None
@@ -805,6 +833,9 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
 
         say(f"--- daily data check ({mode}), {started.isoformat(timespec='seconds')}")
         try:
+            if not aside_result:
+                uninstalled = install_ledger(home, say)
+
             def wait():
                 wait_for_others(home, deploy_lock, say, sleep, clock)
 
@@ -971,6 +1002,10 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
                 parts.append(f"nothing checked: {', '.join(empty)}")
             if skipped:
                 parts.append("skipped: " + "; ".join(f"{r} ({', '.join(w)})" for r, w in skipped.items()))
+            if not aside_result:
+                repeated = uninstalled or download_problem(home, started)
+                if repeated:
+                    parts.append(repeated)
             problem = ". ".join(parts)
             if problem:
                 say(problem)
@@ -1025,7 +1060,7 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
             scoped_check.save_rule_cache()
             shutil.rmtree(scratch, ignore_errors=True)
         verdict = ("error" if problem.startswith("could not finish")
-                   else "failed" if failing or empty or skipped or unfinished_rules or test_here
+                   else "failed" if failing or empty or skipped or unfinished_rules or test_here or repeated
                    else "error" if crashed else "not checked" if unchecked_lines else "passed")
         say(f"--- {verdict}")
     result.pop("previous", None)
