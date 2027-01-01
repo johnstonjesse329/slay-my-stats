@@ -20,7 +20,7 @@ sys.path[:0] = [str(_ROOT), str(_ROOT / "infra" / "lambda" / "ingest")]  # the h
 import handler
 
 MONTH_KEY_RE = re.compile(r"^users/([^/]+)/\d{4}-\d{2}\.json\.gz$")  # not _seeds or _coop beside them
-FIELDS = ("measured", "records", "logCut")
+FIELDS = ("measured", "records", "logCut", "logUnsettled")
 
 
 def _store(where: str):

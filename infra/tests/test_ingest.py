@@ -2110,7 +2110,7 @@ class ShorterCopyTests(Uploads, unittest.TestCase):
 
     def figures(self):
         (run,) = self.store.runs()
-        return {k: run.get(k) for k in ("measured", "records", "logCut")}
+        return {k: run.get(k) for k in ("measured", "records", "logCut", "logUnsettled")}
 
     def test_a_rebuild_keeps_the_figures_of_the_fuller_log(self):
         for later in (self.LOG[:2], None):

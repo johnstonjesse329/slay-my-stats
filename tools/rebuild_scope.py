@@ -133,6 +133,10 @@ PARSER_SCOPES = {
     # from the log (mod uploads only, so "all" already covers it).
     39: {"all": "shop card and relic rows can change in any run with a shop, from any upload type; which logs hold "
                "a second finished fight for a floor is only known by reading them"},
+    # 40: a measured row of an unsettled fight keeps only the figures its versions agree on, and a row whose log misses
+    # damage drops "arrived" (measured.py). Only a run with an event log has rows, so only an upload with a "telemetry"
+    # line parses differently. handler.py changes only what one run's rows derive (logUnsettled).
+    40: {"label": "uploads with a fight log", "line_contains": "\"telemetry\"", "handler_unchanged": True},
 }
 
 SIDECAR_KEY = "analytics/deploy/profile-rebuild-known-ids.json.gz"
