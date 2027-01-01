@@ -928,9 +928,7 @@ def rule_act_maps(run):
     if not maps:
         return 0, []
     c = Check()
-    mod = run.doc.get("slay_my_stats_mod")
-    saved = {m.get("act"): m for m in (mod.get("maps") if isinstance(mod, dict) else None) or []
-             if isinstance(m, dict)}
+    saved = {act: entries[-1] for (act,), entries in run.carried("maps", ("act",)).items()}
     acts = run.doc.get("map_point_history") or []
     c.eq("maps (acts)", [m.get("act") for m in maps], sorted(saved))
     for m in maps:

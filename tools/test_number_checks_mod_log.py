@@ -847,3 +847,23 @@ def test_a_stolen_card_given_back_is_not_a_pick(party):
 def test_a_card_gained_and_not_removed_is_still_a_pick():
     bad = judge(1, source=given_back(1, removed=False))["help_taken"][1]
     assert any(field.endswith("taken (missing)") for field, _, _ in bad)
+
+
+@pytest.mark.parametrize("party", [1, 2])
+def test_help_an_earlier_upload_of_the_same_floors_holds_is_right(party, monkeypatch):
+    monkeypatch.setattr(cp, "why_unpublishable", lambda d: None)  # the made-up run is under 3 floors
+    full = doc(party)
+    later = copy.deepcopy(full)
+    del later["slay_my_stats_mod"]["help"]
+    events = MADE[party][0]()
+
+    def help_failures(copies, page):
+        run = cp.Run(page, later, 0, cp.facts_of(events, 0, later, later), None, raw_log=events)
+        run.copies = [*copies, later]
+        return [field for field, _, _ in mod_log.rule_help(run)[1] if field.startswith("help")]
+
+    assert help_failures([full], MADE[party][1]()) == []
+    assert help_failures([], MADE[party][1]())  # no upload holds the screens
+    wrong = MADE[party][1]()
+    wrong["help"][0]["options"] = [{"id": "CARD.NOT_OFFERED"}]
+    assert help_failures([full], wrong)

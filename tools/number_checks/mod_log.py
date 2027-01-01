@@ -1589,9 +1589,7 @@ def _help_screen(run, field, ending):
     if not found:
         return None
     floor, kind = int(found[1]), found[2]
-    mod = run.doc.get("slay_my_stats_mod")
-    logged = [e for e in (mod.get("help") if isinstance(mod, dict) else None) or []
-              if isinstance(e, dict) and (e.get("kind"), e.get("floor")) == (kind, floor)]
+    logged = run.carried("help", ("kind", "floor")).get((kind, floor), [])
     return kind, floor, [r for r in run.pub.get("help") or [] if (r.get("kind"), r.get("floor")) == (kind, floor)], logged
 
 
@@ -1659,10 +1657,7 @@ def rule_help(run):
             bad.append(("botHealth", health, mod.get("bot_health")))
     if not rows:
         return n, bad, unjudged
-    raw = defaultdict(list)
-    for e in mod.get("help") or []:
-        if isinstance(e, dict):
-            raw[e.get("kind"), e.get("floor")].append(e)
+    raw = run.carried("help", ("kind", "floor"))  # an earlier upload of the same floors can hold a screen
     for row in rows:
         kind, floor = row.get("kind"), row.get("floor")
         at = f"help floor {floor} {kind}"
