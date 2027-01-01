@@ -21,7 +21,7 @@ from pathlib import Path
 
 import fight_hp
 from derive_telemetry import public_events
-from number_checks.base import NotJudged, Rule, differs
+from number_checks.base import COMPARED, NotJudged, Rule, differs
 
 ROOT = Path(__file__).resolve().parents[2]
 SENTINEL = 1_000_000  # the game's "infinite" HP (Waterfall Giant logs a billion)
@@ -1669,6 +1669,8 @@ def rule_help(run):
     mod = run.doc.get("slay_my_stats_mod")
     mod = mod if isinstance(mod, dict) else {}
     bad, unjudged, n = [], [], 0
+    values = 0  # rows whose values were compared
+    picks = Counter()  # verdicts the run file gave on what was picked, by kind of screen
     if health is not None:
         n += 1
         if health != mod.get("bot_health"):
@@ -1693,6 +1695,7 @@ def rule_help(run):
             else:
                 bad.append((f"{at} (in the mod's log)", options, None))
             continue
+        values += 1
         own = {k: v for k, v in row.items() if k not in DERIVED}
         entry = min(same, key=lambda e: sum(not _kept(v, e.get(k)) for k, v in own.items()))
         # A room screen whose "taken" the run file overrode keeps the mod's own, which must be as sent.
@@ -1747,12 +1750,14 @@ def rule_help(run):
                 unjudged.append(f"the run file does not list what was taken on the {kind} screen")
             else:
                 n += 1
+                picks["rooms"] += bool(listed)  # nothing listed, nothing compared
                 if not agrees:
                     bad.append((f"{at} taken", listed, None))
             continue
         got = run_picks(run, floor)
         if row.get("takenFrom") == "run":
             n += 1
+            picks["run_cards"] += kind == "card" or any(str(t).startswith("CARD.") for t in taken)
             wrong = [t for t in taken if str(t).startswith("CARD.") and t not in got]
             if wrong:
                 bad.append((f"{at} taken", wrong, sorted(got)))
@@ -1764,6 +1769,8 @@ def rule_help(run):
                 n += 1
                 if set(cards) - got:
                     unjudged.append("the mod's choice is not among the run file's cards of the floor")
+                else:
+                    picks["mod_cards"] += 1
         marks = {o["id"]: o.get("mark") for o in map(_option, options or [])}
         took = bool(row.get("skip") and "SKIP" in taken) or any(marks.get(t) in ("green", "yellow") for t in taken)
         if kind in ("card", "grid") and ("followed" in row or taken and (marked or row.get("skip"))):
@@ -1780,6 +1787,9 @@ def rule_help(run):
             n += 1
             want = taken == ["SKIP"] if pick < 0 else ids[pick] in taken
             bad += differs(f"{at} followedCall", row["followedCall"], want)
+    run.counts[COMPARED, "help_taken", "runs"] += bool(values)
+    for what, count in picks.items():
+        run.counts[COMPARED, "help_taken", what] += count
     return n, bad, unjudged
 
 
@@ -1835,5 +1845,11 @@ RULES = [
     Rule("log_records", "records.damageInTurn, largestHit, mostOverkill, overkillTotal, blockTotal, energyInTurn",
          "log hit, blk, turn0 and energy+ events", rule_records, log=True, least=1610, needs=_NEEDS + _MEASURED),
     Rule("help_taken", "help[], botHealth", "the mod's help log and the run file's picks", rule_help, log=True,
-         least=100, needs=_NEEDS + ("run.py", "infra/lambda/ingest/handler.py"), faults=HELP_FAULTS),
+         needs=_NEEDS + ("run.py", "infra/lambda/ingest/handler.py"), faults=HELP_FAULTS,
+         # No `least`: one screen the run file cannot judge keeps a whole run out of `checked`. Full data compared
+         # 766 runs, 10,237 room screens, 10,614 card screens taken from the run file and 306 of the mod's own
+         # card choices when these were set (about 90% of each). Only verdicts the run file gave count.
+         compared=(("runs", "runs with help values compared", 700), ("rooms", "room screens compared", 9200),
+                   ("run_cards", "run file card screens compared", 9500),
+                   ("mod_cards", "mod card choices compared", 275))),
 ]

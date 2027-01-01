@@ -196,7 +196,7 @@ import relic_rolls  # noqa: E402  (only for the reasons of dropped chests)
 import relic_rolls_replay  # noqa: E402
 from number_checks import balances  # noqa: E402
 from number_checks import run_file as number_run_file  # noqa: E402
-from number_checks.base import NotJudged, Player, Rule, Skipped, differs  # noqa: E402
+from number_checks.base import COMPARED, NotJudged, Player, Rule, Skipped, differs  # noqa: E402
 from number_checks.registry import (HASHES, all_rules, run_within, select_changed,  # noqa: E402
                                      with_relied)
 import worktree_setup  # noqa: E402
@@ -3883,6 +3883,7 @@ def rule_card_verdict(run):
 # MawBank.cs; Models/Potions/FoulPotion.cs GoldVar), before Ectoplasm or Bowler Hat (Models/Relics/).
 FYSH_GOLD, MAW_GOLD, FOUL_GOLD = 15, 12, 100
 FOUL = "POTION.FOUL_POTION"
+DOLLY = "RELIC.DOLLYS_MIRROR"
 CHEAPEST_CARD = 23  # a Common on sale at the lowest roll, before discounts
 
 
@@ -4131,7 +4132,7 @@ def _settle_visit(run, visit, split, replay, removals):
 
     opened = 0
 
-    def orders(cards, per_card, free, fallen):
+    def orders(cards, per_card, free, fallen, copy):
         """The states left when everything bought has been bought and every gain has come."""
         nonlocal opened
         member = shop_prices_seed.MEMBERSHIP in held
@@ -4139,7 +4140,12 @@ def _settle_visit(run, visit, split, replay, removals):
         # the game appends each purchase to its own list, so cards are bought in the order of cards_gained and
         # relics in that of bought_relics; the run file does not say how the kinds interleave
         need, queue = Counter(cards), []
-        for c in s.get("cards_gained") or []:
+        entries = list(s.get("cards_gained") or [])
+        if copy:    # Dolly's copy is not a purchase: drop its entry, the oldest of its card
+            del entries[min((i for i, c in enumerate(entries) if isinstance(c, dict) and c.get("id") == copy
+                             and type(c.get("floor_added_to_deck")) is int),
+                            key=lambda i: entries[i]["floor_added_to_deck"])]
+        for c in entries:
             name = c.get("id") if isinstance(c, dict) else c
             if need[name]:
                 need[name] -= 1
@@ -4180,7 +4186,8 @@ def _settle_visit(run, visit, split, replay, removals):
                                  sizes["colourless" if slot > 4 else "class"], cards_=want_cards[1:])
                     elif slot in RELIC_AT:
                         if want_relics and relic_fits(want_relics[0], slot, place[0], fallen):
-                            step(relic_cost(want_relics[0], slot, place[0], m), 0, slot, sizes["relic"],
+                            paid_back = payout if copy and want_relics[0] == DOLLY else 0
+                            step(relic_cost(want_relics[0], slot, place[0], m), paid_back, slot, sizes["relic"],
                                  relics_=want_relics[1:], member_=m or want_relics[0] == shop_prices_seed.MEMBERSHIP)
                     elif want_potions:
                         step(potion_cost(slot, place[0], m), 0, slot, sizes["potion"], potions_=want_potions - 1)
@@ -4216,10 +4223,16 @@ def _settle_visit(run, visit, split, replay, removals):
         low, high = None, Counter()
         for cards, left_cards in fits:
             # a card a relic hands over (Orrery) is paid during that relic's purchase, not a card's and not free
-            if gained and (fewest != most or gained != sum(cards.values()) * fewest):
+            # Dolly's Mirror adds its copy as it is bought (DollysMirror.AfterObtained), so Fysh pays for that one
+            # during the mirror's purchase
+            copy = _dolly_copy(s) if gained and DOLLY in bought_relics else None
+            if copy and (Counter(ids(s.get("cards_gained")))
+                         != Counter({c: n * fewest for c, n in cards.items()}) + Counter([copy])):
+                copy = None
+            if gained and (fewest != most or gained != sum(cards.values()) * fewest + bool(copy)):
                 raise _Unsettled("cards gained that are not the cards bought times their copies, so when Lucky "
                                  "Fysh paid for them is not known")
-            for state in orders(Counter(cards), payout * fewest if gained else 0, gold["free"], fallen):
+            for state in orders(Counter(cards), payout * fewest if gained else 0, gold["free"], fallen, copy):
                 found = affordable(state, left_cards, fallen)
                 if found is None:
                     continue
@@ -5669,7 +5682,9 @@ def check_player(data, account, slug, rule_names, since, only=None, keep=False):
             return
         n, bad, *unjudged = result
         unjudged = unjudged[0] if unjudged else []
-        checked.update({(FINAL, fact): run.counts.pop(fact) for fact in list(run.counts)})
+        # a tuple is a (COMPARED, rule, what) count, kept as it is; a name is a fact of the final versions
+        checked.update({fact if isinstance(fact, tuple) else (FINAL, fact): run.counts.pop(fact)
+                        for fact in list(run.counts)})
         for field, published, expected, why in run.notes:
             note(rule.name, ts, pub.get("build"), field, published, expected, why)
         run.notes.clear()
@@ -6083,6 +6098,12 @@ def unproven_share(rule_names, checked, check_least=False):
     return (unsure, rows) if rows >= CARD_UNSURE_FROM and unsure > rows * CARD_UNSURE_MOST else None
 
 
+def short_compared(rule, checked, scale=1):
+    """(label, count, fewest) of each of the rule's `compared` counts that is below its fewest times `scale`."""
+    return [(label, checked[COMPARED, rule.name, what], least) for what, label, least in rule.compared
+            if checked[COMPARED, rule.name, what] < least * scale]
+
+
 def unchecked(rule_names, checked, check_least=False, scale=1):
     """The rules among rule_names that checked nothing without an excuse, and with check_least (for a
     check of the full data) those that checked fewer items than their `least` times `scale`. A skipped rule that
@@ -6094,7 +6115,8 @@ def unchecked(rule_names, checked, check_least=False, scale=1):
     broken = {k[1] for k in checked if isinstance(k, tuple) and k[0] in (CRASHED, UNFINISHED)}
     empty = [r.name for r in RULES if r.name in rule_names and r.name not in broken
              and (not checked[r.name] and r.name not in skipped
-                  or check_least and 0 < checked[r.name] < r.least * scale)]
+                  or check_least and (0 < checked[r.name] < r.least * scale
+                                      or checked[r.name] and short_compared(r, checked, scale)))]
     if "relic_rolls" in empty and checked[ROLLS_LOGGED, "runs"] == checked[ROLLS_LOGGED, "quit before the save"]:
         empty.remove("relic_rolls")
     if "damage_owner" in empty and not checked[OWNER, "runs with shares"]:
@@ -6177,9 +6199,16 @@ def report(rule_names, checked, passed, found, check_least=False):
     if unproven:
         lines.append(f"FAILED, too many rows unproven: card_verdict: {unproven[0]} of {unproven[1]}, at most "
                      f"{CARD_UNSURE_MOST:.2%}")
-    lines += [f"FAILED, too few checked: {name}: {checked[name]} of at least {BY_NAME[name].least}"
-              if checked[name] else f"FAILED, nothing checked: {name}"
-              for name in empty if not (name == "card_verdict" and unproven)]
+    for name in empty:
+        if name == "card_verdict" and unproven:
+            continue
+        if not checked[name]:
+            lines.append(f"FAILED, nothing checked: {name}")
+        elif BY_NAME[name].compared:
+            lines += [f"FAILED, too few checked: {name}: {label}: {n} of at least {least}"
+                      for label, n, least in short_compared(BY_NAME[name], checked)]
+        else:
+            lines.append(f"FAILED, too few checked: {name}: {checked[name]} of at least {BY_NAME[name].least}")
     crashed = sorted((k[1], k[2], v) for k, v in checked.items() if isinstance(k, tuple) and k[0] == CRASHED)
     lines += [f"FAILED, {CRASHED}: {name}: {where}: {n}" for name, where, n in crashed]
     late = sorted(k[1] for k in checked if isinstance(k, tuple) and k[0] == UNFINISHED)

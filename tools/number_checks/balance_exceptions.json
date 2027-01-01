@@ -102,5 +102,9 @@
  {"key": "c9fcd0b1ea57451e", "seat": 0, "floor": 4, "field": "max_hp", "diff": 66, "reason": "not traced yet: solo run, the floor before records 0 max HP"},
  {"key": "f55726006b4fe9a4", "seat": 1, "floor": 3, "field": "max_hp", "diff": 75, "reason": "not traced yet: multiplayer run, the floor before records 0 max HP"},
  {"key": "f55726006b4fe9a4", "seat": 1, "floor": 5, "field": "max_hp", "diff": 75, "reason": "not traced yet: multiplayer run, the floor before records 0 max HP"},
- {"key": "f55726006b4fe9a4", "seat": 1, "floor": 8, "field": "max_hp", "diff": 75, "reason": "not traced yet: multiplayer run, the floor before records 0 max HP"}
+ {"key": "f55726006b4fe9a4", "seat": 1, "floor": 8, "field": "max_hp", "diff": 75, "reason": "not traced yet: multiplayer run, the floor before records 0 max HP"},
+ {"key": "5ff8c667aa6746e0", "seat": 2, "floor": 36, "field": "gold", "diff": -88, "reason": "not traced yet: the game's own record does not add up on this floor, no other uploaded copy has the missing step, cause not proven"},
+ {"key": "c89b98403f635982", "seat": 1, "floor": 44, "field": "hp", "diff": -6, "reason": "not traced yet: the game's own record does not add up on this floor, no other uploaded copy has the missing step, cause not proven"},
+ {"key": "0918d44bec4dfb58", "seat": 1, "floor": 22, "field": "gold", "diff": -109, "reason": "not traced yet: the game's own record does not add up on this floor, only one copy of this run was uploaded, cause not proven"},
+ {"key": "6cd68b92f784a807", "seat": 1, "floor": 36, "field": "gold", "diff": 90, "reason": "not traced yet: multiplayer run, the floor before records 0 gold and a loss far larger than the gold held, in both uploaded copies, cause not proven"}
 ]
