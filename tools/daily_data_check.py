@@ -805,7 +805,7 @@ def why_full(baseline) -> str:
     """Why the daily check has to check every run, or "" when it need not."""
     if baseline is None:
         return FIRST_RUN
-    return "" if "shares" in baseline else NO_SHARES
+    return "" if baseline.get("shares_complete") else NO_SHARES
 
 
 def why_again(baseline) -> str:
@@ -1124,6 +1124,8 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
                 (judged["index"] if judged else baseline) or {},
                 not_judged.counts(per_run - {*skipped, *crashed, *unfinished_rules}, checked, found),
                 full_rules, not_judged.load_exceptions(), started.date().isoformat())
+            if mode == "all" and not rules and not crashed and not unfinished_rules:
+                shares["shares_complete"] = True
             jumped = not_judged.lines(shares["share_jumps"])
             for line in jumped:
                 say(line)

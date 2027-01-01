@@ -229,7 +229,7 @@ def quiet(monkeypatch, tmp_path, made_up_key):
     made_up_key.write_text(json.dumps(key()), encoding="utf-8")
     monkeypatch.setattr(cp.Game, "load", classmethod(lambda cls, root=None: GAME))
     monkeypatch.setattr(cp, "_GAME", None)
-    use_rules(monkeypatch, "choice_gain")  # the made-up run has no such screen
+    use_rules(monkeypatch, "choice_gain", "fight_missing")  # the made-up run has no such screen or finished fight
     accepted = tmp_path / "accepted.json"
     accepted.write_text('{"accepted": []}', encoding="utf-8")
     install_ledger(tmp_path)

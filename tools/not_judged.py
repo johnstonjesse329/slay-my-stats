@@ -2,14 +2,15 @@
 rule, how many runs it judged and how many it could not, and fails when the not-judged share jumps.
 
 A rule's share is not judged / (judged + not judged). It jumps when it is more than JUMP above the stored share,
-over at least MIN_ROWS runs. Smaller batches (a daily check judges a few runs) add up until they reach MIN_ROWS.
-A jump stays failing until a full check (--all) is back within the limit, or an entry in
+or when the judged share is under KEPT of the stored judged share, over at least MIN_ROWS runs. Smaller batches (a daily check judges a few runs) add up until they reach MIN_ROWS.
+A jump stays failing until a check of the rule over every run is back within the limit, or an entry in
 tools/not_judged_exceptions.json allows it: {"rule": name, "share": highest share allowed, "reason": why}.
-The stored share is replaced by a full check within the limit; a jump never replaces it."""
+The stored share is set and replaced only by a check of the rule over every run that is within the limit."""
 import json
 from pathlib import Path
 
 JUMP = 0.20
+KEPT = 0.5
 MIN_ROWS = 20
 EXCEPTIONS = Path(__file__).resolve().parent / "not_judged_exceptions.json"
 
@@ -54,16 +55,21 @@ def compare(stored: dict, now: dict, full: set, allowed: dict, date: str) -> dic
             continue
         window.pop(name, None)
         base = shares.get(name)
-        if base is not None and _share(mine) > max(_share(base) + JUMP, allowed.get(name, 0.0)):
-            jumps[name] = {"was": base, "now": mine, "date": date}
+        if base is not None and _share(mine) > allowed.get(name, 0.0) and (
+                _share(mine) > _share(base) + JUMP or 1 - _share(mine) < (1 - _share(base)) * KEPT):
+            if name in full or name not in jumps:  # a batch never replaces what is already failing
+                jumps[name] = {"was": base, "now": mine, "date": date}
             continue
-        jumps.pop(name, None)
-        if name in full or base is None:
+        if name in full:
+            jumps.pop(name, None)
             shares[name] = mine
     for name in list(jumps):  # an exception written since
         if _share(jumps[name]["now"]) <= allowed.get(name, -1.0):
             shares[name] = jumps.pop(name)["now"]
-    return {"shares": shares, "share_window": window, "share_jumps": jumps}
+    out = {"shares": shares, "share_window": window, "share_jumps": jumps}
+    if stored.get("shares_complete"):  # written by a complete check of every rule over every run
+        out["shares_complete"] = True
+    return out
 
 
 def lines(jumps: dict) -> list:

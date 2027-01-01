@@ -38,6 +38,27 @@ def test_the_limit():
     assert nj.compare(base, judged("r", 59, 41), {"r"}, {}, "d")["share_jumps"]
 
 
+def test_a_batch_never_clears_or_replaces_a_jump():
+    base = {"shares": {"r": [80, 20]}}
+    bad = nj.compare(base, judged("r", 5, 95), {"r"}, {}, "d1")
+    for batch in (judged("r", 30, 0), judged("r", 0, 30)):
+        assert nj.compare(bad, batch, set(), {}, "d2")["share_jumps"] == bad["share_jumps"]
+
+
+def test_a_rule_mostly_unjudged_fails_when_its_judged_share_halves():
+    base = {"shares": {"r": [12, 88]}}
+    assert nj.compare(base, judged("r", 5, 95), {"r"}, {}, "d")["share_jumps"]
+    assert not nj.compare(base, judged("r", 7, 93), {"r"}, {}, "d")["share_jumps"]
+
+
+def test_only_a_run_over_every_run_sets_a_share():
+    from daily_data_check import NO_SHARES, why_full
+    state = nj.compare({}, judged("r", 0, 30), set(), {}, "d")
+    assert state["shares"] == {} and why_full(state) == NO_SHARES
+    assert why_full({**state, "shares": {"r": [1, 0]}}) == NO_SHARES
+    assert why_full(nj.compare({"shares_complete": True}, {}, set(), {}, "d")) == ""
+
+
 def test_small_batches_add_up():
     state = {"shares": {"r": [80, 20]}}
     for _ in range(3):
