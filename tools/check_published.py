@@ -174,6 +174,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import zlib
 from collections import Counter, defaultdict
 from bisect import bisect_left, bisect_right
@@ -305,8 +306,10 @@ LEDGER = "ledger"  # key of the informational counts of the energy ledger
 FINAL = "final"  # key of the informational counts of the facts a final version must hold
 SKIPPED = "skipped"  # (SKIPPED, rule, reason): what a rule could not run on
 SECONDS = "seconds"  # (SECONDS, rule): time spent in the rule, over all workers
+TRACEBACK = "traceback"  # (TRACEBACK, rule, frames): where a rule that could not run raised
 CRASHED = "could not run"  # (CRASHED, rule, type and place): players or runs the rule raised on
 UNFINISHED = "unfinished"  # (UNFINISHED, rule): the time budget ran out before the rule was done
+RUN_TALLY = "run tally"  # key in check's `keep` of {ts: one run's tally}, for the scoped daily check
 RELIED = "relied"  # (RELIED, rule, names): passes not judged because a rule it relies on did not pass
 CHANGED_BUDGET = 120  # seconds --changed may take unless --budget says otherwise
 UNLOGGED_LOSS = "energy lost with nothing logged, allowed in closing the fight"
@@ -5499,10 +5502,12 @@ def key_differences(pub, expected):
     return bad
 
 
-def check_key(data, since):
+def check_key(data, since, only=None):
     """(checked, passed, found) of the answer_key rule. A key run that is not published fails."""
     key = json.loads(Path(KEY).read_text(encoding="utf-8"))
     slug, checked, passed, found = key["player"], Counter(), Counter(), []
+    if only is not None and not only.get(slug):
+        return checked, passed, found
     pubs = dict(published_runs(data, slug))
     if not pubs:  # one line, not one for every run of the key
         return Counter(answer_key=1), passed, [{"rule": "answer_key", "run": slug, "ts": None, "version": "all",
@@ -5510,7 +5515,7 @@ def check_key(data, since):
                                                 "expected": "published", "exception": None, "unjudged": None}]
     for entry in key["runs"]:
         ts = entry["start_time"]
-        if since is not None and ts < since:
+        if since is not None and ts < since or only is not None and ts not in only[slug]:
             continue
         pub = pubs.get(ts)
         bad = [("runs", "not published", "published")] if pub is None else key_differences(pub, entry["expected"])
@@ -5565,11 +5570,11 @@ def _timed(checked, name, call, *args):
 
 
 def _crashed(checked, name, e):
-    """Counts a rule as not run. Type and place only: a message may hold a private folder name."""
-    tb = e.__traceback__
-    while tb.tb_next:
-        tb = tb.tb_next
-    checked[CRASHED, name, f"{type(e).__name__} at {Path(tb.tb_frame.f_code.co_filename).name}:{tb.tb_lineno}"] += 1
+    """Counts a rule as not run. Type and places only: a message may hold a private folder name."""
+    frames = traceback.extract_tb(e.__traceback__)
+    kind = "out of memory (MemoryError)" if isinstance(e, MemoryError) else type(e).__name__
+    checked[CRASHED, name, f"{kind} at {Path(frames[-1].filename).name}:{frames[-1].lineno}"] += 1
+    checked[TRACEBACK, name, " > ".join(f"{Path(f.filename).name}:{f.lineno} in {f.name}" for f in frames)] += 1
 
 
 @contextlib.contextmanager
@@ -5590,14 +5595,18 @@ def _why(rule, run, field, published, expected):
     return reason, None if reason else first(rule.faults)
 
 
-def check_player(data, account, slug, rule_names, since):
+def check_player(data, account, slug, rule_names, since, only=None, keep=False):
     """Every rule over one player. account is None for a profile with no uploads, slug None for
-    uploads with no profile."""
+    uploads with no profile. `only`: the start_times to judge, None for all. `keep` also returns each run's
+    tally (RUN_TALLY)."""
     checked, passed, found, totals, partials = Counter(), Counter(), [], Counter(), {}
     per_run = [r.name for r in RULES if r.fn and r.name in rule_names]
     # whole-site figures are all-time, like site_totals
     whole_site = [r for r in RULES if r.finish and r.name in rule_names and since is None]
     pubs = published_runs(data, slug) if slug else []
+    if only is not None:
+        pubs = [(ts, pub) for ts, pub in pubs if ts in only]
+    tallies = {}
     if "site_totals" in rule_names:
         with _guarded(checked, "site_totals"):
             for _, pub in pubs:
@@ -5611,6 +5620,8 @@ def check_player(data, account, slug, rule_names, since):
     wants_log = bool({"cards_in_turn", "energy_in_turn", "block_in_turn", "energy_balance", "energy_gained",
                       "log_coverage", "damage_owner", "peak_damage"} & rule_names) or any(r.log and r.name in rule_names for r in RULES)
     copies, logs = raw_runs(data, account, by_ts.keys() if wants_log else ()) if account else ({}, {})
+    if only is not None:
+        copies = {ts: docs for ts, docs in copies.items() if ts in only}
 
     def note(rule, ts, build, field, published, expected, exception=None, unjudged=None, known=None):
         found.append({"rule": rule, "run": name, "ts": ts, "version": build or "?", "field": field,
@@ -5740,6 +5751,8 @@ def check_player(data, account, slug, rule_names, since):
             run.counts.clear()
         if run is not None:
             checked.update(run.tally)
+            if keep and run.tally:
+                tallies[ts] = dict(run.tally)
             if whole_site:
                 run.release(packed)
     made = [r for r in whole_site if r.partial]
@@ -5764,6 +5777,8 @@ def check_player(data, account, slug, rule_names, since):
                 checked[SKIPPED, rule.name, value.reason] += 1
             else:
                 partials[rule.name] = value
+    if tallies:
+        partials[RUN_TALLY] = tallies
     return checked, passed, found, totals, {(rule, slug): value for rule, value in partials.items()}
 
 
@@ -5936,16 +5951,21 @@ def _judge_relied(names, checked, passed, found):
             passed[name] = 0
 
 
-def check(data, game=None, rule_names=None, since=None, workers=0, budget=None):
+def check(data, game=None, rule_names=None, since=None, workers=0, budget=None, only=None, keep=None):
     """(checked, passed, found) by rule. An entry of found is a failure unless it carries an
     "exception" that explains it or an "unjudged" reason why nothing could be proven. A rule that
-    raised, or that `budget` seconds left no time for, is named in checked."""
+    raised, or that `budget` seconds left no time for, is named in checked.
+
+    `only` {slug, or the account of one with no profile: {start_time}} judges those runs of those players: no
+    rule is added for relies, and the build-wide shop figures are left to the caller, which has every run's
+    tally (tools/scoped_check.py). `keep`, a dict, gets {(rule, slug): partial} and {(RUN_TALLY, slug): tallies}."""
     data = Path(data)
     deadline = None if budget is None else time.monotonic() + budget
-    names = with_relied(rule_names or BY_NAME, RULES)
+    names = with_relied(rule_names or BY_NAME, RULES) if only is None else set(rule_names)
     if since is not None:
         names -= left_out_by_since(names)
-    jobs = [(data, account, slug, names, since) for account, slug in players(data)]
+    jobs = [(data, account, slug, names, since, None if only is None else only[slug or account], keep is not None)
+            for account, slug in players(data) if only is None or (slug or account) in only]
     results, late = _player_results(jobs, game, workers, deadline)
     checked, passed, found, totals, partials = Counter(), Counter(), [], Counter(), {}
     for c, p, f, t, v in results:
@@ -5954,6 +5974,8 @@ def check(data, game=None, rule_names=None, since=None, workers=0, budget=None):
         found += f
         totals.update(t)
         partials.update(v)
+    if keep is not None:
+        keep.update(partials)
     left = {r.name for r in RULES if r.name in names and r.finish}
     left |= names & {"shop_replay", "card_replay", "shop_log", "card_table", "answer_key", "site_totals"}
     if late:
@@ -5971,15 +5993,18 @@ def check(data, game=None, rule_names=None, since=None, workers=0, budget=None):
                         left.discard(rule.name)
                 if "shop_replay" in names:
                     with _guarded(checked, "shop_replay"):
-                        found += replay_findings(checked)
+                        if only is None:
+                            found += replay_findings(checked)
                     left.discard("shop_replay")
                 if "card_replay" in names:
                     with _guarded(checked, "card_replay"):
-                        found += card_replay_findings(checked)
+                        if only is None:
+                            found += card_replay_findings(checked)
                     left.discard("card_replay")
                 if "shop_log" in names:
                     with _guarded(checked, "shop_log"):
-                        found += shop_log_findings(checked)
+                        if only is None:
+                            found += shop_log_findings(checked)
                     left.discard("shop_log")
                 if "card_table" in names:
                     with _guarded(checked, "card_table"):
@@ -5991,7 +6016,7 @@ def check(data, game=None, rule_names=None, since=None, workers=0, budget=None):
                     left.discard("card_table")
                 if "answer_key" in names:
                     with _guarded(checked, "answer_key"):
-                        c, p, f = check_key(data, since)
+                        c, p, f = check_key(data, since, only)
                         checked.update(c)
                         passed.update(p)
                         found.extend(f)

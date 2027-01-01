@@ -1139,7 +1139,8 @@ def test_a_failed_player_check_names_every_rule_it_lost_and_never_the_message(mo
 
     monkeypatch.setattr(cp, "check_player", boom)
     checked, passed, found, totals, partials = cp._job((None, None, None, {"deck", "completeness", "answer_key"}, None))
-    lost = {key[1]: key[2] for key in pickle.loads(pickle.dumps(checked))}
+    assert "private" not in str(checked)
+    lost = {key[1]: key[2] for key in pickle.loads(pickle.dumps(checked)) if key[0] == cp.CRASHED}
     assert set(lost) == {"deck", "completeness"}
     assert all(re.fullmatch(r"KeyError at test_check_published\.py:\d+", where) for where in lost.values())
     assert not passed and not found and not totals and not partials

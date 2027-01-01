@@ -66,14 +66,19 @@ def log():
     return events
 
 
-def parsed_shop():
-    """(relic rows, card rows, timeline entry) of the shop as the site's parser makes them from the run file."""
+def parsed_run():
+    """The run file as the site's parser reads it, with the made-up relics priced."""
     table = site_parser._relic_prices()
     priced = {relic: cp.shop_prices_seed.BASES[rarity] for relic, rarity in SHELF.items()}
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(site_parser, "_relic_prices",
                       lambda: {**table, "prices": {**table["prices"], **priced}})
-        parsed = site_parser.parse_run_data(run_file(), made.ACCOUNT)
+        return site_parser.parse_run_data(run_file(), made.ACCOUNT)
+
+
+def parsed_shop():
+    """(relic rows, card rows, timeline entry) of the shop as the site's parser makes them from the run file."""
+    parsed = parsed_run()
     relics, cards = ({name: [row for row in parsed[table][name] if row["type"] == "shop"] for name in names}
                      for table, names in [("relicsOffered", SHELF), ("cardsOffered", CARDS)])
     floor = next(f for f in parsed["timeline"] if f["type"] == "shop")
@@ -87,6 +92,7 @@ def page():
     relics, cards, shop = parsed_shop()
     pub["timeline"] += [{"type": "shop", "hpBefore": 50, **shop}, {"type": "treasure", "hpBefore": 50}]
     pub["finalRelics"] += [{"id": relic} for relic in NEW_RELICS]
+    pub["help"] = parsed_run()["help"]
     pub["relicsOffered"].update(relics)
     pub["cardsOffered"] = cards
     for relic, picked in [("RELIC.VOTED", True), ("RELIC.PASSED", False)]:
@@ -212,6 +218,7 @@ def quiet(monkeypatch, tmp_path, made_up_key):
     accepted = tmp_path / "accepted.json"
     accepted.write_text('{"accepted": []}', encoding="utf-8")
     monkeypatch.setattr(ddc, "ACCEPTED", accepted)
+    monkeypatch.setattr(ddc, "free_commit_gb", lambda: 100.0)  # not this machine's
     return accepted
 
 
@@ -232,7 +239,7 @@ class Clock:
 def run(tmp_path, objects, clock=None, s3=None, db=None):
     shown, clock = [], clock or Clock()
     s3 = s3 or FakeS3(objects)
-    rc = ddc.main([], client=s3, popup=lambda *a: shown.append(a[1]), workers=0, home=tmp_path / "home",
+    rc = ddc.main(["--all"], client=s3, popup=lambda *a: shown.append(a[1]), workers=0, home=tmp_path / "home",
                   cache_root=tmp_path / "cache", sleep=clock.sleep, clock=clock, deploy_lock=tmp_path / "deploy.lock",
                   db=db or FakeDB())
     folder = tmp_path / "home" / "local_data" / "daily_data_check"
@@ -244,6 +251,13 @@ def wrong_page():
     pub = page()
     pub["timeline"][2]["hpBefore"] = 61
     return pub
+
+
+def test_a_page_that_lost_the_help_of_its_copy_fails(tmp_path):
+    pub = page()
+    del pub["help"]
+    rc, _, last, _ = run(tmp_path, bucket(pub))
+    assert (rc, last["verdict"], last["failures_by_rule"]) == (1, "failed", {"copies_kept": 1})
 
 
 def test_a_clean_check_passes_silently_and_fetches_only_what_is_read_once(tmp_path, capsys):
@@ -347,7 +361,7 @@ def test_site_totals_are_judged_again_while_a_run_is_set_aside(tmp_path, settles
 
     clock = Clock(catch_up)
     rc, _, last, _ = run(tmp_path, None, clock, s3)
-    assert clock.slept == [ddc.START_DELAY_S] + [60] * (1 if settles else 3)
+    assert clock.slept == [60] * (1 if settles else 3)
     assert (rc, last["failures_by_rule"]) == ((0, {}) if settles else (1, {"site_totals": 1}))
 
 
@@ -368,13 +382,13 @@ def test_it_waits_for_the_daily_tests_and_a_deploy_then_gives_up(tmp_path, which
         (tmp_path / "deploy.lock").unlink(missing_ok=True)
 
     take()
-    clock = Clock(lambda: len(clock.slept) > 1 and end())
-    assert run(tmp_path, bucket(), clock)[0] == 0 and clock.slept == [ddc.START_DELAY_S, ddc.POLL_S]
+    clock = Clock(lambda: end())
+    assert run(tmp_path, bucket(), clock)[0] == 0 and clock.slept == [ddc.POLL_S]
     take()
     clock = Clock()
     rc, _, last, s3 = run(tmp_path, bucket(), clock)
     end()
-    assert rc == 1 and "gave up after 90 minutes" in last["reason"] and clock.t == ddc.START_DELAY_S + ddc.WAIT_S and not s3.got
+    assert rc == 1 and "gave up after 90 minutes" in last["reason"] and clock.t == ddc.WAIT_S and not s3.got
 
 
 def test_a_deploy_during_the_download_starts_it_over_once(tmp_path, capsys):
@@ -385,7 +399,7 @@ def test_a_deploy_during_the_download_starts_it_over_once(tmp_path, capsys):
         s3.on_get = None
         (tmp_path / "deploy.lock").unlink()
 
-    clock = Clock(lambda: len(clock.slept) > 1 and end())
+    clock = Clock(lambda: end())
     assert run(tmp_path, None, clock, s3)[0] == 0
     assert capsys.readouterr().out.count("fetching again") == 1
 
@@ -509,20 +523,13 @@ def test_every_fetch_is_repeated_after_a_deploy_a_few_times(tmp_path, monkeypatc
         assert last["reason"] == "could not finish: deploys kept interrupting the download"
 
 
-def test_it_lets_the_daily_tests_take_their_lock_first(tmp_path):
-    daily = tmp_path / "home" / "local_data" / "daily_tests" / "daily.lock"
-    daily.parent.mkdir(parents=True)
-    other = run_lock._Lock(daily)
-
-    def step():
-        if len(clock.slept) == 1:
-            assert other.try_take()
-        else:
-            other.drop()
-
-    clock = Clock(step)
-    assert run(tmp_path, bucket(), clock)[0] == 0
-    assert clock.slept == [120, ddc.POLL_S]
+@pytest.mark.parametrize("argv", [[], ["--all"], ["--changed"]], ids=["scheduled", "all", "changed"])
+def test_a_check_with_nothing_in_its_way_starts_at_once(tmp_path, argv):
+    clock = Clock()
+    assert ddc.main(argv, client=FakeS3(bucket()), popup=lambda *a: None, workers=0, home=tmp_path / "home",
+                    cache_root=tmp_path / "cache", sleep=clock.sleep, clock=clock,
+                    deploy_lock=tmp_path / "deploy.lock", db=FakeDB()) == 0
+    assert clock.slept == []
 
 
 @pytest.mark.parametrize("prefix", ["ids/", "raw/"])
@@ -713,3 +720,20 @@ def test_the_upload_testers_findings_are_not_excepted_in_the_live_data(tmp_path)
     objects[f"ids/{made.ACCOUNT}.json.gz"] = packed({"slug": "uploadchecktest"})
     rc, _, last, _ = run(tmp_path, objects)
     assert (rc, last["verdict"], last["failures_by_rule"].get("hp_entering")) == (1, "failed", 1)
+
+
+@pytest.mark.parametrize("holder, rc_wanted", [("listed", 0), ("daily", 1)])
+def test_a_scheduled_check_waits_for_a_listed_one_only(tmp_path, holder, rc_wanted):
+    folder = tmp_path / "home" / "local_data" / "daily_data_check"
+    folder.mkdir(parents=True)
+    other = run_lock._Lock(folder / "check.lock")
+    assert other.try_take()
+    (folder / "check.holder").write_text(holder, encoding="utf-8")
+    left = [other]
+    clock = Clock(on_sleep=lambda: left and left.pop().drop())
+    try:
+        assert run(tmp_path, bucket(), clock=clock)[0] == rc_wanted
+    finally:
+        if left:
+            other.drop()
+    assert (folder / "check.holder").read_text(encoding="utf-8") == ("daily" if rc_wanted == 0 else holder)

@@ -56,6 +56,7 @@ ALWAYS = (
     "infra/tests/test_deploy.py",               # git ls-files: every UI file is in a ui_checks list
     "infra/tests/test_dread_icon_labels.py",    # every js/*.js
     "infra/tests/test_in_site_links.py",        # run.py, build_site.py, js and site: no new-tab link
+    "infra/tests/test_modded.py",               # run.py, every ingest source and tool
     "infra/tests/test_month_fetch_options.py",  # every js/*.js and site/*.js
     "infra/tests/test_no_syntax_warnings.py",   # every ingest source
     "infra/tests/test_s3_reads_guard.py",       # every tools/**/*.py

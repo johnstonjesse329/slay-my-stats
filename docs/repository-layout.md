@@ -85,6 +85,7 @@ slay-my-stats/
 │   ├── speed_section.py     the page speed section of the digest
 │   ├── stall_server.mjs     the local HTTP/2 server that check puts in front of the preview
 │   ├── check_run_link.py    browser check: repeat visits to a run link download only the months that changed
+│   ├── page_check.py        light browser check of the pages a change touches
 │   ├── smoke_site.py        loads the deployed site as a visitor would; deploy.py runs it last
 │   ├── build_user_blob.py   local history -> local_data/, as an upload would
 │   ├── rebuild.py           rebuild profiles and recount the stats in AWS (the normal way)

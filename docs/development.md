@@ -219,6 +219,55 @@ comparison under the old parser. `verify` re-checks what players uploaded after 
 `stamp` and `undo` take the apply's `--journal`, and `undo` also puts back what `stamp` moved.
 The commands and their rules are in the file's docstring.
 
+### Checking numbers
+
+`tools/daily_data_check.py` checks the live numbers. With no arguments (the 05:15 task) it judges the runs that are
+new, changed or still failing, runs every site-wide rule over every run and compares every stored total. It checks
+every run with every rule instead, and says why, when there is no baseline or a rule's hash moved (its code, or an
+input or game data file it reads). `--all` does that by hand. `--changed` and `--runs` are for after a patch: they do
+not open the files of other runs.
+
+| Command | Checks |
+| --- | --- |
+| `python tools/daily_data_check.py` | new, changed and failing runs, all site-wide rules and stored totals |
+| `... --all` | every run; stores the baseline of the runs that pass |
+| `... --changed` | new and changed runs |
+| `... --all --rules NAME ...` | every run, those rules only |
+| `... --runs SLUG:TS ...` or `--runs-file FILE` (`--stage gamma`) | those runs |
+
+- With no baseline the daily check and `--changed` check every run once and records the runs that pass.
+- The baseline records each passing run. A failing run, and a failing total, is judged again next time. `--runs`
+  leaves the baseline alone and writes `last_runs.json`, not `last.json`.
+- `tools/patch_runs.py` `apply`, `stamp` and `undo` with `--bucket` start a `--runs` check of the runs they touched
+  and do not wait for it. Any other tool that changes numbers can run the same command.
+- Site totals, the pick and event totals, the player list, the co-op copies and the build-wide shop figures are
+  checked by difference: stored per-run counts, less a changed run's old ones, plus its new ones.
+- Every `--changed` and `--runs` report names the site-wide rules it did not check (`site-wide rules not checked:`), those run again
+  and those carried as still failing, on a pass too.
+- A failed stored total (not the shop figures `shop_replay`, `card_replay`, `shop_log` and `card_verdict`, which
+  show as `not checked`) whose stored counts are out of date stays failing until it is compared and passes.
+- A failure of a per-run rule that names no run and no known player holds no run back. It is listed on every scoped
+  report with its count and date, and only an `--all` check that runs the rule and passes clears it.
+- Rules with no scoped form are printed on every scoped run as `not run in scoped mode` with the time they took in the
+  last full check. The daily check and `--all` run them. One that failed is the exception: it stays failing, listed with its
+  finding count and the date it was last judged, and is run over every run again only when its code, its inputs or
+  any downloaded file (or vote count) changes (or the game source, for `game_values` and `debuff_list`), or with
+  `--all`.
+- A `--runs --stage gamma` check has no stored counts, so the totals are reported as out of scope.
+- When a rule's own code changes, the output names it: older runs have not been checked by it until
+  `--all --rules NAME` passes.
+- Under pytest the check refuses to start without a made-up client and temporary folders.
+
+Rule code hashes are kept in `local_data/daily_data_check/rule_parts.json` while no Python or input file
+changes; a check of every run works them out again.
+
+Memory: after waiting for the daily tests and any deploy, the check reads the free commit memory. A check of every
+run needs about 8 GB with one worker and 0.2 GB for each further one; any other check needs 3.5 GB and 0.5 GB for
+each further one. It uses as many of its 6 workers as fit, and fails with the free and needed amounts when not even
+one fits. A crash is logged with its traceback as file, line and function only.
+
+The code is `tools/scoped_check.py`.
+
 ### Checking published numbers
 
 `python tools/check_published.py --data DIR` compares what a published copy shows with the game's run files
@@ -325,12 +374,12 @@ independent record: which HP drops count, and Judgement and unexplained losses, 
 `records.py` also uses, so a mistake there passes. A fight with an undone turn is judged only as far as the other fights bound it. Profiles parsed
 before `PEAK_PARSER` are not judged (`CHECK_PEAK_PARSER` overrides it for a trial).
 
-**Daily data check.** `tools/daily_data_check.py` runs the check above on the live data once a day: read-only AWS,
+**Daily data check.** `tools/daily_data_check.py` runs the check above on the live data once a day (what it judges is under Checking numbers): read-only AWS,
 only the files the check reads, through the S3 cache. That covers the runs, profile summaries, site-wide `users/_*`
 files, seed and co-op files and the mod pack. It also writes `listing.json` (when each `users/`, `raw/` and `mod/`
 key last changed; it names private folders and stays in the scratch data folder) and `votes.json` (the live
 feedback table's counters and row counts, with no player, name or text). If the table can't be read, the `votes`
-rule is skipped and the rest runs. It waits for the daily test run and for a deploy to end. All rules
+rule is skipped and the rest runs. It waits for the daily test run and for a deploy to end. In a check of every run the rules
 share a 10 minute limit; a rule over 30 s is named as slow without an alert. The log (`<date>.log`, the last 14)
 and `last.json` are in the repo folder's `local_data/daily_data_check/`. It shows a popup for:
 
@@ -380,6 +429,15 @@ re-hashes it and `export <snapshot> --to <folder>` copies it out. Read-only on S
 `infra/tests/test_s3_reads_guard.py` fails when a tool under `tools/` gains a new S3 read that is not
 listed there with its reason.
 
+### Auditing recent uploads
+
+    infra\.venv\Scripts\python.exe tools/uploads_audit.py [--since 24h] [--until <ISO>] [--release <ISO>=<sha>]
+
+Read-only. One table of the live uploads in the window by release, route and mod version (saved, held,
+refused, failed), then a flag for each wrong hold, unprocessed upload, error, or saved run missing its fight
+log, turn figures, records, shop data, help, maps or mod list. The module docstring says what "missing"
+means. Tests: `tools/test_uploads_audit.py`.
+
 ### Checking prod's health
 
     infra\.venv\Scripts\python.exe tools/prod_check.py [--since 24h] [--json]
@@ -414,6 +472,9 @@ Broken uploads put the previous version back by itself. A broken page is only re
 conflict, a refused push, or a build or AWS failure. `undo` puts back what was live before the last release. Putting
 back is a new commit on `main` with the old files, so a branch taken out this way needs that commit reverted to go in
 again. The run is detached from the shell: if the command is killed, run it again to follow it.
+
+After going live, golive runs `tools/page_check.py` on the touched pages. It only reports. Run
+`python tools/page_check.py` before a release to check the local build.
 
 ### Deploying
 
@@ -463,11 +524,8 @@ tests alone can't see it, since they import the code from the repo rather than f
 After the site goes up, `tools/smoke_site.py` loads it as a visitor would, retrying for four minutes while
 CloudFront finishes invalidating (the first 1,000 invalidated paths a month are free): the pages answer, every script
 and stylesheet is served with the right type, nothing that blocks rendering comes from another host, and
-`catalog.json` parses. With Playwright installed (`pip install playwright`, `playwright install chromium`) it also
-opens the home page in Chromium with every request to another host left hanging and fails unless content is on screen
-within two seconds; that is what a slow CDN script looked like when Chart.js still came from jsdelivr. Without
-Playwright that step is skipped with a note. Run it by hand with
-`python tools/smoke_site.py [host] [--player slug] [--browser]`.
+`catalog.json` parses. Run it by hand with
+`python tools/smoke_site.py [host] [--player slug]`.
 
 Every step is timed. When a deploy ends, passed or failed, it prints a table (step, status of ok, failed,
 warned or skipped, time, note; then the total) and appends one JSON line to `local_data/deploy-timings.jsonl`

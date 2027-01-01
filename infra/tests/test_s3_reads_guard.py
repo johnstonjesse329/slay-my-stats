@@ -104,6 +104,8 @@ ALLOWED = {
         "names and ETags only",
     ("patch_runs.py", "uploads", "list"):
         "bulk, its store is read through tools/blob_cache.py",
+    ("uploads_audit.py", "main", "S3Store"):
+        "bulk, read through tools/blob_cache.py",
     ("blob_cache.py", "_Reads", "get_object"):
         "the cache itself",
     ("daily_data_check.py", "Counted", "get_object"):
