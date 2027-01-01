@@ -24,6 +24,7 @@ class HeadS3(FakeS3):
     def __init__(self):
         super().__init__()
         self.refuse, self.heads, self.extra, self.etags = True, [], {}, {}
+        self.errors, self.bucket_error = {}, None
 
     def get_object(self, Bucket, Key, IfNoneMatch=None):
         if self.refuse:
@@ -33,8 +34,14 @@ class HeadS3(FakeS3):
     def etag(self, key):
         return self.etags.get(key) or super().etag(key)
 
+    def head_bucket(self, Bucket):
+        if self.bucket_error:
+            raise self.exceptions.ClientError(self.bucket_error)
+
     def head_object(self, Bucket, Key):
         self.heads.append(Key)
+        if Key in self.errors:
+            raise self.exceptions.ClientError(self.errors[Key])
         body, meta, when = self.objects[Key]
         return {"ETag": self.etag(Key), "ContentLength": len(body), "Metadata": dict(meta),
                 "LastModified": datetime.fromtimestamp(when, timezone.utc), "ContentType": "application/json",
@@ -101,6 +108,30 @@ class AdoptTests(unittest.TestCase):
             self.assertIsNone(self.cache.row(BUCKET, key), key)
         self.assertIn("raw/ 4 (", text)
         self.assertIn("multipart 1, SSE-KMS or SSE-C 2", text)
+
+    def test_a_refused_head_fails_the_run(self):
+        self.local("a", b"month-bytes")
+        for code, bucket_error in (("403", None), ("500", None), ("400", "403")):
+            self.s3.errors[MONTH], self.s3.bucket_error = code, bucket_error
+            with self.assertRaises(self.s3.exceptions.ClientError):
+                self.run_tool()
+
+    def test_a_400_on_one_object_and_a_404_are_left_to_fetch(self):
+        self.local("a", b"month-bytes")
+        self.s3.errors[MONTH] = "400"
+        self.assertIn("HEAD refused (400) 1", self.run_tool())
+        self.s3.errors[MONTH] = "404"
+        text = self.run_tool()
+        self.assertIn("HEAD refused (400) 0", text)
+        self.assertIn("still to fetch: 1 (", text)
+
+    def test_a_copy_with_another_last_modified_is_not_held(self):
+        self.local("a", b"month-bytes")
+        self.run_tool()
+        self.s3.set(MONTH, b"month-bytes", {"write-id": "2"})  # the same bytes written again
+        text = self.run_tool()
+        self.assertIn("already held: 0 (", text)
+        self.assertEqual(self.cache.row(BUCKET, MONTH)[3], {"write-id": "2"})
 
     def test_a_dry_run_writes_nothing_and_sends_no_head(self):
         self.local("a", b"month-bytes")

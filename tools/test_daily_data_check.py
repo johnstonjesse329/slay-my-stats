@@ -355,6 +355,15 @@ def test_a_missing_or_different_ledger_is_installed_by_the_check(tmp_path, capsy
         assert (site / "s3_ledger.py").read_bytes() == install_s3_ledger.SOURCE.read_bytes()
 
 
+def test_the_ledger_is_installed_before_the_check_downloads(tmp_path, capsys):
+    site = tmp_path / "home" / install_s3_ledger.SITE_PACKAGES
+    (site / "s3_ledger.py").unlink()
+    s3, there = FakeS3(bucket()), []
+    s3.on_get = lambda key: there.append((site / "s3_ledger.py").is_file())
+    assert run(tmp_path, None, s3=s3)[0] == 0 and there and all(there)
+    assert "were not recorded" in capsys.readouterr().out
+
+
 def test_a_ledger_that_cannot_be_installed_fails_the_check(tmp_path):
     shutil.rmtree(tmp_path / "home" / install_s3_ledger.SITE_PACKAGES)
     rc, shown, last, _ = run(tmp_path, bucket())

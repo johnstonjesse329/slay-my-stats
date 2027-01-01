@@ -9,7 +9,8 @@ by content and whatever the file is called, against the files under the --from f
 <cache root>/prod, <cache root>/gamma, the main checkout's local_data and D:/SlayMyStats): same size
 and an MD5 equal to the ETag. One HEAD then gives the headers, metadata and LastModified to keep
 with it, and it is kept only if the HEAD still shows the listed ETag. Multipart objects (their ETag
-is not an MD5) and SSE-KMS or SSE-C objects are skipped.
+is not an MD5) and SSE-KMS or SSE-C objects are skipped, as is one whose HEAD is refused with 400
+while the bucket itself still answers. Any other HEAD error but 404 stops the run.
 
 --dry-run writes nothing and sends no HEAD, so it cannot tell which objects are encrypted that way.
 """
@@ -66,16 +67,24 @@ def listing(s3, bucket: str) -> list:
 
 def held(cache, bucket: str, o: dict) -> bool:
     row = cache.row(bucket, o["Key"]) if cache.has_index() else None
-    return row is not None and row[2] == o["ETag"] and len(row[0]) == o["Size"]
+    if row is None or row[2] != o["ETag"] or len(row[0]) != o["Size"]:
+        return False
+    return row[1] is None or int(row[1]) == int(o["LastModified"].timestamp())
 
 
 def keep(s3, cache, bucket: str, o: dict, path) -> str:
-    """"adopted", "encrypted" (SSE-KMS or SSE-C) or "" (the object or the file changed since)."""
+    """"adopted", "encrypted" (SSE-KMS or SSE-C), "refused" (a 400) or "" (the object or the file
+    changed since)."""
     try:
         head = s3.head_object(Bucket=bucket, Key=o["Key"])
     except s3.exceptions.ClientError as e:
-        # S3 answers a HEAD of an SSE-C object without its key with 400
-        return "encrypted" if e.response.get("Error", {}).get("Code") == "400" else ""
+        code = e.response.get("Error", {}).get("Code")
+        if code in ("404", "NoSuchKey", "NotFound"):
+            return ""
+        if code != "400":
+            raise
+        s3.head_bucket(Bucket=bucket)  # raises when it is not this one object that is refused
+        return "refused"  # what S3 answers to a HEAD of an SSE-C object without its key
     if "SSECustomerAlgorithm" in head or str(head.get("ServerSideEncryption", "")).startswith("aws:kms"):
         return "encrypted"
     if head["ETag"] != o["ETag"]:
@@ -93,7 +102,7 @@ def keep(s3, cache, bucket: str, o: dict, path) -> str:
 def adopt(s3, cache, bucket: str, folders, hashes: dict, dry_run: bool) -> dict:
     """The counts for one bucket: {name: [objects]}. `hashes` keeps each file's MD5 across buckets."""
     objects = listing(s3, bucket)
-    out = {name: [] for name in ("current", "held", "adopted", "fetch", "multipart", "encrypted")}
+    out = {name: [] for name in ("current", "held", "adopted", "fetch", "multipart", "encrypted", "refused")}
     out["current"] = objects
     wanted = []
     for o in objects:
@@ -135,7 +144,8 @@ def report(bucket: str, out: dict, dry_run: bool) -> str:
         prefixes[o["Key"].split("/", 1)[0] + "/" if "/" in o["Key"] else "(top level)"].append(o)
     lines += [f"    {prefix} {amount(objects)}" for prefix, objects in sorted(prefixes.items())]
     lines.append(f"  skipped, counted in still to fetch: multipart {len(out['multipart'])}, "
-                 f"SSE-KMS or SSE-C {'not checked' if dry_run else len(out['encrypted'])}")
+                 f"SSE-KMS or SSE-C {'not checked' if dry_run else len(out['encrypted'])}, "
+                 f"HEAD refused (400) {'not checked' if dry_run else len(out['refused'])}")
     return "\n".join(lines)
 
 

@@ -431,18 +431,22 @@ def item(finding: dict) -> tuple:
     return (finding["rule"], finding["run"], finding["ts"] if finding["ts"] is not None else finding["field"])
 
 
-def download_problem(home: Path, at: dt.datetime, say) -> str:
-    """The download ledger (tools/s3_ledger.py): installed here when missing or out of date, then
-    asked for repeated downloads."""
-    site_packages = home / install_s3_ledger.SITE_PACKAGES
+def install_ledger(home: Path, say) -> str:
+    """Install the download ledger (tools/s3_ledger.py) when missing or out of date, before this check
+    downloads anything. Returns why it could not be, or ""."""
     try:
-        done = install_s3_ledger.ensure(site_packages, cache_home.folder(home))
+        done = install_s3_ledger.ensure(home / install_s3_ledger.SITE_PACKAGES, cache_home.folder(home))
     except Exception as e:  # noqa: BLE001 - the message can name a path
         return f"the download ledger could not be installed ({type(e).__name__})"
     if done:
         say(done)
+    return ""
+
+
+def download_problem(home: Path, at: dt.datetime) -> str:
+    """Repeated downloads in the ledger."""
     try:
-        return install_s3_ledger.problem(site_packages, (at - LEDGER_WINDOW).timestamp())
+        return install_s3_ledger.problem(home / install_s3_ledger.SITE_PACKAGES, (at - LEDGER_WINDOW).timestamp())
     except Exception as e:  # noqa: BLE001 - the message can name a path
         return f"the download ledger could not be read ({type(e).__name__})"
 
@@ -810,7 +814,7 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
         popup(TITLE, f"The previous daily data check did not finish.\nLog: {(previous or {}).get('log', 'none')}")
     scratch = cache_root / "data-check"
     failing, empty, problem, by_rule, note = [], [], "", {}, ""
-    repeated = ""
+    repeated, uninstalled = "", ""
     known, test_here = {}, False
     skipped, crashed, unfinished_rules, slow_rules = {}, {}, [], {}
     rules = set(args.rules) if args.rules else None
@@ -828,6 +832,9 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
 
         say(f"--- daily data check ({mode}), {started.isoformat(timespec='seconds')}")
         try:
+            if not aside_result:
+                uninstalled = install_ledger(home, say)
+
             def wait():
                 wait_for_others(home, deploy_lock, say, sleep, clock)
 
@@ -995,7 +1002,7 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
             if skipped:
                 parts.append("skipped: " + "; ".join(f"{r} ({', '.join(w)})" for r, w in skipped.items()))
             if not aside_result:
-                repeated = download_problem(home, started, say)
+                repeated = uninstalled or download_problem(home, started)
                 if repeated:
                     parts.append(repeated)
             problem = ". ".join(parts)

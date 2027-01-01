@@ -44,8 +44,11 @@ def ensure(site_packages: Path, folder: Path) -> str:
     install(site_packages, folder)
     if _state(site_packages):
         raise OSError("the installed copy still differs")
-    return ("installed the download ledger (it was missing)" if state == "missing"
-            else "updated the installed download ledger (it differed from the repo's)")
+    # the Python running this loaded no copy, or the old one, when it started
+    return ("installed the download ledger (it was missing); downloads before this, and this run's own, "
+            "were not recorded" if state == "missing"
+            else "updated the installed download ledger (it differed from the repo's); downloads before this "
+            "were not recorded by the new copy")
 
 
 def problem(site_packages: Path, since: float) -> str:

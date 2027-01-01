@@ -90,7 +90,7 @@ ALLOWED = {
     ("adopt_local_copies.py", "listing", "list_objects"):
         "names, sizes and ETags only; the tool matches local files and never gets an object",
     ("patch_runs.py", "nightly", "list"):
-        "one named file's listing, for its last-modified time",
+        "one listing per patched month file and per nightly file, for its last-modified time",
     ("uploads_audit.py", "raw_listing", "list_objects"):
         "names and upload times only",
     ("apply_agent_readonly.py", "check", "get_object"):
