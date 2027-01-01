@@ -3297,6 +3297,14 @@ class DigestDiagnostics(HoldTests):
         self.assertIsNone(known_mods.source("CARD.-X"))
         self.assertEqual(known_mods.source("CARD.ACME-X"), "ACME")
 
+    def test_the_ids_production_held_count_as_hextech(self):
+        by_modifier = {"modifiers": [{"id": "MODIFIER.HEXTECH_MAYHEM_MODIFIER"}]}
+        for name in ("ADROIT_FORGE ARROW_FORGE ASTRAL_BODY_RUNE AUTOMATION_UPGRADE_RUNE BLOCK_FORGE "
+                     "BLOODTHIRST_RUNE DIVINE_INTERVENTION_RUNE DIZZY_SPINNING_RUNE DONATION_RUNE "
+                     "JACKPOT_UPGRADE_RUNE NONUPEIPE_GENEROSITY_RUNE OVERLORD_BLOOD_ARMOR_RUNE POCKET_FORGE "
+                     "WARMOGS_SPIRIT_RUNE").split():
+            self.assertEqual(known_mods.source(f"RELIC.{name}", by_modifier), "HextechRunes", name)
+
     def test_an_older_result_is_split_by_prefix_without_a_run_count(self):
         self.store.clock = NOW
         self.store.put("users/_uploads/aaaaaaaaaaaaaaaa.json.gz", handler._pack(
@@ -3375,6 +3383,29 @@ class DigestDiagnostics(HoldTests):
         self.store.objects.clear()
         with patch.object(rejects, "add", side_effect=RuntimeError("x")):
             self.assertEqual(self.ingest(runs), clean)
+
+    def test_a_failed_mod_tally_lists_the_ids_and_changes_nothing(self):
+        runs = body_of(self.run_with(1700000001, cards=["CARD.ACME-ZAP"]), self.run_with(1700000002))
+        clean = self.ingest(runs)
+        self.store.objects.clear()
+        with patch.object(known_mods, "source", side_effect=RuntimeError("x")):
+            got = self.ingest(runs)
+        self.assertEqual((got["heldOther"], got["heldMods"], got["heldByModsOnly"]), (["CARD.ACME-ZAP"], [], 0))
+        split = ("heldOther", "heldMods", "heldByModsOnly")
+        self.assertEqual({k: v for k, v in got.items() if k not in split},
+                         {k: v for k, v in clean.items() if k not in split})
+
+    def test_a_malformed_reject_note_is_skipped(self):
+        self.store.clock = NOW
+        self.ingest(body_of(self.run_with(1700000001, seed="a b")))
+        [key] = self.store.list(rejects.PREFIX)
+        [good] = handler._unpack(self.store.get(key)[0])["rejects"]
+        bad = [{}, None, "x", {**good, "n": "2"}, {**good, "ts": []}, {**good, "mod": 1}]
+        for notes, shown in ((bad + [good], True), (bad, False), (5, False)):
+            handler._put_over(self.store, key, handler._pack({"rejects": notes}))
+            body, _, _ = self.digest()
+            self.assertEqual(": 1 run refused." in body, shown)
+            self.assertEqual("Rejected because of:" in body, not shown)
 
     def test_every_reason_code_is_reachable(self):
         deep = 1

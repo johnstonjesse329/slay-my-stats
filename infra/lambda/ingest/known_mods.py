@@ -5,9 +5,9 @@ A game ID is StringHelper.Slugify(type name), which keeps only A-Z, 0-9 and "_",
 today's game or a later patch) never holds "-". Mods built on BaseLib name theirs
 "CARD.<MOD>-<NAME>", so the part before the "-" is the mod.
 
-Hextech Runes names its relics without a prefix. Each ID below was seen only in runs that list the
-HextechRunes mod and the MODIFIER.HEXTECH_MAYHEM_MODIFIER modifier, and is counted as that mod's
-only when the run itself shows one of those two. There are no suffix patterns: a new *_RUNE relic
+Hextech Runes names its relics without a prefix. Each ID below was held in production, and only in
+runs that list the HextechRunes mod and have the MODIFIER.HEXTECH_MAYHEM_MODIFIER modifier. It is
+counted as that mod's only when the run itself shows one of those two. There are no suffix patterns: a new *_RUNE relic
 from a game patch stays unknown.
 """
 
@@ -17,7 +17,11 @@ HEXTECH_IDS = frozenset(f"RELIC.{n}" for n in (
     "ANTHONY_BIAS_RUNE", "DRAW_FORGE", "GOLD_PROTECTION_FORGE", "LINGERING_MIGHT_RUNE", "LOOP_RUNE",
     "MASTER_OF_DUALITY_RUNE", "NEAR_DEATH_FEAST_RUNE", "PRISMATIC_LIFE_FORGE", "RANDOM_FORGE",
     "RED_ENVELOPE_RUNE", "SCARED_STIFF_RUNE", "SILVER_ATTACK_FORGE", "SINGULARITY_AI_RUNE",
-    "SPIRAL_FORGE", "VENOM_FORGE"))
+    "SPIRAL_FORGE", "VENOM_FORGE",
+    "ADROIT_FORGE", "ARROW_FORGE", "ASTRAL_BODY_RUNE", "AUTOMATION_UPGRADE_RUNE", "BLOCK_FORGE",
+    "BLOODTHIRST_RUNE", "DIVINE_INTERVENTION_RUNE", "DIZZY_SPINNING_RUNE", "DONATION_RUNE",
+    "JACKPOT_UPGRADE_RUNE", "NONUPEIPE_GENEROSITY_RUNE", "OVERLORD_BLOOD_ARMOR_RUNE", "POCKET_FORGE",
+    "WARMOGS_SPIRIT_RUNE"))
 
 
 def prefix(held_id: str) -> str | None:

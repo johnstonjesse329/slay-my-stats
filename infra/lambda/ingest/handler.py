@@ -938,7 +938,11 @@ def _tally_sources(held: dict, unknown: set, data) -> None:
     accounts for (their own cap, so mod IDs can't crowd them out) and the runs held for mod
     content only."""
     other, mods = held.setdefault("other", {}), held.setdefault("mods", set())
-    sources = {i: known_mods.source(i, data) for i in unknown}
+    try:
+        sources = {i: known_mods.source(i, data) for i in unknown}
+    except Exception as e:  # noqa: BLE001 -- only the digest's wording depends on it
+        print(json.dumps({"mod_tally_failed": type(e).__name__}))
+        sources = dict.fromkeys(unknown)  # listed as unknown, never as mod content
     for i, mod in sorted(sources.items()):
         if mod is None:
             if i in other or len(other) < MAX_HELD_OTHER:
@@ -4380,7 +4384,7 @@ def _reject_notes(store, upload_id: str) -> list:
     """The owner-only reject detail of one upload, [] when there is none or it can't be read."""
     try:
         got = store.get(rejects.key(upload_id))
-        return _unpack(got[0])["rejects"] if got else []
+        return [e for e in _unpack(got[0])["rejects"] if rejects.valid(e)] if got else []
     except Exception as e:  # noqa: BLE001 -- the email still goes
         print(json.dumps({"reject_note_unread": type(e).__name__}))
         return []

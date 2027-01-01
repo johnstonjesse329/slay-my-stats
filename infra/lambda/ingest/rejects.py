@@ -93,6 +93,13 @@ def add(entries: list, ts: int | None, why: str, where: str | None, value, data)
     entries.append({"ts": ts, "why": why, "where": where, "value": shown, "mod": _mod(value, data), "n": 1})
 
 
+def valid(e) -> bool:
+    """Whether a stored entry has the shape add() writes, so lines() can read it."""
+    return (isinstance(e, dict) and isinstance(e.get("why"), str) and isinstance(e.get("n"), int)
+            and all(k in e and isinstance(e[k], (kind, type(None)))
+                    for k, kind in (("ts", int), ("where", str), ("value", str), ("mod", str))))
+
+
 def _sentence(e: tuple) -> str:
     why, where, value, mod = e
     text = REASONS.get(why, why)
