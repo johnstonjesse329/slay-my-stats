@@ -66,14 +66,19 @@ def log():
     return events
 
 
-def parsed_shop():
-    """(relic rows, card rows, timeline entry) of the shop as the site's parser makes them from the run file."""
+def parsed_run():
+    """The run file as the site's parser reads it, with the made-up relics priced."""
     table = site_parser._relic_prices()
     priced = {relic: cp.shop_prices_seed.BASES[rarity] for relic, rarity in SHELF.items()}
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(site_parser, "_relic_prices",
                       lambda: {**table, "prices": {**table["prices"], **priced}})
-        parsed = site_parser.parse_run_data(run_file(), made.ACCOUNT)
+        return site_parser.parse_run_data(run_file(), made.ACCOUNT)
+
+
+def parsed_shop():
+    """(relic rows, card rows, timeline entry) of the shop as the site's parser makes them from the run file."""
+    parsed = parsed_run()
     relics, cards = ({name: [row for row in parsed[table][name] if row["type"] == "shop"] for name in names}
                      for table, names in [("relicsOffered", SHELF), ("cardsOffered", CARDS)])
     floor = next(f for f in parsed["timeline"] if f["type"] == "shop")
@@ -87,6 +92,7 @@ def page():
     relics, cards, shop = parsed_shop()
     pub["timeline"] += [{"type": "shop", "hpBefore": 50, **shop}, {"type": "treasure", "hpBefore": 50}]
     pub["finalRelics"] += [{"id": relic} for relic in NEW_RELICS]
+    pub["help"] = parsed_run()["help"]
     pub["relicsOffered"].update(relics)
     pub["cardsOffered"] = cards
     for relic, picked in [("RELIC.VOTED", True), ("RELIC.PASSED", False)]:
@@ -244,6 +250,13 @@ def wrong_page():
     pub = page()
     pub["timeline"][2]["hpBefore"] = 61
     return pub
+
+
+def test_a_page_that_lost_the_help_of_its_copy_fails(tmp_path):
+    pub = page()
+    del pub["help"]
+    rc, _, last, _ = run(tmp_path, bucket(pub))
+    assert (rc, last["verdict"], last["failures_by_rule"]) == (1, "failed", {"copies_kept": 1})
 
 
 def test_a_clean_check_passes_silently_and_fetches_only_what_is_read_once(tmp_path, capsys):
