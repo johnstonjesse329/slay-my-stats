@@ -53,7 +53,8 @@ class Live:
     def deploy_py(self, *args) -> int:
         env = {**os.environ, "DEPLOY_YES": "prod", "DEPLOY_NONINTERACTIVE": "1", "SHIP_ORCHESTRATED": "1",
                "PYTHONUNBUFFERED": "1"}
-        env.setdefault("AWS_PROFILE", "default")
+        import ship
+        ship.default_aws_profile(env)   # the profile live deploys have always used
         return subprocess.run([self.py, str(self.wt / "tools" / "deploy.py"), *args], cwd=self.wt, env=env,
                               stdin=subprocess.DEVNULL).returncode
 
