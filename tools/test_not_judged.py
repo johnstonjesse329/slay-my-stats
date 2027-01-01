@@ -2,6 +2,7 @@
 import json
 from collections import Counter
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -49,6 +50,20 @@ def test_a_rule_mostly_unjudged_fails_when_its_judged_share_halves():
     base = {"shares": {"r": [12, 88]}}
     assert nj.compare(base, judged("r", 5, 95), {"r"}, {}, "d")["share_jumps"]
     assert not nj.compare(base, judged("r", 7, 93), {"r"}, {}, "d")["share_jumps"]
+
+
+def test_runs_without_a_log_are_in_neither_count():
+    assert nj.NO_LOG in Path(cp.__file__).read_text(encoding="utf-8")
+    unlogged = [{"rule": "r", "run": "b", "ts": i, "unjudged": nj.NO_LOG} for i in range(20)]
+    base = {"shares": {"r": [7, 93]}}
+    for ok, not_judged in ((0, 0), (2, 18)):
+        batch = nj.counts({"r"}, Counter(r=ok), found("r", not_judged) + unlogged)
+        assert batch == ({"r": [ok, not_judged]} if ok else {})
+        assert not nj.compare(base, batch, set(), {}, "d")["share_jumps"]
+    drop = nj.counts({"r"}, Counter(r=1), found("r", 39) + unlogged)
+    assert "r" in nj.compare(base, drop, set(), {}, "d")["share_jumps"]
+    both = unlogged + [{**f, "unjudged": "undone turn"} for f in unlogged]
+    assert nj.counts({"r"}, Counter(), both) == {"r": [0, 20]}
 
 
 def test_only_a_run_over_every_run_sets_a_share():

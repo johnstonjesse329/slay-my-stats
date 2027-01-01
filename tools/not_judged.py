@@ -1,7 +1,8 @@
 """A mistake can hide by making rows "not judged": they are no failures. The daily check keeps, per per-run
 rule, how many runs it judged and how many it could not, and fails when the not-judged share jumps.
 
-A rule's share is not judged / (judged + not judged). It jumps when it is more than JUMP above the stored share,
+A rule's share is not judged / (judged + not judged). A run not judged only for want of an event log (uploaded
+without the mod) is in neither count, so a rule that needs logs is measured on logged runs. It jumps when it is more than JUMP above the stored share,
 or when the judged share is under KEPT of the stored judged share, over at least MIN_ROWS runs. Smaller batches (a daily check judges a few runs) add up until they reach MIN_ROWS.
 A jump stays failing until a check of the rule over every run is back within the limit, or an entry in
 tools/not_judged_exceptions.json allows it: {"rule": name, "share": highest share allowed, "reason": why}.
@@ -12,6 +13,7 @@ from pathlib import Path
 JUMP = 0.20
 KEPT = 0.5
 MIN_ROWS = 20
+NO_LOG = "no event log to compare with"  # the NotJudged reason in check_published
 EXCEPTIONS = Path(__file__).resolve().parent / "not_judged_exceptions.json"
 
 
@@ -27,10 +29,14 @@ def load_exceptions(path=None) -> dict:
 
 def counts(rules, checked, found) -> dict:
     """{rule: [runs judged, runs not judged]} of those of `rules` that looked at any run."""
-    unjudged = {}
+    reasons = {}
     for f in found:
         if f.get("unjudged") and f["ts"] is not None:
-            unjudged.setdefault(f["rule"], set()).add((f["run"], f["ts"]))
+            reasons.setdefault((f["rule"], f["run"], f["ts"]), set()).add(f["unjudged"])
+    unjudged = {}
+    for (rule, *item), whys in reasons.items():
+        if whys != {NO_LOG}:
+            unjudged.setdefault(rule, set()).add(tuple(item))
     out = {n: [checked[n], len(unjudged.get(n, ()))] for n in rules}
     return {n: c for n, c in out.items() if sum(c)}
 
