@@ -163,8 +163,8 @@ def protected_conflict(p: Path, main: Path, roots: tuple[str, ...]) -> str | Non
 
 
 EXCLUDED = ("local_data/deploy-build", "local_data/worktrees", "local_data/feedback/worktrees",
-            "local_data/ready-builds")   # tools/export_check.py makes and removes these
-# Rewritten while we run (tools/work_status.py --watch), so left out of the before/after
+            "local_data/ready-builds")   # scratch worktrees of the deploy tests
+# Rewritten while we run (test progress records), so left out of the before/after
 # check only: unlike EXCLUDED, these stay protected as removal targets.
 LIVE = ("local_data/progress",)
 

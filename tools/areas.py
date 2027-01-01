@@ -22,7 +22,7 @@ PAGE = ("js/*.js", "site/*.js", "site/*.html")
 STYLES = ("dashboard.css", "site/*.css")
 # The tests that read the repo's own ignore list. Many others name ".gitignore" only to write one in a temp repo.
 IGNORE_READERS = ("tools/test_game_builds.py", "tools/test_number_checks_coverage.py", "tools/test_preview.py")
-TEXT = ("docs/*", "*.md", "images/*", "intent-checks/*")          # seen only by a test that names the file
+TEXT = ("docs/*", "*.md", "images/*")          # seen only by a test that names the file
 EVERY_TEST = ("conftest.py", "*/conftest.py", "*requirements*")
 
 # Each guard of select_tests.ALWAYS -> the changed files that can turn it red. tools/test_areas.py holds the two

@@ -20,8 +20,8 @@ the mod is compiled against it, and the data-only snapshot is taken by tools/aut
 preconditions hold (game closed, Steam settled, build unchanged; --no-auto-snapshot turns it off,
 --retry-snapshot restarts after 3 failures); otherwise the commands for it are printed. The top-level
 game data is never written and nothing is shipped. Once the snapshot exists (every run, so a failed step is
-retried) tools/auto_queue.py opens the release branch data-<v> with the regenerated card_versions files and
-queues it with release.py ready (--no-auto-queue turns it off); shipping stays manual. A build whose release_info changes during the copy (a Steam update) is
+retried) tools/auto_queue.py pushes the branch data-<v> with the regenerated card_versions files
+(--no-auto-queue turns it off); releasing it stays manual. A build whose release_info changes during the copy (a Steam update) is
 discarded and retried next hour. The same version with another commit than its snapshot is a
 "collision" for the owner to review.
 
@@ -743,7 +743,7 @@ def main(argv=None, root: Path = ROOT, scan=prod_scan, do_mod_check=mod_check, a
     ap.add_argument("--no-auto-snapshot", action="store_true",
                     help="do not take the data-only snapshot of a new build by itself (print the commands)")
     ap.add_argument("--no-auto-queue", action="store_true",
-                    help="do not open and queue the data branch (card_versions) after a snapshot")
+                    help="do not open and push the data branch (card_versions) after a snapshot")
     ap.add_argument("--dry-run", action="store_true",
                     help="read the install, classify the build, print what this run would do; write nothing")
     ap.add_argument("--retry-snapshot", action="store_true",

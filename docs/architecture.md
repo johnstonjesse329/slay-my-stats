@@ -404,7 +404,7 @@ file and log the pass replaces, under its key, and `tools/measured_diff.py <back
 changed; `<key>` in the folder is what was there before the first write, and `<key>.<hash>` is other contents a later
 try replaced (an upload landed in between). Copying the `*.json.gz` files back over the data restores it (only while nothing has
 been written since). To undo a reading
-otherwise, ship the old reading under a new, higher version (`tools/release.py ready` refuses a lower one); the Hall of Fame,
+otherwise, ship the old reading under a new, higher version; the Hall of Fame,
 the OP runs file and the rating cutoffs follow at the next nightly benchmark run. Each stage records
 its own last successful rebuild in its private data bucket. The first deploy without a record rebuilds once.
 A failed rebuild leaves the previous record in place so the next deploy can retry. Runs that the updated list

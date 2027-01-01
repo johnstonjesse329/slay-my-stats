@@ -10,7 +10,7 @@ run that has started pauses for one (see run_tests.py). A daily run that gives u
 tools/install_daily_tests.ps1 registers the task.
 
 Results go to the repo folder's local_data/daily_tests/: a log per run (the last 14) and last.json, which says
-"running", with the previous result, until the run ends. warning_line() reads it for release.py run. daily.lock there
+"running", with the previous result, until the run ends. daily.lock there
 keeps a second run out.
 """
 from __future__ import annotations

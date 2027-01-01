@@ -1559,7 +1559,7 @@ class PushThenDeploy(unittest.TestCase):
 
     def test_a_plain_push_to_gamma_is_refused_with_the_command_to_use(self):
         self.assertEqual(self.main(["--pre-push"]), 1)
-        self.assertIn("use: python tools/ship.py gamma|prod", self.err.getvalue())
+        self.assertIn("use: python tools/golive.py <branch>", self.err.getvalue())
         self.calls.export_commit.assert_not_called()
         self.assertNoLiveWrite()
 

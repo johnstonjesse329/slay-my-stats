@@ -142,12 +142,6 @@ ALLOWED = {
         "hand-run removal from one player",
     ("s3_cache.py", "ObjectCache", "get_object"):
         "the other cache",
-    ("ship.py", "read_rebuild_marker", "aws s3"):
-        "one marker object",
-    ("smoke_site.py", "read_upload_note", "get_object"):
-        "one upload note",
-    ("upload_check.py", "open_store", "S3Store"):
-        "one gamma test player",
     ("validate_parser.py", "from_bucket", "S3Store"):
         "BULK, uncached: hand-run parser check over every raw upload",
     ("apply_agent_readonly.py", "check", "list_objects"):
@@ -184,10 +178,6 @@ ALLOWED = {
         "the other cache's listing",
     ("shared_dir_store.py", "SharedDirStore", "list"):
         "passes listings on; reads nothing",
-    ("upload_check.py", "cleanup_plan", "list"):
-        "one gamma test player",
-    ("upload_check.py", "upload_ids", "list"):
-        "one gamma test player",
     ("validate_parser.py", "from_bucket", "list"):
         "BULK, uncached: hand-run parser check over every raw upload",
 }

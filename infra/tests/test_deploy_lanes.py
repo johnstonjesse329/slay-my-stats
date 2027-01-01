@@ -328,7 +328,7 @@ class HelpAndUsage(unittest.TestCase):
         self.assertIn("The push only VALIDATES", r.stdout)
 
     def test_the_ship_command_is_written_once(self):
-        self.assertEqual(ship.SHIP_USAGE, "python tools/ship.py gamma|prod")
+        self.assertEqual(ship.SHIP_USAGE, "python tools/golive.py <branch>")
         r = subprocess.run([sys.executable, str(REPO / "tools" / "ship.py"), "--help"], capture_output=True, text=True,
                            encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=60)
         self.assertEqual(r.returncode, 0)

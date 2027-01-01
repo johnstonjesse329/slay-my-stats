@@ -19,7 +19,7 @@ What it can classify:
   those, so a change there is picked like a doc or image.
 - A .mjs file in tools/ (SCRIPTS: a helper a hand-run browser tool starts): picked like the .py files with a
   string naming it.
-- A doc, image, intent check or site/pages/ file (the rest of ASSETS): no transitive walk. The .py files with a string
+- A doc, image or site/pages/ file (the rest of ASSETS): no transitive walk. The .py files with a string
   naming the file or one of its folders (build_site.py globbing js/), the tests that import or load one of those
   directly, and any test whose source names the file. Most of the repo imports run.py or build_site.py for parsing
   alone.
@@ -36,7 +36,7 @@ What it can classify:
   that use page rendering or a changed function (or something in run.py/build_site.py that reaches it), tests that
   read run.py as text.
 - ALWAYS: tests that scan the tree, so any file can change their result. Added to every selection. One is left out
-  only if every changed file allows it: a web file or an intent check allows NOT_WEB, a page edit of run.py allows
+  only if every changed file allows it: a web file allows NOT_WEB, a page edit of run.py allows
   NOT_PAGE, anything else allows nothing.
 
 Comments and docstrings are not dependencies. Ignored local files (game data) never show in the diff.
@@ -70,21 +70,19 @@ ALWAYS = (
     "tools/test_number_checks_base.py",         # imports of every tools/number_checks/*.py
     "tools/test_versioned_game_data.py",        # every tools/**/*.py
 )
-# Tests of the hand-kept lists about tools/. Any change to a tool picks them, and `release.py ready` runs them
-# (tools/export_check.py).
+# Tests of the hand-kept lists about tools/. Any change to a tool picks them, so they run with it.
 GUARDS = ("tools/test_select_tests.py",)
 WEB = ("js/*.js", "site/*", "dashboard.css")
 # The page number rules run this page code; their tests reach it by glob, several imports deep.
 PAGE_CODE = ("js/*.js", "site/boot.js")
 PAGE_CODE_TESTS = "tools/test_number_checks_page*.py"
-INTENT_CHECKS = "intent-checks/*.json"
 # Each PowerShell script the selector knows -> the tests of what it registers.
 INSTALLERS = {
     "tools/install_build_watch.ps1": ("infra/tests/test_build_watch.py", "tools/test_select_tests.py"),
     "tools/install_daily_tests.ps1": ("tools/test_daily_tests.py", "tools/test_select_tests.py"),
     "tools/install_daily_data_check.ps1": ("tools/test_daily_data_check.py", "tools/test_select_tests.py"),
 }
-# ALWAYS entries whose result a css, js or site file, or an intent check, cannot change.
+# ALWAYS entries whose result a css, js or site file cannot change.
 NOT_WEB = {
     "infra/tests/test_no_syntax_warnings.py": "compiles infra/lambda/ingest/*.py only",
     "infra/tests/test_s3_reads_guard.py": "reads tools/**/*.py only",
@@ -106,13 +104,13 @@ _NAMES_RUN = re.compile(r"(?<![\w-])run\.py\b")
 _WEB_STRING = re.compile(r"(js|site)(/.*)?|(.*/)?[\w*-]+\.js|(.*/)?dashboard\.css")
 # Scanning calls that only reach test fixtures or a temp folder (tools/test_select_tests.py).
 NOT_TREE_SCAN = {
+    "tools/test_golive.py": "lists the files of a throwaway origin",
     "infra/tests/test_ingest.py": "globs its help-log fixtures and temp run folders",
     "infra/tests/test_measured.py": "globs its log fixtures",
     "tools/test_run_db.py": "globs its help-log fixtures",
     "infra/tests/test_s3_cache.py": "globs its temp folder",
     "tools/test_game_builds.py": "lists temp folders",
     "tools/test_derive_card_shop.py": "globs the untracked game_builds snapshots",
-    "tools/test_release_run.py": "globs the git folder's pass files and temp throwaway repos",
     "tools/test_run_tests.py": "globs its temp folders",
 }
 
@@ -125,7 +123,7 @@ RUNNER_TEST = "tools/test_run_tests.py"
 RUNNER = ("tools/run_tests.py", "tools/run_lock.py", "tools/select_tests.py")
 RUNNER_TESTS = (RUNNER_TEST, "tools/test_run_lock.py", "tools/test_select_tests.py")
 # Tests of our own workflow tools. Not here, so selected like any other test: test_feedback_batch (production feedback
-# data), test_intent_check (session cookie handling).
+# data).
 # A check of a repo file that is not in WORKFLOW (the CDK stack, run.py, the handler) goes in a test outside this list,
 # such as tools/test_release_inputs.py, or a change to that file alone would not run it.
 TOOL_TESTS = (
@@ -135,16 +133,11 @@ TOOL_TESTS = (
     "tools/test_install_shared_hooks.py",
     "tools/test_post_checkout.py",
     "tools/test_progress.py",
-    "tools/test_release.py",
-    "tools/test_release_run.py",
     "tools/test_run_lock.py",
     "tools/test_run_tests.py",
-    "tools/test_spend_check.py",
     "tools/test_whats_at.py",
-    "tools/test_work_status.py",
     "tools/test_areas.py",
     "tools/test_reads_hook.py",
-    "tools/test_carry.py",
     "tools/test_worktree_remove.py",
 )
 # What TOOL_TESTS test. tools/test_select_tests.py fails when one of them reaches a tool that is neither here nor in
@@ -167,29 +160,22 @@ WORKFLOW = (
         "cpu_affinity",
         "daily_data_check",
         "areas",
-        "carry",
         "daily_tests",
         "data_only_snapshot",
         "deploy",
         "detach",
         "diff_game_data",
-        "export_check",
         "game_builds",
         "game_data_resolver",
+        "golive",
         "patch_runs",
         "install_shared_hooks",
-        "intent_check",
-        "number_check",
         "pck_root",
-        "prod_check",
         "progress",
         "rebuild_profiles",
         "rebuild_scope",
         "refresh_fight_demand",
         "refresh_game_data",
-        "release",
-        "release_data_check",
-        "release_run",
         "relic_rolls_replay",
         "run_lock",
         "run_tests",
@@ -197,12 +183,9 @@ WORKFLOW = (
         "select_tests",
         "shared_dir_store",
         "ship",
-        "spend_check",
         "ui_checks",
         "ui_closure",
-        "upload_check",
         "whats_at",
-        "work_status",
         "worktree_remove",
         "worktree_setup",
     )),
@@ -210,14 +193,13 @@ WORKFLOW = (
     *INSTALLERS,
     "infra/tests/test_auto_queue.py", "infra/tests/test_auto_snapshot.py",   # the second: imported by the first
     "infra/tests/test_ship.py", "tools/test_check_pushed_history.py", "tools/test_install_shared_hooks.py",
-    "tools/test_release.py", "tools/test_release_run.py", "tools/test_run_tests.py",
-    "tools/test_spend_check.py",
-    "tools/test_worktree_remove.py", "tools/test_progress.py", "tools/test_work_status.py",
+ "tools/test_run_tests.py",
+    "tools/test_worktree_remove.py", "tools/test_progress.py",
 )
 MODULES = ("tools/*.py", "infra/lambda/*.py", "infra/slay_my_stats/*.py", "infra/tests/test_*.py",
            "infra/app.py", "build_site.py")
 SCRIPTS = ("tools/*.mjs",)
-ASSETS = ("js/*.js", "site/*", "dashboard.css", "docs/*", "images/*", "intent-checks/*", "README.md")
+ASSETS = ("js/*.js", "site/*", "dashboard.css", "docs/*", "images/*", "README.md")
 
 
 def _match(path: str, patterns) -> bool:
@@ -526,7 +508,7 @@ def select(root: Path, changed, tests: list[str], base: str | None = None) -> tu
     def allows(path):    # the ALWAYS entries this file cannot change
         if path == "run.py" and edited is not None:
             return NOT_PAGE
-        return set(NOT_WEB) if _match(path, WEB + (INTENT_CHECKS,)) else set()
+        return set(NOT_WEB) if _match(path, WEB) else set()
     skip = set.intersection(*(allows(p) for p in changed)) if changed else set()
     picked = {t: "always (scans the tree)" for t in ALWAYS if t in tests and t not in skip}
     if any(p.startswith("tools/") and p.count("/") == 1 and p.endswith(".py") for p in changed):

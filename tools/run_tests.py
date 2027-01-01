@@ -249,7 +249,7 @@ def too_many(picked: dict, total: int) -> str:
     reasons = Counter(picked.values()).most_common()
     return (f"{len(picked)} of {total} test files is more than a third of the suite, so it needs a stated reason:\n  "
             + "\n  ".join(f"{n} file(s): {why}" for why, n in reasons)
-            + "\nRun it again with --reason \"<why this change needs them>\", or set SMST_TESTS_REASON (release.py).")
+            + "\nRun it again with --reason \"<why this change needs them>\", or set SMST_TESTS_REASON.")
 
 
 def changed_files(discovered: list[Path], root: Path, base: str, listing: bool, reason: str = "") -> list[Path] | None:
@@ -1399,7 +1399,7 @@ def _main(argv: list[str] | None, held: list, on_turn, jobs: list) -> int:
     ap.add_argument("--list", action="store_true", help="with --changed: print the selection and why, run nothing")
     ap.add_argument("--reason", help="with --all: why this change needs every test; it is printed in the log")
     ap.add_argument("--size-only", action="store_true", help="with --changed: only say whether the selection may start")
-    ap.add_argument("--carried", metavar="FILE", help="release.py: a JSON list of test files whose earlier pass holds")
+    ap.add_argument("--carried", metavar="FILE", help="a JSON list of test files whose earlier pass holds")
     ap.add_argument("--no-rerun", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--all", action="store_true",
                     help="also run the tool and study tests the diff against --base does not select")
@@ -1837,7 +1837,7 @@ def _main(argv: list[str] | None, held: list, on_turn, jobs: list) -> int:
     why = turn.why or ("" if new or not code else not_green_reason(
         len(new), len(bad_status), len(not_run), residue, len(new_top)))
     job.end("stopped" if turn.why else "not green" if code else "green", why)
-    print(f"RESULT: {'not green' if code else 'green'}")   # keep last: release.py run reads it from an adopted run
+    print(f"RESULT: {'not green' if code else 'green'}")   # keep last
     return code
 
 

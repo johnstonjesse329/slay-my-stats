@@ -7,7 +7,7 @@ moment of asking, pins the one commit that fetch returned, and runs every check 
 When it cannot fetch, it says so and stops; it never falls back to a cached or local ref.
 
     python tools/whats_at.py <branch> [--has PATH ...] [--grep PATTERN]
-    python tools/whats_at.py live [--stage prod|gamma]
+    python tools/whats_at.py live [--stage prod]
 
 <branch> form: runs `git fetch --no-tags origin refs/heads/<branch>` (that branch only, no pruning),
 reads the commit from FETCH_HEAD (not from refs/remotes, which a fetch elsewhere can move), and prints
@@ -23,18 +23,14 @@ time, stage, dirty) from the stage's site with a cache-busting query string, and
     <stage> serves <sha> (deployed <time>, read <UTC now>)
 
 then how that commit relates to a freshly fetched origin/main: equal, N commits behind, ahead of
-or diverged from it, or a commit this clone does not have. Default stage is prod
-(slay-my-stats.com). Gamma sits behind the Steam login gate: the session cookie is minted in memory
-from infra/cdk.context.json in the main checkout, the same way tools/deploy.py's site smoke check does,
-and is never printed; without that file the answer is UNVERIFIED.
+or diverged from it, or a commit this clone does not have. The only stage is prod
+(slay-my-stats.com).
 
 Exit codes: 0 verified, 3 UNVERIFIED (the reason is printed on stdout after `UNVERIFIED: `), 2 usage error.
 Run it inside any clone or worktree of the repo; only the `origin` remote is read.
 """
 import argparse
 import datetime
-import hashlib
-import hmac
 import json
 import os
 import subprocess
@@ -44,7 +40,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-SITES = {"prod": "https://slay-my-stats.com", "gamma": "https://gamma.slay-my-stats.com"}
+SITES = {"prod": "https://slay-my-stats.com"}
 URL_ENV = "WHATS_AT_URL"   # testing: the full build.json URL, replacing the stage's site
 GREP_LINES = 50
 GIT_TIMEOUT = 120
@@ -113,21 +109,6 @@ def branch_report(branch: str, paths: list[str], pattern: str | None) -> int:
     return 0
 
 
-def gamma_cookie() -> str:
-    """A short-lived signed gamma session, minted in memory from the main checkout's private config."""
-    common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip())
-    candidates = [common.parent / "infra" / "cdk.context.json", Path(git("rev-parse", "--show-toplevel").stdout.strip()) / "infra" / "cdk.context.json"]
-    for f in candidates:
-        if f.is_file():
-            try:
-                config = json.loads(f.read_text(encoding="utf-8"))
-                payload = config["gammaAllowedSteamIds"][0] + "." + str(int(time.time()) + 600)
-                return payload + "." + hmac.new(config["gammaSessionSecret"].encode(), payload.encode(), hashlib.sha256).hexdigest()
-            except (OSError, ValueError, KeyError, IndexError):
-                break
-    raise Unverified("gamma is behind the login gate and no readable infra/cdk.context.json provides a session")
-
-
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *a, **k):
         return None
@@ -136,8 +117,6 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 def read_stamp(stage: str) -> dict:
     url = os.environ.get(URL_ENV) or f"{SITES[stage]}/build.json"
     headers = {"User-Agent": "whats-at/1", "Cache-Control": "no-cache"}
-    if stage == "gamma" and not os.environ.get(URL_ENV):
-        headers["Cookie"] = "__Host-gamma=" + gamma_cookie()
     req = urllib.request.Request(f"{url}?t={time.time_ns()}", headers=headers)
     try:
         with urllib.request.build_opener(_NoRedirect()).open(req, timeout=30) as r:

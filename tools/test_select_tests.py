@@ -154,10 +154,7 @@ def test_a_conftest_behind_a_web_file_reader_is_the_full_suite(tree):
 @pytest.mark.parametrize("changed, runs", [
     (["dashboard.css"], False),
     (["js/a.js", "site/a.html"], False),
-    (["docs/a.md"], True),                  # only web files and intent checks were reviewed for NOT_WEB
-    (["dashboard.css", "intent-checks/a.json"], False),
-    (["intent-checks/a.json"], False),
-    (["intent-checks/README.md"], True),
+    (["docs/a.md"], True),                  # only web files were reviewed for NOT_WEB
     (["dashboard.css", "docs/a.md"], True),
     (["js/a.js", "tools/helper.py"], True),
 ])
@@ -174,14 +171,8 @@ def test_a_stylesheet_change_runs_a_small_part_of_this_repo():
     assert reason == "" and len(picked) < 45, sorted(picked)
     assert {"infra/tests/test_check_styles.py", "infra/tests/test_sticky_z_index.py",    # style
             "infra/tests/test_whats_new.py"} <= set(picked)                             # page building
-    assert not {"tools/test_run_db.py", "tools/test_release.py", "tools/test_run_tests.py",
+    assert not {"tools/test_run_db.py", "tools/test_run_tests.py",
                 "infra/tests/test_ship.py", "infra/tests/test_ingest.py"} & set(picked), "cannot see a stylesheet"
-
-
-def test_no_scan_left_out_for_web_files_reads_an_intent_check():
-    """NOT_WEB is also what an intent check allows to be left out."""
-    named = [t for t in st.NOT_WEB if re.search(r"intent[-_]checks", (ROOT / t).read_text(encoding="utf-8"), re.I)]
-    assert named == [], "it may read intent-checks/: take it out of NOT_WEB, or give intent checks their own list"
 
 
 @pytest.fixture(scope="module")
@@ -196,13 +187,6 @@ def shared():
         assert reason == ""
         return set(picked)
     return pick
-
-
-def test_an_intent_check_beside_a_stylesheet_adds_only_what_it_needs(shared):
-    check = "intent-checks/some-branch.json"
-    assert shared("dashboard.css", check) == shared("dashboard.css") | shared(check)
-    assert not set(st.NOT_WEB) & {t for t in shared("dashboard.css", check)} - shared("dashboard.css") - shared(check)
-    assert len(shared("dashboard.css", check)) < 45
 
 
 def test_a_stylesheet_keeps_its_narrow_rule_beside_other_files(shared):
@@ -265,7 +249,7 @@ def test_an_installer_is_a_workflow_file(workflow):
     script = "tools/install_daily_tests.ps1"
     tests = [*workflow[1], "tools/test_daily_tests.py"]
     picked, reason = st.select(workflow[0], ["docs/x.md", script], tests)
-    assert reason == "" and {"tools/test_daily_tests.py", "tools/test_release.py"} <= set(picked)
+    assert reason == "" and {"tools/test_daily_tests.py", "tools/test_progress.py"} <= set(picked)
 
 
 def test_every_test_naming_a_script_is_selected_for_it(monkeypatch):
@@ -408,10 +392,10 @@ def test_runner_edits_run_the_runners_tests(real):
 @pytest.fixture
 def workflow(tmp_path):
     files = {
-        "tools/release.py": "X = 1\n",
+        "tools/progress.py": "X = 1\n",
         "tools/other.py": "X = 1\n",
         "docs/x.md": "x\n",
-        "tools/test_release.py": "import release\nimport other\nD = 'docs/x.md'\n",
+        "tools/test_progress.py": "import progress\nimport other\nD = 'docs/x.md'\n",
         "tools/test_run_lock.py": "D = 'docs/x.md'\n",
         "tools/test_other.py": "import other\nD = 'docs/x.md'\n",
     }
@@ -425,7 +409,7 @@ def workflow(tmp_path):
 @pytest.mark.parametrize("changed, want", [
     (["docs/x.md"], {"tools/test_other.py"}),
     (["tools/other.py"], {"tools/test_other.py"}),
-    (["docs/x.md", "tools/release.py"], {"tools/test_release.py", "tools/test_run_lock.py", "tools/test_other.py"}),
+    (["docs/x.md", "tools/progress.py"], {"tools/test_progress.py", "tools/test_run_lock.py", "tools/test_other.py"}),
     (["docs/x.md", "tools/test_run_lock.py"], {"tools/test_run_lock.py", "tools/test_other.py"}),
 ])
 def test_tool_tests_run_only_for_a_workflow_change(workflow, changed, want):
@@ -441,7 +425,7 @@ def test_a_run_py_full_suite_leaves_the_tool_tests_out(workflow, monkeypatch):
     assert "run.py" in reason and set(picked) == {"tools/test_other.py"}
     picked, _ = st.select(root, ["run.py", "tools/test_run_lock.py"], tests)
     assert set(picked) == {"tools/test_other.py", "tools/test_run_lock.py"}
-    assert set(st.select(root, ["run.py", "tools/release.py"], tests)[0]) == set(tests)
+    assert set(st.select(root, ["run.py", "tools/progress.py"], tests)[0]) == set(tests)
 
 
 @pytest.mark.parametrize("changed", [None, ["run.py", "tools/local_game_data.py"], ["run.py", "notes.txt"]])
@@ -482,7 +466,7 @@ def test_a_broken_source_or_a_conftest_keeps_the_tool_tests(workflow, monkeypatc
 _DEPLOY = "a step only a real deploy runs; the tests stub it"
 _BROWSER = "a browser check; the tests stub the run"
 _REFRESH = "a step of refresh_game_data.py, which the tests stub"
-_PATHS = "release_run.py and intent_check.py name it; the tests never run it"
+_PATHS = "number_checks/page.py names it; the tests never run it"
 
 
 def browser_checks(checks) -> dict:
@@ -500,8 +484,7 @@ UNTESTED_BY_HAND = {
     **{f"tools/{n}.py": _REFRESH for n in (
         "bake_card_chrome", "bake_char_icons", "bake_thumbs", "downscale_art", "downscale_portraits",
         "export_game_data", "extract_card_data", "import_game_data")},
-    **{f"tools/{n}.py": _PATHS for n in (
-        "build_measured_cards", "preview", "serve_site", "synergy_precision")},
+    "tools/serve_site.py": _PATHS,
     "tools/build_card_versions.py": "auto_queue.py runs it; its test stubs the run",
 }
 UNTESTED = {**browser_checks((*ui_checks.CHECKS, ui_checks.CLS_FULL)), **UNTESTED_BY_HAND}
@@ -563,13 +546,12 @@ def test_a_touched_tool_picks_the_tool_list_guard():
     assert "checks the lists of tools" not in st.select(ROOT, ["docs/site-tour.md"], tests)[0].values()
 
 
-@pytest.mark.parametrize("gone", ["tools/release.py", "tools/worktree_setup.py", "tools/cpu_affinity.py"])
+@pytest.mark.parametrize("gone", ["tools/run_lock.py", "tools/worktree_setup.py", "tools/cpu_affinity.py"])
 def test_the_guard_sees_a_missing_entry(gone):
     assert any(x.startswith(gone) for x in unlisted(set(st.WORKFLOW) - {gone}, UNTESTED))
 
 
-@pytest.mark.parametrize("changed", ["infra/slay_my_stats/slay_my_stats_stack.py", "infra/lambda/ingest/handler.py",
-                                     "tools/rebuild_profiles.py"])
+@pytest.mark.parametrize("changed", ["tools/rebuild_profiles.py"])
 def test_a_change_to_a_release_input_picks_its_checks(real, changed):
     picked, _ = st.select(ROOT, [changed], real[0])
     assert "tools/test_release_inputs.py" in picked
