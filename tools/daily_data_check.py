@@ -89,7 +89,6 @@ TEST_SLUG = "uploadchecktest"   # the retired upload check's test account: never
 ROUNDS = 5  # downloads of a published folder that keeps changing
 TOTALS_RETRIES, TOTALS_WAIT_S = 3, 60
 POLL_S, WAIT_S = 30, 90 * 60  # for the daily tests and a deploy
-START_DELAY_S = 120  # missed tasks start together: let daily_tests take its lock first
 DEPLOY_REFETCHES = 3
 DEPLOY_LOCK = "slay-my-stats-deploy.lock"  # deploy.LOCK_NAME
 MONTH_KEY = re.compile(r"users/[^/]+/\d{4}-\d{2}\.json\.gz")
@@ -730,8 +729,6 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
             def wait():
                 wait_for_others(home, deploy_lock, say, sleep, clock)
 
-            if not listed:  # a listed check runs the code of the tool that changed the runs, at once
-                sleep(START_DELAY_S)
             wait()
             if not listed:
                 follow_main(root, home)
