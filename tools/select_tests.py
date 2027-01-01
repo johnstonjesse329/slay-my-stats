@@ -172,6 +172,7 @@ WORKFLOW = (
         "game_builds",
         "game_data_resolver",
         "golive",
+        "page_check",
         "patch_runs",
         "install_shared_hooks",
         "pck_root",

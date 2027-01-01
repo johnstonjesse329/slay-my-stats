@@ -18,11 +18,7 @@ What it checks, and why each one exists:
   - catalog.json parses. With --player SLUG, that player's page, summary and newest month
     file load too.
 
-  - With Playwright installed (pip install playwright, then playwright install chromium), the
-    home page and the player's page must show content within BROWSER_BUDGET seconds in a real
-    browser while every request to another host is left hanging. That is the check that
-    matters: it catches any third-party thing that can stop the page painting, not just the
-    pattern above. Without Playwright it is skipped with a note (--browser makes that an error).
+The browser side (pages show with other hosts hanging) is tools/page_check.py.
 
 No Steam logins.
 """
@@ -143,55 +139,22 @@ def check_data(base: str, player: str | None) -> list[str]:
     return problems
 
 
-BROWSER_BUDGET = 2.0  # seconds to first content, third parties hanging
-
-
-def check_browser(host: str, player: str | None, required: bool) -> list[str]:
-    """Open each page in Chromium with every other host's requests left unanswered; it must paint fast."""
-    try:
-        from playwright.sync_api import sync_playwright
-    except ImportError:
-        if required:
-            return ["--browser needs Playwright: pip install playwright && playwright install chromium"]
-        print("Note: Playwright isn't installed, so the in-browser render check was skipped.")
-        return []
-    problems = []
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch()
-        for path in ["/"] + ([f"/u/{player}"] if player else []):
-            context = browser.new_context()
-            page = context.new_page()
-            page.route(lambda u: urllib.parse.urlparse(u).netloc != host, lambda route: None)  # never answered
-            t0 = time.time()
-            page.goto(f"https://{host}{path}", wait_until="commit", timeout=30000)
-            try:
-                page.wait_for_function("document.body && document.body.innerText.length > 200",
-                                       timeout=BROWSER_BUDGET * 1000, polling=50)
-            except Exception:
-                problems.append(f"{path}: nothing on screen after {BROWSER_BUDGET:g}s with other hosts hanging")
-            page.context.close()
-        browser.close()
-    return problems
-
-
-def run_once(host: str, player: str | None, browser: bool = False) -> list[str]:
+def run_once(host: str, player: str | None) -> list[str]:
     base = f"https://{host}"
     problems = check_page(base, "/") + (check_page(base, f"/u/{player}") if player else [])
-    problems += check_data(base, player)
-    return problems + check_browser(host, player, browser)
+    return problems + check_data(base, player)
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("host", nargs="?", default="slay-my-stats.com")
     ap.add_argument("--player", default=None, help="a player slug to load (their summary and newest month)")
-    ap.add_argument("--browser", action="store_true", help="fail, rather than skip, when Playwright isn't installed")
     ap.add_argument("--wait", type=int, default=240, help="seconds to keep retrying while CloudFront catches up")
     args = ap.parse_args()
     deadline = time.time() + args.wait
     while True:
         try:
-            problems = run_once(args.host, args.player, args.browser)
+            problems = run_once(args.host, args.player)
         except SmokeError as e:
             problems = [str(e)]
         if not problems:
