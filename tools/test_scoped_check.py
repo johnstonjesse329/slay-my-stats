@@ -168,6 +168,15 @@ def test_a_scoped_check_gives_what_a_full_one_gives(tmp_path, now, expected):
     assert (scoped["verdict"], scoped["failures_by_rule"]) == (full["verdict"], full["failures_by_rule"])
 
 
+def test_an_upload_with_no_published_run_is_judged_until_it_is_published(tmp_path):
+    baseline(tmp_path, bucket())
+    unpublished = {k: v for k, v in bucket(second(), counted=1).items() if k != NEW_MONTH}
+    for _ in range(2):
+        rc, result, _, text, _ = run(tmp_path, unpublished)
+        assert rc == 1 and result["failures_by_rule"] == {"completeness": 1}, text
+    assert run(tmp_path, bucket(second()))[0] == 0
+
+
 def wrong_hp_rule(run):
     return 1, cp.differs("timeline[1].hpBefore", run.timeline[1].get("hpBefore"), -1)
 
