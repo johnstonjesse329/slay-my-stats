@@ -25,7 +25,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 REQUIRED = ("card_data.json", "relic_data.json", "potion_data.json", "power_data.json",
-            "card_variants.json", "enchantments_data.json", "fight_demand.json")
+            "card_variants.json", "enchantments_data.json", "fight_demand.json",
+            "game_ids.json")
 COPY_ONLY = ("deck_strength.json", "card_game_data.json", "data_provenance.json")
 # Steering files are local-only (gitignored, never public). The canonical copies live outside any repo,
 # in this folder, and every worktree gets HARD LINKS to them, so an edit anywhere edits the one file.

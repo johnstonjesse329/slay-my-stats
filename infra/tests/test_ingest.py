@@ -36,6 +36,18 @@ import digest_html  # noqa: E402
 import snapshots  # noqa: E402
 import health  # noqa: E402
 import feedback  # noqa: E402
+import fixture_ids  # noqa: E402
+
+_IDS = fixture_ids.table("ENCOUNTER.SHOP", "ENCOUNTER.TOAD", "ENCOUNTER.X", "EVENT.BUTT_WALL")  # made-up IDs of these fixtures
+
+
+def setUpModule():
+    _IDS.start()
+
+
+def tearDownModule():
+    _IDS.stop()
+
 
 STEAM_ID = "76561198000000001"
 NOW = 1_800_000_000.0

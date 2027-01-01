@@ -75,6 +75,7 @@ LAMBDA_INPUTS = (
     "run.py", "relic_rolls.py", "shop_prices_seed.py", "shop_balance.py", "relic_prices.json", "card_shop.json", "build_site.py", "card_versions.json", "card_variants.json", "mod_advice.json", "event_catalog.json",
     "tools/game_builds.py", "tools/game_builds_policy.json", "tools/game_data_resolver.py",
     "tools/build_measured_cards.py", "tools/build_known_ids.py", "tools/retired_ids.json",
+    "tools/build_run_ids.py", "tools/extract_game_ids.py", "tools/unsettled_ids.json", "encounter_slots.json",
     "tools/synergy_precision.py", "tools/pick_model/cards.py", "tools/pick_model/solves.json",
     "tools/power_curve/derive_telemetry.py", "tools/power_curve/fight_hp.py", "tools/power_curve/concoct_checked.json",
     "tools/power_curve/kept.py",

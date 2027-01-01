@@ -129,6 +129,7 @@ from pathlib import Path
 import digest_html
 import health
 import measured
+import modded
 import records as run_records
 import snapshots
 import speed
@@ -521,6 +522,14 @@ class Spool:
         self._coop_drop = {}  # ts -> seed of a co-op run whose partners aren't shared
         self.snap = {}        # ts -> (mod version, snapshot record) the mod reported (snapshots.py)
         self.health = {}      # ts -> (mod version, health.run_flags) of a mod run: its log's health, for the digest
+        self._offgame = {}    # ts -> IDs a run is held for by the wider check (modded.py)
+
+    def hold_offgame(self, ts: int, ids) -> None:
+        self._offgame[ts] = ids
+
+    def offgame(self) -> set:
+        """The IDs of the runs the wider check holds that no other copy in the upload gave."""
+        return {i for ts, ids in self._offgame.items() if ts not in self.ts for i in ids}
 
     def count_events(self, ts: int, events: int, log_health: dict | None = None) -> None:
         self._copies.setdefault(ts, []).append(events)
@@ -799,7 +808,7 @@ def known_ids() -> frozenset | None:
             try:
                 sys.path.append(str(Path(__file__).resolve().parents[3] / "tools"))
                 import build_known_ids
-                _known = frozenset(build_known_ids.load())
+                _known = frozenset(build_known_ids.load(with_builds=True))
             except (OSError, ValueError, ImportError, IndexError):
                 _known = frozenset()
     return _known or None
@@ -868,13 +877,7 @@ def _no_snapshot(build, known: frozenset) -> bool:
     return game_builds.has_no_snapshot(build, known)
 
 
-def _gameplay_mod(data: dict) -> bool:
-    """Whether the run lists a mod that says it changes gameplay (the slay-my-stats mod's own
-    report; a hand-uploaded .run file lists none)."""
-    reported = data.get("slay_my_stats_mod")
-    mods = reported.get("mods") if isinstance(reported, dict) else None
-    return isinstance(mods, list) and any(isinstance(m, dict) and m.get("affects_gameplay") is True
-                                          for m in mods)
+_gameplay_mod = modded.gameplay_mod
 
 
 def _ends_before_floor_three(parsed: dict) -> bool:
@@ -959,6 +962,10 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
             skipped_early += 1
             continue
         unknown = unknown_ids(data) if ok else set()
+        if ok and not unknown:
+            unknown = set(modded.offgame_ids(data))  # names content the game does not have
+            if unknown:
+                spool.hold_offgame(ts, unknown)
         if unknown:
             if held is not None:
                 # The tally adds up across calls (a rebuild passes the same dict for every
@@ -1662,8 +1669,8 @@ def _update_index(store, slug: str, name: str, runs: int, now: float, totals: di
         entry.update(totals or {})
         counted = entry.pop("n", None)  # runs that count; the list shows these, not every stored run
         if counted is not None:
-            if counted == 0 and runs > 0:
-                return _drop_from_index(store, slug)  # every run is from an auto-play game
+            if counted == 0:
+                return _drop_from_index(store, slug)  # nothing to count: auto-play games only, or no runs left
             runs = counted
         updated = old["updated"] if keep_updated and "updated" in old else int(now)
         players.append({"slug": slug, "name": name, "runs": runs, "updated": updated, **entry})
@@ -2346,32 +2353,64 @@ def _total(doc: dict) -> int:
     return sum(len(ts) for ts in doc.get("months", {}).values())
 
 
+def table_ids() -> frozenset | None:
+    """The known IDs without the BUILD.* entries: the one form the digest, the stamps and the
+    scoped-rebuild sidecar use. The builds only feed the hold decision (known_ids)."""
+    known = known_ids()
+    return frozenset(k for k in known if not k.startswith("BUILD.")) if known else None
+
+
 def known_ids_digest() -> str | None:
     """sha256 of the known-ID table as the deploy hashes it (tools/deploy.py profile_rebuild_inputs):
-    the sorted list, compact JSON. None without a table."""
-    known = known_ids()
+    the sorted list without builds, compact JSON. None without a table."""
+    known = table_ids()
     return hashlib.sha256(json.dumps(sorted(known), separators=(",", ":")).encode()).hexdigest() if known else None
 
 
-def build_stamp(held_ids, capped: bool = False) -> dict | None:
+def build_stamp(held_ids, capped: bool = False, offgame=()) -> dict | None:
     """What a profile was last built against, written into its summary as "built" together with
     "parser" (tools/rebuild_scope.py reads it to rebuild only the profiles a change can touch):
     the known-ID table's digest and every ID or "BUILD.x" a run was held for. `capped` when the
-    held tally hit MAX_HELD_IDS, so the list may be short. None without a table."""
+    held tally hit MAX_HELD_IDS, so the list may be short. `offgame` lists the IDs runs are held for
+    by the wider check (modded.py): one turning up in either table gets the profile rebuilt. None
+    without a table."""
     digest = known_ids_digest()
     if digest is None:
         return None
-    return {"known": digest, "held": sorted(held_ids), "capped": bool(capped)}
+    out = {"known": digest, "held": sorted(held_ids), "capped": bool(capped)}
+    if offgame:
+        out["offgame"] = sorted(offgame)
+    return out
 
 
-def _merge_built(built: dict | None, held: dict) -> dict | None:
+def _merge_built(built: dict | None, held: dict, offgame: set = frozenset()) -> dict | None:
     """An upload's held IDs added to a summary's "built" stamp; a profile with no stamp stays
     without one (its next rebuild makes it)."""
     if not isinstance(built, dict) or not held.get("ids"):
         return built
     ids = held["ids"]
-    return {**built, "held": sorted(set(built.get("held", ())) | set(ids)),
+    out = {**built, "held": sorted(set(built.get("held", ())) | set(ids)),
             "capped": bool(built.get("capped")) or len(ids) >= MAX_HELD_IDS}
+    if offgame:
+        out["offgame"] = sorted(set(built.get("offgame", ())) | offgame)
+    return out
+
+
+def _stamp_held(store, slug: str, held: dict, offgame: set) -> None:
+    """Record an upload's held IDs on the summary as soon as they are known: an upload that adds
+    nothing writes no summary, and a rebuild releases held runs by what the stamp lists."""
+    for _ in range(MERGE_RETRIES):
+        got = store.get(blob_key(slug))
+        doc = _unpack(got[0])
+        built = _merge_built(doc.get("built"), held, offgame)
+        if built == doc.get("built"):
+            return
+        try:
+            store.put(blob_key(slug), _pack({**doc, "built": built}), {}, got[2])
+            return
+        except StoreConflict:
+            continue
+    raise IngestError(503, "busy", "Your profile is busy. Try again shortly.")
 
 
 def _summary(name: str, months: dict, no_raw, parser: int, tally: dict | None = None,
@@ -2629,6 +2668,8 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
             result["held"] = held["runs"]
             result["heldIds"] = sorted(held["ids"], key=lambda i: (-held["ids"][i], i))[:20]
             print(json.dumps({"held": held["runs"], "steamId": steam_id, "ids": result["heldIds"]}))
+        if held and doc is not None:
+            _stamp_held(store, slug, held, spool.offgame())
         if not good:
             return result
         if accepted is not None:
@@ -2746,7 +2787,7 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
             # only a profile from before tallies reads them (once).
             month_tallies = _tallies_for(store, slug, merged, {**cur.get("tally", {}), **tallied})
             new = _summary(name, merged, _no_raw(cur) - spool.ts, cur.get("parser", run.PARSER_VERSION), month_tallies,
-                           _merge_built(cur.get("built"), held))
+                           _merge_built(cur.get("built"), held, spool.offgame()))
             try:
                 store.put(blob_key(slug), _pack(new), {}, got[2])
                 break
@@ -3050,6 +3091,7 @@ def _rebuild_profile_once(store, steam_id: str, now: float | None = None, dry_ru
         keep = no_raw | ((guarded | held_ts) - spool.ts)
         fresh_months = set(spool.months())
         short = spool.short_logs()  # their latest copy's figures would be from part of the log
+        offgame = spool.offgame()
 
         def month_runs(m, old):
             """The month's raw copies, the latest copy of a short one reading the stored log."""
@@ -3141,7 +3183,8 @@ def _rebuild_profile_once(store, steam_id: str, now: float | None = None, dry_ru
     with _Clock(timings, "put_summary"):
         try:
             store.put(blob_key(slug), _pack(_summary(doc["name"], months, no_raw, run.PARSER_VERSION, tally,
-                                                     build_stamp(held.get("ids", ()), len(held.get("ids", ())) >= MAX_HELD_IDS))),
+                                                     build_stamp(held.get("ids", ()), len(held.get("ids", ())) >= MAX_HELD_IDS,
+                                                                 offgame))),
                       {}, etag)
         except StoreConflict:
             raise IngestError(503, "busy", "The profile changed during the rebuild; run it again.")
@@ -3153,8 +3196,8 @@ def _rebuild_profile_once(store, steam_id: str, now: float | None = None, dry_ru
 
 def _refresh_index(store, roster: dict) -> None:
     """Rewrite the roster figures of the listed players from a recount's run_totals, in one write: the
-    run count shown is the runs counted, and a player with none (every run from an auto-play game)
-    leaves the list. Their profile and month files stay where they were."""
+    run count shown is the runs counted, and a player with none (only auto-play games, or no
+    runs left) leaves the list. Their profile and month files stay where they were."""
     if not roster:
         return
     for _ in range(INDEX_RETRIES):
@@ -3167,7 +3210,7 @@ def _refresh_index(store, roster: dict) -> None:
                 continue
             stored, totals = got
             counted = totals.get("n", stored)
-            if counted == 0 and stored > 0:
+            if counted == 0:
                 continue
             out.append({**p, "runs": counted, **{k: v for k, v in totals.items() if k != "n"}})
         try:

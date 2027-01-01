@@ -127,6 +127,8 @@ commit than its snapshot is flagged as a collision for the owner.
       --rule shop_replay` shows whether its prices still match.
 - [ ] Read `local_data/game_data/changes_<old>_to_<new>.txt` (`tools/diff_game_data.py`) for
       reworked cards: card stats count only runs since a card's last change.
+- [ ] `game_ids.json` is from the new build (`tools/refresh_game_data.py` writes it; on its own,
+      `python tools/extract_game_ids.py`). The Lambda bundle fails if it is older than the newest snapshot.
 - [ ] Redeploy so the Lambda's `known_ids.json` is rebuilt, or new IDs are held as unknown (lesson
       from the Fool patch, 2026-11-13).
 - [ ] Runs keep their own build's data: per-build catalogs and art; a build with no saved data is

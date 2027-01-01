@@ -22,6 +22,18 @@ sys.path[:0] = [str(REPO), str(REPO / "infra" / "lambda" / "ingest"), str(REPO /
 
 import handler  # noqa: E402
 from test_ingest import STEAM_ID, NOW, Uploads, body_of, minimal_run  # noqa: E402
+import fixture_ids  # noqa: E402
+
+_IDS = fixture_ids.table("ENCOUNTER.A", "ENCOUNTER.B", "ENCOUNTER.C")  # made-up IDs of these fixtures
+
+
+def setUpModule():
+    _IDS.start()
+
+
+def tearDownModule():
+    _IDS.stop()
+
 
 OTHER_ID = "76561198000000002"
 

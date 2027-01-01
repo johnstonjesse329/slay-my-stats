@@ -70,8 +70,9 @@ def snapshot_content() -> tuple[dict, dict]:
 
 
 def load(with_builds: bool = False) -> list[str]:
-    """The known IDs. The builds (BUILD.<build>) are listed only for the Lambda bundle (write()): the
-    ingest handler's in-repo fallback, which tests and local runs use, checks no builds."""
+    """The known IDs. The builds (BUILD.<build>) are added for what decides holds: the Lambda bundle
+    (write()) and the ingest handler's in-repo fallback, which the rebuild and patch tools use. The
+    deploy's table digest leaves them out."""
     read = lambda p: json.loads(p.read_text(encoding="utf-8"))
     cards, relics = snapshot_content()
     cards = {**cards, **read(CARDS)}

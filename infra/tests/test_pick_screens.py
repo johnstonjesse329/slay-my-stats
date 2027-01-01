@@ -12,6 +12,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 import benchmark
 import pick_screens
 from test_benchmark import MemStore, NOW, PLAYER_A, profile, raw_key, run_doc, upload
+import fixture_ids
+
+_IDS = fixture_ids.table("CARD.DEFEND", "CARD.STRIKE", "CARD.W", "CARD.X", "CARD.Y", "CARD.Z", unknown_too=True)  # made-up IDs of these fixtures
+
+
+def setUpModule():
+    _IDS.start()
+
+
+def tearDownModule():
+    _IDS.stop()
+
 
 BASIC, COMMON = 1, 2
 CARDS = {"CARD.STRIKE": [1, BASIC], "CARD.DEFEND": [2, BASIC], "CARD.X": [1, COMMON], "CARD.Y": [2, COMMON],

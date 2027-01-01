@@ -3695,3 +3695,15 @@ def test_an_older_snapshot_sent_late_is_not_the_published_copy():
     cp.use_game(GAME)
     assert cp.published_copy([finished, snapshot]) is finished
     assert cp.published_copy([snapshot, finished]) is finished
+
+
+def test_a_copy_naming_any_id_the_game_lacks_is_held():
+    game = cp.Game({}, frozenset({"CARD.A"}), frozenset({"v0.1.0"}), every_id=frozenset({"CARD.A", "POTION.REAL"}))
+    doc = lambda potion, **more: {"build_id": "v0.1.0", "players": [{"potions": [{"id": potion}]}], **more}
+    assert not game.holds(doc("POTION.REAL"))
+    assert game.holds(doc("POTION.MADE_UP"))
+    assert not game.holds(doc("POTION.MADE_UP", build_id="v0.2.0"))  # no snapshot, no gameplay mod
+    assert game.holds(doc("POTION.MADE_UP", build_id="v0.2.0",
+                          slay_my_stats_mod={"mods": [{"affects_gameplay": True}]}))
+    assert not game.holds(doc("POTION.REAL", telemetry={"log": ["POTION.MADE_UP"]}))
+    assert any(i.startswith("POTION.") for i in cp.Game.load().every_id)

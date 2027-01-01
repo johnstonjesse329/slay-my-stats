@@ -27,7 +27,8 @@ class UploadInputs(unittest.TestCase):
         named |= set(re.findall(r'"((?:tools/)?\w+\.(?:py|json))"', src.split("SYNERGY_SOURCES = [")[1].split("]")[0]))
         ignored = {"card_data.json", "relic_data.json", "power_data.json", "data_provenance.json", "MANIFEST.json",
                    "measured_cards.json", "known_ids.json", "game_version.json", "showcase_synergy.json",
-                   "mod_synergy.json", "pick_cards.json", "synergy_in.json"}
+                   "mod_synergy.json", "pick_cards.json", "synergy_in.json",
+                   "game_ids.json", "run_ids.json", "potion_data.json", "enchantments_data.json"}
         listed = {Path(p).name for p in release_run.LAMBDA_INPUTS}
         self.assertEqual({Path(n).name for n in named} - ignored - listed, set())
 
