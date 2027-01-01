@@ -532,6 +532,49 @@ class PatchRuns(unittest.TestCase):
         self.assertEqual(patch_runs.verify(self.store, manifest),
                          [f"not as planned: {handler.STATS_KEY}", f"stale: {handler.STATS_KEY}"])
 
+    @parked
+    def test_the_nightly_files_are_reported_until_rebuilt(self):
+        real = handler.unknown_ids  # the filter holds B, so a removal is what the code rebuilds
+        self.start(patch.object(handler, "unknown_ids", lambda record, *a, **k:
+                                {"CARD.PLANTED"} if record["start_time"] == B else real(record, *a, **k)))
+        self.start(patch.object(patch_runs.compare_runs, "missing_inputs", return_value=[]))
+        manifest = self.manifest([{"slug": self.slug, "ts": A, "set": {"planted": 1}},
+                                  {"slug": self.slug, "ts": B, "remove": True}])
+        path = self.folder / "m.json"
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+
+        def put(key, doc):
+            got = self.store.get(key)
+            self.store.put(key, handler._pack(doc), {}, got[2] if got else None)
+
+        def run(command, *extra):
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                code = patch_runs.main([command, "--data", str(self.folder / "data"), "--manifest", str(path), *extra])
+            return code, out.getvalue()
+
+        for key in patch_runs.NIGHTLY:
+            put(key, {"built": 1})
+        code, out = run("apply", "--stage", "test", "--journal", str(self.journal))
+        self.assertEqual(code, 0)
+        for key in patch_runs.NIGHTLY:
+            self.assertIn(f"stale until the nightly job runs: {key}", out)
+        code, out = run("verify")
+        self.assertEqual(code, 0)
+        for key in patch_runs.NIGHTLY:
+            self.assertIn(f"stale until the nightly job runs: {key}", out)
+        for key in patch_runs.NIGHTLY:  # rebuilt after the apply
+            put(key, {"built": 4_000_000_000})
+        self.assertEqual(run("verify"), (0, "verified\n"))
+        hall = "users/_hall.json.gz"  # a removed run still listed fails, however new the file is
+        put(hall, {"built": 4_000_000_000, "feats": {"x": [{"slug": self.slug, "ts": B}]}})
+        code, out = run("verify")
+        self.assertEqual(code, 1)
+        self.assertIn(f"stale: {hall} still lists a removed run", out)
+        code, out = run("apply", "--stage", "test", "--journal", str(self.journal))  # apply fails on it too
+        self.assertEqual(code, 1)
+        self.assertIn(f"stale: {hall} still lists a removed run", out)
+
     def test_the_command_line_plans_applies_and_verifies(self):
         data, ops, manifest = str(self.folder / "data"), self.folder / "ops.json", str(self.folder / "m.json")
         ops.write_text(json.dumps(self.items()))
@@ -862,6 +905,43 @@ class PatchRuns(unittest.TestCase):
         with self.assertRaisesRegex(patch_runs.Stop, "digest"):
             patch_runs.apply(self.store, manifest, self.journal)
 
+    def leaving_b(self, **extra):
+        return [*self.items(A), {"slug": self.slug, "ts": B, "exclude": "kept as is", **extra}]
+
+    def test_an_excluded_run_is_recorded_printed_and_never_changed(self):
+        before = self.record(B)
+        manifest = self.manifest(self.leaving_b())
+        self.assertEqual(manifest["excluded"], [{"slug": self.slug, "ts": B, "exclude": "kept as is"}])
+        self.assertEqual([o["ts"] for o in manifest["ops"]], [A])
+        self.assertIn(f"excluded {self.slug} {B}: kept as is", patch_runs.summary_lines(self.store, manifest))
+        patch_runs.apply(self.store, manifest, self.journal)
+        self.assertEqual((self.record(A)["planted"], self.record(B)), (1, before))
+        self.assertEqual(patch_runs.verify(self.store, manifest), [])
+        self.assertEqual(patch_runs.undo(self.store, manifest, self.journal), [])
+        self.assertEqual((self.record(A).get("planted"), self.record(B)), (None, before))
+
+    def test_verify_fails_when_an_excluded_record_changed(self):
+        manifest = self.manifest(self.leaving_b())
+        patch_runs.apply(self.store, manifest, self.journal)
+        self.later(B)  # even a re-upload that explains the new record
+        self.assertEqual(self.record(B)["planted"], 1)
+        self.assertIn(f"{self.slug} {B}: the excluded record changed since plan",
+                      patch_runs.verify(self.store, manifest))
+
+    def test_a_bad_exclusion_is_refused(self):
+        for reason in ("", "  ", None):
+            with self.assertRaisesRegex(patch_runs.Stop, "needs a reason"):
+                self.manifest(self.leaving_b(exclude=reason))
+        for extra in ({"set": {"planted": 1}}, {"remove": True}):
+            with self.assertRaisesRegex(patch_runs.Stop, "cannot also be changed"):
+                self.manifest(self.leaving_b(**extra))
+        with self.assertRaisesRegex(patch_runs.Stop, "names a run twice"):
+            self.manifest([*self.items(), *self.leaving_b()[1:]])
+        compared = self.compare()
+        compared["differences"] = [d for d in compared["differences"] if d["ts"] == A]
+        with self.assertRaisesRegex(patch_runs.Stop, "not a difference"):
+            self.manifest(self.leaving_b(), compare=compared)
+
     def refused(self, call):
         with self.assertRaisesRegex(patch_runs.Stop, "^[^\n]*not in this version$"):
             call()
@@ -874,6 +954,7 @@ class PatchRuns(unittest.TestCase):
         self.refused(lambda: patch_runs.stamp(self.store, manifest, self.journal))
         self.assertEqual(patch_runs.object_hashes(self.store), before)
 
+    @patch.object(patch_runs, "FULL_VERSION", False)
     def test_a_removal_is_refused(self):
         item = {"slug": self.slug, "ts": B, "remove": True}
         self.refused(lambda: self.manifest([*self.items(A), item]))
@@ -884,6 +965,7 @@ class PatchRuns(unittest.TestCase):
                 manifest = self.manifest([*self.items(A), item])
             self.refused_on_a_manifest(manifest)
 
+    @patch.object(patch_runs, "FULL_VERSION", False)
     def test_set_and_unset_lists_are_refused(self):
         self.refused(lambda: self.manifest(self.set_items()))
         self.refused(lambda: self.manifest([{**i, "unset": []} for i in self.items()]))
@@ -891,6 +973,7 @@ class PatchRuns(unittest.TestCase):
             manifest = self.manifest(self.set_items())
         self.refused_on_a_manifest(manifest)
 
+    @patch.object(patch_runs, "FULL_VERSION", False)
     def test_a_telemetry_write_is_refused(self):
         log = {"v": 3, "log": [{"k": "fight0", "q": 0}]}
         key = handler.authorize(STEAM_ID, "203.0.113.8", self.store, test_ingest.fake_presign,

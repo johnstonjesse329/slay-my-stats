@@ -234,7 +234,7 @@ def mod_changed_map(run, field, published, expected):
     if not any(isinstance(m, dict) and m.get("affects_gameplay") is True for m in mod.get("mods") or []):
         return False
     act = int(MAP_AT.match(field)[1])
-    source = next((m for m in mod.get("maps") or [] if m.get("act") == act), {})
+    source = next(iter(run.carried("maps", ("act",)).get((act,), [])), {})
     second = field.endswith(".boss2Enc fought")
     captured = source.get("second_boss_encounter" if second else "boss_encounter")
     fought = [n["rooms"][0].get("model_id") for n in run.doc["map_point_history"][act]
@@ -928,9 +928,7 @@ def rule_act_maps(run):
     if not maps:
         return 0, []
     c = Check()
-    mod = run.doc.get("slay_my_stats_mod")
-    saved = {m.get("act"): m for m in (mod.get("maps") if isinstance(mod, dict) else None) or []
-             if isinstance(m, dict)}
+    saved = {act: entries[-1] for (act,), entries in run.carried("maps", ("act",)).items()}
     acts = run.doc.get("map_point_history") or []
     c.eq("maps (acts)", [m.get("act") for m in maps], sorted(saved))
     for m in maps:

@@ -1202,6 +1202,50 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         entry, = self.helped([{"kind": "rest", "floor": 3, "options": ["HEAL"], "call": {"src": "bot", "pick": 0}}])
         self.assertNotIn("followedCall", entry)  # nothing recorded as taken: no verdict
 
+    def test_help_room_screen_taken_comes_from_the_run_file_when_the_click_did_not_happen(self):
+        stats = {"ancient_choice": [{"TextKey": "A", "was_chosen": False}, {"TextKey": "B", "was_chosen": True}],
+                 "rest_site_choices": ["HEAL"], "event_choices": [{"title": {"key": "E.options.B.title"}}]}
+        entries = [
+            {"kind": "ancient", "floor": 1, "options": ["A", "B"], "taken": "A", "call": {"src": "bot", "pick": 0}},
+            {"kind": "rest", "floor": 1, "options": ["HEAL", "SMITH"], "taken": "SMITH", "call": {"src": "bot", "pick": 0}},
+            {"kind": "event", "floor": 1, "options": ["E.options.A", "E.options.B"], "taken": "E.options.A",
+             "call": {"src": "bot", "pick": 1}}]
+
+        def parsed(party, seat_stats):
+            players = [{"id": str(int(STEAM_ID) + i), "character": "CHARACTER.IRONCLAD"} for i in range(party)]
+            node = {"map_point_type": "ancient", "rooms": [], "player_stats": seat_stats}
+            run = handler.run.parse_run_data(minimal_run(
+                1700000002, players=players, map_point_history=[[node]], slay_my_stats_mod={"help": entries}),
+                steam_id=players[-1]["id"])
+            return [(e["taken"], e.get("takenFrom"), e.get("modTaken"), e["followedCall"]) for e in run["help"]]
+
+        ran = [("B", "run", "A", False), ("HEAL", "run", "SMITH", True), ("E.options.B", "run", "E.options.A", True)]
+        self.assertEqual(parsed(1, [stats]), ran)
+        # the second seat reads its own entry; a multiplayer event can be the party's vote, so it stays the mod's
+        self.assertEqual(parsed(2, [{}, stats]), ran[:2] + [("E.options.A", None, None, False)])
+        self.assertEqual([r[0] for r in parsed(2, [stats, {}])], ["A", "SMITH", "E.options.A"])
+
+    def test_help_room_screen_option_listed_once_per_player_is_one_option(self):
+        node = {"map_point_type": "rest_site", "rooms": [], "player_stats": [{"rest_site_choices": ["MEND"]}]}
+        entry = {"kind": "rest", "floor": 1, "options": ["HEAL", "SMITH", "MEND", "MEND"], "taken": "SMITH"}
+        run = handler.run.parse_run_data(minimal_run(
+            1700000004, map_point_history=[[node]], slay_my_stats_mod={"help": [entry]}), steam_id=STEAM_ID)
+        self.assertEqual([(e["taken"], e.get("modTaken")) for e in run["help"]], [("MEND", "SMITH")])
+
+    def test_help_room_screen_relic_options_are_matched_to_the_run_files_keys(self):
+        # an event option offering a relic, and a Sea Glass, whose TextKey is a character
+        mushroom = "HUNGRY_FOR_MUSHROOMS.pages.INITIAL.options.FRAGRANT_MUSHROOM.title"
+        stats = {"event_choices": [{"title": {"key": mushroom}}],
+                 "ancient_choice": [{"TextKey": "NECROBINDER", "title": {"key": "SEA_GLASS.NECROBINDER.title"},
+                                     "was_chosen": True}]}
+        entries = [{"kind": "event", "floor": 1, "options": ["BIG_MUSHROOM", "FRAGRANT_MUSHROOM"], "taken": "BIG_MUSHROOM"},
+                   {"kind": "ancient", "floor": 1, "options": ["PRISMATIC_GEM", "SEA_GLASS"], "taken": "PRISMATIC_GEM"}]
+        node = {"map_point_type": "ancient", "rooms": [], "player_stats": [stats]}
+        run = handler.run.parse_run_data(minimal_run(
+            1700000003, map_point_history=[[node]], slay_my_stats_mod={"help": entries}), steam_id=STEAM_ID)
+        self.assertEqual([(e["taken"], e.get("takenFrom")) for e in run["help"]],
+                         [("FRAGRANT_MUSHROOM", "run"), ("SEA_GLASS", "run")])
+
     def test_help_shop_call_is_judged_against_every_purchase(self):
         bot = lambda i: {"kind": "shop_entry", "id": i, "slot": 0, "net": "ab", "ms": 4}
         base = {"kind": "shop", "floor": 3, "asked": False, "options": ["CARD.A", "CARD.B"], "ours": {"pick": 0}}
