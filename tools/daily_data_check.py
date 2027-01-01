@@ -674,8 +674,8 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, popup=default
             except OSError as e:  # run here, with the code in memory
                 if not lock.try_take():
                     raise
-                return once({"stuck": f"could not start again: {describe(e)}", "told": outcome.told,
-                             "commit": outcome.commit})
+                why = [outcome.stuck, f"could not start again: {describe(e)}"]
+                return once({"stuck": "; ".join(filter(None, why)), "told": outcome.told, "code": outcome.code})
             if code and before == (last.read_bytes() if last.is_file() else None):
                 # it died before it could write or show anything
                 popup(TITLE, f"Daily data check: error\nCommit: {outcome.commit[:7] or 'unknown'}\n"
@@ -727,6 +727,7 @@ class Followed(NamedTuple):
     stuck: str = ""      # why it could not move to the live commit, or ""
     moved: bool = False  # HEAD changed, so the code in memory is not the code on disk
     told: bool = False   # the popup about an unfinished previous check was shown
+    code: str = ""       # the commit the code in memory was read at, for a restart that cannot be launched
 
 
 def head(root: Path) -> str:
@@ -750,28 +751,40 @@ def follow_live(root: Path, home: Path) -> Followed:
             under_pytest() and not root.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())):
         return Followed(before)
 
-    def git(*args):
-        if daily_tests.git(root, *args).returncode:
+    def git(*args, check=True):
+        try:
+            r = daily_tests.git(root, *args)
+        except (OSError, subprocess.TimeoutExpired):
+            raise Failure(f"git {args[0]} did not run")
+        if check and r.returncode:
             raise Failure(f"git {args[0]} failed")
+        return r
 
-    stuck = ""
+    stuck, at_data = "", False
     try:
-        live = whats_at.read_stamp("prod")["commit"]
-        status = daily_tests.git(root, "status", "--porcelain", "--untracked-files=no")
-        if status.returncode or status.stdout.strip():
-            raise Failure("the worktree has uncommitted tracked changes, or git status failed")
-        if daily_tests.git(root, "symbolic-ref", "-q", "HEAD").returncode == 0:
+        try:
+            live = whats_at.read_stamp("prod")["commit"]
+        except whats_at.Unverified as e:  # its text holds the address and the system's words: only these leave it
+            got = re.search(r"answered HTTP \d+|did not answer", str(e))
+            raise Failure("the live site's build stamp could not be read" + (f" (it {got[0]})" if got else ""))
+        if git("status", "--porcelain", "--untracked-files=no").stdout.strip():
+            raise Failure("the worktree has uncommitted tracked changes")
+        if git("symbolic-ref", "-q", "HEAD", check=False).returncode == 0:
             raise Failure("the worktree has a branch checked out")
         git("fetch", "origin", "main")  # after reading the stamp, so the live commit is here
         git("checkout", "--detach", live)
-        subprocess.run([daily_tests.python_exe(), str(root / "tools" / "worktree_setup.py")], cwd=root, check=True,
-                       capture_output=True, timeout=daily_tests.SETUP_TIMEOUT_S,
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        daily_tests.refresh_data(root, home)
+        at_data = True
+        try:
+            subprocess.run([daily_tests.python_exe(), str(root / "tools" / "worktree_setup.py")], cwd=root, check=True,
+                           capture_output=True, timeout=daily_tests.SETUP_TIMEOUT_S,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            daily_tests.refresh_data(root, home)
+        except Exception:  # noqa: BLE001 - its message can name a path
+            raise Failure("the game data setup or refresh failed")
     except Exception as e:  # noqa: BLE001 - whatever stops the move, the check still runs
-        stuck = describe(e)
+        stuck = describe(e) + ("" if at_data else "; the game data was not refreshed either")
     after = head(root)
-    return Followed(after, stuck, bool(before) and after != before)
+    return Followed(after, stuck, after != before)
 
 
 def restart(root: Path, argv: list, followed: Followed) -> int:
@@ -931,10 +944,14 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
                         last.unlink(missing_ok=True)
                     else:
                         last.write_bytes(before)
-                    return followed._replace(told=bool(told or (handed or {}).get("told")))
+                    return followed._replace(told=bool(told or (handed or {}).get("told")), code=result["commit"])
                 result["commit"] = followed.commit
             say(f"Commit: {followed.commit[:7] or 'unknown'}")
-            if followed.stuck:
+            code = (handed or {}).get("code")  # set only when the restart could not be launched
+            if code is not None:
+                say(f"WARNING: {followed.stuck}. THE CHECK'S OWN CODE IS FROM COMMIT {code[:7] or 'unknown'} "
+                    f"WHILE THE FOLDER IS AT {followed.commit[:7] or 'unknown'}.")
+            elif followed.stuck:
                 say(f"WARNING: COULD NOT MOVE TO THE LIVE COMMIT: {followed.stuck}. "
                     f"RUNNING THE CHECK AT COMMIT {followed.commit[:7] or 'unknown'}.")
             import check_published

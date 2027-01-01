@@ -955,6 +955,15 @@ def test_a_start_that_cannot_be_made_checks_here_and_says_so(repos, monkeypatch)
     rc, shown = repos.check()
     assert rc == 0 and len(shown) == 1 and repos.last()["verdict"] == "passed"
     assert "could not start again" in repos.log()
+    assert (f"THE CHECK'S OWN CODE IS FROM COMMIT {repos.first[:7]} WHILE THE FOLDER IS AT {repos.live[:7]}."
+            in repos.log())
+    assert "RUNNING THE CHECK AT COMMIT" not in repos.log()
+
+
+def test_an_unreadable_first_head_still_starts_again(repos, monkeypatch):
+    real, reads = ddc.head, []
+    monkeypatch.setattr(ddc, "head", lambda root: real(root) if reads else reads.append(root) or "")
+    assert ddc.follow_live(repos.wt, repos.main).moved is True
 
 
 def no_stamp(repos):
@@ -980,15 +989,29 @@ def no_origin(repos):
     (repos.base / "origin.git").rename(repos.base / "gone.git")
 
 
-@pytest.mark.parametrize("break_it", [no_stamp, unknown_commit, dirty, on_a_branch, no_origin])
-def test_a_check_that_cannot_move_still_runs_and_always_pops_up(repos, break_it):
+def stamp_http_error(repos):
+    def answer(stage):
+        raise whats_at.Unverified("https://example.invalid/build.json answered HTTP 503")
+
+    whats_at.read_stamp = answer  # the fixture's monkeypatch puts the real one back
+
+
+NO_STAMP = "the live site's build stamp could not be read"
+
+
+@pytest.mark.parametrize("break_it, why", [
+    (no_stamp, f"{NO_STAMP} (it did not answer)"), (stamp_http_error, f"{NO_STAMP} (it answered HTTP 503)"),
+    (unknown_commit, "git checkout failed"), (dirty, "the worktree has uncommitted tracked changes"),
+    (on_a_branch, "the worktree has a branch checked out"), (no_origin, "git fetch failed")])
+def test_a_check_that_cannot_move_still_runs_and_always_pops_up(repos, break_it, why):
     break_it(repos)
     for _ in range(2):  # shown every time, not once
         rc, shown = repos.check()
         assert (rc, repos.head(), repos.last()["verdict"]) == (0, repos.first, "passed")
         assert [x.splitlines()[:2] for x in shown] == [["Daily data check: passed", f"Commit: {repos.first[:7]}"]]
         assert len(shown[0].splitlines()) == 3
-    assert "WARNING: COULD NOT MOVE TO THE LIVE COMMIT" in repos.log()
+    assert f"WARNING: COULD NOT MOVE TO THE LIVE COMMIT: {why}; the game data was not refreshed either." in repos.log()
+    assert "example.invalid" not in repos.log()
     assert f"RUNNING THE CHECK AT COMMIT {repos.first[:7]}" in repos.log()
     assert not (repos.base / "second.json").exists()
 
@@ -998,7 +1021,7 @@ def test_a_failed_setup_after_the_move_is_handed_to_the_second_start(repos, monk
     repos.live = repos.commit("setup breaks")
     assert repos.check()[0] == 7
     handed = json.loads((repos.base / "second.json").read_text())["handed"]
-    assert "CalledProcessError" in handed["stuck"]
+    assert handed["stuck"] == "the game data setup or refresh failed"
     monkeypatch.setenv(ddc.RESTARTED, json.dumps(handed))
     rc, shown = repos.check()
     assert rc == 0 and f"Commit: {repos.live[:7]}" in shown[0]
