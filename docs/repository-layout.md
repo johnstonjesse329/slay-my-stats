@@ -108,6 +108,8 @@ slay-my-stats/
 │   ├── check_ending_fight.py page, fight_demand.py and run_db.py ratings held together over downloaded runs
 │   ├── check_rating_cuts.py page, fight_demand.py and run_db.py act and run ratings held together, and what differs from a revision
 │   ├── compare_data.py      what differs between two copies of the data store (see "Comparing two copies of the data")
+│   ├── compare_runs.py      every stored run record in a copy of the data against this code's rebuild of it (read-only)
+│   ├── patch_runs.py        change listed stored run records in a data copy without a rebuild (plan, apply, verify, stamp, undo)
 │   ├── check_published.py   published numbers against the run files and event logs (see "Checking published numbers")
 │   ├── number_checks/       more rules for check_published.py (base.py: what a rule is; registry.py: the list and --changed), and registry.json: which rule covers each published number
 │   ├── build_measured_cards.py  card costs and junk per game build for the ingest Lambda, cut from game_builds/ at bundle time
