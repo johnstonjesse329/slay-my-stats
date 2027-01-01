@@ -1225,6 +1225,13 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         self.assertEqual(parsed(2, [{}, stats]), ran[:2] + [("E.options.A", None, None, False)])
         self.assertEqual([r[0] for r in parsed(2, [stats, {}])], ["A", "SMITH", "E.options.A"])
 
+    def test_help_room_screen_option_listed_once_per_player_is_one_option(self):
+        node = {"map_point_type": "rest_site", "rooms": [], "player_stats": [{"rest_site_choices": ["MEND"]}]}
+        entry = {"kind": "rest", "floor": 1, "options": ["HEAL", "SMITH", "MEND", "MEND"], "taken": "SMITH"}
+        run = handler.run.parse_run_data(minimal_run(
+            1700000004, map_point_history=[[node]], slay_my_stats_mod={"help": [entry]}), steam_id=STEAM_ID)
+        self.assertEqual([(e["taken"], e.get("modTaken")) for e in run["help"]], [("MEND", "SMITH")])
+
     def test_help_room_screen_relic_options_are_matched_to_the_run_files_keys(self):
         # an event option offering a relic, and a Sea Glass, whose TextKey is a character
         mushroom = "HUNGRY_FOR_MUSHROOMS.pages.INITIAL.options.FRAGRANT_MUSHROOM.title"

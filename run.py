@@ -2579,9 +2579,9 @@ def _help_run_taken(entry: dict, chosen: dict) -> None:
 
     def happened(i):
         return i in ran or i.removeprefix("RELIC.") in ran
-    other = [i for i in ids if happened(i)]
+    other = {i for i in ids if happened(i)}  # a rest screen lists MEND once for each player it can mend
     if taken in ids and not happened(taken) and len(other) == 1:
-        entry["modTaken"], entry["taken"], entry["takenFrom"] = taken, other[0], "run"
+        entry["modTaken"], entry["taken"], entry["takenFrom"] = taken, other.pop(), "run"
 
 
 def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None = None,
