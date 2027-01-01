@@ -415,6 +415,9 @@ conflict, a refused push, or a build or AWS failure. `undo` puts back what was l
 back is a new commit on `main` with the old files, so a branch taken out this way needs that commit reverted to go in
 again. The run is detached from the shell: if the command is killed, run it again to follow it.
 
+After going live, golive runs `tools/page_check.py` on the touched pages. It only reports. Run
+`python tools/page_check.py` before a release to check the local build.
+
 ### Deploying
 
 `tools/golive.py` runs `tools/deploy.py` for you. The hooks and the guard around it:
@@ -463,11 +466,8 @@ tests alone can't see it, since they import the code from the repo rather than f
 After the site goes up, `tools/smoke_site.py` loads it as a visitor would, retrying for four minutes while
 CloudFront finishes invalidating (the first 1,000 invalidated paths a month are free): the pages answer, every script
 and stylesheet is served with the right type, nothing that blocks rendering comes from another host, and
-`catalog.json` parses. With Playwright installed (`pip install playwright`, `playwright install chromium`) it also
-opens the home page in Chromium with every request to another host left hanging and fails unless content is on screen
-within two seconds; that is what a slow CDN script looked like when Chart.js still came from jsdelivr. Without
-Playwright that step is skipped with a note. Run it by hand with
-`python tools/smoke_site.py [host] [--player slug] [--browser]`.
+`catalog.json` parses. Run it by hand with
+`python tools/smoke_site.py [host] [--player slug]`.
 
 Every step is timed. When a deploy ends, passed or failed, it prints a table (step, status of ok, failed,
 warned or skipped, time, note; then the total) and appends one JSON line to `local_data/deploy-timings.jsonl`
