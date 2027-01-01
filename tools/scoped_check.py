@@ -30,6 +30,7 @@ import os
 import pickle
 import re
 import shutil
+import sys
 import zlib
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
@@ -546,9 +547,15 @@ def uploaded(index: dict, pkey: str, ts) -> bool:
 
 # -- rule code ----------------------------------------------------------------
 
+def _stamp(path) -> list:
+    stat = os.stat(path)
+    return [stat.st_mtime_ns, stat.st_size]
+
+
 @functools.lru_cache(maxsize=None)
-def _module(path: Path):
-    """(top-level definitions {name: source}, their nodes, imports {name: (file, name or None)})."""
+def _module(path: Path, stamp: tuple = ()):
+    """(top-level definitions {name: source}, their nodes, imports {name: (file, name or None)}). `stamp` is the
+    file's, so a changed file is read again."""
     source = path.read_text(encoding="utf-8-sig")
     defs, nodes, imports = {}, {}, {}
 
@@ -589,7 +596,7 @@ def closure(path: Path, names: list) -> dict:
         if name is None:
             out[file, name] = file.read_text(encoding="utf-8-sig")
             continue
-        defs, nodes, imports = _module(file)
+        defs, nodes, imports = _module(file, tuple(_stamp(file)))
         if name in imports:
             todo.append(imports[name])
             continue
@@ -630,42 +637,90 @@ def _file_hash(path: Path, changed_ns: int, size: int) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _rule_parts(rule) -> tuple:
-    """(its list of inputs, the code it runs, the content hash of each input file)."""
+# The walk over a rule's code is the slow part, so its result is kept, in this process and in a file, under the
+# stamps of everything it could have read: any Python file of the repo and each input file.
+_parts: dict = {}  # {key: [code hash, {input: content hash}, rule hash, {code file: stamp}]}
+_used: set = set()
+_parts_file: Path | None = None
+
+
+def open_rule_cache(folder: Path, read: bool) -> None:
+    """Keeps rule hashes in `folder` between runs. Without `read` (a full check) every one is worked out again."""
+    global _parts_file
+    _parts_file = folder / "rule_parts.json"
+    _parts.clear()
+    _used.clear()
+    if read:
+        try:
+            _parts.update(json.loads(_parts_file.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            pass
+
+
+def save_rule_cache() -> None:
+    """Writes what this run used. Failing to only costs the next run the time."""
+    if _parts_file is None or not _used:
+        return
+    aside = _parts_file.with_suffix(".new")
+    try:
+        aside.write_text(json.dumps({k: _parts[k] for k in sorted(_used)}), encoding="utf-8")
+        os.replace(aside, _parts_file)
+    except OSError:
+        pass
+
+
+def _code_stamp() -> str:
+    """Moves when any Python file a rule's code could come from is added, removed or changed."""
+    files = [*ROOT.glob("*.py"), *TOOLS.rglob("*.py"), *(ROOT / "infra" / "lambda").rglob("*.py"),
+             *(ROOT / "infra" / "slay_my_stats").rglob("*.py")]
+    return _short([sys.version, sorted((str(f), _stamp(f)) for f in files)])
+
+
+def _rule_parts(rule, code_stamp: str = "") -> list:
+    """[hash of its list of inputs and the code it runs, {input file: content hash}, the rule's hash, ...]."""
     from number_checks.registry import needs_of
-    parts, code = {}, set()
-    for path, name in _functions(rule):
-        if path.is_file():
-            for (file, what), source in closure(path.resolve(), [name]).items():
-                parts[file.name, what or ""] = source
-                code.add(file)
-    needs, inputs = needs_of(rule), {}
+    functions = [(path.resolve(), name) for path, name in _functions(rule) if path.is_file()]
+    needs, found = list(needs_of(rule)), []
     for pattern in needs:
         for file in ROOT.glob(pattern + "/*" if pattern.endswith("**") else pattern):
-            # Python the closure holds counts by what is used of it; run.py builds pages, so it counts whole
-            if file.is_file() and (file.suffix != ".py" or file.name == "run.py" or file.resolve() not in code):
-                stat = file.stat()
-                inputs[file.relative_to(ROOT).as_posix()] = _file_hash(file, stat.st_mtime_ns, stat.st_size)
-    return list(needs), sorted((*k, v) for k, v in parts.items()), inputs
+            if file.is_file():
+                found.append((file, _stamp(file)))
+    key = _short([code_stamp or _code_stamp(), str(ROOT), rule.name, needs,
+                  [(str(path), name, _stamp(path)) for path, name in functions],
+                  sorted((str(file), stamp) for file, stamp in found)])
+    held = _parts.get(key)
+    if held is None or not all(os.path.isfile(f) and _stamp(f) == stamp for f, stamp in held[3].items()):
+        parts, code = {}, set()
+        for path, name in functions:
+            for (file, what), source in closure(path, [name]).items():
+                parts[file.name, what or ""] = source
+                code.add(file)
+        # Python the closure holds counts by what is used of it; run.py builds pages, so it counts whole
+        inputs = {file.relative_to(ROOT).as_posix(): _file_hash(file, *stamp) for file, stamp in found
+                  if file.suffix != ".py" or file.name == "run.py" or file.resolve() not in code}
+        source = sorted((*k, v) for k, v in parts.items())
+        held = _parts[key] = [_short([needs, source]), inputs, _short([needs, source, sorted(inputs.items())]),
+                              {str(file): _stamp(file) for file in code}]
+    _used.add(key)
+    return held
 
 
 def _short(doc) -> str:
     return hashlib.sha256(json.dumps(doc).encode()).hexdigest()[:20]
 
 
-def rule_hash(rule) -> str:
+def rule_hash(rule, code_stamp: str = "") -> str:
     """Moves when the code the rule runs, its list of inputs, or the content of one changes."""
-    needs, code, inputs = _rule_parts(rule)
-    return _short([needs, code, sorted(inputs.items())])
+    return _rule_parts(rule, code_stamp)[2]
 
 
 def rule_sources(names) -> dict:
     """{rule: what its hash is made of}, so a moved hash can be named."""
     import check_published as cp
-    out = {}
+    out, stamp = {}, _code_stamp()
     for name in sorted(names):
-        needs, code, inputs = _rule_parts(cp.BY_NAME[name])
-        out[name] = {"code": _short([needs, code]), "inputs": inputs}
+        code, inputs = _rule_parts(cp.BY_NAME[name], stamp)[:2]
+        out[name] = {"code": code, "inputs": dict(inputs)}
     return out
 
 
@@ -691,7 +746,8 @@ def why_stale(name: str, baseline) -> str:
 
 def rule_hashes(names) -> dict:
     import check_published as cp
-    return {n: rule_hash(cp.BY_NAME[n]) for n in sorted(names)}
+    stamp = _code_stamp()
+    return {n: rule_hash(cp.BY_NAME[n], stamp) for n in sorted(names)}
 
 
 # -- rules not judged again ---------------------------------------------------

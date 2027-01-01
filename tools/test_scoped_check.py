@@ -668,3 +668,50 @@ def test_a_save_that_dies_leaves_the_stored_baseline(tmp_path, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         scoped_check.save_baseline(tmp_path, index, {"b": {1: 2}})
     assert {p.name: p.read_bytes() for p in live.iterdir()} == before
+
+
+def test_a_kept_rule_hash_saves_the_code_walk_and_moves_with_the_code(tmp_path, monkeypatch):
+    import importlib.util
+    monkeypatch.setattr(scoped_check, "ROOT", tmp_path)
+    (tmp_path / "data.json").write_text("1", encoding="utf-8")
+    code = tmp_path / "made_rules.py"
+    helper = tmp_path / "made_helper.py"
+    helper.write_text("LIMIT = 1\n", encoding="utf-8")
+    code.write_text("from made_helper import LIMIT\n\ndef check(run):\n    return LIMIT\n", encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("made_rules", code)
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    spec.loader.exec_module(module)
+    rule = cp.Rule("made_up", "x", "y", module.check, needs=("data.json",))
+    walks, real = [], scoped_check.closure
+    monkeypatch.setattr(scoped_check, "closure", lambda *a: (walks.append(a), real(*a))[1])
+
+    def check(read=True):  # as one run of the check does it
+        walks.clear()
+        scoped_check.open_rule_cache(tmp_path, read)
+        found = scoped_check.rule_hash(rule)
+        assert scoped_check.rule_hash(rule) == found
+        scoped_check.save_rule_cache()
+        return found, len(walks)
+
+    try:
+        first, walked = check()
+        assert walked == 1
+        assert check() == (first, 0)
+        assert check(read=False) == (first, 1)  # a full check works it out again
+        helper.write_text("LIMIT = 22\n", encoding="utf-8")  # code the rule uses, in another file
+        second_hash, walked = check()
+        assert second_hash != first and walked == 1
+        (tmp_path / "data.json").write_text("22", encoding="utf-8")
+        third_hash, walked = check()
+        assert third_hash != second_hash and walked == 1
+    finally:
+        scoped_check._parts_file = None
+
+
+def test_only_a_full_check_works_every_rule_hash_out_again(tmp_path, monkeypatch):
+    reads, real = [], scoped_check.open_rule_cache
+    monkeypatch.setattr(scoped_check, "open_rule_cache", lambda where, read: (reads.append(read), real(where, read)))
+    baseline(tmp_path, bucket())
+    run(tmp_path, bucket())
+    assert reads == [False, True] and (folder(tmp_path) / "rule_parts.json").is_file()

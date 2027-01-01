@@ -255,6 +255,9 @@ the files of other runs.
   `--all --rules NAME` passes.
 - Under pytest the check refuses to start without a made-up client and temporary folders.
 
+Rule code hashes are kept in `local_data/daily_data_check/rule_parts.json` while no Python or input file
+changes; `--all` works them out again.
+
 The code is `tools/scoped_check.py`.
 
 ### Checking published numbers

@@ -746,6 +746,7 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
             if mode == "scoped" and baseline is None:
                 mode = "all"
                 say(FIRST_RUN)
+            scoped_check.open_rule_cache(folder, read=mode != "all")
             shutil.rmtree(scratch, ignore_errors=True)  # a run that died left its folder
             s3 = Watched(client or connect(), deploy_lock)
             work = scratch / f"{started:%Y%m%d-%H%M%S}"
@@ -910,6 +911,7 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
             problem = f"could not finish: {describe(e)}"
             say(problem)
         finally:
+            scoped_check.save_rule_cache()
             shutil.rmtree(scratch, ignore_errors=True)
         verdict = ("error" if problem.startswith("could not finish")
                    else "failed" if failing or empty or skipped or unfinished_rules or test_here
