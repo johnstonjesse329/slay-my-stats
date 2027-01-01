@@ -5,8 +5,8 @@
     infra\\.venv\\Scripts\\python.exe tools/golive.py undo
 
 A release merges the pushed branches onto origin/main (in ../<repo>-release), pushes main, has tools/deploy.py build
-and deploy that commit live, then asks live whether uploads answer and pages load. Broken uploads put the previous
-version back by itself; a broken page is only reported. It stops only on a merge conflict, a refused push, or a build
+and deploy that commit live, then asks live whether uploads answer and pages load, and opens the touched pages in a browser
+(tools/page_check.py). Broken uploads put the previous version back by itself; a broken page is only reported. It stops only on a merge conflict, a refused push, or a build
 or AWS failure. `undo` puts back what was live before the last release. Putting back is a new commit on main with the
 old files, so a branch taken out this way needs that commit reverted to go in again.
 """
@@ -57,6 +57,11 @@ class Live:
         ship.default_aws_profile(env)   # the profile live deploys have always used
         return subprocess.run([self.py, str(self.wt / "tools" / "deploy.py"), *args], cwd=self.wt, env=env,
                               stdin=subprocess.DEVNULL).returncode
+
+    def page_check(self, before: str, sha: str) -> int:
+        """tools/page_check.py on live, for the pages this release's files touch."""
+        return subprocess.run([self.py, str(self.wt / "tools" / "page_check.py"), "--live", "--range", f"{before}..{sha}"],
+                              cwd=self.wt, stdin=subprocess.DEVNULL, timeout=90).returncode
 
     # ---- steps ----
     def step(self, name: str, fn):
@@ -151,6 +156,16 @@ class Live:
             self.say("golive: UPLOADS AND PAGES WERE NOT CHECKED (the check could not run). Nothing was undone.")
         elif checked:
             self.say("golive: a PAGE CHECK FAILED on live. Nothing was undone. To take it out: tools/golive.py undo")
+        try:   # it only reports: nothing here changes the release or its exit code
+            rc = self.step("page check", lambda: self.page_check(before, sha))
+        except Exception as e:  # noqa: BLE001
+            self.say(f"golive: the page check did not finish ({type(e).__name__}).")
+            rc = 2
+        if rc == 1:
+            self.say("golive: the BROWSER PAGE CHECK found problems on live, listed above. Nothing was undone. "
+                     "To take it out: tools/golive.py undo")
+        elif rc:
+            self.say("golive: the browser page check could not run. Nothing was undone.")
         return 0
 
     def served_or(self, other: str) -> str:
