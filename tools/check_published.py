@@ -3883,6 +3883,7 @@ def rule_card_verdict(run):
 # MawBank.cs; Models/Potions/FoulPotion.cs GoldVar), before Ectoplasm or Bowler Hat (Models/Relics/).
 FYSH_GOLD, MAW_GOLD, FOUL_GOLD = 15, 12, 100
 FOUL = "POTION.FOUL_POTION"
+DOLLY = "RELIC.DOLLYS_MIRROR"
 CHEAPEST_CARD = 23  # a Common on sale at the lowest roll, before discounts
 
 
@@ -4131,7 +4132,7 @@ def _settle_visit(run, visit, split, replay, removals):
 
     opened = 0
 
-    def orders(cards, per_card, free, fallen):
+    def orders(cards, per_card, free, fallen, copy):
         """The states left when everything bought has been bought and every gain has come."""
         nonlocal opened
         member = shop_prices_seed.MEMBERSHIP in held
@@ -4139,7 +4140,12 @@ def _settle_visit(run, visit, split, replay, removals):
         # the game appends each purchase to its own list, so cards are bought in the order of cards_gained and
         # relics in that of bought_relics; the run file does not say how the kinds interleave
         need, queue = Counter(cards), []
-        for c in s.get("cards_gained") or []:
+        entries = list(s.get("cards_gained") or [])
+        if copy:    # Dolly's copy is not a purchase: drop its entry, the oldest of its card
+            del entries[min((i for i, c in enumerate(entries) if isinstance(c, dict) and c.get("id") == copy
+                             and type(c.get("floor_added_to_deck")) is int),
+                            key=lambda i: entries[i]["floor_added_to_deck"])]
+        for c in entries:
             name = c.get("id") if isinstance(c, dict) else c
             if need[name]:
                 need[name] -= 1
@@ -4180,7 +4186,8 @@ def _settle_visit(run, visit, split, replay, removals):
                                  sizes["colourless" if slot > 4 else "class"], cards_=want_cards[1:])
                     elif slot in RELIC_AT:
                         if want_relics and relic_fits(want_relics[0], slot, place[0], fallen):
-                            step(relic_cost(want_relics[0], slot, place[0], m), 0, slot, sizes["relic"],
+                            paid_back = payout if copy and want_relics[0] == DOLLY else 0
+                            step(relic_cost(want_relics[0], slot, place[0], m), paid_back, slot, sizes["relic"],
                                  relics_=want_relics[1:], member_=m or want_relics[0] == shop_prices_seed.MEMBERSHIP)
                     elif want_potions:
                         step(potion_cost(slot, place[0], m), 0, slot, sizes["potion"], potions_=want_potions - 1)
@@ -4216,10 +4223,16 @@ def _settle_visit(run, visit, split, replay, removals):
         low, high = None, Counter()
         for cards, left_cards in fits:
             # a card a relic hands over (Orrery) is paid during that relic's purchase, not a card's and not free
-            if gained and (fewest != most or gained != sum(cards.values()) * fewest):
+            # Dolly's Mirror adds its copy as it is bought (DollysMirror.AfterObtained), so Fysh pays for that one
+            # during the mirror's purchase
+            copy = _dolly_copy(s) if gained and DOLLY in bought_relics else None
+            if copy and (Counter(ids(s.get("cards_gained")))
+                         != Counter({c: n * fewest for c, n in cards.items()}) + Counter([copy])):
+                copy = None
+            if gained and (fewest != most or gained != sum(cards.values()) * fewest + bool(copy)):
                 raise _Unsettled("cards gained that are not the cards bought times their copies, so when Lucky "
                                  "Fysh paid for them is not known")
-            for state in orders(Counter(cards), payout * fewest if gained else 0, gold["free"], fallen):
+            for state in orders(Counter(cards), payout * fewest if gained else 0, gold["free"], fallen, copy):
                 found = affordable(state, left_cards, fallen)
                 if found is None:
                     continue

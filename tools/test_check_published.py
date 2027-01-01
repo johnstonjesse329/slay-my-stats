@@ -3319,6 +3319,50 @@ def test_the_order_walk_gives_no_bought_card_the_gold_of_a_handed_over_one(monke
     assert bad and all("times their copies" in why for _, _, why in bad)
 
 
+def dolly_fysh(monkeypatch, short, state="gold", extra=()):
+    """The failures of shop_afford for RELIC.R left in a Lucky Fysh shop that sold Dolly's Mirror (and no card):
+    entered with `short` gold less than RELIC.R's price; the mirror's copy then pays 15."""
+    monkeypatch.setitem(globals(), "CARD_GAME", cp.Game(
+        CARD_GAME.card_types, CARD_GAME.known, card_info=CARD_GAME.card_info,
+        relic_rarity={"RELIC.DOLLYS_MIRROR": "Shop", "RELIC.R": "Rare", "RELIC.U": "Uncommon"}))
+    monkeypatch.setattr(cp, "_judge_afford", lambda *a: ("unproved", "left to the walk"))
+    relics = [{"choice": "RELIC.R", "was_picked": False}, {"choice": "RELIC.U", "was_picked": False},
+              {"choice": "RELIC.DOLLYS_MIRROR", "was_picked": True}]
+
+    def judge(gold, paid, state):
+        floors = visit(bought=(), gained=["CARD.BASIC", *extra], held=["RELIC.LUCKY_FYSH"], gold=gold, spent=paid,
+                       after=gold - paid + 15 * (1 + len(extra)), gold_gained=15 * (1 + len(extra)),
+                       relic_choices=relics, bought_relics=["RELIC.DOLLYS_MIRROR"])
+        for c in floors[-1]["player_stats"][0]["cards_gained"]:
+            c["floor_added_to_deck"] = 1
+        pub = record(floors, bought=(), void=SHELF, granted=["CARD.BASIC", *extra])
+        pub["relicsOffered"] = rows((1, "RELIC.DOLLYS_MIRROR", "picked"), (1, "RELIC.R", state))
+        run = card_run(floors, pub)
+        seen.append(run)
+        return cp.rule_shop_afford(run)[1]
+
+    seen = []
+    shop = next(cp._shop_walk(card_run(*[floors_ := visit(bought=(), held=["RELIC.LUCKY_FYSH"], gold=999, spent=0,
+                                                          relic_choices=relics), record(floors_, bought=())])))
+    relic_rows, rarity = cp._shelf(card_run(floors_, {}), shop)
+    price = {c["choice"]: p for c, p in zip(relic_rows, cp._arranged(shop, relic_rows, rarity)[0])}
+    paid = price["RELIC.DOLLYS_MIRROR"]
+    assert paid < price["RELIC.R"] - short and paid > 15 + short    # the mirror is affordable, the relic not after it
+    bad = judge(price["RELIC.R"] - short, paid, state)
+    return [(at, why) for at, _, why in bad if "RELIC.R " in at + " "]
+
+
+def test_dollys_copy_is_paid_by_lucky_fysh_only_as_the_mirror_is_bought(monkeypatch):
+    assert dolly_fysh(monkeypatch, short=1) == []
+    assert dolly_fysh(monkeypatch, short=1, state="skipped")    # planted: never affordable
+    assert dolly_fysh(monkeypatch, short=0)                     # planted: covered before the mirror was bought
+
+
+def test_two_unexplained_gains_beside_dollys_copy_stay_unproved(monkeypatch):
+    bad = dolly_fysh(monkeypatch, short=1, extra=("CARD.A3", "CARD.A3"))
+    assert bad and all("times their copies" in why for _, why in bad)
+
+
 def test_shop_afford_walks_the_orders_of_a_courier_visit(monkeypatch):
     """The gold bounds cannot tell a restock from the first shelf; walking the purchase can."""
     relics = ("RELIC.R", "RELIC.R2", "RELIC.S")
