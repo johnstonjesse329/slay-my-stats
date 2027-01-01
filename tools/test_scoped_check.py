@@ -365,3 +365,13 @@ def test_a_record_listed_twice_counts_as_a_change(tmp_path):
     baseline(tmp_path, bucket())
     twice = {**bucket(), OLD_MONTH: packed({"runs": [made.page(), made.page()]})}
     assert "judged 1 runs" in run(tmp_path, twice)[3]
+
+
+def test_a_failing_run_whose_files_are_deleted_still_fails_until_resolved(tmp_path):
+    baseline(tmp_path, bucket())
+    assert run(tmp_path, bucket(second(wrong=True)))[1]["failures_by_rule"] == {"hp_entering": 1}
+    for _ in range(2):
+        rc, result, _, text, _ = run(tmp_path, bucket())  # its month and upload are gone
+        assert rc == 1 and result["failures_by_rule"] == {"hp_entering": 1}, text
+    assert run(tmp_path, bucket(second()))[0] == 0  # back and right
+    assert run(tmp_path, bucket())[1]["failures_by_rule"] == {}

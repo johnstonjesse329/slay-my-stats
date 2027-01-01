@@ -364,19 +364,30 @@ def settle(index: dict, chosen: dict, bad: list, broken: set) -> None:
     """Records the passing runs only. A failing run keeps its counts in the totals but gets a hash and a file
     ETag that match nothing, so the next check judges it again; a deleted one is still seen as removed. `bad`
     are the failing findings, `broken` the rules that crashed, skipped or ran out of time: a run they did not
-    judge has not passed. A failing total sets recheck_totals."""
+    judge has not passed. A failing total sets recheck_totals. A failing run's findings are kept in `pending`,
+    whatever files hold it, until it is judged again from an upload and passes."""
     per, sums = per_run_rules(), {*STORED, *TALLIED}
     everything = {(k, ts) for k, runs in chosen.items() for ts in runs}
     held = set(everything) if broken & per else set()
     recheck = bool(broken & sums)
+    failing: dict = {}
     for f in bad:
+        mine = set()
         if f["ts"] is not None:
-            held |= {(k, f["ts"]) for k in index["players"]
-                     if k == f["run"] or (f["run"] == "no-profile" and k.startswith("account:"))}
+            mine = {(k, f["ts"]) for k in index["players"]
+                    if k == f["run"] or (f["run"] == "no-profile" and k.startswith("account:"))}
         elif f["rule"] in sums:
             recheck = True
         elif f["rule"] in per:  # names no run: the player's, or else every run this check judged
-            held |= {x for x in everything if x[0] == f["run"]} or everything
+            mine = {x for x in everything if x[0] == f["run"]} or everything
+        held |= mine
+        for x in mine:
+            failing.setdefault(x, []).append(f)
+    pending = index.setdefault("pending", {})
+    for pkey, ts in everything - held:
+        if uploaded(index, pkey, ts):
+            pending.pop((pkey, ts), None)
+    pending.update(failing)
     for pkey, ts in held:
         info = index["players"].get(pkey) or {"months": {}, "raw": {}}
         months = [key for key, runs in info["months"].items() if ts in runs]
@@ -385,6 +396,10 @@ def settle(index: dict, chosen: dict, bad: list, broken: set) -> None:
         for key in months or [key for key, runs in info["raw"].items() if ts in runs]:
             index["keys"][key] = ""
     index["recheck_totals"] = recheck
+
+
+def uploaded(index: dict, pkey: str, ts) -> bool:
+    return any(ts in runs for runs in index["players"].get(pkey, {}).get("raw", {}).values())
 
 
 # -- rule code ----------------------------------------------------------------
@@ -610,6 +625,10 @@ def judge(folder: Path, work: Path, data: Path, etags: dict, baseline, explicit:
         # a worker pool costs seconds to start: only as many as there are players
         checked, passed, found = cp.check(scoped, None, names, None, min(workers, len(only)) if len(only) > 1 else 0,
                                           only=only, keep=keep)
+    if explicit is None:  # a failing run whose files are gone cannot be judged: it still fails
+        for (pkey, ts), findings in sorted(index.get("pending", {}).items(), key=repr):
+            if not uploaded(index, pkey, ts):
+                found = [*found, *(f for f in findings if f not in found)]
     say(f"judged {sum(map(len, chosen.values()))} runs of {len(chosen)} players"
         + ("" if explicit is None else ", as listed"))
 
