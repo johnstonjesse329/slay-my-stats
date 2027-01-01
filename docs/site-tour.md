@@ -33,6 +33,7 @@ group showing what feeds a payoff and what it pays off and the reason they conne
 relics show their art and rules text in place, since there is room beside the cards. Each run has its own
 link (`/u/<name>#detail/<run timestamp>`, the address
 bar or **Copy link** in the run's header), and opening one shows that run whatever filters you had saved.
+The Run and Act ratings in the header jump to their rating cards, and hovering Run shows its damage taken beside the average win's.
 A multiplayer run that the other players uploaded too names them on its **Party** line. Each name is a tab that
 shows that player's copy of the run in place, with a link to it on their profile. Player buttons stay in view
 while scrolling the floor charts. **Everyone** compares HP, damage and gold on shared charts. Each seat gets

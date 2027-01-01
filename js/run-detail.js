@@ -674,6 +674,21 @@ const detailSectionNav = document.querySelector("#detail-content .detail-section
 const { markSection: markDetailSection, markEdges: markDetailNavEdges } = setupJumpBar(detailSectionNav,
   { reveal: id => drawRunThrough(id) });   // a section not drawn yet is drawn, with those above it, before the scroll
 
+// A rating badge in the header scrolls to its card, as a Jump to button does (the page's scroll padding
+// clears the sticky bars above the floor charts; the card clears the charts' own sticky row).
+document.getElementById("detail-run-header").addEventListener("click", e => {
+  const badge = e.target.closest("[data-keep-jump]");
+  if (!badge) return;
+  drawRunThrough("detail-floor-charts");
+  const card = document.querySelector(`#detail-keep-acts [data-keep-card="${badge.dataset.keepJump}"]`);
+  if (!card) return;
+  hideSharedTooltip(true);   // a tap's hover and focus events opened the badge's tip
+  const row = document.querySelector("#detail-floor-charts .detail-floor-controls");
+  card.style.scrollMarginTop = `${row.offsetHeight}px`;
+  card.focus({ preventScroll: true });
+  card.scrollIntoView({ block: "start" });
+});
+
 // Shows `run` (one of this profile's) in the copy its party tabs pick: the profile's own, a
 // partner's, or the whole party's (see detailView). A partner's copy is fetched first; the tabs
 // say which is coming meanwhile, and a later pick wins over one still loading.
@@ -997,7 +1012,7 @@ function runHeaderBarHtml(run, owner, party = false) {
         ${attemptLineHtml(owner)}
         ${navigator.clipboard ? `<button type="button" class="run-copy-link">Copy link</button>` : ""}
       </span>
-      <div class="rh-result"><span class="rh-outcome ${won ? "won" : "lost"}">${won ? "Victory" : "Defeat"}</span>${party ? "" : runActMarksHtml(run, partyRunReading(owner, detailParty))}</div>
+      <div class="rh-result"><span class="rh-outcome ${won ? "won" : "lost"}">${won ? "Victory" : "Defeat"}</span>${party ? "" : runActMarksHtml(run, partyRunReading(owner, detailParty), owner)}</div>
     </div>`;
 }
 
@@ -5167,6 +5182,18 @@ const keepWhy = x => (held, speed) => {
   return "Damage in the middle of wins.";
 };
 
+const keepOpLine = () => `${keepBarsHtml("op", 4, "OP", ` aria-hidden="true"`)} OP: Acts ${KEEP_OP_ACTS.join(" and ")} each rated Hype on their own`;
+
+// The header's Run badge hover: the verdict, then this reading's damage beside the average win's.
+// `who` is whose damage it is, already HTML-escaped; the whole is escaped again for the data-tip attribute.
+function keepBadgeTip(x, who) {
+  const damage = `${who} took ${Math.round(x.taken)} after healing on those floors. The average win took ${Math.round(x.winTaken)}.`;
+  const tip = x.op
+    ? `${keepOpLine()}\nCompared with the average win on the same fights: ${damage}`
+    : `${KEEP_WORDS[x.verdict]} compares damage with the average win on the same fights. ${damage}`;
+  return tip.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+}
+
 // A run's reading in the header or rating card, or just its mark in the run list. `reading`
 // is another reading of the same run to show instead of the run's own: the party's.
 function runReadingHtml(run, { short = false, reading = runReadingOf(run) } = {}) {
@@ -5174,7 +5201,7 @@ function runReadingHtml(run, { short = false, reading = runReadingOf(run) } = {}
   if (!r) return "";
   const word = KEEP_WORDS[r.verdict];
   // keepReadingTip and the note below escape their text, so the bars go in unescaped here.
-  const opLine = `${keepBarsHtml("op", 4, "OP", ` aria-hidden="true"`)} OP: Acts ${KEEP_OP_ACTS.join(" and ")} each rated Hype on their own`;
+  const opLine = keepOpLine();
   if (short) {
     const tip = keepReadingTip(r, r.op ? opLine : `${keepBarsHtml(r.verdict, 4, word, ` aria-hidden="true"`)} ${word} against the average win on this run's fights`,
       keepWhy(r));
@@ -5223,25 +5250,34 @@ function partyRunReading(owner, players) {
 // Each act's bars, then the run's, in the header bar, so where the rating comes from shows
 // (OP is Acts 2 and 3 both Hype). Every act the run fought in gets bars, rated or not. On the
 // Everyone view `party` (partyRunReading) adds the party's pill first, and the profile's own
-// are named for their player.
-function runActMarksHtml(run, party = null) {
+// are named for their player. A badge whose rating card the page draws (renderKeepActs) is a button that
+// scrolls to it (data-keep-jump names the card).
+function runActMarksHtml(run, party = null, owner = run) {
   const tl = run.timeline || [];
   const acts = actReadings(run, tl, null);
   const r = runReading(acts);
   if (!r) return "";
   const reached = [...new Set(tl.filter(keepFight).map(n => n.act))].sort((a, b) => a - b);
   const you = party && escapeHtml(party.roster.find(p => p.self)?.label || "You");
+  // A partner's copy is theirs, not the reader's: their name as the Party line has it.
+  const who = you || (run === owner ? "You" : escapeHtml(partyRoster(owner).find(p => p.slug === partyViewOf(owner.ts))?.label || fmtCharName(run.char)));
+  const cards = !noMapsOrCharts();
+  const badge = (cls, jump, inner, attrs = "") => jump && cards
+    ? `<button type="button" class="${cls}" data-keep-jump="${jump}"${attrs}>${inner}</button>`
+    : `<span class="${cls}">${inner}</span>`;
   const actHtml = reached.map(act => {
     const a = acts.find(x => x.act === act);
     const label = `${you ? `${you}, ` : ""}Act ${act}: ${a ? KEEP_WORDS[a.verdict] : "too few fights to rate"}`;
-    return `<span class="ram-act">Act ${act}${keepBarsHtml(a?.verdict, 3, label)}</span>`;
+    const card = a || acts.unrated.some(u => u.act === act);
+    return badge("ram-act", card && act, `Act ${act}${keepBarsHtml(a?.verdict, 3, label)}`);
   }).join("");
-  const mark = (name, x) => {
+  const mark = (name, x, subject) => {
     const tone = x.op ? "op" : x.verdict, word = x.op ? "OP" : KEEP_WORDS[x.verdict];
-    return `<span class="ram-run">${name}${keepBarsHtml(tone, 4, `${name}: ${word}`, "")}<b class="ram-word ${tone}">${word}</b></span>`;
+    return badge("ram-run", "run", `${name}${keepBarsHtml(tone, 4, `${name}: ${word}`, "")}<b class="ram-word ${tone}">${word}</b>`,
+      ` data-tip="${keepBadgeTip(x, subject)}"`);
   };
-  if (!party) return `<span class="run-act-marks"><span class="ram-acts">${actHtml}</span>${mark("Run", r)}</span>`;
-  return `<span class="run-act-marks ram-multi"><span class="ram-acts">${actHtml}</span>${mark("Party", party.reading)}${mark(you, r)}</span>`;
+  if (!party) return `<span class="run-act-marks"><span class="ram-acts">${actHtml}</span>${mark("Run", r, who)}</span>`;
+  return `<span class="run-act-marks ram-multi"><span class="ram-acts">${actHtml}</span>${mark("Party", party.reading, "Party average")}${mark(you, r, who)}</span>`;
 }
 
 // The Everyone view's grid at the top of the run card: the party's average, then each player,
@@ -5372,11 +5408,11 @@ function renderKeepActs(run, nodes, measured) {
   };
   // The run's rating first, across the grid: its totals on the act cards' meters, and how it is read.
   const whole = runReading(acts);
-  const wholeCard = whole ? `<div class="keep-run keep-act"><h3><span class="ka-title">Run rating</span>${runReadingHtml(run, { reading: whole })}</h3>` +
+  const wholeCard = whole ? `<div class="keep-run keep-act" data-keep-card="run" tabindex="-1"><h3><span class="ka-title">Run rating</span>${runReadingHtml(run, { reading: whole })}</h3>` +
     (full ? partyRatingGridHtml(full, party) : "") +
     `<p class="kr-desc">Damage taken and fight turns from every act added up, against the average win on the same fights. OP means Acts ${KEEP_OP_ACTS.join(" and ")} each rated Hype on their own, which signals a consistently strong deck through mid and late game.</p>` +
     `<div class="kr-meters">${totals(whole).map(m => `<div class="ka-half ka-main">${m}</div>`).join("")}</div></div>` : "";
-  const unratedCards = acts.unrated.map(u => `<div class="keep-act"><h3><span class="ka-title">Act ${u.act}</span></h3>` +
+  const unratedCards = acts.unrated.map(u => `<div class="keep-act" data-keep-card="${u.act}" tabindex="-1"><h3><span class="ka-title">Act ${u.act}</span></h3>` +
     `<p class="keep-note">Fur Coat: ${u.n} marked ${u.n === 1 ? "fight" : "fights"} left out (enemies started at 1 HP each), too few other fights to rate this act.</p></div>`).join("");
   // A run whose log misses fights (logNotes): its acts without readings show a dash, and each note sits under the
   // first rated act from its floor on. A multiplayer run draws its own halves.
@@ -5392,7 +5428,7 @@ function renderKeepActs(run, nodes, measured) {
     const perTurnRow = (icon, label, total, note) => total ? row(icon, label, `${perTurn(total)}<small>/turn</small>`, { note }) : "";
     // Against the average win on the left, what the deck did per turn on the right; a card
     // too narrow for two columns stacks them.
-    return `<div class="keep-act"><h3><span class="ka-title">Act ${a.act}<span class="keep-kinds">${kinds(a)}</span></span>${pill}</h3>` +
+    return `<div class="keep-act" data-keep-card="${a.act}" tabindex="-1"><h3><span class="ka-title">Act ${a.act}<span class="keep-kinds">${kinds(a)}</span></span>${pill}</h3>` +
       `<div class="ka-body"><div class="ka-half ka-main">${totals(a).join("")}</div>` +
       (run.mp ? partyActFlowHtml(a, nodes, run, detailOwnerRun || run, row) : log ? `<div class="ka-half ka-flow">` + perTurnRow(keepIcon("damage", KEEP_LINES.damage.color), "Damage", { value: log.removed, turns: log.turns }, log.played?.value ? `${(log.played.removed / log.played.value).toFixed(1)}/card` : "") +
         perTurnRow(keepIcon("energy", KEEP_LINES.energy.color), "Card cost", log.listPrice, log.spent ? `paid ${perTurn(log.spent)}` : "") +
