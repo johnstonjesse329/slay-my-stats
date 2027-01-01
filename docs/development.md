@@ -238,6 +238,12 @@ not open the files of other runs.
 | `... --runs SLUG:TS ...` or `--runs-file FILE` (`--stage gamma`) | those runs |
 
 - With no baseline the daily check and `--changed` check every run once and records the runs that pass.
+- For each per-run rule the baseline stores the share of runs it could not judge. The check fails, naming the rule,
+  when that share rises by more than 20 points, or the judged share drops under half of stored, over at least 20
+  runs (the runs of small checks add up). Only a check of the rule over every run stores a share or clears a
+  failure; it stays failing until such a check is back within the limit or `tools/not_judged_exceptions.json` has an entry
+  `{"rule": ..., "share": highest allowed, "reason": ...}`. Until a complete full check has stored shares, the daily check runs one. See
+  `tools/not_judged.py`.
 - The baseline records each passing run. A failing run, and a failing total, is judged again next time. `--runs`
   leaves the baseline alone and writes `last_runs.json`, not `last.json`.
 - `tools/patch_runs.py` `apply`, `stamp` and `undo` with `--bucket` start a `--runs` check of the runs they touched

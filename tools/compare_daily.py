@@ -38,6 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import daily_data_check as ddc  # noqa: E402
 import scoped_check  # noqa: E402
+from step_meter import tree_gb  # noqa: E402
 
 RUNS = ("full clean", "daily clean", "daily planted", "full planted")
 HIDERS = ("hall", "op_runs", "showcase")  # the site files that could still list a run no longer published
@@ -469,45 +470,6 @@ def compare(folder: Path, workers: int = ddc.WORKERS) -> int:
 MOVED = ("minutes", "deck", "floor_cards", "deck_history", "party_copies", "site_totals")
 PLANTED = ("minutes", "deck")  # these two must each catch the planted runs
 SAMPLE_RUNS, SEED, PLANT_FILES = 300, 1, 40
-
-
-def tree_gb() -> float:
-    """Private bytes of this process and everything it started (Windows)."""
-    import ctypes
-    from ctypes import wintypes as w
-
-    class Entry(ctypes.Structure):
-        _fields_ = [("size", w.DWORD), ("usage", w.DWORD), ("pid", w.DWORD), ("heap", ctypes.c_size_t),
-                    ("module", w.DWORD), ("threads", w.DWORD), ("ppid", w.DWORD), ("priority", ctypes.c_long),
-                    ("flags", w.DWORD), ("exe", ctypes.c_char * 260)]
-
-    class Memory(ctypes.Structure):
-        _fields_ = [("cb", w.DWORD), ("faults", w.DWORD), ("sizes", ctypes.c_size_t * 9)]  # the last: private
-
-    k = ctypes.WinDLL("kernel32")
-    k.CreateToolhelp32Snapshot.restype = k.OpenProcess.restype = w.HANDLE
-    k.Process32First.argtypes = k.Process32Next.argtypes = [w.HANDLE, ctypes.c_void_p]
-    k.K32GetProcessMemoryInfo.argtypes = [w.HANDLE, ctypes.c_void_p, w.DWORD]
-    k.CloseHandle.argtypes = [w.HANDLE]
-    snap, entry, parents = k.CreateToolhelp32Snapshot(2, 0), Entry(size=ctypes.sizeof(Entry)), {}
-    ok = k.Process32First(snap, ctypes.byref(entry))
-    while ok:
-        parents[entry.pid] = entry.ppid
-        ok = k.Process32Next(snap, ctypes.byref(entry))
-    k.CloseHandle(snap)
-    mine, more = set(), {os.getpid()}
-    while more:
-        mine |= more
-        more = {p for p, q in parents.items() if q in mine} - mine
-    total = 0
-    for pid in mine:
-        handle = k.OpenProcess(0x1000, False, pid)
-        if handle:
-            memory = Memory(cb=ctypes.sizeof(Memory))
-            if k.K32GetProcessMemoryInfo(handle, ctypes.byref(memory), memory.cb):
-                total += memory.sizes[8]
-            k.CloseHandle(handle)
-    return total / 2**30
 
 
 def measured(fn) -> tuple:

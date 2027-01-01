@@ -181,6 +181,7 @@ def run(tmp_path, monkeypatch):
         if snapshot is not None:
             write(root / "game_builds" / "v1.0.0.json", json.dumps(
                 {"catalog": {"cardData": snapshot}, "toplevel": {"text": {}}}))
+            write(root / gd.VERIFIED, json.dumps({"v1.0.0": gd.snapshot_hash(root / "game_builds" / "v1.0.0.json")}))
         return gd.game_values(None, {})
     call.debuffs = lambda: gd.debuff_list(None, {})
     return call
@@ -323,3 +324,42 @@ def test_version_from_the_extraction_log(tmp_path):
 
 def test_needs_covers_the_imports():
     assert registry.missing_imports(gd.RULES[0], gd.Path(__file__).resolve().parents[1]) == []
+
+
+def test_a_wrong_cost_in_an_old_snapshot_fails(run, tmp_path, monkeypatch):
+    """Only the source's own version is compared with the source: every other snapshot goes by its hash."""
+    old = tmp_path / "repo" / "game_builds" / "v0.9.0.json"
+    write(old, json.dumps({"catalog": {"cardData": {"BigStrike": {"cost": 2}}}}))
+    write(tmp_path / "repo" / gd.VERIFIED, json.dumps({"v0.9.0": gd.snapshot_hash(old)}))
+    assert run(made_up())[1] == []
+    write(old, json.dumps({"catalog": {"cardData": {"BigStrike": {"cost": 3}}}}))
+    (bad,) = run(made_up())[1]
+    assert bad[0].startswith("game_builds/v0.9.0.json is not the snapshot last verified")
+    monkeypatch.setattr(gd, "SOURCE", tmp_path / "no-source")  # it fails without the source too
+    assert len(run(made_up())[1]) == 1
+
+
+def test_a_snapshot_nobody_verified_fails(run, tmp_path):
+    write(tmp_path / "repo" / "game_builds" / "v0.9.0.json", "{}")
+    ((_, _, expected),) = run(made_up())[1]
+    assert expected == "a verified hash, none is recorded"
+
+
+def test_the_compared_snapshot_has_its_hash_checked_and_a_recorded_one_must_exist(run, tmp_path):
+    files = made_up()
+    assert run(files, snapshot=files["card_data.json"])[1] == []
+    new = tmp_path / "repo" / "game_builds" / "v1.0.0.json"
+    write(new, json.dumps({**json.loads(new.read_text(encoding="utf-8")), "extra": 1}))
+    (bad,) = run(files)[1]
+    assert bad[0].startswith("game_builds/v1.0.0.json is not the snapshot last verified")
+    new.unlink()
+    assert run(files)[1] == [("game_builds/v1.0.0.json is recorded as verified", "missing", "there")]
+
+
+def test_recording_says_when_the_source_was_not_compared(run, tmp_path, monkeypatch, capsys):
+    import record_game_builds
+    write(tmp_path / "repo" / "game_builds" / "v0.9.0.json", "{}")
+    (tmp_path / "repo" / "tools").mkdir(parents=True)
+    monkeypatch.setattr(gd, "SOURCE", tmp_path / "no-source")
+    assert record_game_builds.main(["v0.9.0"]) == 0
+    assert "NOT compared with the game source: the decompiled" in capsys.readouterr().out

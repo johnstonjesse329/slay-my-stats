@@ -229,7 +229,7 @@ def quiet(monkeypatch, tmp_path, made_up_key):
     made_up_key.write_text(json.dumps(key()), encoding="utf-8")
     monkeypatch.setattr(cp.Game, "load", classmethod(lambda cls, root=None: GAME))
     monkeypatch.setattr(cp, "_GAME", None)
-    use_rules(monkeypatch, "choice_gain")  # the made-up run has no such screen
+    use_rules(monkeypatch, "choice_gain", "fight_missing")  # the made-up run has no such screen or finished fight
     accepted = tmp_path / "accepted.json"
     accepted.write_text('{"accepted": []}', encoding="utf-8")
     install_ledger(tmp_path)
@@ -288,6 +288,19 @@ def test_a_clean_check_passes_silently_and_fetches_only_what_is_read_once(tmp_pa
     assert run(tmp_path, objects)[3].got == []
 
 
+def test_a_locked_fallback_count_does_not_stop_the_check(tmp_path, monkeypatch):
+    unlink = Path.unlink
+
+    def locked(path, *args, **kwargs):
+        if path.name == "json_fallbacks.count":
+            raise PermissionError("locked")
+        unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", locked)
+    rc, _, last, _ = run(tmp_path, bucket())
+    assert (rc, last["status"], last["verdict"]) == (0, "finished", "passed")
+
+
 def test_a_failure_pops_up_once_until_it_changes(tmp_path):
     rc, shown, last, _ = run(tmp_path, bucket(wrong_page()))
     assert (rc, last["verdict"], last["failures_by_rule"]) == (1, "failed", {"hp_entering": 1})
@@ -322,7 +335,7 @@ def test_the_committed_accepted_list_loads(monkeypatch):
 
 def test_a_rule_that_checked_nothing_is_never_excused(tmp_path, monkeypatch, quiet):
     monkeypatch.undo()
-    use_rules(monkeypatch)
+    use_rules(monkeypatch, "fight_missing")  # the made-up run has no finished fight
     monkeypatch.setattr(cp.Game, "load", classmethod(lambda cls, root=None: GAME))
     monkeypatch.setattr(cp, "_GAME", None)
     monkeypatch.setattr(ddc, "ACCEPTED", quiet)
