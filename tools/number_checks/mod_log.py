@@ -1750,14 +1750,14 @@ def rule_help(run):
                 unjudged.append(f"the run file does not list what was taken on the {kind} screen")
             else:
                 n += 1
-                picks["rooms"] += 1
+                picks["rooms"] += bool(listed)  # nothing listed, nothing compared
                 if not agrees:
                     bad.append((f"{at} taken", listed, None))
             continue
         got = run_picks(run, floor)
         if row.get("takenFrom") == "run":
             n += 1
-            picks["run_cards"] += 1
+            picks["run_cards"] += kind == "card" or any(str(t).startswith("CARD.") for t in taken)
             wrong = [t for t in taken if str(t).startswith("CARD.") and t not in got]
             if wrong:
                 bad.append((f"{at} taken", wrong, sorted(got)))
@@ -1847,9 +1847,9 @@ RULES = [
     Rule("help_taken", "help[], botHealth", "the mod's help log and the run file's picks", rule_help, log=True,
          needs=_NEEDS + ("run.py", "infra/lambda/ingest/handler.py"), faults=HELP_FAULTS,
          # No `least`: one screen the run file cannot judge keeps a whole run out of `checked`. Full data compared
-         # 766 runs, 10,472 room screens, 11,101 card screens taken from the run file and 306 of the mod's own
+         # 766 runs, 10,237 room screens, 10,614 card screens taken from the run file and 306 of the mod's own
          # card choices when these were set (about 90% of each). Only verdicts the run file gave count.
-         compared=(("runs", "runs with help values compared", 700), ("rooms", "room screens compared", 9400),
-                   ("run_cards", "run file card screens compared", 10000),
+         compared=(("runs", "runs with help values compared", 700), ("rooms", "room screens compared", 9200),
+                   ("run_cards", "run file card screens compared", 9500),
                    ("mod_cards", "mod card choices compared", 275))),
 ]

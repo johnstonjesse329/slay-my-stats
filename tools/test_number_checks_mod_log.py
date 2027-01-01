@@ -935,8 +935,15 @@ def test_a_shop_visit_is_counted_in_published_rows(monkeypatch):
 def help_compared(page):
     """The counts rule_help adds for the solo page, and what the full check says of 800 runs like it.
     The fewest of each count are the solo page's own, times 800."""
-    run = cp.Run(page, doc(1), 0, cp.facts_of(solo_events(), 0, doc(1), doc(1)), None, raw_log=solo_events())
-    mod_log.rule_help(run)
+    # Two screens with nothing taken: neither compares a card or a room, so neither may be counted as one.
+    empty = [{"kind": "shop", "floor": 1, "options": [{"id": BASH}], "taken": []},
+             {"kind": "card_select", "floor": 1, "options": [BASH], "taken": []}]
+    source = doc(1)
+    source["slay_my_stats_mod"]["help"] += empty
+    if page["help"]:
+        page = {**page, "help": [*page["help"], {**empty[0], "takenFrom": "run"}, empty[1]]}
+    run = cp.Run(page, source, 0, cp.facts_of(solo_events(), 0, source, source), None, raw_log=solo_events())
+    assert not [f for f, _, _ in mod_log.rule_help(run)[1] if " shop" in f or " card_select" in f]  # both rows are in the log and right
     checked = Counter({key: n * 800 for key, n in run.counts.items()})
     checked["help_taken"] = 61  # the fully judged runs, which no longer need to reach a fixed number
     return run.counts, checked
