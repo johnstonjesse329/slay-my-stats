@@ -552,7 +552,7 @@ def run_file(path: Path, root: Path, tmp: Path, idx: int, cap: float,
     else:
         selection = [str(path)]
     cmd = [sys.executable, "-m", "pytest", *selection, "-q", "-p", "no:cacheprovider",
-           f"--junitxml={xml_path}", f"--basetemp={tmp / f'bt{idx}'}",
+           f"--junitxml={xml_path}", f"--basetemp={tmp / f't{idx}' / 'bt'}",
            "-o", "junit_family=xunit2"]
     kw = {"start_new_session": True} if os.name != "nt" else {}
     env = child_env(tmp, idx)
