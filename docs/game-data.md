@@ -13,7 +13,7 @@ python tools/refresh_game_data.py --worktree refresh-vNNN
 python tools/refresh_game_data.py --sync-to-repo ..\smst-wt-refresh-vNNN --apply
 ```
 
-The first creates `../smst-wt-refresh-vNNN` from a fresh `origin/gamma` (test knob: `SMS_REFRESH_BASE=<ref>` branches from that ref instead), copies the ignored inputs in (art
+The first creates `../smst-wt-refresh-vNNN` from a fresh `origin/main` (test knob: `SMS_REFRESH_BASE=<ref>` branches from that ref instead), copies the ignored inputs in (art
 folders including `enchantment_images/`, `card_chrome/` and the data JSONs), and runs the refresh there. It
 stops early if `pythonnet` is missing, carries cards the game removed forward (their last entry, faces,
 portraits and thumbnails) so old runs still render, stops if a field vanished from many entries
@@ -72,7 +72,7 @@ Mode is off. Record it in `COMBAT_SKINS` so future bakes include the body and li
 
 The other baked art is ignored, and `tools/art_manifest.json` (tracked) lists those served files and their SHA-256 digests. Each bake
 script records what it wrote there, so a re-bake shows up in `git diff`; commit it with the change. The bake scripts
-refuse to run from a checkout behind `origin/gamma`, and `tools/deploy.py` and `tools/serve_site.py` refuse to run
+refuse to run from a checkout behind `origin/main`, and `tools/deploy.py` and `tools/serve_site.py` refuse to run
 when the art on disk differs from the manifest (`python tools/art_manifest.py` lists the differences). Card faces
 are 332x454, the size the game's exporter renders.
 

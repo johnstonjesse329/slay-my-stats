@@ -24,7 +24,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-BASE_REF = "origin/gamma"
+BASE_REF = "origin/main"
 REPARSE = 0x400
 EXIT_REFUSED = 2
 EXIT_LOSS = 3
