@@ -1,6 +1,13 @@
 """Once a day, check the live published data against the raw uploads. Silent unless something fails.
 
-    python tools/daily_data_check.py [--no-popup]
+    python tools/daily_data_check.py [--no-popup]                  the runs new or changed since the last pass
+    python tools/daily_data_check.py --all [--rules NAME ...]      every run
+    python tools/daily_data_check.py --runs slug:ts ... | --runs-file F [--stage gamma]    those runs
+
+The default and --runs are scoped (tools/scoped_check.py): the files of other runs are not opened, and a rule
+that cannot be scoped is named as not run. A passing default or --all check moves the baseline; a failing one
+and a --runs one do not. With no baseline the default does nothing and fails, asking for one --all. --runs
+writes last_runs.json, leaving the daily result alone. No rule in a scoped check has a time budget.
 
 Read only on AWS (list, get and a DynamoDB scan, profile AWS_PROFILE, default sms-claude). Only what
 check_published reads is fetched (users/<slug>/<month> files, the users/<slug> summaries, the users/_ site
@@ -15,7 +22,7 @@ This is its own result, not part of the test suite.
 
 Results go to the repo folder's local_data/daily_data_check/: a log per day (the last 14), last.json and
 input_hashes.json (the ignored files the rules read, so check_published --changed can tell they changed).
-The rules share a time budget; one that takes long is named as slow without an alert.
+In --all the rules share a time budget; one that takes long is named as slow without an alert.
 An alert is shown when a rule fails for a run that
 is not one of the rule's known mistakes and that tools/daily_data_check_accepted.json does not account for, when a rule checked nothing, was
 skipped, raised or ran out of time, or when the check
@@ -39,6 +46,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections import Counter
@@ -48,6 +56,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import run_lock  # noqa: E402
+import scoped_check  # noqa: E402
 from daily_tests import default_popup, previous_result, write_json  # noqa: E402
 
 cp = None  # check_published, imported only once the daily tests and any deploy are done with the worktree
@@ -121,17 +130,19 @@ class Counted:
 
     def __init__(self, client):
         self._client, self._lock = client, threading.Lock()
+        self.etags = {}  # {key: ETag}, from the listings
         self.objects, self.bytes = 0, 0
         self.modified = {}  # {key: epoch seconds}, from the listings
 
     def get_paginator(self, name):
-        pages, modified = self._client.get_paginator(name), self.modified
+        pages, modified, etags = self._client.get_paginator(name), self.modified, self.etags
 
         class Noting:
             def paginate(self, **kw):
                 for page in pages.paginate(**kw):
                     for o in page.get("Contents", []):
                         modified[o["Key"]] = o["LastModified"].timestamp()
+                        etags[o["Key"]] = o["ETag"]
                     yield page
         return Noting()
 
@@ -143,7 +154,13 @@ class Counted:
         return {"Body": io.BytesIO(data)}
 
 
+def under_pytest() -> bool:
+    return "PYTEST_CURRENT_TEST" in os.environ  # set by pytest and inherited by what a test starts
+
+
 def connect():
+    if under_pytest():
+        raise Failure("a test may not reach AWS")
     import boto3
     from botocore.config import Config
 
@@ -156,6 +173,8 @@ def connect():
 
 def connect_votes():
     """The DynamoDB client; connect() has set the profile."""
+    if under_pytest():
+        raise Failure("a test may not reach AWS")
     import boto3
     import ship
     ship.default_aws_profile(os.environ)
@@ -394,37 +413,46 @@ class Watched(Counted):
         return super().get_object(**kw)
 
 
+def fetch_data(s3, cache_root, work, name, started, say, wait, timings=None, **source):
+    """(the data folder, the runs set aside), downloaded again when a deploy started meanwhile."""
+    for n in range(DEPLOY_REFETCHES + 1):
+        data = work / f"{name}-{n}"
+        s3.deploy_seen = False
+        began = time.monotonic()
+        aside = download(s3, cache_root, data, started, **source)
+        if timings is not None:
+            timings["download"] += time.monotonic() - began
+        s3.look()
+        if not s3.deploy_seen:
+            break
+        if n == DEPLOY_REFETCHES:
+            raise Failure("deploys kept interrupting the download")
+        say("a deploy started during the download; fetching again")
+        wait()
+    if not all((data / key).is_file() for key in TOTALS_KEYS):
+        raise Failure("no published data was fetched")
+    # what this folder holds: the baseline of a passing check
+    (data / "etags.json").write_text(json.dumps(
+        {k: v for k, v in s3.etags.items() if k.startswith(("users/", "raw/", "ids/"))
+         and data.joinpath(*k.split("/")).is_file()}), encoding="utf-8")
+    return data, aside
+
+
 def check(s3, db, work: Path, cache_root: Path, started: dt.datetime, say, workers: int, wait, sleep, *,
           rules: set | None = None, votes: bool = True, budget: float | None = None,
-          timings: Counter | None = None, **source):
+          timings: Counter | None = None, keep: dict | None = None, **source):
     """(checked, passed, found, rules that checked nothing). `wait` returns once nothing else is in the way.
     The defaults are the nightly's: every rule, the votes counted, BUDGET_S, and prod's data (`source` is
     download's bucket and stage). `timings` gets the seconds spent downloading added to "download"."""
     def fetch(name):
-        for n in range(DEPLOY_REFETCHES + 1):
-            data = work / f"{name}-{n}"
-            s3.deploy_seen = False
-            began = time.monotonic()
-            aside = download(s3, cache_root, data, started, **source)
-            if timings is not None:
-                timings["download"] += time.monotonic() - began
-            s3.look()
-            if not s3.deploy_seen:
-                break
-            if n == DEPLOY_REFETCHES:
-                raise Failure("deploys kept interrupting the download")
-            say("a deploy started during the download; fetching again")
-            wait()
-        if not all((data / key).is_file() for key in TOTALS_KEYS):
-            raise Failure("no published data was fetched")
-        return data, aside
+        return fetch_data(s3, cache_root, work, name, started, say, wait, timings, **source)
 
     left = BUDGET_S if budget is None else budget
 
     def judge(data, names):
         nonlocal left
         began = time.monotonic()
-        result = cp.check(data, None, names, None, workers, max(left, 0))
+        result = cp.check(data, None, names, None, workers, max(left, 0), None, keep)
         left -= time.monotonic() - began
         return result
 
@@ -471,26 +499,63 @@ def show_once(folder: Path, key: list, text: str, popup) -> None:
     write_json(seen, {"key": digest})
 
 
+def arguments(argv):
+    ap = argparse.ArgumentParser(description="Check the live published data against the raw uploads")
+    ap.add_argument("--no-popup", action="store_true")
+    what = ap.add_mutually_exclusive_group()
+    what.add_argument("--all", action="store_true", help="every run, not only the new and changed ones")
+    what.add_argument("--runs", nargs="+", metavar="SLUG:TS", help="these runs only")
+    what.add_argument("--runs-file", type=Path, help="a file of SLUG:TS, one a line")
+    ap.add_argument("--rules", nargs="+", metavar="NAME", help="with --all: only these rules")
+    ap.add_argument("--stage", choices=("prod", "gamma"), default="prod", help="with --runs: whose data")
+    args = ap.parse_args(argv)
+    if args.rules and not args.all:
+        ap.error("--rules goes with --all")
+    listed = args.runs_file.read_text(encoding="utf-8").split() if args.runs_file else args.runs
+    args.listed = None
+    if listed is not None:
+        args.listed = {}
+        for entry in listed:
+            slug, _, ts = entry.rpartition(":")
+            if not slug or not ts.isdigit():
+                ap.error("a run is SLUG:TS")
+            args.listed.setdefault(slug, set()).add(int(ts))
+        if not args.listed:
+            ap.error("the list of runs is empty")
+    elif args.stage != "prod":
+        ap.error("--stage goes with --runs or --runs-file")
+    return args
+
+
 def main(argv: list | None = None, root: Path = ROOT, client=None, popup=default_popup, workers: int = WORKERS,
          home: Path | None = None, cache_root: Path | None = None, sleep=time.sleep, clock=time.monotonic,
          deploy_lock: Path | None = None, db=None) -> int:
+    if under_pytest():  # a test never runs the real check: it brings a made-up client and temp folders
+        temp = Path(tempfile.gettempdir()).resolve()
+        if client is None or home is None or cache_root is None or not all(
+                Path(p).resolve().is_relative_to(temp) for p in (home, cache_root)):
+            raise RuntimeError("daily_data_check under pytest needs a fake client and a temp home and cache root")
+        if popup is default_popup:
+            popup = lambda title, text: print(text)  # noqa: E731
     try:
-        ap = argparse.ArgumentParser(description="Check the live published data against the raw uploads")
-        ap.add_argument("--no-popup", action="store_true")
-        if ap.parse_args(argv).no_popup:
+        args = arguments(argv)
+        if args.no_popup:
             popup = lambda title, text: print(text)  # noqa: E731
         import worktree_setup
         home = home or worktree_setup.main_checkout(root)
         folder = results_dir(home)
         folder.mkdir(parents=True, exist_ok=True)
         lock = run_lock._Lock(folder / "check.lock")
-        if not lock.try_take():
-            print("A daily data check is already running; nothing done.")
-            return 1
+        began = clock()
+        while not lock.try_take():
+            if args.listed is None or clock() - began >= WAIT_S:  # a listed check waits its turn
+                print("A daily data check is already running; nothing done.")
+                return 1
+            sleep(POLL_S)
         try:
             return run(folder, root, client, popup, workers, home,
                        Path(cache_root or os.environ.get("SMST_S3_CACHE") or ROOT.parent / "smst-s3-cache"),
-                       sleep, clock, deploy_lock or run_lock.lock_dir(root).parent / DEPLOY_LOCK, db)
+                       sleep, clock, deploy_lock or run_lock.lock_dir(root).parent / DEPLOY_LOCK, db, args)
         finally:
             lock.drop()
     except BaseException as e:  # noqa: BLE001 - anything unseen would be silent under pythonw
@@ -500,8 +565,36 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, popup=default
         return 1
 
 
+def start_for_runs(runs, stage: str = "prod", popen=None, home: Path | None = None) -> bool:
+    """Starts a check of `runs` [(slug, start_time)] and does not wait for it: for a tool that just changed
+    them. Never raises. False when nothing was started (always under pytest)."""
+    if under_pytest():
+        return False
+    try:
+        listed = sorted({f"{slug}:{int(ts)}" for slug, ts in runs})
+        if not listed:
+            return False
+        import worktree_setup
+        folder = results_dir(home or worktree_setup.main_checkout(ROOT))
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"runs-{now():%Y%m%d-%H%M%S}-{os.getpid()}.txt"
+        path.write_text("\n".join(listed) + "\n", encoding="utf-8")
+        (popen or subprocess.Popen)(
+            [sys.executable, str(Path(__file__).resolve()), "--runs-file", str(path), "--stage", stage],
+            cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except Exception as e:  # noqa: BLE001 - a patch that worked must not fail here
+        print(f"WARNING: the check of the changed runs was NOT started ({type(e).__name__}). "
+              "Run it: python tools/daily_data_check.py --runs SLUG:TS", file=sys.stderr, flush=True)
+        return False
+    print(f"Started a check of the {len(listed)} changed runs; its result goes to {folder}.", flush=True)
+    return True
+
+
 def follow_main(root: Path, home: Path) -> None:
     """Its own worktree follows main, with current game data; no other task moves it."""
+    if under_pytest():
+        return
     import daily_tests
     if not daily_tests.wrong_place(Path(root), home):
         daily_tests.checkout_main(Path(root))
@@ -510,11 +603,77 @@ def follow_main(root: Path, home: Path) -> None:
         daily_tests.refresh_data(Path(root), home)
 
 
-def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, deploy_lock, db) -> int:
+NO_BASELINE = ("no baseline: nothing was checked. Run python tools/daily_data_check.py --all once; "
+               "a pass stores the baseline")
+
+
+def scoped(s3, db, work: Path, cache_root: Path, started: dt.datetime, say, workers: int, wait, sleep,
+           folder: Path, baseline, args) -> tuple:
+    """(judge's result, the runs set aside). Totals that fail with runs set aside are judged again."""
+    source = {}
+    if args.stage != "prod":
+        import deploy
+        source = {"bucket": deploy.DATA_BUCKETS[args.stage], "stage": args.stage}
+    for attempt in range(TOTALS_RETRIES + 1):
+        data, aside = fetch_data(s3, cache_root, work, f"scoped-{attempt}", started, say, wait, **source)
+        if "votes" in cp.BY_NAME and args.listed is None:
+            write_votes(db, data, say)
+        etags = json.loads((data / "etags.json").read_text(encoding="utf-8"))
+        result = scoped_check.judge(folder, work / f"judged-{attempt}", data, etags, baseline, args.listed,
+                                    workers, link, say)
+        if attempt == TOTALS_RETRIES or not aside or not any(
+                f["rule"] in scoped_check.STORED for f in cp.failures(result["found"])):
+            return result, aside
+        say(f"totals failed with runs set aside; judging again in {TOTALS_WAIT_S} s")
+        sleep(TOTALS_WAIT_S)
+
+
+def full_baseline(folder: Path, data: Path, checked, keep: dict, rules: set | None, workers: int) -> None:
+    """Stores the baseline of a passing --all check. With `rules`, moves only those rules' hashes and counts."""
+    before = scoped_check.load_baseline(folder)
+    names = set(cp.BY_NAME) if rules is None else rules
+    seconds = {k[1]: v / max(workers, 1) for k, v in checked.items() if isinstance(k, tuple) and k[0] == cp.SECONDS}
+    stored = names & {*scoped_check.STORED, *scoped_check.TALLIED}
+    etags = json.loads((data / "etags.json").read_text(encoding="utf-8"))
+    index, _ = scoped_check.update(scoped_check.empty_index(), data, etags, workers)
+    contribs = scoped_check.build_contribs(index, data, stored, scoped_check.tallies(keep), workers)
+    # runs uploaded during the check were set aside: not judged, so not part of the baseline
+    for account, runs in json.loads((data / "aside.json").read_text(encoding="utf-8")).items():
+        pkey = index["accounts"].get(account) or f"account:{account}"
+        for ts in runs:
+            contribs.get(pkey, {}).pop(ts, None)
+            for month in index["players"].get(pkey, {}).get("months", {}).values():
+                month.pop(ts, None)
+    if rules is None:
+        index.update(agg=scoped_check.aggregate(contribs), hashes=scoped_check.rule_hashes(names),
+                     seconds=seconds)
+        scoped_check.save_baseline(folder, index, contribs, fresh=True)
+        return
+    if before is None:
+        return
+    redone = (stored - set(scoped_check.TALLIED)) | ({"tally"} if stored & set(scoped_check.TALLIED) else set())
+    merged = {}
+    for pkey in {*before["players"], *contribs}:
+        runs, fresh = scoped_check.load_contrib(folder, pkey), contribs.get(pkey, {})
+        merged[pkey] = {}
+        for ts in {*runs, *fresh}:
+            value = {**{k: v for k, v in runs.get(ts, {}).items() if k not in redone},
+                     **{k: v for k, v in fresh.get(ts, {}).items() if k in redone}}
+            if value:
+                merged[pkey][ts] = value
+    before["agg"] = scoped_check.aggregate(merged)
+    before["hashes"].update(scoped_check.rule_hashes(names))
+    before["seconds"].update(seconds)
+    scoped_check.save_baseline(folder, before, merged)
+
+
+def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, deploy_lock, db, args) -> int:
     global cp
     started = now()
+    listed = args.listed is not None
+    aside_result = listed or bool(args.rules)  # a partial check leaves the daily result alone
     log_path = folder / f"{started:%Y-%m-%d}.log"
-    last = folder / "last.json"
+    last = folder / ("last_runs.json" if aside_result else "last.json")
     result = {"status": "running", "started": started.isoformat(), "log": str(log_path)}
     try:
         unfinished = json.loads(last.read_text(encoding="utf-8"))["status"] == "running"
@@ -522,12 +681,15 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
         unfinished = False
     if previous := previous_result(last):
         result["previous"] = previous
-    if unfinished:  # we hold the lock, so whatever wrote that died
+    if unfinished and not aside_result:  # we hold the lock, so whatever wrote that died
         popup(TITLE, f"The previous daily data check did not finish.\nLog: {(previous or {}).get('log', 'none')}")
     scratch = cache_root / "data-check"
     failing, empty, problem, by_rule, note = [], [], "", {}, ""
     known, test_here = {}, False
     skipped, crashed, unfinished_rules, slow_rules = {}, {}, [], {}
+    rules = set(args.rules) if args.rules else None
+    mode = "listed" if listed else "all" if args.all else "scoped"
+    judged = None
     write_json(last, result)
     with open(log_path, "a", encoding="utf-8") as log:
         def say(line):
@@ -535,26 +697,54 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
             log.write(line + "\n")
             log.flush()
 
-        say(f"--- daily data check, {started.isoformat(timespec='seconds')}")
+        say(f"--- daily data check ({mode}), {started.isoformat(timespec='seconds')}")
         try:
             def wait():
                 wait_for_others(home, deploy_lock, say, sleep, clock)
 
-            sleep(START_DELAY_S)
+            if not listed:  # a listed check runs the code of the tool that changed the runs, at once
+                sleep(START_DELAY_S)
             wait()
-            follow_main(root, home)
+            if not listed:
+                follow_main(root, home)
             import check_published
             cp = check_published
             entries = load_accepted(ACCEPTED)
+            if rules and rules - set(cp.BY_NAME):
+                raise Failure(f"no such rule: {', '.join(sorted(rules - set(cp.BY_NAME)))}")
             from number_checks import registry
             # read before the rules run, so a file changed while they do still counts as changed
             hashes = registry.ignored_hashes(root, cp.RULES)
+            baseline = scoped_check.load_baseline(folder) if args.stage == "prod" else None
+            if mode == "scoped" and baseline is None:
+                raise Failure(NO_BASELINE)
             shutil.rmtree(scratch, ignore_errors=True)  # a run that died left its folder
             s3 = Watched(client or connect(), deploy_lock)
-            checked, passed, found, empty = check(s3, db,
-                                                  scratch / f"{started:%Y%m%d-%H%M%S}", cache_root, started, say,
-                                                  workers, wait, sleep)
-            say(cp.report(set(cp.BY_NAME), checked, passed, found, check_least=True)[0])
+            work = scratch / f"{started:%Y%m%d-%H%M%S}"
+            if mode == "all":
+                keep: dict = {}
+                checked, passed, found, empty = check(s3, db, work, cache_root, started, say, workers, wait, sleep,
+                                                      rules=rules, votes=rules is None or "votes" in rules,
+                                                      keep=keep)
+                if rules:
+                    empty = [r for r in empty if r in rules]
+                say(cp.report(rules or set(cp.BY_NAME), checked, passed, found, check_least=not rules)[0])
+            else:
+                judged, aside = scoped(s3, db, work, cache_root, started, say, workers, wait, sleep, folder,
+                                       baseline, args)
+                say(f"fetched {s3.objects} objects, {s3.bytes:,} bytes")
+                checked, passed, found = judged["checked"], judged["passed"], judged["found"]
+                if aside:
+                    found = [f for f in found if (f["run"], f["ts"]) not in aside]
+                    say(f"set aside {len(aside)} runs uploaded during the check")
+                for line in scoped_check.report_lines(judged, baseline):
+                    say(line)
+                seen = set()
+                for f in cp.failures(found):
+                    if f["rule"] not in seen:
+                        seen.add(f["rule"])
+                        say(f"{f['rule']}: {f['run']} {f['ts'] or ''} {f['field']}: shown "
+                            f"{str(f['published'])[:80]}, expected {str(f['expected'])[:80]}")
             unproven = [f for f in cp.stale(found) if not accepted(f, entries)]
             if unproven:
                 say(f"could not judge {len(unproven)} rows, {cp.STALE_WHY}: counted as failures")
@@ -565,8 +755,9 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
             say(f"failures: {len(failing)} {by_rule if failing else ''}".rstrip())
             known = {f"{rule}: {reason}": runs for (rule, reason), runs in cp.known_mistakes(found).items()}
             say(f"known mistakes on the site, not alerted: {known or 'none'}")
-            for rule, reason in gone(checked, found):
-                say(f"{rule}: known mistake no longer seen: {reason}: remove it from the rule")
+            if mode == "all" and not rules:
+                for rule, reason in gone(checked, found):
+                    say(f"{rule}: known mistake no longer seen: {reason}: remove it from the rule")
             skipped, crashed, unfinished_rules = not_run(checked)
             slow_rules = slow(checked, workers)
             if slow_rules:
@@ -587,10 +778,27 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
             problem = ". ".join(parts)
             if problem:
                 say(problem)
-            if not crashed and not unfinished_rules:
+            if mode == "all" and not rules and not crashed and not unfinished_rules:
                 write_json(folder / Path(registry.HASHES).name, hashes)
+            passing = not (failing or empty or skipped or crashed or unfinished_rules or test_here)
+            if passing and mode == "all":
+                full_baseline(folder, sorted(work.glob("first-*"))[-1], checked, keep, rules, workers)
+                say("baseline stored" if rules is None else "baseline moved for these rules")
+            elif passing and mode == "scoped":
+                index = judged["index"]
+                contribs = judged["contribs"]
+                for name, ts in aside:  # set aside: not judged, so not part of the baseline
+                    if ts in contribs.get(name, {}):
+                        scoped_check.move(index["agg"], name, ts, contribs[name].pop(ts), -1)
+                    for runs in index["players"].get(name, {}).get("months", {}).values():
+                        runs.pop(ts, None)
+                index["seconds"] = baseline["seconds"]
+                # a rule's hash moves only with --all: until then older runs are not checked by it
+                index["hashes"] = baseline["hashes"]
+                scoped_check.save_baseline(folder, index, contribs)
+                say("baseline stored")
         except BaseException as e:  # noqa: BLE001 - SystemExit too: check_published raises it
-            problem = f"could not finish: {describe(e)}"
+            problem = f"could not finish: {e}" if str(e) == NO_BASELINE else f"could not finish: {describe(e)}"
             say(problem)
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
@@ -600,19 +808,21 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
         say(f"--- {verdict}")
     result.pop("previous", None)
     write_json(last, {**result, "status": "finished", "finished": now().isoformat(), "verdict": verdict,
-                      "reason": problem, "failures_by_rule": by_rule,
+                      "mode": mode, "reason": problem, "failures_by_rule": by_rule,
                       "known_mistakes": known, "skipped": skipped, "crashed": crashed,
                       "unfinished": unfinished_rules, "slow": slow_rules})
     prune(folder)
+    shown = folder / "runs" if aside_result else folder
+    shown.mkdir(exist_ok=True)
     if verdict == "passed":
-        (folder / "shown.json").unlink(missing_ok=True)
+        (shown / "shown.json").unlink(missing_ok=True)
         return 0
     body = [f"Daily data check: {verdict}"]
     body += [x for x in (problem, note) if x]
     if by_rule:
         body.append("Failing runs: " + ", ".join(f"{r} {n}" for r, n in by_rule.items()))
     body.append(f"Log: {log_path}")
-    show_once(folder, [verdict, failing, re.sub(r"\d+", "N", problem), skipped, crashed], "\n".join(body), popup)
+    show_once(shown, [verdict, failing, re.sub(r"\d+", "N", problem), skipped, crashed], "\n".join(body), popup)
     return 1
 
 

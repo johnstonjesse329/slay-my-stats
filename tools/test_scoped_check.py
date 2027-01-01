@@ -1,0 +1,246 @@
+"""The scoped daily check: only new, changed or listed runs, on made-up data and a made-up S3 client."""
+import gzip
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+import check_published as cp
+import daily_data_check as ddc
+import patch_runs
+import scoped_check
+import test_check_published as made
+from test_check_published import made_up_key  # noqa: F401  (autouse)
+from test_daily_data_check import Clock, FakeDB, FakeS3
+
+RULES = ("completeness", "identity", "deck", "hp_entering", "site_totals")
+OLD_RAW = f"raw/{made.ACCOUNT}/20200101T000000Z-a.ndjson.gz"
+NEW_RAW = f"raw/{made.ACCOUNT}/20200102T000000Z-b.ndjson.gz"
+OLD_MONTH, NEW_MONTH = f"users/{made.SLUG}/2026-09.json.gz", f"users/{made.SLUG}/2026-08.json.gz"
+UNTOUCHED = ("20200101T000000Z-a.ndjson.gz", "2026-09.json.gz")  # the old run's files
+OPENED: list = []
+
+
+def _audit(event, args):
+    if event == "open" and isinstance(args[0], str):
+        OPENED.append(args[0])
+
+
+sys.addaudithook(_audit)
+
+
+def packed(doc):
+    return gzip.compress(json.dumps(doc).encode(), mtime=0)  # the same bytes, so the same ETag, every time
+
+
+def totals(runs):
+    doc = {"shopVersion": 1, **made.totals()}
+    doc["allRuns"] = runs
+    solo = doc["solo"]
+    solo.update(runs=runs, wins=runs, minutes=10.0 * runs)
+    for table in (solo["chars"], solo["cards"], solo["relics"], solo["ascPicks"]["3"]["chars"]):
+        for key in table:
+            table[key] = [runs, runs]
+    for picks in (solo["picks"], solo["ascPicks"]["3"]["picks"]):
+        for key, slots in picks["TESTER"]["relics"].items():
+            picks["TESTER"]["relics"][key] = [n * runs for n in slots]
+    return doc
+
+
+def bucket(new=None, counted=None, old=None):
+    """The old run alone, or with a second one published as `new`."""
+    out = {OLD_RAW: packed(made.run_file()), OLD_MONTH: packed({"runs": [old or made.page()]}),
+           f"ids/{made.ACCOUNT}.json.gz": packed({"slug": made.SLUG}),
+           f"users/{made.SLUG}.json.gz": packed({"parser": 99}),
+           "users/_stats.json.gz": packed(totals(counted or (2 if new else 1))),
+           "users/_stats_acts.json.gz": packed({"v": 1, "actPickVersion": 1, "shopVersion": 1,
+                                                "solo": {"actPicks": {}}, "multi": {"actPicks": {}}})}
+    if new:
+        out[NEW_RAW] = packed({**made.run_file(), "start_time": made.TS + 1})
+        out[NEW_MONTH] = packed({"runs": [new]})
+    return out
+
+
+def second(wrong=False, **changes):
+    pub = {**made.page(), "ts": made.TS + 1, **changes}
+    if wrong:
+        pub["timeline"][2]["hpBefore"] = 61
+    return pub
+
+
+@pytest.fixture(autouse=True)
+def quiet(monkeypatch, tmp_path, made_up_key):
+    rules = [r for r in cp.RULES if r.name in RULES]
+    monkeypatch.setattr(cp, "RULES", rules)
+    monkeypatch.setattr(cp, "BY_NAME", {r.name: r for r in rules})
+    monkeypatch.setattr(cp.Game, "load", classmethod(lambda cls, root=None: made.GAME))
+    monkeypatch.setattr(cp, "_GAME", None)
+    accepted = tmp_path / "accepted.json"
+    accepted.write_text('{"accepted": []}', encoding="utf-8")
+    monkeypatch.setattr(ddc, "ACCEPTED", accepted)
+
+
+def folder(tmp_path):
+    return tmp_path / "home" / "local_data" / "daily_data_check"
+
+
+def run(tmp_path, objects, *argv):
+    """(exit code, that check's result, the fake S3, its log lines, the run files it opened)."""
+    s3 = FakeS3(objects)
+    clock = Clock()
+    log_dir = folder(tmp_path)
+    before = sum(len(p.read_text(encoding="utf-8")) for p in log_dir.glob("*.log"))
+    OPENED.clear()
+    rc = ddc.main(list(argv), client=s3, popup=lambda *a: None, workers=0, home=tmp_path / "home",
+                  cache_root=tmp_path / "cache", sleep=clock.sleep, clock=clock,
+                  deploy_lock=tmp_path / "deploy.lock", db=FakeDB())
+    opened = [p for p in OPENED if Path(p).name.startswith(UNTOUCHED)]
+    name = "last_runs.json" if "--runs" in argv else "last.json"
+    result = json.loads((log_dir / name).read_text(encoding="utf-8"))
+    text = "".join(p.read_text(encoding="utf-8") for p in sorted(log_dir.glob("*.log")))[before:]
+    return rc, result, s3, text, opened
+
+
+def baseline(tmp_path, objects):
+    rc, result, *_ = run(tmp_path, objects, "--all")
+    assert (rc, result["verdict"]) == (0, "passed"), result
+
+
+def test_the_read_detector_sees_the_old_runs_files_when_they_are_read(tmp_path):
+    """The control for every `opened == []` below."""
+    opened = run(tmp_path, bucket(second()), "--all")[4]
+    assert {name for name in UNTOUCHED if any(Path(p).name == name for p in opened)} == set(UNTOUCHED)
+
+
+def test_without_a_baseline_nothing_is_fetched_or_checked(tmp_path):
+    rc, result, s3, _, _ = run(tmp_path, bucket())
+    assert (rc, result["verdict"]) == (1, "error") and "no baseline" in result["reason"] and "--all" in result["reason"]
+    assert s3.got == [] and s3.listed == []
+
+
+def test_nothing_changed_opens_no_run_file(tmp_path):
+    baseline(tmp_path, bucket())
+    rc, result, _, text, opened = run(tmp_path, bucket())
+    assert (rc, result["verdict"], opened) == (0, "passed", []) and "judged 0 runs" in text
+
+
+def test_a_mistake_in_a_new_run_fails_without_reading_the_old_one(tmp_path):
+    baseline(tmp_path, bucket())
+    rc, result, _, text, opened = run(tmp_path, bucket(second(wrong=True)))
+    assert (rc, result["failures_by_rule"], opened) == (1, {"hp_entering": 1}, [])
+    assert "judged 1 runs" in text
+    # a failure moves nothing: the run is judged again, the same way
+    again = run(tmp_path, bucket(second(wrong=True)))
+    assert again[1]["failures_by_rule"] == {"hp_entering": 1} and "judged 1 runs" in again[3]
+
+
+def test_a_right_new_run_passes_and_is_not_judged_twice(tmp_path):
+    baseline(tmp_path, bucket())
+    rc, result, _, text, opened = run(tmp_path, bucket(second()))
+    assert (rc, result["verdict"], opened) == (0, "passed", []), text
+    assert "judged 0 runs" in run(tmp_path, bucket(second()))[3]
+
+
+def test_a_mistake_in_a_changed_run_fails_without_reading_the_old_one(tmp_path):
+    baseline(tmp_path, bucket(second()))
+    rc, result, _, text, opened = run(tmp_path, bucket(second(wrong=True)))
+    assert (rc, result["failures_by_rule"], opened) == (1, {"hp_entering": 1}, []), text
+
+
+def test_a_mistake_in_a_listed_run_fails_and_leaves_the_daily_result_alone(tmp_path):
+    baseline(tmp_path, bucket(second()))
+    daily = (folder(tmp_path) / "last.json").read_text(encoding="utf-8")
+    rc, result, _, text, opened = run(tmp_path, bucket(second(wrong=True)),
+                                      "--runs", f"{made.SLUG}:{made.TS + 1}")
+    assert (rc, result["failures_by_rule"], opened) == (1, {"hp_entering": 1}, []), text
+    assert (folder(tmp_path) / "last.json").read_text(encoding="utf-8") == daily
+    assert "as listed" in text
+
+
+def test_the_totals_are_checked_by_difference(tmp_path):
+    baseline(tmp_path, bucket())
+    rc, result, _, text, opened = run(tmp_path, bucket(second(), counted=1))  # the totals missed the new run
+    assert rc == 1 and set(result["failures_by_rule"]) == {"site_totals"} and opened == [], text
+    assert run(tmp_path, bucket(second()))[1]["verdict"] == "passed"
+    # and after the baseline moved: a removed run leaves the totals too
+    rc, result, _, text, _ = run(tmp_path, bucket(counted=2))
+    assert "site_totals" in result["failures_by_rule"], text
+
+
+def test_a_changed_rule_is_named_with_the_command_and_not_run_over_everything(tmp_path):
+    baseline(tmp_path, bucket())
+    index = scoped_check.load_baseline(folder(tmp_path))
+    index["hashes"]["hp_entering"] = "old"
+    scoped_check.save_baseline(folder(tmp_path), index, {})
+    for _ in range(2):  # until it is run, it stays said
+        rc, _, _, text, opened = run(tmp_path, bucket())
+        assert rc == 0 and opened == [] and "--all --rules hp_entering" in text
+    assert run(tmp_path, bucket(), "--all", "--rules", "hp_entering")[0] == 0
+    assert "--all --rules" not in run(tmp_path, bucket())[3]
+
+
+def test_a_rule_with_no_scoped_form_is_named_with_its_time(tmp_path, monkeypatch):
+    extra = cp.Rule("whole_thing", "x", "y", partial=lambda player: 1, finish=lambda data, parts: (1, [], []))
+    monkeypatch.setattr(cp, "RULES", [*cp.RULES, extra])
+    monkeypatch.setitem(cp.BY_NAME, extra.name, extra)
+    baseline(tmp_path, bucket())
+    text = run(tmp_path, bucket(second()))[3]
+    assert "not run in scoped mode: whole_thing (0.0 s in the last full check)" in text
+
+
+def test_a_rule_hash_moves_with_what_the_rule_uses(tmp_path):
+    path = tmp_path / "rules.py"
+    source = "LIMIT = 1\nOTHER = 1\n\ndef helper():\n    return LIMIT\n\ndef rule(run):\n    return helper()\n"
+
+    def hashed(text):
+        path.write_text(text, encoding="utf-8")
+        scoped_check._module.cache_clear()
+        return scoped_check.closure(path, ["rule"])
+
+    first = hashed(source)
+    assert hashed(source.replace("OTHER = 1", "OTHER = 2")) == first
+    assert hashed(source.replace("LIMIT = 1", "LIMIT = 2")) != first
+
+
+def test_under_pytest_the_real_check_cannot_start(tmp_path):
+    with pytest.raises(RuntimeError, match="under pytest"):
+        ddc.main([])
+    with pytest.raises(RuntimeError, match="under pytest"):
+        ddc.main([], client=FakeS3({}), home=ddc.ROOT, cache_root=tmp_path)
+    for connect in (ddc.connect, ddc.connect_votes):
+        with pytest.raises(ddc.Failure, match="may not reach AWS"):
+            connect()
+    started = []
+    assert ddc.start_for_runs([("a", 1)], popen=lambda *a, **k: started.append(a), home=tmp_path) is False
+    assert started == [] and not (tmp_path / "local_data").exists()
+
+
+def test_the_launcher_passes_the_runs_and_never_raises(tmp_path, monkeypatch):
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")
+    started = []
+    assert ddc.start_for_runs([("a", 2), ("a", 1), ("a", 2)], "gamma",
+                              popen=lambda cmd, **k: started.append(cmd), home=tmp_path)
+    (cmd,) = started
+    assert cmd[-2:] == ["--stage", "gamma"] and cmd[1].endswith("daily_data_check.py") and "--runs-file" in cmd
+    assert Path(cmd[cmd.index("--runs-file") + 1]).read_text(encoding="utf-8").split() == ["a:1", "a:2"]
+
+    def boom(*a, **k):
+        raise OSError("no")
+
+    assert ddc.start_for_runs([("a", 1)], popen=boom, home=tmp_path) is False
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "x")  # pytest takes it down again itself
+
+
+def test_a_patch_checks_exactly_the_runs_it_touched(monkeypatch):
+    seen = []
+    monkeypatch.setattr(ddc, "start_for_runs", lambda runs, stage: seen.append((runs, stage)))
+    manifest = {"ops": [{"slug": "a", "ts": 1}, {"slug": "b", "ts": 2}]}
+    args = type("Args", (), {"bucket": None, "stage": "prod"})
+    patch_runs._check_changed(args, manifest)
+    assert seen == []  # a folder copy is nobody's page
+    args.bucket = "x"
+    patch_runs._check_changed(args, manifest)
+    assert seen == [([("a", 1), ("b", 2)], "prod")]
+    source = Path(patch_runs.__file__).read_text(encoding="utf-8")
+    assert source.count("_check_changed(args, manifest)") == 4  # the definition, apply, stamp and undo

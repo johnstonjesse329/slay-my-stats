@@ -219,6 +219,33 @@ comparison under the old parser. `verify` re-checks what players uploaded after 
 `stamp` and `undo` take the apply's `--journal`, and `undo` also puts back what `stamp` moved.
 The commands and their rules are in the file's docstring.
 
+### Checking numbers
+
+`tools/daily_data_check.py` checks the live numbers. By default (the 05:15 task) it judges only the runs that are
+new or changed since the last passing check, and does not open the files of other runs.
+
+| Command | Checks |
+| --- | --- |
+| `python tools/daily_data_check.py` | new and changed runs |
+| `... --all` | every run; a pass stores the baseline the default needs |
+| `... --all --rules NAME ...` | every run, those rules only |
+| `... --runs SLUG:TS ...` or `--runs-file FILE` (`--stage gamma`) | those runs |
+
+- With no baseline the default checks nothing and fails, asking for one `--all`.
+- A failing check leaves the baseline alone, so its runs are judged again. `--runs` also leaves it alone and writes
+  `last_runs.json`, not `last.json`.
+- `tools/patch_runs.py` `apply`, `stamp` and `undo` with `--bucket` start a `--runs` check of the runs they touched
+  and do not wait for it. Any other tool that changes numbers can run the same command.
+- Site totals, the pick and event totals, the player list, the co-op copies and the build-wide shop figures are
+  checked by difference: stored per-run counts, less a changed run's old ones, plus its new ones.
+- Rules with no scoped form are printed on every run as `not run in scoped mode` with the time they took in the
+  last full check. Only `--all` runs them.
+- When a rule's own code changes, the output names it: older runs have not been checked by it until
+  `--all --rules NAME` passes.
+- Under pytest the check refuses to start without a made-up client and temporary folders.
+
+The code is `tools/scoped_check.py`.
+
 ### Checking published numbers
 
 `python tools/check_published.py --data DIR` compares what a published copy shows with the game's run files
@@ -325,12 +352,12 @@ independent record: which HP drops count, and Judgement and unexplained losses, 
 `records.py` also uses, so a mistake there passes. A fight with an undone turn is judged only as far as the other fights bound it. Profiles parsed
 before `PEAK_PARSER` are not judged (`CHECK_PEAK_PARSER` overrides it for a trial).
 
-**Daily data check.** `tools/daily_data_check.py` runs the check above on the live data once a day: read-only AWS,
+**Daily data check.** `tools/daily_data_check.py` runs the check above on the live data once a day (what it judges is under Checking numbers): read-only AWS,
 only the files the check reads, through the S3 cache. That covers the runs, profile summaries, site-wide `users/_*`
 files, seed and co-op files and the mod pack. It also writes `listing.json` (when each `users/`, `raw/` and `mod/`
 key last changed; it names private folders and stays in the scratch data folder) and `votes.json` (the live
 feedback table's counters and row counts, with no player, name or text). If the table can't be read, the `votes`
-rule is skipped and the rest runs. It waits for the daily test run and for a deploy to end. All rules
+rule is skipped and the rest runs. It waits for the daily test run and for a deploy to end. In `--all` the rules
 share a 10 minute limit; a rule over 30 s is named as slow without an alert. The log (`<date>.log`, the last 14)
 and `last.json` are in the repo folder's `local_data/daily_data_check/`. It shows a popup for:
 

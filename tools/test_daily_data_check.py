@@ -232,7 +232,7 @@ class Clock:
 def run(tmp_path, objects, clock=None, s3=None, db=None):
     shown, clock = [], clock or Clock()
     s3 = s3 or FakeS3(objects)
-    rc = ddc.main([], client=s3, popup=lambda *a: shown.append(a[1]), workers=0, home=tmp_path / "home",
+    rc = ddc.main(["--all"], client=s3, popup=lambda *a: shown.append(a[1]), workers=0, home=tmp_path / "home",
                   cache_root=tmp_path / "cache", sleep=clock.sleep, clock=clock, deploy_lock=tmp_path / "deploy.lock",
                   db=db or FakeDB())
     folder = tmp_path / "home" / "local_data" / "daily_data_check"
