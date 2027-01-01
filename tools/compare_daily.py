@@ -46,6 +46,12 @@ def site_rules(cp) -> list:
 
 # -- freezing -----------------------------------------------------------------
 
+def place(source: Path, target: Path) -> None:
+    """A copy, as faults are planted in the snapshot's copies and the S3 cache must not change with them."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, target)
+
+
 def freeze(folder: Path) -> int:
     import run_lock
     import worktree_setup
@@ -60,9 +66,10 @@ def freeze(folder: Path) -> int:
     wait = lambda: ddc.wait_for_others(home, deploy_lock, print, __import__("time").sleep,
                                        __import__("time").monotonic)
     wait()
+    shutil.rmtree(folder / "download", ignore_errors=True)  # a freeze that failed left it
     s3 = ddc.Watched(ddc.connect(), deploy_lock)
     data, aside = ddc.fetch_data(s3, cache, folder / "download", "first", ddc.now(), print, wait,
-                                 place=shutil.copyfile)
+                                 place=place)
     ddc.write_votes(None, data, print)
     if not (data / "votes.json").is_file():
         print("the votes could not be counted; nothing frozen")

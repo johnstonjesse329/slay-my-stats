@@ -40,3 +40,17 @@ def test_a_skipped_site_rule_fails(snapshot, capsys, monkeypatch):
     out = capsys.readouterr().out
     assert code == 1, out
     assert "DIFFERS: votes: no new failure in daily" in out
+
+
+def test_freeze_writes_nested_keys(tmp_path, monkeypatch):
+    objects = base.bucket()
+    monkeypatch.setattr(base.ddc, "connect", lambda: base.FakeS3(objects))
+    monkeypatch.setattr(base.ddc, "connect_votes", base.FakeDB)
+    monkeypatch.setattr(base.ddc, "wait_for_others", lambda *a: None)
+    monkeypatch.setenv("SMST_S3_CACHE", str(tmp_path / "cache"))
+    folder = tmp_path / "frozen"
+    assert compare_daily.freeze(folder) == 0
+    for key, body in objects.items():
+        assert (folder / "data").joinpath(*key.split("/")).read_bytes() == body, key
+    assert (folder / "data" / "votes.json").is_file()
+    assert not (folder / "download").exists()
