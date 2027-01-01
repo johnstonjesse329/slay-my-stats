@@ -6,8 +6,9 @@
 The four runs: full on the clean snapshot (stores a temp baseline), daily on the clean snapshot, then daily and
 full, each from that baseline, on a copy with one fault planted for every site-wide rule, all at once, among them
 a run removed from its month files that the site files still list. Exit 1 unless the clean runs agree (site-wide
-and stored-total rules: checked, passed and failures; per-run rules: failures) and every planted rule has the
-same new failures, at least one, in both. DIR holds private run data: keep it out of git.
+and stored-total rules: checked, passed and failures; per-run rules: failures) their "nothing checked" lists
+match, every rule has the same new failures in both, and each planted site-wide rule, site_totals and some per-run
+rule have at least one. DIR holds private run data: keep it out of git.
 """
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ import gzip
 import hashlib
 import io
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -154,6 +156,13 @@ def wrong_records(data: Path) -> int:
                 for key, value in fight.items():
                     if key != "floor" and type(value) in (int, float):
                         fight[key] = value * 9 + 50
+            for node in run.get("timeline") or []:  # the floors the run ratings are read from
+                for key in ("dmg", "turns"):
+                    if node.get("turns") and type(node.get(key)) in (int, float):
+                        node[key] = node[key] * 3 + 7
+            for offers in (run.get("cardsOffered") or {}).values():  # the Cards page's pick counts
+                for offer in offers:
+                    offer["picked"] = not offer.get("picked")
         write(path, doc)
     return changed
 
@@ -191,16 +200,8 @@ def plant_data(data: Path, rules: list) -> tuple:
                                                "reply_count": 0, "replies": 0})
         return True
 
-    def tally(doc):
-        def bump(value):
-            if isinstance(value, dict):
-                return {k: bump(v) for k, v in value.items()}
-            if isinstance(value, list):
-                return [bump(v) for v in value]
-            return value + 7 if type(value) in (int, float) else value
-        if not doc.get("tally"):
-            return False
-        doc["tally"] = bump(doc["tally"])
+    def months_listed(doc):  # player_files compares the months a profile lists with its runs
+        doc.setdefault("months", {}).setdefault("1970-01", []).append(1)
         return True
 
     def seeds(doc):
@@ -226,7 +227,7 @@ def plant_data(data: Path, rules: list) -> tuple:
     faults = {
         "coop_links": lambda: first(sorted(data.glob("users/*/_coop.json.gz")), coop),
         "votes": lambda: edit(data / "votes.json", votes),
-        "player_files": lambda: first(months(data), tally),
+        "player_files": lambda: first(sorted(data.glob("users/[!_]*.json.gz")), months_listed),
         "seed_file": lambda: first(sorted(data.glob("users/*/_seeds.json.gz")), seeds),
         "mod_pack": lambda: edit(data / "mod/v1/pack.json.gz", pack),
         "fight_lines": lambda: edit(data / "users/_fight-demand.json.gz", demand),
@@ -240,9 +241,8 @@ def plant_data(data: Path, rules: list) -> tuple:
         if name in rules:
             planted[name] = fault()
     pages = [n for n in rules if n.startswith("page_")]
-    if pages:
-        ok = wrong_records(data) > 0
-        planted.update(dict.fromkeys(pages, ok))
+    ok = wrong_records(data) > 0  # always: the per-run rules and site_totals are planted by it too
+    planted.update(dict.fromkeys(pages, ok))
     for name in HIDERS:
         if name in rules:
             planted[f"hidden run in {name}"] = still_listed.get(name, False)
@@ -301,6 +301,8 @@ def patched(patches: list):
 
 def canon(value) -> str:
     def plain(v):
+        if isinstance(v, float):  # stored totals add up in another order
+            return round(v, 6)
         if isinstance(v, dict):
             return {str(k): plain(x) for k, x in v.items()}
         if isinstance(v, (set, frozenset)):
@@ -361,6 +363,8 @@ def run_once(data: Path, aside: set, home: Path, cache: Path, daily: bool, patch
     if result["checked"] is None or last.get("mode") != want or str(last.get("reason")).startswith("could not"):
         print(said.getvalue()[-4000:])
         raise SystemExit(f"the {want} run did not finish as one: mode {last.get('mode')}, {last.get('reason')}")
+    empty = re.search(r"nothing checked: ([\w, ]+)", str(last.get("reason")))
+    result["empty"] = sorted(empty[1].split(", ")) if empty else []
     return result
 
 
@@ -424,8 +428,17 @@ def compare(folder: Path, workers: int = ddc.WORKERS) -> int:
                 problems.append(f"{name}: NOT PLANTED, no input here to fault")
             if not new["full"][name] or not new["daily"][name]:
                 problems.append(f"{name}: no new failure in {'full' if not new['full'][name] else 'daily'}")
-            if new["full"][name] != new["daily"][name]:
-                problems.append(f"{name}: planted new failures differ")
+        if new["full"][name] != new["daily"][name]:
+            problems.append(f"{name}: planted new failures differ")
+    for pair in ("clean", "planted"):
+        a, b = results[f"full {pair}"]["empty"], results[f"daily {pair}"]["empty"]
+        if a != b:
+            problems.append(f"{pair} nothing checked differs: full {a}, daily {b}")
+    per_run = scoped_check.per_run_rules() - set(scoped_check.SUBSET_PARTIAL)
+    for what, names in (("a per-run rule", per_run), ("site_totals", {"site_totals"})):
+        for mode in ("full", "daily"):
+            if not any(new[mode].get(n) for n in names):
+                problems.append(f"no new failure from {what} in {mode}")
     print(f"\nhidden runs (removed from the month files): {len(hidden)}")
     for name in HIDERS:
         if name in rules and not planted.get(f"hidden run in {name}"):

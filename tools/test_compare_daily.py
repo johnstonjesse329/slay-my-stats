@@ -63,6 +63,31 @@ def test_a_skipped_site_rule_fails(snapshot, capsys, monkeypatch):
     assert "DIFFERS: votes: no new failure in daily" in out
 
 
+def test_player_files_is_planted(snapshot, capsys, monkeypatch):
+    rule = next(r for r in all_rules() if r.name == "player_files")
+    monkeypatch.setattr(cp, "RULES", [*cp.RULES, rule])
+    monkeypatch.setitem(cp.BY_NAME, rule.name, rule)
+    compare_daily.compare(snapshot, workers=0)
+    out = capsys.readouterr().out
+    assert "player_files: NOT PLANTED" not in out and "player_files: no new failure" not in out, out
+
+
+def test_an_update_that_finds_no_changed_run_fails(snapshot, capsys, monkeypatch):
+    real = scoped_check.update
+    monkeypatch.setattr(scoped_check, "update", lambda *a: (real(*a)[0], {}))
+    code = compare_daily.compare(snapshot, workers=0)
+    out = capsys.readouterr().out
+    assert code == 1 and "planted new failures differ" in out, out
+
+
+def test_a_skipped_stored_total_fails(snapshot, capsys, monkeypatch):
+    real = scoped_check._totals_findings
+    monkeypatch.setattr(scoped_check, "_totals_findings", lambda *a: ([], real(*a)[1]))
+    code = compare_daily.compare(snapshot, workers=0)
+    out = capsys.readouterr().out
+    assert code == 1 and "no new failure from site_totals in daily" in out, out
+
+
 def test_freeze_writes_nested_keys(tmp_path, monkeypatch):
     objects = base.bucket()
     monkeypatch.setattr(base.ddc, "connect", lambda: base.FakeS3(objects))
@@ -75,3 +100,20 @@ def test_freeze_writes_nested_keys(tmp_path, monkeypatch):
         assert (folder / "data").joinpath(*key.split("/")).read_bytes() == body, key
     assert (folder / "data" / "votes.json").is_file()
     assert not (folder / "download").exists()
+
+
+def test_totals_that_differ_past_six_decimals_are_the_same():
+    assert compare_daily.canon([1.00000000001]) == compare_daily.canon([1.0])
+    assert compare_daily.canon([1.00001]) != compare_daily.canon([1.0])
+
+
+def test_differing_nothing_checked_lists_fail(snapshot, capsys, monkeypatch):
+    real = compare_daily.run_once
+
+    def one_forgets(data, aside, home, cache, daily, patches, workers):
+        result = real(data, aside, home, cache, daily, patches, workers)
+        return {**result, "empty": [] if daily else ["hp_entering"]}
+
+    monkeypatch.setattr(compare_daily, "run_once", one_forgets)
+    assert compare_daily.compare(snapshot, workers=0) == 1
+    assert "clean nothing checked differs" in capsys.readouterr().out
