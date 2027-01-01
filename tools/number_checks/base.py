@@ -27,6 +27,9 @@ class Rows(str):
         return str(self), self.rows
 
 
+COMPARED = "compared"  # key of run.counts and of check's counts: (COMPARED, rule name, what)
+
+
 def differs(field, published, expected):
     return [] if published == expected else [(field, published, expected)]
 
@@ -47,6 +50,9 @@ class Rule:
     needs: tuple = ()  # repo paths or globs the number depends on
     least: int = 0  # fewest items the rule must have looked at on full data
     relies: tuple = ()  # rule names: a pass here counts only when each of these passed in full
+    # (what, label, fewest on full data) of counts the rule adds under COMPARED, for a rule whose `checked` is
+    # only its fully judged runs
+    compared: tuple = ()
 
 
 @dataclass

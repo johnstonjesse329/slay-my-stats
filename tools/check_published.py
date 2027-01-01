@@ -196,7 +196,7 @@ import relic_rolls  # noqa: E402  (only for the reasons of dropped chests)
 import relic_rolls_replay  # noqa: E402
 from number_checks import balances  # noqa: E402
 from number_checks import run_file as number_run_file  # noqa: E402
-from number_checks.base import NotJudged, Player, Rule, Skipped, differs  # noqa: E402
+from number_checks.base import COMPARED, NotJudged, Player, Rule, Skipped, differs  # noqa: E402
 from number_checks.registry import (HASHES, all_rules, run_within, select_changed,  # noqa: E402
                                      with_relied)
 import worktree_setup  # noqa: E402
@@ -5682,7 +5682,9 @@ def check_player(data, account, slug, rule_names, since, only=None, keep=False):
             return
         n, bad, *unjudged = result
         unjudged = unjudged[0] if unjudged else []
-        checked.update({(FINAL, fact): run.counts.pop(fact) for fact in list(run.counts)})
+        # a tuple is a (COMPARED, rule, what) count, kept as it is; a name is a fact of the final versions
+        checked.update({fact if isinstance(fact, tuple) else (FINAL, fact): run.counts.pop(fact)
+                        for fact in list(run.counts)})
         for field, published, expected, why in run.notes:
             note(rule.name, ts, pub.get("build"), field, published, expected, why)
         run.notes.clear()
@@ -6096,6 +6098,12 @@ def unproven_share(rule_names, checked, check_least=False):
     return (unsure, rows) if rows >= CARD_UNSURE_FROM and unsure > rows * CARD_UNSURE_MOST else None
 
 
+def short_compared(rule, checked, scale=1):
+    """(label, count, fewest) of each of the rule's `compared` counts that is below its fewest times `scale`."""
+    return [(label, checked[COMPARED, rule.name, what], least) for what, label, least in rule.compared
+            if checked[COMPARED, rule.name, what] < least * scale]
+
+
 def unchecked(rule_names, checked, check_least=False, scale=1):
     """The rules among rule_names that checked nothing without an excuse, and with check_least (for a
     check of the full data) those that checked fewer items than their `least` times `scale`. A skipped rule that
@@ -6107,7 +6115,8 @@ def unchecked(rule_names, checked, check_least=False, scale=1):
     broken = {k[1] for k in checked if isinstance(k, tuple) and k[0] in (CRASHED, UNFINISHED)}
     empty = [r.name for r in RULES if r.name in rule_names and r.name not in broken
              and (not checked[r.name] and r.name not in skipped
-                  or check_least and 0 < checked[r.name] < r.least * scale)]
+                  or check_least and (0 < checked[r.name] < r.least * scale
+                                      or checked[r.name] and short_compared(r, checked, scale)))]
     if "relic_rolls" in empty and checked[ROLLS_LOGGED, "runs"] == checked[ROLLS_LOGGED, "quit before the save"]:
         empty.remove("relic_rolls")
     if "damage_owner" in empty and not checked[OWNER, "runs with shares"]:
@@ -6190,9 +6199,16 @@ def report(rule_names, checked, passed, found, check_least=False):
     if unproven:
         lines.append(f"FAILED, too many rows unproven: card_verdict: {unproven[0]} of {unproven[1]}, at most "
                      f"{CARD_UNSURE_MOST:.2%}")
-    lines += [f"FAILED, too few checked: {name}: {checked[name]} of at least {BY_NAME[name].least}"
-              if checked[name] else f"FAILED, nothing checked: {name}"
-              for name in empty if not (name == "card_verdict" and unproven)]
+    for name in empty:
+        if name == "card_verdict" and unproven:
+            continue
+        if not checked[name]:
+            lines.append(f"FAILED, nothing checked: {name}")
+        elif BY_NAME[name].compared:
+            lines += [f"FAILED, too few checked: {name}: {label}: {n} of at least {least}"
+                      for label, n, least in short_compared(BY_NAME[name], checked)]
+        else:
+            lines.append(f"FAILED, too few checked: {name}: {checked[name]} of at least {BY_NAME[name].least}")
     crashed = sorted((k[1], k[2], v) for k, v in checked.items() if isinstance(k, tuple) and k[0] == CRASHED)
     lines += [f"FAILED, {CRASHED}: {name}: {where}: {n}" for name, where, n in crashed]
     late = sorted(k[1] for k in checked if isinstance(k, tuple) and k[0] == UNFINISHED)

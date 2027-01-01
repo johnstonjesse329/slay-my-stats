@@ -399,6 +399,7 @@ def gone(checked: dict, found: list) -> list:
     partly = {k[1] for k in checked if isinstance(k, tuple) and k[0] in (cp.SKIPPED, cp.CRASHED, cp.UNFINISHED)}
     return [(rule.name, reason) for rule in cp.RULES
             if rule.name not in partly and checked[rule.name] >= max(rule.least, 1)
+            and not cp.short_compared(rule, checked)
             for reason, _ in rule.faults if (rule.name, reason) not in seen]
 
 

@@ -21,7 +21,7 @@ from pathlib import Path
 
 import fight_hp
 from derive_telemetry import public_events
-from number_checks.base import NotJudged, Rule, differs
+from number_checks.base import COMPARED, NotJudged, Rule, differs
 
 ROOT = Path(__file__).resolve().parents[2]
 SENTINEL = 1_000_000  # the game's "infinite" HP (Waterfall Giant logs a billion)
@@ -1669,6 +1669,7 @@ def rule_help(run):
     mod = run.doc.get("slay_my_stats_mod")
     mod = mod if isinstance(mod, dict) else {}
     bad, unjudged, n = [], [], 0
+    values, picks = 0, 0  # rows whose values were compared; verdicts on what was picked
     if health is not None:
         n += 1
         if health != mod.get("bot_health"):
@@ -1693,6 +1694,7 @@ def rule_help(run):
             else:
                 bad.append((f"{at} (in the mod's log)", options, None))
             continue
+        values += 1
         own = {k: v for k, v in row.items() if k not in DERIVED}
         entry = min(same, key=lambda e: sum(not _kept(v, e.get(k)) for k, v in own.items()))
         # A room screen whose "taken" the run file overrode keeps the mod's own, which must be as sent.
@@ -1730,9 +1732,11 @@ def rule_help(run):
             marked = [row[k] for k in ("elites", "safe", "shop") if k in row]
             if "followed" in row:
                 n += 1
+                picks += 1
                 bad += differs(f"{at} followed", row["followed"], taken in marked)
             if "followedCall" in row and type(pick) is int and 0 <= pick < len(options):
                 n += 1
+                picks += 1
                 bad += differs(f"{at} followedCall", row["followedCall"], taken == options[pick])
             unjudged.append("the run file holds no map coordinates, so the way taken is not compared")
             continue
@@ -1740,6 +1744,7 @@ def rule_help(run):
             listed = taken if isinstance(taken, list) else [taken]
             if "followedCall" in row and type(pick) is int and pick < len(ids):
                 n += 1
+                picks += 1
                 want = bool({"SKIP", "PROCEED"} & set(listed)) if pick < 0 else str(ids[pick]) in listed
                 bad += differs(f"{at} followedCall", row["followedCall"], want)
             agrees = room_agrees(run, kind, floor, [str(t) for t in listed], [str(i) for i in ids])
@@ -1747,12 +1752,14 @@ def rule_help(run):
                 unjudged.append(f"the run file does not list what was taken on the {kind} screen")
             else:
                 n += 1
+                picks += 1
                 if not agrees:
                     bad.append((f"{at} taken", listed, None))
             continue
         got = run_picks(run, floor)
         if row.get("takenFrom") == "run":
             n += 1
+            picks += 1
             wrong = [t for t in taken if str(t).startswith("CARD.") and t not in got]
             if wrong:
                 bad.append((f"{at} taken", wrong, sorted(got)))
@@ -1762,24 +1769,30 @@ def rule_help(run):
             cards = [t for t in taken if str(t).startswith("CARD.")]
             if cards:
                 n += 1
+                picks += 1
                 if set(cards) - got:
                     unjudged.append("the mod's choice is not among the run file's cards of the floor")
         marks = {o["id"]: o.get("mark") for o in map(_option, options or [])}
         took = bool(row.get("skip") and "SKIP" in taken) or any(marks.get(t) in ("green", "yellow") for t in taken)
         if kind in ("card", "grid") and ("followed" in row or taken and (marked or row.get("skip"))):
             n += 1
+            picks += 1
             bad += differs(f"{at} followed", row.get("followed"), took)
         elif kind == "shop" and "followed" in row:
             # A shop's buys can be spread over several entries: only a single one that was not followed is certain.
             if len(logged) == 1 and took and not row["followed"]:
                 n += 1
+                picks += 1
                 bad.append((f"{at} followed", False, True))
             else:
                 unjudged.append("a shop's verdict can rest on buys the row does not list")
         if "followedCall" in row and type(pick) is int and kind == "card" and pick < len(ids):
             n += 1
+            picks += 1
             want = taken == ["SKIP"] if pick < 0 else ids[pick] in taken
             bad += differs(f"{at} followedCall", row["followedCall"], want)
+    run.counts[COMPARED, "help_taken", "runs"] += bool(values)
+    run.counts[COMPARED, "help_taken", "picks"] += picks
     return n, bad, unjudged
 
 
@@ -1835,5 +1848,8 @@ RULES = [
     Rule("log_records", "records.damageInTurn, largestHit, mostOverkill, overkillTotal, blockTotal, energyInTurn",
          "log hit, blk, turn0 and energy+ events", rule_records, log=True, least=1610, needs=_NEEDS + _MEASURED),
     Rule("help_taken", "help[], botHealth", "the mod's help log and the run file's picks", rule_help, log=True,
-         least=100, needs=_NEEDS + ("run.py", "infra/lambda/ingest/handler.py"), faults=HELP_FAULTS),
+         needs=_NEEDS + ("run.py", "infra/lambda/ingest/handler.py"), faults=HELP_FAULTS,
+         # No `least`: one screen the run file cannot judge keeps a whole run out of `checked`. Full data compared
+         # 766 runs and 49,277 picks when these were set.
+         compared=(("runs", "runs with help values compared", 700), ("picks", "picks compared", 44300))),
 ]

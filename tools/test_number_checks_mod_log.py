@@ -930,3 +930,33 @@ def test_a_shop_visit_is_counted_in_published_rows(monkeypatch):
     docs[0]["slay_my_stats_mod"]["help"][1]["asked"] = True  # two rows beat one
     assert len(run.carried("help", ("kind", "floor"))[("shop", 3)]) == 2
 
+
+
+def help_compared(page):
+    """The counts rule_help adds for the solo page, and what the full check says of 800 runs like it."""
+    run = cp.Run(page, doc(1), 0, cp.facts_of(solo_events(), 0, doc(1), doc(1)), None, raw_log=solo_events())
+    assert not mod_log.rule_help(run)[1]
+    checked = Counter({key: n * 800 for key, n in run.counts.items()})
+    checked["help_taken"] = 61  # the fully judged runs, which no longer need to reach a fixed number
+    return run.counts, checked
+
+
+@pytest.mark.parametrize("plant,short", [
+    (None, []),
+    ("no rows judged", ["runs with help values compared", "picks compared"]),
+    ("no picks compared", ["picks compared"])])
+def test_help_taken_fails_when_it_stops_comparing(plant, short):
+    rule = cp.BY_NAME["help_taken"]
+    picks_each = 5  # verdicts on the solo page; the fewest picks is scaled to 800 such runs
+    page = solo_page()
+    if plant == "no rows judged":
+        page["help"] = []
+    elif plant == "no picks compared":
+        page["help"] = [{k: v for k, v in row.items() if k not in ("taken", "takenFrom", "followed", "followedCall")}
+                        for row in page["help"]]
+    counts, checked = help_compared(page)
+    assert counts[base.COMPARED, "help_taken", "picks"] == (0 if plant else picks_each)
+    scale = 800 * picks_each / rule.compared[1][2]
+    assert [label for label, _, _ in cp.short_compared(rule, checked, min(scale, 1))] == short
+    assert cp.unchecked(["help_taken"], checked, True, min(scale, 1)) == (["help_taken"] if short else [])
+    assert cp.unchecked(["help_taken"], Counter(), True) == ["help_taken"]
