@@ -1,6 +1,6 @@
 """The daily data check over only the runs that are new or changed, or over a named list of runs.
 
-daily_data_check.py is the command; this is what it runs unless --all is given. Nothing here has its own
+daily_data_check.py is the command; this is what it runs for --changed and --runs. Nothing here has its own
 rules: it hands check_published and tools/number_checks the files of the chosen runs only.
 
 The baseline (local_data/daily_data_check/baseline/) is what the last check saw of the runs that passed it
@@ -29,6 +29,7 @@ import hashlib
 import json
 import os
 import pickle
+import re
 import shutil
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
@@ -42,6 +43,7 @@ SUBSET_PARTIAL = ("page_run", "modded_content", "field_coverage")  # their finis
 ADDITIVE = ("act_totals", "card_since", "event_totals")  # finish sums {"totals", "gone"} partials
 STORED = ("site_totals", *ADDITIVE, "player_list", "party_copies")
 TALLIED = ("shop_replay", "card_replay", "shop_log", "card_verdict")
+SOURCE_RULES = ("game_values", "debuff_list")  # they also read the decompiled game source, outside the repo
 TOTALS_FILES = ("users/_stats.json.gz", "users/_stats_acts.json.gz", "users/_index.json.gz")
 VERSION = 1
 
@@ -440,6 +442,19 @@ def remember(failed: dict, ran: set, checked, bad: list, broken: set, skipped: s
     return out
 
 
+def remember_stored(failed: dict, checked, bad: list, broken: set, skipped: set, date: str) -> dict:
+    """{rule: {"findings", "date"}} of the STORED rules that have not passed since they failed, kept apart from
+    remember's: a stale rule is not compared, and must still fail. One leaves only by being compared and passing."""
+    out = dict(failed)
+    for name in STORED:
+        mine = [f for f in bad if f["rule"] == name]
+        if mine:
+            out[name] = {"findings": mine, "date": date}
+        elif checked[name] and name not in broken and name not in skipped:
+            out.pop(name, None)
+    return out
+
+
 def uploaded(index: dict, pkey: str, ts) -> bool:
     return any(ts in runs for runs in index["players"].get(pkey, {}).get("raw", {}).values())
 
@@ -596,14 +611,36 @@ def rule_hashes(names) -> dict:
 
 # -- rules not judged again ---------------------------------------------------
 
+def source_stamp() -> str:
+    """Moves when anything SOURCE_RULES read outside the downloaded data does: the source folder, and the path,
+    size and time of its C# files and of the files that say which game version it is."""
+    from number_checks import game_data
+    pck = Path(game_data.SOURCE) if game_data.SOURCE else game_data.find_pck_root()
+    log = pck / "gdre_export.log"
+    files = [*(pck / "src" / "Core" / "Models").rglob("*.cs"), pck / "release_info.json", log,
+             game_data.ROOT / "local_data" / "refresh_state.json"]
+    if log.is_file():  # the installed game the log names
+        opened = re.search(r"^Opening file: (.+\.pck)\s*$", log.read_text(encoding="utf-8", errors="replace"), re.M)
+        if opened:
+            files += [Path(opened[1]), Path(opened[1]).parent / "release_info.json"]
+    found = []
+    for file in sorted(files):
+        if file.is_file():
+            stat = file.stat()
+            name = file.relative_to(pck) if file.is_relative_to(pck) else file.resolve()
+            found.append((name.as_posix(), stat.st_size, stat.st_mtime_ns))
+    return _short([str(pck.resolve()), found])
+
+
 def data_stamp(data: Path) -> dict:
     """What a rule run over every run could read of the downloaded `data`: the ETag of every file, the upload
-    times (listing.json) and the vote counts."""
+    times (listing.json) and the vote counts. And the game source, for SOURCE_RULES."""
     read = lambda name: (data / name).read_text(encoding="utf-8") if (data / name).is_file() else None
     import check_published as cp
     votes = read("votes.json") if "votes" in cp.BY_NAME else None  # only --all writes it for no such rule
     return {"data": _short([sorted(json.loads(read("etags.json")).items()), read("listing.json")]),
-            "votes": None if votes is None else _short(votes)}
+            "votes": None if votes is None else _short(votes),
+            "source": source_stamp() if set(SOURCE_RULES) & set(cp.BY_NAME) else None}
 
 
 def judged_as(rules, ran, checked, hashes: dict, stamp: dict, date: str) -> dict:
@@ -611,13 +648,17 @@ def judged_as(rules, ran, checked, hashes: dict, stamp: dict, date: str) -> dict
     import check_published as cp
     lost = {k[1] for k in checked if isinstance(k, tuple) and k[0] in (cp.SKIPPED, cp.CRASHED, cp.UNFINISHED)}
     out = {n: v for n, v in rules.items() if n not in ran}
-    out.update({n: {"hash": hashes[n], **stamp, "date": date} for n in ran if n in hashes and n not in lost})
+    for n in ran:
+        if n in hashes and n not in lost:
+            read = {k: v for k, v in stamp.items() if k != "source" or n in SOURCE_RULES}
+            out[n] = {"hash": hashes[n], **read, "date": date}
     return out
 
 
-def _same_answer(was, code: str, stamp: dict, listed: bool) -> bool:
+def _same_answer(name: str, was, code: str, stamp: dict, listed: bool) -> bool:
     """A listed check counts no votes, so it goes by everything else."""
     return bool(was) and was["hash"] == code and was["data"] == stamp["data"] and (
+        name not in SOURCE_RULES or was.get("source") == stamp["source"]) and (
         listed or was["votes"] == stamp["votes"])
 
 
@@ -742,7 +783,7 @@ def judge(folder: Path, work: Path, data: Path, etags: dict, baseline, explicit:
     hashes, stamp = rule_hashes(cp.BY_NAME), data_stamp(data)
     failed = set(index.get("failed_rules", {})) & set(cp.BY_NAME)
     again, unpassed = {n for n in failed if not _same_answer(
-        index.get("judged", {}).get(n), hashes[n], stamp, explicit is not None)}, set()
+        n, index.get("judged", {}).get(n), hashes[n], stamp, explicit is not None)}, set()
     if again:
         say(f"running again, over every run, as their code or data changed: {', '.join(sorted(again))}")
         c, p, f = cp.check(data, None, again, None, workers)
@@ -803,6 +844,19 @@ def judge(folder: Path, work: Path, data: Path, etags: dict, baseline, explicit:
             "contribs": contribs, "hashes": hashes, "again": again, "unpassed": unpassed,
             "kept": failed - again, "stamp": stamp, "read": (len(runs), len(files)),
             "stale_stored": sorted({n for n in (*STORED, *TALLIED) if n in cp.BY_NAME} - stored)}
+
+
+def site_wide_lines(checked, again: set, carried: set, stale: list) -> list:
+    """The site-wide rules of a scoped check: those it did not check, ran again, and carried as still failing."""
+    import check_published as cp
+    site = set(unscoped_rules()) | {n for n in STORED if n in cp.BY_NAME}
+    unchecked = ({n for n in site if not checked[n]} | set(stale)) - again - carried
+    lines = [f"site-wide rules not checked: {', '.join(sorted(unchecked)) or 'none'}"]
+    if again:
+        lines.append(f"site-wide rules run again over every run: {', '.join(sorted(again))}")
+    if carried:
+        lines.append(f"site-wide rules carried as still failing: {', '.join(sorted(carried))}")
+    return lines
 
 
 def report_lines(result: dict, baseline) -> list:

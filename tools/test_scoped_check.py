@@ -86,13 +86,15 @@ def folder(tmp_path):
     return tmp_path / "home" / "local_data" / "daily_data_check"
 
 
-def run(tmp_path, objects, *argv, popups=None):
+def run(tmp_path, objects, *argv, popups=None, bare=False):
     """(exit code, that check's result, the fake S3, its log lines, the run files it opened)."""
     s3 = FakeS3(objects)
     clock = Clock()
     log_dir = folder(tmp_path)
     before = sum(len(p.read_text(encoding="utf-8")) for p in log_dir.glob("*.log"))
     OPENED.clear()
+    if not bare and not {"--all", "--runs"} & set(argv):  # these tests are of the scoped check
+        argv = ("--changed", *argv)
     rc = ddc.main(list(argv), client=s3, popup=lambda *a: None if popups is None else popups.append(a), workers=0, home=tmp_path / "home",
                   cache_root=tmp_path / "cache", sleep=clock.sleep, clock=clock,
                   deploy_lock=tmp_path / "deploy.lock", db=FakeDB())
@@ -491,3 +493,64 @@ def test_totals_skipped_after_an_input_file_changed_are_not_checked_not_passed(t
     assert "--all --rules site_totals" in popups[0][1]
     assert run(tmp_path, bucket(), "--all", "--rules", "site_totals")[0] == 0
     assert run(tmp_path, bucket())[1]["verdict"] == "passed"
+
+
+def test_a_changed_game_source_file_reruns_a_failed_source_rule(tmp_path, monkeypatch):
+    from number_checks import game_data
+    source = tmp_path / "pck" / "src" / "Core" / "Models" / "Cards"
+    source.mkdir(parents=True)
+    (source / "A.cs").write_text("1", encoding="utf-8")
+    monkeypatch.setattr(game_data, "SOURCE", str(tmp_path / "pck"))
+    state = ["bad"]
+    extra = cp.Rule("game_values", "x", "y", partial=lambda player: 1,
+                    finish=lambda data, parts: (1, [("x", 1, 2)] if state[0] == "bad" else [], []))
+    monkeypatch.setattr(cp, "RULES", [*cp.RULES, extra])
+    monkeypatch.setitem(cp.BY_NAME, extra.name, extra)
+    assert run(tmp_path, bucket(), "--all")[1]["verdict"] == "failed"
+    state[0] = "ok"
+    assert "running again" not in run(tmp_path, bucket())[3]
+    (source / "A.cs").write_text("22", encoding="utf-8")
+    rc, result, _, text, _ = run(tmp_path, bucket())
+    assert (rc, result["verdict"]) == (0, "passed") and "running again" in text, text
+
+
+def test_a_failed_total_with_a_stale_hash_stays_failing_until_compared_and_passing(tmp_path, monkeypatch):
+    baseline(tmp_path, bucket())
+    index = scoped_check.load_baseline(folder(tmp_path))
+    index["hashes"]["site_totals"] = "old"
+    scoped_check.save_baseline(folder(tmp_path), index, {})
+    broken = [True]
+    real = cp.compare_totals
+    monkeypatch.setattr(cp, "compare_totals", lambda *a: (
+        [("made up", 1, 2)] if broken[0] else real(*a)[0], []))
+    argv = ("--all", "--rules", "site_totals")
+    assert run(tmp_path, bucket(), *argv)[0] == 1
+    for now in (True, False):  # put right but not compared yet: still failing
+        broken[0] = now
+        rc, result, _, text, _ = run(tmp_path, bucket())
+        assert (rc, result["verdict"], result["failures_by_rule"]) == (1, "failed", {"site_totals": 1}), text
+        assert "still failing, not judged again: site_totals: 1 findings, last judged 2" in text, text
+    assert run(tmp_path, bucket(), *argv)[0] == 0
+    rc, result, _, text, _ = run(tmp_path, bucket())
+    assert (rc, result["verdict"]) == (0, "passed") and "still failing" not in text, text
+
+
+def test_no_arguments_judges_every_run_and_rule_and_stores_the_baseline(tmp_path, monkeypatch):
+    whole_rule(monkeypatch, ["ok"])
+    baseline(tmp_path, bucket())
+    for _ in range(2):  # with a baseline and nothing changed, still everything
+        rc, result, _, text, _ = run(tmp_path, bucket(second()), bare=True)
+        assert (rc, result["mode"], result["verdict"]) == (0, "all", "passed"), text
+        assert "read 2 runs" in text and "baseline stored" in text and "whole_thing" in text, text
+        assert "not run in scoped mode" not in text and "site-wide rules not checked" not in text, text
+    assert "judged 0 runs" in run(tmp_path, bucket(second()))[3]
+
+
+def test_a_passing_scoped_check_says_which_site_wide_rules_it_did_not_check(tmp_path, monkeypatch):
+    whole_rule(monkeypatch, ["ok"])
+    baseline(tmp_path, bucket())
+    rc, result, _, text, _ = run(tmp_path, bucket(second()))
+    assert (rc, result["verdict"]) == (0, "passed"), text
+    line = "site-wide rules not checked: whole_thing"
+    assert line in text and result["site_wide"] == [line], text
+    assert line in ddc.warning_line(folder(tmp_path))

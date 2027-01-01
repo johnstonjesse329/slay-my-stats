@@ -1,14 +1,16 @@
 """Once a day, check the live published data against the raw uploads. Silent unless something fails.
 
-    python tools/daily_data_check.py [--no-popup]                  the runs new or changed since the last pass
+    python tools/daily_data_check.py [--no-popup]                  every run and rule (the same as --all)
     python tools/daily_data_check.py --all [--rules NAME ...]      every run
+    python tools/daily_data_check.py --changed                     the runs new or changed since the last pass
     python tools/daily_data_check.py --runs slug:ts ... | --runs-file F [--stage gamma]    those runs
 
-The default and --runs are scoped (tools/scoped_check.py): the files of other runs are not opened, and a rule
-that cannot be scoped is named as not run. A default or --all check records in the baseline each run that
+--changed and --runs are scoped (tools/scoped_check.py): the files of other runs are not opened, and a rule
+that cannot be scoped is named as not run; every scoped report names the site-wide rules it did not check, and
+those run again or carried as still failing. A --changed or --all check records in the baseline each run that
 passed; a failing run is judged again next time, and a failing rule that scoped mode does not run is run until
 it passes. Totals a check could not compare give the verdict "not checked". --all --rules moves its rules only when it passes, and a
---runs check moves nothing. With no baseline the default does one --all check and records what passed. --runs
+--runs check moves nothing. With no baseline --changed does one --all check and records what passed. --runs
 writes last_runs.json, leaving the daily result alone. No rule in a scoped check has a time budget.
 
 Read only on AWS (list, get and a DynamoDB scan, profile AWS_PROFILE, default sms-claude). Only what
@@ -505,7 +507,8 @@ def arguments(argv):
     ap = argparse.ArgumentParser(description="Check the live published data against the raw uploads")
     ap.add_argument("--no-popup", action="store_true")
     what = ap.add_mutually_exclusive_group()
-    what.add_argument("--all", action="store_true", help="every run, not only the new and changed ones")
+    what.add_argument("--all", action="store_true", help="every run and rule (also what no argument does)")
+    what.add_argument("--changed", action="store_true", help="only the runs new or changed since the last pass")
     what.add_argument("--runs", nargs="+", metavar="SLUG:TS", help="these runs only")
     what.add_argument("--runs-file", type=Path, help="a file of SLUG:TS, one a line")
     ap.add_argument("--rules", nargs="+", metavar="NAME", help="with --all: only these rules")
@@ -514,6 +517,7 @@ def arguments(argv):
     if args.rules and not args.all:
         ap.error("--rules goes with --all")
     listed = args.runs_file.read_text(encoding="utf-8").split() if args.runs_file else args.runs
+    args.all = args.all or not (args.changed or listed is not None)
     args.listed = None
     if listed is not None:
         args.listed = {}
@@ -635,7 +639,7 @@ def scoped(s3, db, work: Path, cache_root: Path, started: dt.datetime, say, work
 
 def full_baseline(folder: Path, data: Path, checked, keep: dict, rules: set | None, workers: int,
                   bad: list = (), broken: set = frozenset(), failed: dict | None = None,
-                  judged: dict | None = None) -> None:
+                  judged: dict | None = None, failed_stored: dict | None = None) -> None:
     """Stores the baseline of an --all check, less its failing runs (scoped_check.settle). With `rules`, which
     the caller gives only for a passing check, moves only those rules' hashes and counts."""
     before = scoped_check.load_baseline(folder)
@@ -655,7 +659,7 @@ def full_baseline(folder: Path, data: Path, checked, keep: dict, rules: set | No
     if rules is None:
         index.update(agg=scoped_check.aggregate(contribs), hashes=scoped_check.rule_hashes(names),
                      sources=scoped_check.rule_sources(names), seconds=seconds, failed_rules=failed or {},
-                     judged=judged or {},
+                     judged=judged or {}, failed_stored=failed_stored or {},
                      pending=dict((before or {}).get("pending", {})))  # only judged and passed leaves it
         aside = {(index["accounts"].get(a) or f"account:{a}", ts)
                  for a, runs in json.loads((data / "aside.json").read_text(encoding="utf-8")).items() for ts in runs}
@@ -680,6 +684,7 @@ def full_baseline(folder: Path, data: Path, checked, keep: dict, rules: set | No
     before.setdefault("sources", {}).update(scoped_check.rule_sources(names))
     before["failed_rules"] = failed or {}
     before["judged"] = judged or {}
+    before["failed_stored"] = failed_stored or {}
     before["seconds"].update(seconds)
     scoped_check.save_baseline(folder, before, merged)
 
@@ -709,6 +714,7 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
     judged = None
     remembered_lines: list = []
     unchecked_lines: list = []
+    site_lines: list = []
     write_json(last, result)
     with open(log_path, "a", encoding="utf-8") as log:
         def say(line):
@@ -799,17 +805,27 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
             for name, findings in sorted(failed_rules.items()):
                 if name in ran and name in failed_before and not any(f["rule"] == name for f in bad):
                     bad += findings
+            stored_before = (judged["index"] if judged else baseline or {}).get("failed_stored", {})
+            failed_stored = scoped_check.remember_stored(
+                stored_before, checked, bad, unpassed | {*crashed, *unfinished_rules}, set(skipped),
+                started.date().isoformat())
             # rules not judged again still fail; their findings hold no run back (settle below takes `bad`)
             remembered = []
             kept_as = (judged["index"] if judged else baseline or {}).get("judged", {})
-            for name in sorted(judged["kept"] if judged else set(failed_rules) - ran):
-                mine = [f for f in failed_rules[name] if not accepted(f, entries)]
-                date = kept_as.get(name, {}).get("date", "unknown")
+            kept = {n: (failed_rules[n], kept_as.get(n, {}).get("date", "unknown"))
+                    for n in (judged["kept"] if judged else set(failed_rules) - ran)}
+            kept.update({n: (v["findings"], v["date"]) for n, v in failed_stored.items() if not checked[n]})
+            for name, (findings, date) in sorted(kept.items()):
+                mine = [f for f in findings if not accepted(f, entries)]
                 remembered_lines.append(f"still failing, not judged again: {name}: {len(mine)} findings, "
                                         f"last judged {date}")
                 say(remembered_lines[-1])
                 if judged:
                     remembered += [f for f in mine if f not in bad]
+            if judged:  # a scoped check says which site-wide rules it leaves unchecked, even on a pass
+                site_lines = scoped_check.site_wide_lines(checked, judged["again"], set(kept), judged["stale_stored"])
+                for line in site_lines:
+                    say(line)
             note = cp.NO_KEY_PROFILE if any(f["field"] == cp.NO_KEY_PROFILE for f in bad) else ""
             failing = sorted({item(f) for f in [*bad, *remembered]}, key=str)
             by_rule = dict(Counter(x[0] for x in failing))
@@ -850,10 +866,10 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
                     scoped_check.data_stamp(full), started.date().isoformat())
             if mode == "all" and (passing or not rules):
                 full_baseline(folder, sorted(work.glob("first-*"))[-1], checked, keep, rules, workers, bad, broken,
-                              failed_rules, judged_on)
+                              failed_rules, judged_on, failed_stored)
                 say("baseline stored" if rules is None else "baseline moved for these rules")
             elif mode == "all" and baseline is not None:  # --rules that did not pass moves nothing else
-                baseline.update(failed_rules=failed_rules, judged=judged_on)
+                baseline.update(failed_rules=failed_rules, judged=judged_on, failed_stored=failed_stored)
                 scoped_check.hold(baseline, bad, broken | (set(empty) & {*scoped_check.STORED, *scoped_check.TALLIED}))
                 scoped_check.save_baseline(folder, baseline, {})
             elif mode == "scoped":
@@ -868,6 +884,7 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
                 # a rule's hash moves only with --all: until then older runs are not checked by it
                 index["hashes"] = baseline["hashes"]
                 index["failed_rules"] = failed_rules
+                index["failed_stored"] = failed_stored
                 index["judged"] = scoped_check.judged_as(index.get("judged", {}), judged["again"], checked,
                                                          judged["hashes"], judged["stamp"], started.date().isoformat())
                 scoped_check.settle(index, {k: {ts for ts in v if (k, ts) not in aside}
@@ -888,7 +905,8 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
     result.pop("previous", None)
     write_json(last, {**result, "status": "finished", "finished": now().isoformat(), "verdict": verdict,
                       "mode": mode, "reason": problem,
-                      "not_checked": unchecked_lines, "not_judged_again": remembered_lines, "failures_by_rule": by_rule,
+                      "not_checked": unchecked_lines, "not_judged_again": remembered_lines,
+                      "site_wide": site_lines, "failures_by_rule": by_rule,
                       "known_mistakes": known, "skipped": skipped, "crashed": crashed,
                       "unfinished": unfinished_rules, "slow": slow_rules})
     prune(folder)
@@ -898,7 +916,7 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
         (shown / "shown.json").unlink(missing_ok=True)
         return 0
     body = [f"Daily data check: {verdict}"]
-    body += [x for x in (problem, note, *unchecked_lines, *remembered_lines) if x]
+    body += [x for x in (problem, note, *unchecked_lines, *remembered_lines, *site_lines) if x]
     if by_rule:
         body.append("Failing runs: " + ", ".join(f"{r} {n}" for r, n in by_rule.items()))
     body.append(f"Log: {log_path}")
@@ -923,13 +941,15 @@ def warning_line(folder: Path, at: dt.datetime | None = None) -> str:
             if not d:
                 return ""
             where = f"log {d.get('log', 'none')}"
+        # what a scoped check left out is said with every result, so a pass is not read as covering it
+        site = "".join(f" {x}." for x in d.get("site_wide") or [])
         if d.get("verdict") != "passed":
             rules = ", ".join(sorted(d.get("failures_by_rule") or {}))
             return (f"the last daily data check did not pass: {d.get('verdict') or 'no verdict'}"
-                    f"{f', failing: {rules}' if rules else ''} ({where}).")
+                    f"{f', failing: {rules}' if rules else ''} ({where}).{site}")
         if at - dt.datetime.fromisoformat(d["finished"]) > STALE_AFTER:
-            return f"the last finished daily data check is from {d['finished'][:16]}, over 2 days old ({where})."
-        return ""
+            return f"the last finished daily data check is from {d['finished'][:16]}, over 2 days old ({where}).{site}"
+        return f"the last daily data check passed.{site}" if site else ""
     except Exception as e:  # noqa: BLE001 - a warning must never break its caller
         return f"the daily data check result could not be read ({type(e).__name__})."
 

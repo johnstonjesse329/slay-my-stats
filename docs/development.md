@@ -221,27 +221,32 @@ The commands and their rules are in the file's docstring.
 
 ### Checking numbers
 
-`tools/daily_data_check.py` checks the live numbers. By default (the 05:15 task) it judges only the runs that are
-new or changed since the last passing check, and does not open the files of other runs.
+`tools/daily_data_check.py` checks the live numbers. With no arguments (the 05:15 task) it checks every run with
+every rule. `--changed` judges only the runs that are new or changed since the last passing check, and does not open
+the files of other runs.
 
 | Command | Checks |
 | --- | --- |
-| `python tools/daily_data_check.py` | new and changed runs |
-| `... --all` | every run; stores the baseline of the runs that pass |
+| `python tools/daily_data_check.py` or `... --all` | every run; stores the baseline of the runs that pass |
+| `... --changed` | new and changed runs |
 | `... --all --rules NAME ...` | every run, those rules only |
 | `... --runs SLUG:TS ...` or `--runs-file FILE` (`--stage gamma`) | those runs |
 
-- With no baseline the default checks every run once and records the runs that pass.
+- With no baseline `--changed` checks every run once and records the runs that pass.
 - The baseline records each passing run. A failing run, and a failing total, is judged again next time. `--runs`
   leaves the baseline alone and writes `last_runs.json`, not `last.json`.
 - `tools/patch_runs.py` `apply`, `stamp` and `undo` with `--bucket` start a `--runs` check of the runs they touched
   and do not wait for it. Any other tool that changes numbers can run the same command.
 - Site totals, the pick and event totals, the player list, the co-op copies and the build-wide shop figures are
   checked by difference: stored per-run counts, less a changed run's old ones, plus its new ones.
-- Rules with no scoped form are printed on every run as `not run in scoped mode` with the time they took in the
+- Every scoped report names the site-wide rules it did not check (`site-wide rules not checked:`), those run again
+  and those carried as still failing, on a pass too.
+- A failed total whose stored counts are out of date stays failing until it is compared and passes.
+- Rules with no scoped form are printed on every scoped run as `not run in scoped mode` with the time they took in the
   last full check. Only `--all` runs them. One that failed is the exception: it stays failing, listed with its
   finding count and the date it was last judged, and is run over every run again only when its code, its inputs or
-  any downloaded file (or vote count) changes, or with `--all`.
+  any downloaded file (or vote count) changes (or the game source, for `game_values` and `debuff_list`), or with
+  `--all`.
 - A `--runs --stage gamma` check has no stored counts, so the totals are reported as out of scope.
 - When a rule's own code changes, the output names it: older runs have not been checked by it until
   `--all --rules NAME` passes.
