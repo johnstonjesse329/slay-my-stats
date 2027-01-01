@@ -19,7 +19,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
-PAGE_BROKEN = 4   # deploy.py --live-check: 0 fine, 4 a page; anything else counts as uploads broken
+# deploy.py --live-check: 0 fine, 4 a page, 5 the check could not run; anything else counts as uploads broken
+PAGE_BROKEN, UNCHECKED = 4, 5
 
 
 class Stop(Exception):
@@ -52,7 +53,8 @@ class Live:
     def deploy_py(self, *args) -> int:
         env = {**os.environ, "DEPLOY_YES": "prod", "DEPLOY_NONINTERACTIVE": "1", "SHIP_ORCHESTRATED": "1",
                "PYTHONUNBUFFERED": "1"}
-        env.setdefault("AWS_PROFILE", "default")
+        import ship
+        ship.default_aws_profile(env)   # the profile live deploys have always used
         return subprocess.run([self.py, str(self.wt / "tools" / "deploy.py"), *args], cwd=self.wt, env=env,
                               stdin=subprocess.DEVNULL).returncode
 
@@ -126,8 +128,12 @@ class Live:
         # --allow-unfinished-rebuild: a rebuild an earlier deploy left half done is finished, not refused
         rc = self.step("build and deploy", lambda: self.deploy_py(
             "--stage", "prod", "--ref", sha, "--shipped", "--allow-unfinished-rebuild"))
+        if rc and sha != before and self.served_or("") == before:
+            self.say(f"golive: the deploy failed (exit {rc}) and live still serves {before[:7]}: nothing to put back. "
+                     "main has the change; fix the cause and run the same command again.")
+            return 1
         checked = self.step("live check", self.check)
-        if checked not in (0, PAGE_BROKEN):
+        if checked not in (0, PAGE_BROKEN, UNCHECKED):
             ok = self.step("put back", lambda: self.put_back(before))
             self.say(f"golive: UPLOADS WERE BROKEN with {sha[:7]}. " +
                      (f"{before[:7]} is back and uploads answer." if ok else
@@ -136,17 +142,22 @@ class Live:
         if rc:
             self.say(f"golive: the deploy did not finish (exit {rc}); uploads answer. Run the same command again.")
             return 1
-        try:
-            served = self.live_commit()
-        except Exception:  # noqa: BLE001
-            served = ""
+        served = self.served_or("")
         if served != sha:
             self.say(f"golive: live serves {served[:7] or 'an unreadable version'}, not {sha[:7]}. Run it again.")
             return 1
         self.say(f"golive: LIVE {sha[:7]} ({', '.join(branches) or 'main'}). Before it: {before[:7]}.")
-        if checked:
+        if checked == UNCHECKED:
+            self.say("golive: UPLOADS AND PAGES WERE NOT CHECKED (the check could not run). Nothing was undone.")
+        elif checked:
             self.say("golive: a PAGE CHECK FAILED on live. Nothing was undone. To take it out: tools/golive.py undo")
         return 0
+
+    def served_or(self, other: str) -> str:
+        try:
+            return self.live_commit()
+        except Exception:  # noqa: BLE001
+            return other
 
     def undo(self) -> int:
         if not self.record.is_file():

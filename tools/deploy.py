@@ -3005,7 +3005,7 @@ def smoke_test_site() -> None:
     print((r.stdout or "").strip())
 
 
-PAGE_BROKEN = 4   # tools/golive.py reads it
+PAGE_BROKEN, UNCHECKED = 4, 5   # tools/golive.py reads them
 UPLOADS_BROKEN = 3
 
 
@@ -3029,8 +3029,14 @@ def live_check(tries: int = 3, wait: float = 20.0) -> int:
     UPLOADS_BROKEN, or PAGE_BROKEN. A failure is asked again before it counts."""
     import time
 
+    try:
+        ingest = ingest_function_url()
+    except Exception as e:  # noqa: BLE001 -- no AWS answer says nothing about the site
+        print(f"Live check could not run: {e}", flush=True)
+        return UNCHECKED
+
     def uploads():
-        smoke_test_ingest(ingest_function_url())
+        smoke_test_ingest(ingest)
         upload_slot_refuses(f"https://{DOMAIN_NAME}/auth/upload")
 
     for check, code in ((uploads, UPLOADS_BROKEN), (smoke_test_site, PAGE_BROKEN)):

@@ -103,6 +103,20 @@ class GoLive(unittest.TestCase):
         self.assertIn(f"{before[:7]} is back", self.said_all())
         self.assertEqual(self.main_files(), ["a.txt"])
 
+    def test_a_deploy_that_switched_nothing_puts_nothing_back(self):
+        self.commit("x", {"x.txt": "x"}, "origin/main")
+        self.live.deploy_rc, self.live.checks = 1, [3]
+        self.assertEqual(self.live.main(["x"]), 1)
+        self.assertEqual(len(self.live.calls), 1)
+        self.assertIn("nothing to put back", self.said_all())
+
+    def test_a_check_that_cannot_run_puts_nothing_back(self):
+        self.commit("x", {"x.txt": "x"}, "origin/main")
+        self.live.checks = [golive.UNCHECKED]
+        self.assertEqual(self.live.main(["x"]), 0, self.said_all())
+        self.assertEqual(len(self.live.calls), 1)
+        self.assertIn("NOT CHECKED", self.said_all())
+
     def test_broken_uploads_go_back_by_themselves(self):
         self.commit("x", {"x.txt": "x"}, "origin/main")
         self.live.checks = [3, 0]
