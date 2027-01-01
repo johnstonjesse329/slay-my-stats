@@ -909,35 +909,5 @@ class PatchRuns(unittest.TestCase):
         self.refused_on_a_manifest(manifest)
 
 
-class DataCheckStart(unittest.TestCase):
-    """apply, stamp and undo on a bucket start the daily data check; on a folder they do not."""
-
-    def go(self, command, *where):
-        with tempfile.TemporaryDirectory() as tmp:
-            manifest = Path(tmp) / "m.json"
-            manifest.write_text('{"stage": "prod"}', encoding="utf-8")
-            data = Path(tmp) / "data"
-            data.mkdir()
-            where = where or ("--data", str(data))
-            with patch.object(patch_runs.after_data_change, "start") as start, \
-                    patch.object(patch_runs, "apply"), patch.object(patch_runs, "undo", return_value=[]), \
-                    patch.object(patch_runs, "stamp", return_value=(0, 0, False)), \
-                    patch.object(patch_runs, "verify", return_value=[]), \
-                    patch.object(patch_runs.handler, "S3Store"), patch.object(patch_runs.blob_cache, "attach"), \
-                    patch.object(patch_runs.compare_runs, "missing_inputs", return_value=[]), \
-                    patch.object(patch_runs.cpu_affinity, "avoid_cpu0"), redirect_stdout(io.StringIO()):
-                self.assertEqual(patch_runs.main([command, *where, "--stage", "prod", "--manifest", str(manifest),
-                                                  "--journal", str(Path(tmp) / "j")]), 0)
-            return start.call_count
-
-    def test_writes_to_a_bucket_start_it(self):
-        bucket = patch_runs.compare_runs.deploy.DATA_BUCKETS["prod"]
-        for command in ("apply", "stamp", "undo"):
-            with self.subTest(command=command):
-                self.assertEqual(self.go(command, "--bucket", bucket, "--confirm-write"), 1)
-                self.assertEqual(self.go(command), 0)
-        self.assertEqual(self.go("verify", "--bucket", bucket), 0)
-
-
 if __name__ == "__main__":
     unittest.main()

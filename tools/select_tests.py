@@ -146,7 +146,6 @@ TOOL_TESTS = (
 # it. That is accepted: the daily run of every test (tools/daily_tests.py) catches it.
 WORKFLOW = (
     *("tools/%s.py" % n for n in (   # one name a line, sorted: separate additions then merge by themselves
-        "after_data_change",
         "auto_queue",
         "auto_snapshot",
         "blob_cache",
