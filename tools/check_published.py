@@ -1799,10 +1799,11 @@ def _lacks_fight(run, facts):
 
 
 def _page_partial(run):
-    """Whether the run page takes the run's fight numbers as partial: a fight floor with no measured row."""
-    measured = {row.get("floor") for row in run.pub.get("measured") or []}
+    """Whether the run page takes the run's fight numbers as partial: a fight floor with no measured row and not
+    in logUnsettled."""
+    known = {row.get("floor") for row in run.pub.get("measured") or []} | set(run.pub.get("logUnsettled") or [])
     return any(e.get("turns") and (e.get("fight") or e.get("enc"))
-               and (e.get("floor") is None or e["floor"] + 1 not in measured)
+               and (e.get("floor") is None or e["floor"] + 1 not in known)
                for e in run.timeline)
 
 

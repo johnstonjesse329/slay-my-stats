@@ -20,6 +20,8 @@ import select_tests
 PAGE = ("js/*.js", "site/*.js", "site/*.html")
 # A style sheet cannot change what a unit test computes: its guards and the page checks (tools/ui_checks.py) cover it.
 STYLES = ("dashboard.css", "site/*.css")
+# The tests that read the repo's own ignore list. Many others name ".gitignore" only to write one in a temp repo.
+IGNORE_READERS = ("tools/test_game_builds.py", "tools/test_number_checks_coverage.py", "tools/test_preview.py")
 TEXT = ("docs/*", "*.md", "images/*", "intent-checks/*")          # seen only by a test that names the file
 EVERY_TEST = ("conftest.py", "*/conftest.py", "*requirements*")
 
@@ -108,6 +110,9 @@ def pick(root: Path, changed: list[str], tests: list[str], base: str | None = No
             add([path], "changed")
             continue
         if path in page or _match(path, STYLES) or path.endswith("/__init__.py"):
+            continue
+        if path == ".gitignore":
+            add(known & set(IGNORE_READERS), "reads the repo's ignore list")
             continue
         direct = users(path)
         found = direct & known

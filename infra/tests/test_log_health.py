@@ -335,7 +335,7 @@ class FinalLogReadsTheFloorsFight(unittest.TestCase):
                               "a": {"why": "fight0", "creatures": [{"you": True, "hp": hp}]}})
             attempts += events
         real, given = measured.kept_log.kept, []
-        measured.kept_log.kept = lambda fight, turns, incomplete: given.append(turns) or real(fight, turns, incomplete)
+        measured.kept_log.kept = lambda fight, turns, *rest: given.append(turns) or real(fight, turns, *rest)
         try:
             measured.final_log(attempts, [{"floor": 0, "turns": 1, "hpBefore": 60, "enc": "ENCOUNTER.X"}])
         finally:
