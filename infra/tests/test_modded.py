@@ -357,26 +357,25 @@ class Deploy(unittest.TestCase):
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             (root / name).write_text(text, encoding="utf-8")
 
-    def test_a_change_to_the_run_id_table_alone_changes_the_rebuild_inputs(self):
+    def test_a_change_to_the_run_id_table_leaves_the_rebuild_inputs_alone(self):
         root = self.folder()
         constants = "".join(f"{n} = 1\n" for n in ("PICK_SLOTS", "ASC_PICK_VERSION", "ACT_PICK_VERSION", "EVENTS_VERSION",
                             "OFFERS_VERSION", "SINCE_VERSION", "SHOP_VERSION", "DERIVATION_VERSION"))
         self.write(root, {"run.py": "PARSER_VERSION = 1\n", "infra/lambda/ingest/handler.py": constants,
-                          "game_ids.json": '["CARD.A"]',
+                          "game_ids.json": '["CARD.A"]', "tools/unsettled_ids.json": "[]",
                           "tools/build_run_ids.py": "import json\nfrom pathlib import Path\ndef load():\n"
-                          "    return json.loads((Path(__file__).parents[1] / 'game_ids.json').read_text())\n"})
+                          "    root = Path(__file__).parents[1]\n"
+                          "    return [json.loads((root / f).read_text()) for f in ('game_ids.json', 'tools/unsettled_ids.json')]\n"})
         with mock.patch.object(deploy, "SRC", root):
             before = deploy.profile_rebuild_inputs()
             (root / "game_ids.json").write_text('["CARD.A", "CARD.B"]', encoding="utf-8")
-            after = deploy.profile_rebuild_inputs()
-        self.assertEqual([k for k in after if before[k] != after[k]], ["run_ids_sha256"])
-
-    def test_a_changed_run_id_table_is_more_than_a_patch(self):
-        """A held run is replayed by a rebuild only, so such a release must not be only patched."""
-        live = {"parser_version": 1, "known_ids_sha256": "k", "derivation": 4, "stats_layout": "1",
-                "run_ids_sha256": "a"}
-        self.assertTrue(deploy.patch_only(live, live | {"parser_version": 2}))
-        self.assertFalse(deploy.patch_only(live, live | {"parser_version": 2, "run_ids_sha256": "b"}))
+            game = deploy.profile_rebuild_inputs()
+            (root / "tools" / "unsettled_ids.json").write_text('["CARD.C"]', encoding="utf-8")
+            unsettled = deploy.profile_rebuild_inputs()
+        self.assertEqual(game, before)
+        self.assertEqual(unsettled, before)
+        # the keys the stored rebuild marker has: one more would read as a change on the next deploy
+        self.assertEqual(set(before), {"parser_version", "stats_layout", "derivation", "known_ids_sha256"})
 
     def test_the_export_borrows_game_ids_the_main_checkout_does_not_ignore(self):
         main = self.folder()

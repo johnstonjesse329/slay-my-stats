@@ -1027,7 +1027,7 @@ def _marker_gate(store, manifest, known: str) -> tuple | None:
         return s3, etag, None
     old = previous if isinstance(previous, dict) else {}
     owed = (old.get("patch_owed") == inputs and old.get("parser_version") == manifest["old_parser"]
-            and all(old.get(k) == inputs.get(k) for k in ("derivation", "stats_layout", "run_ids_sha256")))
+            and all(old.get(k) == inputs.get(k) for k in ("derivation", "stats_layout")))
     rolled = bool(old.get("rolled_back")) and all(old.get(k) == v for k, v in inputs.items())
     if not mine or old.get("reason") == deploy.UNFINISHED or not (owed or rolled):
         raise Stop("not stamped: the deploy's rebuild marker does not show this code as deployed "

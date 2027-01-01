@@ -392,8 +392,10 @@ it would take a new read of the log (the nightly benchmark does not read a lost 
 
 A run only this check catches is held, like the runs below: not on the profile, in no figure or link, kept in `raw/`.
 The IDs go in the summary's `built.offgame` (and `built.held`), written by every upload that holds something, also one
-that adds no run. A deploy that changes either table rebuilds the profiles where one of those IDs is now known, which
-publishes the run. A record already published stays published, as with any held run. `check_published.py`'s
+that adds no run. A deploy that changes the known list rebuilds the profiles it affects. A change to `run_ids.json` alone makes a
+deploy rebuild nothing: runs held for an ID added there are published by a scoped rebuild run by hand
+(`tools/rebuild_profiles.py --scoped`) or by a later deploy that rebuilds for another reason (`tools/patch_runs.py`
+cannot add a run). A record already published stays published, as with any held run. `check_published.py`'s
 `modded_content` rule, in the daily data check, fails on a counted run with an ID in neither table. `python
 tools/modded_ids_dry_run.py <site copy> --out <folder>` lists those runs (`patch-list.json`).
 

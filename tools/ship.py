@@ -460,8 +460,6 @@ def rebuild_preview(stage: str, repo: Path, read_marker=None, scopes=None, rollb
                 verdict = "rebuild: scoped (" + ", ".join(s.get("label", "?") for s in found) + ")"
         elif old_p != new_p:
             verdict = "rebuild: all (parser version moved backwards or is unreadable)"
-        elif "run_ids_sha256" in changed and "known_ids_sha256" not in changed:
-            verdict = "rebuild: scoped (run IDs: only profiles with a run held for an ID now known)"
         elif "known_ids_sha256" not in changed:
             verdict = "rebuild: none (profiles; stats recount only)"
     if changed != ["derivation"]:

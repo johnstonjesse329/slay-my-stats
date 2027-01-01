@@ -1325,20 +1325,12 @@ def profile_rebuild_inputs() -> dict:
         known = hashlib.sha256(json.dumps(mod.load(), separators=(",", ":")).encode()).hexdigest()
         # a commit from before known_builds (a rollback) lists none
         builds = sorted(getattr(mod, "known_builds", list)())
-    # The second table of real content: a change to it alone can lift a run's off-game flag, so it
-    # gets the scoped rebuild too. A commit from before the table (a rollback) has none.
-    extra = {}
-    if (SRC / "tools" / "build_run_ids.py").is_file() and (SRC / "game_ids.json").is_file():
-        spec = importlib.util.spec_from_file_location("deploy_run_ids", SRC / "tools" / "build_run_ids.py")
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        extra = {"run_ids_sha256": hashlib.sha256(json.dumps(mod.load()).encode()).hexdigest()}
     return {"parser_version": int(version[1]), "stats_layout": ".".join(m[1] if m else "-" for m in layout)
             # which cards the since-last-change tallies cover follows card_versions.json
             + "." + hashlib.sha256((SRC / "card_versions.json").read_bytes() if (SRC / "card_versions.json").is_file() else b"").hexdigest()[:12]
             # and which builds' runs they count follows the builds with game data: a new one recounts
             + "." + hashlib.sha256(json.dumps(builds).encode()).hexdigest()[:12],
-            "derivation": int(derivation[1]), "known_ids_sha256": known, **extra}
+            "derivation": int(derivation[1]), "known_ids_sha256": known}
 
 
 def _build_registry_module():
@@ -1454,14 +1446,14 @@ ALLOW_REBUILD = "--allow-rebuild"
 
 def patch_only(marker, inputs: dict) -> bool:
     """A clean (or patch_owed) marker, a newer parser (not below an owed one), and the same log reading,
-    stats layout, known IDs and run IDs: what tools/patch_runs.py can bring up to date without a rebuild."""
+    stats layout and known IDs: what tools/patch_runs.py can bring up to date without a rebuild."""
     if not isinstance(marker, dict) or marker.get("rolled_back") or marker.get("reason") == UNFINISHED:
         return False
     live, new = marker.get("parser_version"), inputs.get("parser_version")
     return (type(live) is int and type(new) is int and new > live
             and new >= marker.get("patch_owed", {}).get("parser_version", new)   # lower than owed is an undo
             and marker.get("known_ids_sha256") == inputs.get("known_ids_sha256")   # held runs need a rebuild
-            and all(marker.get(k) == inputs.get(k) for k in ("derivation", "stats_layout", "run_ids_sha256")))
+            and all(marker.get(k) == inputs.get(k) for k in ("derivation", "stats_layout")))
 
 
 def rebuild_reason(argv: list) -> str:
@@ -1591,7 +1583,7 @@ def rebuild_held_runs(stage: str, inputs: dict | None = None, marked: tuple | No
             owed_here = isinstance(mark, dict) and mark.get("patch_owed") == inputs
             unfinished = isinstance(previous, dict) and previous.get("reason") == UNFINISHED
             labels = {"parser_version": "parser version", "stats_layout": "stats layout",
-                      "derivation": "log reading", "known_ids_sha256": "known IDs", "run_ids_sha256": "run IDs"}
+                      "derivation": "log reading", "known_ids_sha256": "known IDs"}
             changed_keys = [key for key in inputs if not isinstance(previous, dict) or previous.get(key) != inputs[key]]
             changed = ", ".join(labels[key] for key in changed_keys)
             backfill_pending = "derivation" in changed_keys

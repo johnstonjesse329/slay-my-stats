@@ -740,8 +740,7 @@ class PatchRuns(unittest.TestCase):
     def test_stamp_writes_the_deploy_marker_only_when_nothing_is_owed(self):
         deploy = patch_runs.compare_runs.deploy
         newer = self.stamped_setup()
-        inputs = {"parser_version": newer, "stats_layout": "1", "derivation": 4, "known_ids_sha256": "table-2",
-                  "run_ids_sha256": "ids-2"}
+        inputs = {"parser_version": newer, "stats_layout": "1", "derivation": 4, "known_ids_sha256": "table-2"}
         before = {**inputs, "parser_version": OLD, "known_ids_sha256": "table-1"}
         self.start(patch.object(deploy, "profile_rebuild_inputs", return_value=inputs))
         compared = self.compare()
@@ -750,7 +749,6 @@ class PatchRuns(unittest.TestCase):
                 ("owed", owed, OLD, True), ("rolled back", {**inputs, "rolled_back": True}, OLD, True),
                 ("code not deployed", before, OLD, None), ("log re-read owed", {**owed, "derivation": 3}, OLD, None),
                 ("unfinished", {**owed, "reason": deploy.UNFINISHED}, OLD, None),
-                ("run IDs changed", {**owed, "run_ids_sha256": "ids-1"}, OLD, None),
                 ("no marker", None, OLD, None), ("profile left", owed, OLD - 1, False)):
             with self.subTest(name):
                 self.built({"known": "table-1", "held": [], "capped": False}, parser)
