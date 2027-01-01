@@ -1,9 +1,7 @@
 """Which check domain owns each file of the repo. Stdlib only.
 
 Every tracked file has a domain. Membership is by folder, so a new file in a known folder joins by itself. A file in no
-domain is "unmapped": release.py `ready` refuses a branch that changes one, and `release.py run` stops on one, until the
-coordinator maps it here. Which tests a change runs is decided per file (tools/areas.py); the domains name what a
-release touched.
+domain is "unmapped" until it is mapped here. Which tests a change runs is decided per file (tools/areas.py).
 """
 from __future__ import annotations
 
@@ -14,16 +12,13 @@ from fnmatch import fnmatchcase
 DOMAINS = (
     ("styling", True, ("dashboard.css", "site/*.css")),
     ("page", True, ("js/*", "site/*")),
-    ("docs", True, ("docs/*", "*.md", "images/*", "intent-checks/*")),
+    ("docs", True, ("docs/*", "*.md", "images/*")),
     ("full", False, ("infra/*", "tools/*", "*.py", "*.json",
                      ".gitattributes", ".gitignore", "LICENSE", "githooks/*", ".claude/*",
                      "encounter_art/*", "vendor/*", "output/*",
-                     # the signed-in upload path (release_run.UPLOAD_FILES)
+                     # the signed-in upload path
                      "site/upload.js", "site/pages/upload.html", "site/boot.js")),
 )
-# Patterns of "full" that do not reach into this folder: an intent check is JSON, and stays light.
-FULL_EXCEPT = ("intent-checks/*",)
-
 
 def _match(path: str, patterns) -> bool:
     return any(fnmatchcase(path, p) for p in patterns)
@@ -31,7 +26,7 @@ def _match(path: str, patterns) -> bool:
 
 def domain_of(path: str) -> str | None:
     """The domain that owns `path` (repo-relative, forward slashes), or None."""
-    if not _match(path, FULL_EXCEPT) and any(name == "full" and _match(path, pats) for name, _, pats in DOMAINS):
+    if any(name == "full" and _match(path, pats) for name, _, pats in DOMAINS):
         return "full"
     return next((name for name, light, pats in DOMAINS if light and _match(path, pats)), None)
 
@@ -47,5 +42,5 @@ def light_only(files) -> bool:
 
 
 def unmapped_message(files: list[str]) -> str:
-    return (f"no check domain owns {', '.join(files)}. This goes to the coordinator to be mapped in "
+    return (f"no check domain owns {', '.join(files)}. Map it in "
             "tools/check_domains.py")

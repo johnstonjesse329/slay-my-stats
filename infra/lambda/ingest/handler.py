@@ -4104,7 +4104,7 @@ FEEDBACK_PREVIEW = {"prod": 10}  # Monday's open notes shown per site; the rest 
 def feedback_sections(now: float, query=None, tally: dict | None = None,
                       data: list | None = None) -> list[tuple[str, str]]:
     """The feedback part of the morning email: for each site in FEEDBACK_DIGEST_SITES
-    ("prod=https://slay-my-stats.com,gamma=https://gamma..."), what came in over the last day, or
+    ("prod=https://slay-my-stats.com", comma separated), what came in over the last day, or
     on Mondays the open, incoming and resolved counts and the open notes (prod's: the ten
     most recently touched). Quiet sites add nothing. A `tally` dict, when given, gets
     FeedbackFiled: the notes filed on prod over that day. A `data` list gets each site's
@@ -4372,15 +4372,13 @@ def cutoffs_alert(store, now: float) -> str | None:
     return None
 
 
-def health_section(store, now: float, day: str, uploads: dict, logs_client=None, account: str = "",
-                   metrics_client=None) -> dict:
+def health_section(store, now: float, day: str, uploads: dict, logs_client=None, account: str = "") -> dict:
     """The Health section of the morning email (health.py): the kill-switch budget (the burst
     alarm), quiet failures in the Lambda logs, the mod's log health, the last profile rebuild and
     the scheduled jobs. Each check is independent and best effort: one that fails says so in its
     own row. HEALTH_LOG_GROUPS ("Ingest=<log group>,...") switches the log checks on, and
     KILL_SWITCH_BUDGET_NAME the budget row; without them (the dev server) they are left out.
-    HEALTH_GAMMA_PREFIX switches on the test site's line. `logs_client` is a CloudWatch Logs
-    client, made on first use, and `metrics_client` a CloudWatch one."""
+    `logs_client` is a CloudWatch Logs client, made on first use."""
     rows = []
     store = health.CountingStore(store)  # the S3 requests the checks themselves make are shown too
     counted = [store]
@@ -4405,16 +4403,6 @@ def health_section(store, now: float, day: str, uploads: dict, logs_client=None,
             return health.upload_stall_rows(client, groups, now)
         rows += health.run_check("Upload stalls", stalls)
 
-    def gamma():
-        client = metrics_client
-        if client is None:
-            import boto3  # only on Lambda
-            from botocore.config import Config
-            client = boto3.client("cloudwatch", config=Config(connect_timeout=2, read_timeout=4,
-                                                              retries={"max_attempts": 1}))
-        return health.gamma_rows(client, os.environ["HEALTH_GAMMA_PREFIX"], now)
-    if os.environ.get("HEALTH_GAMMA_PREFIX"):
-        rows += health.run_check("Test site (gamma)", gamma)
     rows += health.run_check("Mod logs", lambda: health.mod_log_rows(uploads.get("log_health")))
 
     def last(key):
@@ -4477,7 +4465,7 @@ def _save_workshop(store, report: dict) -> None:
 
 def digest_handler(event, context):
     """Run by EventBridge Scheduler each morning (prod only): yesterday's uploads, then the
-    feedback from both sites, then the page views, in one email (SES, HTML from digest_html with
+    feedback, then the page views, in one email (SES, HTML from digest_html with
     the text beside it; SNS text if that fails); and the day's adoption
     numbers and page views, kept (the totals also as dashboard metrics). Alert lines (the
     mod snapshot check, then the rating-cutoff file check, cutoffs_alert) lead the text and

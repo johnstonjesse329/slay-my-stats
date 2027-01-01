@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Claude Code PreToolUse hook: deploys go through tools/ship.py.
+"""Claude Code PreToolUse hook: deploys go through tools/golive.py.
 
 Claude Code runs this before every Bash/PowerShell call and sends JSON on stdin
 ({"tool_name": ..., "tool_input": {"command": ...}, "cwd": ...}). Exit 2 blocks the call and
@@ -7,7 +7,7 @@ shows stderr to Claude; exit 0 allows it. It needs nothing from the environment 
 $CLAUDE_PROJECT_DIR): register it by absolute path (see tools/claude_settings_parent.json) and it
 finds the repo from the command (`git -C <dir>`, a preceding `cd <dir>`) or the payload's cwd.
 
-Blocked, unless the command is a tools/ship.py call:
+Blocked, unless the command is a tools/golive.py call:
   - `git push` whose destination resolves to gamma or main in a repo whose origin is slay-my-stats.
     The destination is read from every refspec (whatever the source expression: HEAD:gamma,
     <sha>:refs/heads/main, "$(git rev-parse HEAD)":gamma), from --all/--mirror, and for a bare push
@@ -18,7 +18,7 @@ Blocked, unless the command is a tools/ship.py call:
 Pushes in other repos are allowed. When the push destination can't be worked out in our repo, it blocks.
 Never set PUSH_GUARD_ORIGIN in settings env: it exists for tests, and pointing it elsewhere switches the guard off. A guard failure (bad input, a crash) is allowed with a stderr warning,
 never a block of every command. It is a guard against mistakes, not a security boundary: scripts and
-aliases get past it. The policy itself lives in tools/deploy.py and tools/ship.py.
+aliases get past it. The policy itself lives in tools/deploy.py and tools/golive.py.
 """
 import json
 import os
@@ -29,10 +29,9 @@ import sys
 
 PROTECTED = ("gamma", "main")
 ORIGIN_MARKER = os.environ.get("PUSH_GUARD_ORIGIN", "slay-my-stats").lower()
-SHIP_GAMMA = "python tools/ship.py gamma"
-SHIP_PROD = "python tools/ship.py prod --confirm-prod <sha7>   (prod needs the owner's approved sha7; run it without --confirm-prod to see the plan)"
-MESSAGE = ("Blocked: deploys and pushes to gamma/main go through tools/ship.py, which plans, pins the "
-           "commit, sets the flags and watches the run.\n  gamma: {gamma}\n  prod:  {prod}\n"
+RELEASE = "python tools/golive.py <branch>"
+MESSAGE = ("Blocked: deploys and pushes to main go through tools/golive.py, which merges, pushes, builds and "
+           "checks live.\n  release: {release}\n"
            "Reason: {why}")
 SHELLS = {"pwsh": ("-c", "-command", "-commandwithargs"), "powershell": ("-c", "-command"),
           "bash": ("-c",), "sh": ("-c",), "zsh": ("-c",), "cmd": ("/c", "/k")}
@@ -290,11 +289,11 @@ def python_script(toks: list[str]) -> tuple[str, list[str]] | None:
     return norm_tok(toks[i]), [unquote(a) for a in toks[i + 1:]]
 
 
-def is_ship(toks: list[str]) -> bool:
-    """Only an interpreter running tools/ship.py is the sanctioned path; a ship.py token elsewhere
+def is_release(toks: list[str]) -> bool:
+    """Only an interpreter running tools/golive.py is the sanctioned path; a golive.py token elsewhere
     in the segment exempts nothing."""
     run = python_script(toks)
-    return bool(run and script_is(run[0], "ship.py"))
+    return bool(run and script_is(run[0], "golive.py"))
 
 
 def mentions_deploy(toks: list[str]) -> bool:
@@ -414,7 +413,7 @@ def check(command: str, cwd=None, _depth: int = 0) -> str | None:
             if args:
                 cwd = fix_path(args[0], cwd)
             continue
-        if is_ship(toks):
+        if is_release(toks):
             continue
         inner = shell_payload(toks)
         if inner is not None and _depth < MAX_DEPTH:
@@ -427,9 +426,9 @@ def check(command: str, cwd=None, _depth: int = 0) -> str | None:
         if parsed and parsed[0] == "push":
             b = push_target(parsed[1], parsed[2])
             if b:
-                return f"`git push` to {b} outside tools/ship.py: {seg[:120]}"
+                return f"`git push` to {b} outside tools/golive.py: {seg[:120]}"
         if deploy_call(toks, seg):
-            return f"direct tools/deploy.py run outside tools/ship.py: {seg[:120]}"
+            return f"direct tools/deploy.py run outside tools/golive.py: {seg[:120]}"
     return None
 
 
@@ -444,7 +443,7 @@ def main() -> int:
         print(f"claude_push_guard: could not check this command ({type(e).__name__}: {e}); allowing it.", file=sys.stderr)
         return 0
     if why:
-        print(MESSAGE.format(gamma=SHIP_GAMMA, prod=SHIP_PROD, why=why), file=sys.stderr)
+        print(MESSAGE.format(release=RELEASE, why=why), file=sys.stderr)
         return 2
     return 0
 

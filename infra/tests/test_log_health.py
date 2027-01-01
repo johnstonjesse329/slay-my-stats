@@ -309,7 +309,7 @@ class Report(unittest.TestCase):
         self.assertEqual(json.loads(text[:text.rindex("SUMMARY:")])["runs"], 6)
         with patch.object(report, "collect", side_effect=OSError("denied")), patch("boto3.client"), \
                 redirect_stdout(io.StringIO()), patch("sys.stderr", io.StringIO()):
-            self.assertEqual(report.main(["--site", "gamma", "--days", "7"], cache_root=tempfile.gettempdir()), 1)
+            self.assertEqual(report.main(["--site", "prod", "--days", "7"], cache_root=tempfile.gettempdir()), 1)
 
 
 

@@ -186,10 +186,6 @@
     "seconds": 2,
     "basis": "estimated"
   },
-  "infra/tests/test_upload_check.py": {
-    "seconds": 2,
-    "basis": "estimated"
-  },
   "infra/tests/test_upload_stall_report.py": {
     "seconds": 40,
     "basis": "estimated"
@@ -204,10 +200,6 @@
   },
   "tools/power_curve/test_derive_telemetry.py": {
     "seconds": 7,
-    "basis": "estimated"
-  },
-  "tools/power_curve/test_local_data.py": {
-    "seconds": 3,
     "basis": "estimated"
   },
   "tools/test_ancient_handed_over.py": {
@@ -267,11 +259,6 @@
     "basis": "alone",
     "calibrated": "2026-12-20T14:34:09-0600"
   },
-  "tools/test_intent_check.py": {
-    "seconds": 24,
-    "basis": "alone",
-    "calibrated": "2026-12-20T14:34:33-0600"
-  },
   "tools/test_no_detached_process.py": {
     "seconds": 2,
     "basis": "estimated"
@@ -304,16 +291,6 @@
     "seconds": 2,
     "basis": "estimated"
   },
-  "tools/test_release.py": {
-    "seconds": 426,
-    "basis": "alone",
-    "calibrated": "2026-12-30T10:32:32-0600"
-  },
-  "tools/test_release_run.py": {
-    "seconds": 398,
-    "basis": "alone",
-    "calibrated": "2026-12-30T10:39:10-0600"
-  },
   "tools/test_run_db.py": {
     "seconds": 23,
     "basis": "alone",
@@ -325,14 +302,6 @@
   },
   "tools/test_run_tests.py": {
     "seconds": 179,
-    "basis": "estimated"
-  },
-  "tools/test_ship_live.py": {
-    "seconds": 9,
-    "basis": "estimated"
-  },
-  "tools/test_smoke_upload.py": {
-    "seconds": 4,
     "basis": "estimated"
   },
   "tools/test_synergy.py": {

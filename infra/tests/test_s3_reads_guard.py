@@ -106,8 +106,6 @@ ALLOWED = {
         "bulk, its store is read through tools/blob_cache.py",
     ("blob_cache.py", "_Reads", "get_object"):
         "the cache itself",
-    ("build_mod_pack.py", "publish_gamma", "S3Store"):
-        "reads three summary objects",
     ("daily_data_check.py", "Counted", "get_object"):
         "counting wrapper under tools/s3_cache.py, which fetches only changed objects",
     ("daily_data_check.py", "Watched", "get_object"):
@@ -144,16 +142,6 @@ ALLOWED = {
         "hand-run removal from one player",
     ("s3_cache.py", "ObjectCache", "get_object"):
         "the other cache",
-    ("seed_gamma.py", "main", "S3Store"):
-        "the profile index only",
-    ("seed_gamma.py", "main", "aws s3"):
-        "bucket-to-bucket copy on S3's side, nothing downloaded",
-    ("ship.py", "read_rebuild_marker", "aws s3"):
-        "one marker object",
-    ("smoke_site.py", "read_upload_note", "get_object"):
-        "one upload note",
-    ("upload_check.py", "open_store", "S3Store"):
-        "one gamma test player",
     ("validate_parser.py", "from_bucket", "S3Store"):
         "BULK, uncached: hand-run parser check over every raw upload",
     ("apply_agent_readonly.py", "check", "list_objects"):
@@ -190,10 +178,6 @@ ALLOWED = {
         "the other cache's listing",
     ("shared_dir_store.py", "SharedDirStore", "list"):
         "passes listings on; reads nothing",
-    ("upload_check.py", "cleanup_plan", "list"):
-        "one gamma test player",
-    ("upload_check.py", "upload_ids", "list"):
-        "one gamma test player",
     ("validate_parser.py", "from_bucket", "list"):
         "BULK, uncached: hand-run parser check over every raw upload",
 }

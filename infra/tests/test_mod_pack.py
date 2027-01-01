@@ -239,14 +239,6 @@ class Publish(unittest.TestCase):
         for text in files.values():
             self.assertIsNone(re.search(r"7656119\d{10}", text))
 
-    def test_gamma_script_publishes_from_gamma_data(self):
-        store = FakeStore({benchmark.STATS_KEY: benchmark._pack(STATS),
-                           benchmark.BENCHMARK_KEY: benchmark._pack(BENCH)})
-        with mock.patch.object(build_mod_pack, "game_data", return_value=STATIC),                 contextlib.redirect_stdout(io.StringIO()):
-            build_mod_pack.publish_gamma(store)
-        pack = json.loads(gzip.decompress(store.objects[mod_pack.PACK_KEY]))
-        self.assertIn(mod_pack.PREFIX + pack["synergy"], store.objects)
-
     def test_a_failure_is_logged_not_raised(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):

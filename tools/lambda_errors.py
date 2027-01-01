@@ -3,7 +3,7 @@
     $env:AWS_PROFILE = 'sms-claude'
     infra\\.venv\\Scripts\\python.exe tools/lambda_errors.py --at 2026-12-02T10:30:00Z
 
-Lists the stack's functions, reads Errors and Throttles for all of them in one metrics call,
+Lists the live stack's functions, reads Errors and Throttles for all of them in one metrics call,
 then pulls the first error per request ID from the failing functions' logs (all functions if
 the metrics show nothing). Read-only; prints names, log groups, timeout and memory, no config.
 """
@@ -13,7 +13,7 @@ import re
 import sys
 from datetime import datetime, timedelta, timezone
 
-PREFIXES = {"prod": "SlayMyStatsStack-", "gamma": "SlayMyStatsGammaStack-"}
+PREFIXES = {"prod": "SlayMyStatsStack-"}
 PATTERN = '?"[ERROR]" ?Traceback ?"Task timed out" ?"Runtime exited" ?"Status: error"'
 TB_TAIL = 6
 
@@ -126,12 +126,11 @@ def denied(action, exc):
     return True
 
 
-def list_functions(lam, stage):
+def list_functions(lam):
     fns = []
     for page in lam.get_paginator("list_functions").paginate():
         for f in page["Functions"]:
-            s = stage_of(f["FunctionName"])
-            if s and stage in ("all", s):
+            if stage_of(f["FunctionName"]):
                 fns.append(f)
     return fns
 
@@ -206,7 +205,6 @@ def parse_args(argv):
     p.add_argument("--window", type=int, default=30, help="minutes, centred on --at (default 30)")
     p.add_argument("--profile", default=os.environ.get("AWS_PROFILE"))
     p.add_argument("--region", default="us-west-2")
-    p.add_argument("--stage", choices=["prod", "gamma", "all"], default="all")
     return p.parse_args(argv)
 
 
@@ -220,10 +218,10 @@ def main(argv=None):
     start, end = at - half, at + half
     sess = boto3.Session(profile_name=a.profile, region_name=a.region)
     lam, cw, logs = sess.client("lambda"), sess.client("cloudwatch"), sess.client("logs")
-    print("Window %s to %s UTC, stage %s" % (start.strftime("%Y-%m-%d %H:%M"), end.strftime("%H:%M"), a.stage))
+    print("Window %s to %s UTC" % (start.strftime("%Y-%m-%d %H:%M"), end.strftime("%H:%M")))
 
     try:
-        fns = list_functions(lam, a.stage)
+        fns = list_functions(lam)
     except Exception as e:  # noqa: BLE001
         denied("lambda:ListFunctions", e)
         return 1
