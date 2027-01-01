@@ -380,6 +380,15 @@ re-hashes it and `export <snapshot> --to <folder>` copies it out. Read-only on S
 `infra/tests/test_s3_reads_guard.py` fails when a tool under `tools/` gains a new S3 read that is not
 listed there with its reason.
 
+### Auditing recent uploads
+
+    infra\.venv\Scripts\python.exe tools/uploads_audit.py [--since 24h] [--until <ISO>] [--release <ISO>=<sha>]
+
+Read-only. One table of the live uploads in the window by release, route and mod version (saved, held,
+refused, failed), then a flag for each wrong hold, unprocessed upload, error, or saved run missing its fight
+log, turn figures, records, shop data, help, maps or mod list. The module docstring says what "missing"
+means. Tests: `tools/test_uploads_audit.py`.
+
 ### Checking prod's health
 
     infra\.venv\Scripts\python.exe tools/prod_check.py [--since 24h] [--json]
