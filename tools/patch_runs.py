@@ -70,6 +70,7 @@ from unittest import mock
 _ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(_ROOT / "tools"), str(_ROOT / "infra" / "lambda" / "ingest"), str(_ROOT)]
 
+import after_data_change  # noqa: E402
 import blob_cache  # noqa: E402
 import compare_runs  # noqa: E402
 import cpu_affinity  # noqa: E402
@@ -1206,15 +1207,21 @@ def main(argv=None) -> int:
             if args.command == "apply":
                 apply(store, manifest, args.journal)
                 print("applied; run verify")
+                if args.bucket:
+                    after_data_change.start()
             elif args.command == "stamp":
                 moved, left, marked = stamp(store, manifest, args.journal)
                 print(f"stamped {moved}, left for a rebuild {left}; known-ID table recorded; "
                       f"deploy rebuild marker {'written' if marked else 'not written'}")
+                if args.bucket:
+                    after_data_change.start()
             elif args.command == "undo":
                 left = undo(store, manifest, args.journal)
                 for slug, ts in left:
                     print(f"left as is, changed since the patch: {slug} {ts}")
                 print("undone")
+                if args.bucket:
+                    after_data_change.start()
                 return 1 if left else 0
             else:
                 found = verify(store, manifest)

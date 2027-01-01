@@ -199,6 +199,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # tools/: ui_checks lives next to this file
+import after_data_change  # noqa: E402
 import ui_checks  # noqa: E402
 import ui_closure  # noqa: E402
 
@@ -1691,6 +1692,8 @@ def rebuild_held_runs(stage: str, inputs: dict | None = None, marked: tuple | No
                                  "the deploy is not certified. Fix it and deploy again.") from exc
         raise BackfillFailed(f"{stage} profile rebuild did not complete ({exc}); the rebuild marker is left "
                              "unfinished and the deploy is not certified. Fix it and deploy again.") from exc
+    if stage == "prod":  # a rebuild ran: every skip returned above
+        after_data_change.start()
 
 
 def tip_has_versions(stage: str, inputs: dict) -> bool:
@@ -1772,6 +1775,8 @@ def recount_after_rollback(stage: str, flagged: bool) -> None:
         with TIMINGS.step("rebuild_stats", warn_on=carried):
             run([str(python), str(SRC / "tools" / "rebuild_stats.py"), "--bucket", DATA_BUCKETS[stage]],
                 env=rebuild_env(), stream=True)
+        if stage == "prod":
+            after_data_change.start()
     except carried as exc:
         print(f"Warning: {stage} stats recount did not complete ({exc}). The next forward deploy recounts.",
               file=sys.stderr)

@@ -219,6 +219,20 @@ comparison under the old parser. `verify` re-checks what players uploaded after 
 `stamp` and `undo` take the apply's `--journal`, and `undo` also puts back what `stamp` moved.
 The commands and their rules are in the file's docstring.
 
+### Checking numbers
+
+The daily data check (`tools/daily_data_check.py`, Windows task "SlayMyStats daily data check") compares the live
+published data with the raw uploads every day at 05:15. It is also started after a live rebuild (`tools/deploy.py`)
+and after `tools/patch_runs.py` `apply`, `stamp` or `undo` with `--bucket`. The start is not waited for, and one that
+fails only prints a warning.
+
+Before releasing a change to numbers, run this by hand on a copy of the data:
+
+    python tools/check_published.py --data COPY --changed origin/main
+
+It runs only the rules whose inputs differ from `origin/main`. Rules on stored figures need the copy rebuilt by the
+new parser first, and it says which were not exercised. It does not block `golive.py`.
+
 ### Checking published numbers
 
 `python tools/check_published.py --data DIR` compares what a published copy shows with the game's run files

@@ -1160,6 +1160,26 @@ class ProfileRebuildGuard(unittest.TestCase):
         for patcher in mocks:
             patcher.start()
             self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(deploy.after_data_change, "start")  # never the real Windows task
+        self.check_started = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_the_data_check_starts_after_a_live_rebuild_only(self):
+        self.marker(self.inputs)
+        deploy.rebuild_held_runs("prod")   # skipped: nothing changed
+        self.check_started.assert_not_called()
+        self.marker({**self.inputs, "parser_version": 6})
+        deploy.rebuild_held_runs("gamma")
+        self.check_started.assert_not_called()
+        self.marker({**self.inputs, "parser_version": 6})
+        deploy.rebuild_held_runs("prod")
+        self.check_started.assert_called_once_with()
+
+    def test_the_data_check_starts_after_a_rollback_recount(self):
+        deploy.recount_after_rollback("prod", False)
+        self.check_started.assert_not_called()
+        deploy.recount_after_rollback("prod", True)
+        self.check_started.assert_called_once_with()
 
     def marker(self, previous):
         self.s3.get_object.return_value = {"Body": io.BytesIO(json.dumps(previous).encode()), "ETag": '"old"'}
@@ -1492,6 +1512,9 @@ class PushThenDeploy(unittest.TestCase):
     real_is_validated = staticmethod(deploy.is_validated)
 
     def setUp(self):
+        patcher = mock.patch.object(deploy.after_data_change, "start")  # never the real Windows task
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.calls = mock.Mock()
         self.raw = io.BytesIO()
         self.out = io.TextIOWrapper(self.raw, encoding="utf-8", write_through=True)
