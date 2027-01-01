@@ -307,6 +307,11 @@ def _contribute(folder: Path, slug, accounts: list, wanted: set, rules: set) -> 
     import check_published as cp
     from number_checks.base import Player
 
+    with cp.once_per_copy():
+        return _contributions_of(cp, Player, folder, slug, accounts, wanted, rules)
+
+
+def _contributions_of(cp, Player, folder: Path, slug, accounts: list, wanted: set, rules: set) -> dict:
     pubs = dict(cp.published_runs(folder, slug)) if slug else {}
     copies, account_of = {}, {}
     for account in sorted(accounts):

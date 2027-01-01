@@ -468,8 +468,34 @@ def the_game():
     return _GAME
 
 
+_VERDICTS = None  # {id(copy): (copy, game, why_unpublishable's answer)} inside once_per_copy()
+
+
+@contextlib.contextmanager
+def once_per_copy():
+    """Within this, why_unpublishable judges each parsed copy once: one player's job in one worker, whose
+    copies are not written to once parsed. It reads the copy and the loaded game data, so the answer is kept
+    for that very object and game, both held so neither id can be handed on."""
+    global _VERDICTS
+    before, _VERDICTS = _VERDICTS, {}
+    try:
+        yield
+    finally:
+        _VERDICTS = before
+
+
 def why_unpublishable(doc):
     """Why the site would not publish this copy of a run, or None if it would."""
+    if _VERDICTS is None:
+        return _why_unpublishable(doc)
+    hit = _VERDICTS.get(id(doc))
+    if hit is None or hit[0] is not doc or hit[1] is not _GAME:
+        why = _why_unpublishable(doc)
+        hit = _VERDICTS[id(doc)] = (doc, _GAME, why)  # _GAME after: the first answer may load it
+    return hit[2]
+
+
+def _why_unpublishable(doc):
     if len(nodes_of(doc)) < 3:
         return "under 3 floors"
     if type(doc.get("ascension")) is not int:
@@ -5658,6 +5684,7 @@ def _why(rule, run, field, published, expected):
     return reason, None if reason else first(rule.faults)
 
 
+@once_per_copy()
 def check_player(data, account, slug, rule_names, since, only=None, keep=False):
     """Every rule over one player. account is None for a profile with no uploads, slug None for
     uploads with no profile. `only`: the start_times to judge, None for all. `keep` also returns each run's
