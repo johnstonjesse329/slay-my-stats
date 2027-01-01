@@ -49,7 +49,7 @@ PAGE_FILES = ("tools/number_checks/*.py", "tools/number_checks/page_harness.js",
                   "select_tests", "ship", "synergy_precision", "ui_checks", "ui_closure",
                   "whats_at", "auto_queue", "auto_snapshot", "build_watch", "check_published", "daily_data_check",
                   "daily_tests", "diff_game_data", "relic_rolls_replay", "s3_cache", "scoped_check",
-                  "blob_cache", "cache_home", "install_s3_ledger", "not_judged")))
+                  "blob_cache", "cache_home", "fast_json", "step_meter", "install_s3_ledger", "not_judged")))
 
 
 # -- node ----------------------------------------------------------------------

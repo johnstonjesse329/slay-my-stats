@@ -587,6 +587,14 @@ def prune(folder: Path) -> None:
         old.unlink(missing_ok=True)
 
 
+def drop_count(path: Path) -> None:
+    """Windows refuses to delete a file another process holds; that must not stop the check."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def show_once(folder: Path, key: list, text: str, popup) -> None:
     """One popup per distinct set of failures, as daily_tests does."""
     seen = folder / "shown.json"
@@ -946,7 +954,7 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
 
         say(f"--- daily data check ({mode}), {started.isoformat(timespec='seconds')}")
         counted = folder / "json_fallbacks.count"
-        counted.unlink(missing_ok=True)
+        drop_count(counted)
         os.environ[fast_json.COUNT_FILE] = str(counted)  # the worker processes add to it
         try:
             if not aside_result:
@@ -1237,7 +1245,7 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
                    else "error" if crashed else "not checked" if unchecked_lines else "passed")
         os.environ.pop(fast_json.COUNT_FILE, None)
         say(f"json fallbacks: {counted.stat().st_size if counted.is_file() else 0}")
-        counted.unlink(missing_ok=True)
+        drop_count(counted)
         say(f"--- {verdict}")
     result.pop("previous", None)
     write_json(last, {**result, "status": "finished", "finished": now().isoformat(), "verdict": verdict,

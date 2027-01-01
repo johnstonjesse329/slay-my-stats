@@ -288,6 +288,19 @@ def test_a_clean_check_passes_silently_and_fetches_only_what_is_read_once(tmp_pa
     assert run(tmp_path, objects)[3].got == []
 
 
+def test_a_locked_fallback_count_does_not_stop_the_check(tmp_path, monkeypatch):
+    unlink = Path.unlink
+
+    def locked(path, *args, **kwargs):
+        if path.name == "json_fallbacks.count":
+            raise PermissionError("locked")
+        unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", locked)
+    rc, _, last, _ = run(tmp_path, bucket())
+    assert (rc, last["status"], last["verdict"]) == (0, "finished", "passed")
+
+
 def test_a_failure_pops_up_once_until_it_changes(tmp_path):
     rc, shown, last, _ = run(tmp_path, bucket(wrong_page()))
     assert (rc, last["verdict"], last["failures_by_rule"]) == (1, "failed", {"hp_entering": 1})
