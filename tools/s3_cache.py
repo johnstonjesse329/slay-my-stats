@@ -18,7 +18,7 @@ prefixes passed as `prefixes` can be synced.
     store = CachedStore(handler.S3Store(bucket), cache)   # drop-in for S3Store reads
 
 The cache is bulk data on E:, outside git: <root>/<stage>/<key>. Root defaults
-to the sibling folder `smst-s3-cache` next to the repo; override with the
+to the sibling folder `smst-s3-cache` next to the main checkout (from any worktree); override with the
 SMST_S3_CACHE environment variable or the `root` argument. Credentials come
 from the caller's boto3 session (set AWS_PROFILE).
 """
@@ -26,14 +26,19 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 
+sys.path.append(str(Path(__file__).resolve().parent))
+import blob_cache  # noqa: E402
+import cache_home  # noqa: E402
+
 DEFAULT_PREFIXES = ("raw/", "telemetry/")
 _REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_ROOT = _REPO_ROOT.parent / "smst-s3-cache"
+DEFAULT_ROOT = cache_home.folder(_REPO_ROOT)
 _REPLACE_TRIES = 6
 _REPLACE_PAUSE = 0.05
 _MANIFEST = "_manifest.json"  # one per stage; a key can't collide (keys never start with "_")
@@ -80,6 +85,9 @@ class ObjectCache:
         self._s3 = s3
         base = root if root is not None else os.environ.get("SMST_S3_CACHE") or DEFAULT_ROOT
         self.root = Path(base)
+        # tools/blob_cache.py's folder: what it holds is copied from there instead of downloaded
+        self.blobs = blob_cache.BlobCache(os.environ.get(blob_cache.ENV_ROOT)
+                                          or (Path(root) / "blobs" if root is not None else None))
         self.stage_dir = self.root / stage
         self._synced: dict[str, Path] = {}
         self.last_etags: dict[str, str] = {}  # of the keys the last sync() kept, as it listed them
@@ -145,6 +153,13 @@ class ObjectCache:
     def _download(self, key: str) -> bytes:
         return self._client().get_object(Bucket=self.bucket, Key=key)["Body"].read()
 
+    def _held(self, key: str, etag: str, size: int):
+        """The blob cache's bytes of the listed version, hash-verified, or None."""
+        row = self.blobs.row(self.bucket, key) if self.blobs.has_index() else None
+        if row is None or row[2] != etag or len(row[0]) != size:
+            return None
+        return row[0]
+
     # -- public -----------------------------------------------------------
     def sync(self, prefix: str, want=None) -> dict:
         """Mirror `prefix`; returns {key: Path} of the keys kept. `want(key) -> bool`, when given, limits
@@ -171,9 +186,16 @@ class ObjectCache:
             else:
                 todo.append((key, etag, size))
 
+        copied = []
+
         def fetch(item):
             key, etag, size = item
-            _atomic_write(self._path(key), self._download(key))
+            body = self._held(key, etag, size)
+            if body is None:
+                body = self._download(key)
+            else:
+                copied.append(key)
+            _atomic_write(self._path(key), body)
             return key, {"etag": etag, "size": size}
 
         downloaded = {}
@@ -205,8 +227,8 @@ class ObjectCache:
         self._synced.update(live)
         for k in [k for k in self._synced if k.startswith(prefix) and k not in live]:
             del self._synced[k]
-        self.last_stats = {"listed": len(listing), "reused": reused,
-                           "downloaded": len(downloaded), "deleted": deleted}
+        self.last_stats = {"listed": len(listing), "reused": reused + len(copied),
+                           "downloaded": len(downloaded) - len(copied), "deleted": deleted}
         return live
 
     def read(self, key: str) -> bytes:

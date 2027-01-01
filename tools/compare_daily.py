@@ -64,7 +64,7 @@ def freeze(folder: Path) -> int:
     folder.mkdir(parents=True, exist_ok=True)
     home = worktree_setup.main_checkout(ddc.ROOT)
     deploy_lock = run_lock.lock_dir(ddc.ROOT).parent / ddc.DEPLOY_LOCK
-    cache = Path(__import__("os").environ.get("SMST_S3_CACHE") or ddc.ROOT.parent / "smst-s3-cache")
+    cache = Path(__import__("os").environ.get("SMST_S3_CACHE") or ddc.cache_home.folder(ddc.ROOT))
     wait = lambda: ddc.wait_for_others(home, deploy_lock, print, __import__("time").sleep,
                                        __import__("time").monotonic)
     wait()

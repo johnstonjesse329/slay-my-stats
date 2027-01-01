@@ -47,7 +47,7 @@ from collections import Counter
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parent.parent
-sys.path[:0] = [str(_REPO), str(_REPO / "infra" / "lambda" / "ingest")]
+sys.path[:0] = [str(_REPO), str(_REPO / "infra" / "lambda" / "ingest"), str(_REPO / "tools")]
 
 import run  # noqa: E402
 
@@ -236,8 +236,9 @@ def from_raw(path: str, steam_id: str) -> list[tuple[str, str, dict]]:
 
 def from_bucket(bucket: str) -> list[tuple[str, str, dict]]:
     """(<steam id>, label, run) for every player's raw uploads in the bucket."""
+    import blob_cache
     import handler
-    store = handler.S3Store(bucket)
+    store = blob_cache.attach(handler.S3Store(bucket), revalidate=True)
     runs: list[tuple[str, str, dict]] = []
     for key in store.list("ids/"):
         steam_id = key[len("ids/"):-len(".json.gz")]

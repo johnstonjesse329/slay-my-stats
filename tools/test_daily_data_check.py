@@ -1,10 +1,12 @@
 """daily_data_check.py on made-up data and a made-up S3 client."""
+import time
 import datetime as dt
 import gzip
 import hashlib
 import io
 import json
 import re
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -12,6 +14,7 @@ import pytest
 
 import check_published as cp
 import daily_data_check as ddc
+import install_s3_ledger
 import run as site_parser
 import run_lock
 import test_check_published as made
@@ -209,6 +212,13 @@ def use_rules(monkeypatch, *without):
     monkeypatch.setattr(cp, "BY_NAME", {r.name: r for r in rules})
 
 
+def install_ledger(tmp_path):
+    """The download ledger in the made-up home, installed and clean: the check fails without it."""
+    site = tmp_path / "home" / install_s3_ledger.SITE_PACKAGES
+    site.mkdir(parents=True)
+    install_s3_ledger.install(site, tmp_path / "ledger")
+
+
 @pytest.fixture(autouse=True)
 def quiet(monkeypatch, tmp_path, made_up_key):
     made_up_key.write_text(json.dumps(key()), encoding="utf-8")
@@ -217,6 +227,7 @@ def quiet(monkeypatch, tmp_path, made_up_key):
     use_rules(monkeypatch, "choice_gain")  # the made-up run has no such screen
     accepted = tmp_path / "accepted.json"
     accepted.write_text('{"accepted": []}', encoding="utf-8")
+    install_ledger(tmp_path)
     monkeypatch.setattr(ddc, "ACCEPTED", accepted)
     monkeypatch.setattr(ddc, "free_commit_gb", lambda: 100.0)  # not this machine's
     return accepted
@@ -317,6 +328,21 @@ def test_a_rule_that_checked_nothing_is_never_excused(tmp_path, monkeypatch, qui
     rc, shown, last, _ = run(tmp_path, bucket())
     assert (rc, last["verdict"], last["reason"]) == (1, "failed", "nothing checked: choice_gain")
     assert len(shown) == 1
+
+
+def test_a_repeated_download_fails_the_check(tmp_path):
+    site = tmp_path / "home" / install_s3_ledger.SITE_PACKAGES
+    import s3_ledger
+    db = s3_ledger._connect(str(tmp_path / "ledger" / s3_ledger.FILE))
+    with db:
+        db.executemany("INSERT INTO downloads VALUES (?, ?, ?, ?, ?, ?)",
+                       [(time.time(), "one.py", ddc.BUCKET, "raw/k", "e", 1)] * 2)
+    db.close()
+    rc, shown, last, _ = run(tmp_path, bucket())
+    assert (rc, last["verdict"]) == (1, "failed") and "downloaded more than once, by one.py" in last["reason"]
+    assert len(shown) == 1 and "raw/k" not in shown[0]
+    (site / "s3_ledger.py").unlink()
+    assert "not installed" in run(tmp_path, bucket())[2]["reason"]
 
 
 def test_a_change_during_the_download_is_fetched_again(tmp_path):

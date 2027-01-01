@@ -24,13 +24,16 @@ from pathlib import Path
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_REPO_ROOT))
 sys.path.insert(0, str(_REPO_ROOT / "infra" / "lambda" / "ingest"))
+sys.path.append(str(_REPO_ROOT / "tools"))
+import blob_cache
 import handler
 
 
 def main():
     args = sys.argv[1:]
     bucket = args[args.index("--bucket") + 1] if "--bucket" in args else None
-    store = handler.S3Store(bucket) if bucket else handler.DirStore(_REPO_ROOT / "local_data")
+    store = (blob_cache.attach(handler.S3Store(bucket), revalidate=True) if bucket
+             else handler.DirStore(_REPO_ROOT / "local_data"))
     if not handler.known_ids():
         sys.exit("No game data: card_data.json and relic_data.json are needed.")
 

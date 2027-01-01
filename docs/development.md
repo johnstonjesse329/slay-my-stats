@@ -412,15 +412,26 @@ uploads, and prints the cache's one-line count to stderr. Two processes may sync
 Windows refuses because the other process has it open is retried briefly. Frequently changing prefixes (`users/`,
 stats, indexes) are refused. `CachedStore` wraps `handler.S3Store` for tools written against it.
 
-The cache lives in `E:\GitHub repos\smst-s3-cache\<stage>\<key>` (a sibling of the repo, outside git;
-override with `SMST_S3_CACHE`). It is bulk data: keep it on E:, never C:. Deploy-time rebuild tools keep
+The cache lives in `E:\GitHub repos\smst-s3-cache\<stage>\<key>` (a sibling of the main checkout,
+whichever worktree or drive the tool runs from, outside git; override with `SMST_S3_CACHE`). It is bulk data: keep it on E:, never C:. Deploy-time rebuild tools keep
 reading live data, but `rebuild_profiles.py --measured` lists a player's `telemetry/<id>/` once and only
 fetches the logs that exist, instead of asking for one per stored run.
 
 The rebuild tools and data snapshots use a second cache, `tools/blob_cache.py` (default
-`smst-s3-cache\blobs` beside the checkout; override with `SMS_BLOB_CACHE`). It keeps what the tools
+`smst-s3-cache\blobs` beside the main checkout; override with `SMS_BLOB_CACHE`). It keeps what the tools
 download and what they write. An object is served from it when a listing shows it unchanged, or a
 GET conditional on its ETag says so (no download).
+
+The two caches read each other: `s3_cache.py` copies an object the blob cache holds at the listed
+version, and a store behind `blob_cache.attach` reads `raw/` and `telemetry/` from the `<stage>` folder.
+Other keys are not read from that folder (it keeps no metadata), so a `users/` file mirrored there is
+downloaded once more by a blob cache tool.
+
+`python tools/install_s3_ledger.py` puts `tools/s3_ledger.py` into `infra\.venv`. Each whole GetObject on
+the two data buckets is then recorded (time, script, bucket, key, ETag, size; no contents) in
+`smst-s3-cache\s3_downloads.sqlite`. The daily data check fails when an unchanged object was downloaded
+twice in the last two days, or the installed copy is missing or differs (run the installer again).
+Tests: `infra/tests/test_pc_downloads.py`.
 
 `tools/data_backup.py take prod` snapshots a data bucket (`raw/` listed only) under
 `D:\SlayMyStats\backups`, downloading only what changed since the cache saw it. `verify <snapshot>`
