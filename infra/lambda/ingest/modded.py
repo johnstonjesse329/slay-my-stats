@@ -22,6 +22,7 @@ MAX_STORED_IDS = 50
 KNOWN, UNKNOWN, NO_COVERAGE = "known", "unknown", "no coverage"
 _RUN_IDS = Path(__file__).with_name("run_ids.json")
 _run_ids = None
+MIN_RUN_IDS = 1000  # the real table holds over 2000; far fewer means a wrong or cut-off file
 # An ancient_choice entry records every option offered, not only relics. The game's own others: Neow's
 # modifier options and Blitz (by title table) and Orobas's locked third option (by key).
 _NOT_RELIC_TABLES = ("modifiers", "ascension")
@@ -45,14 +46,21 @@ def offered_relic(choice: dict) -> str | None:
     return name if name.startswith("RELIC.") else f"RELIC.{name}"
 
 
+def _table(doc) -> frozenset:
+    """A parsed run_ids.json as the table; ValueError unless it is a plausibly sized list of strings."""
+    if not isinstance(doc, list) or len(doc) < MIN_RUN_IDS or not all(isinstance(i, str) for i in doc):
+        raise ValueError("run_ids.json is not the run-ID table")
+    return frozenset(doc)
+
+
 def run_ids() -> frozenset | None:
-    """The second table, from the bundle; in the repo, cut on the spot. None when missing or unreadable:
+    """The second table, from the bundle; in the repo, cut on the spot. None when missing, unreadable or misshapen:
     then nothing is flagged, uploads and the nightly go on, and a "run_ids_failed" line says so (the
     health digest counts those)."""
     global _run_ids
     if _run_ids is None:
         try:
-            _run_ids = frozenset(json.loads(_RUN_IDS.read_text(encoding="utf-8")))
+            _run_ids = _table(json.loads(_RUN_IDS.read_text(encoding="utf-8")))
         except (OSError, ValueError) as e:
             error = e
             try:
@@ -60,7 +68,7 @@ def run_ids() -> frozenset | None:
                     raise error  # the bundle has no tools/ to cut it from
                 sys.path.append(str(Path(__file__).resolve().parents[3] / "tools"))
                 import build_run_ids
-                _run_ids = frozenset(build_run_ids.load())
+                _run_ids = _table(build_run_ids.load())
             except (OSError, ValueError, ImportError, IndexError) as e2:
                 _run_ids = frozenset()
                 print(json.dumps({"run_ids_failed": type(e2).__name__, "detail": str(e2)[:200]}))
@@ -77,9 +85,10 @@ def gameplay_mod(data: dict) -> bool:
 
 
 def ids_of(data: dict) -> set:
-    """Every ID the run file names, as a key or a value, placeholders (NONE, DEPRECATED...) aside."""
+    """Every ID the run file names, as a key or a value, placeholders (NONE, DEPRECATED...) aside. The
+    seed is the player's own text, so it is not read."""
     found = set()
-    todo = [v for k, v in data.items() if not str(k).startswith("slay_my_stats_") and k != "telemetry"]
+    todo = [v for k, v in data.items() if not str(k).startswith("slay_my_stats_") and k not in ("telemetry", "seed")]
     while todo:
         x = todo.pop()
         if type(x) is str:

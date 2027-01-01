@@ -6,6 +6,7 @@ and through the daily data check's rule. The tables are made up, so no game data
 """
 import contextlib
 import copy
+import hashlib
 import io
 import json
 import subprocess
@@ -27,6 +28,7 @@ from number_checks import base, site_files  # noqa: E402
 from test_ingest import NOW, PAL_ID, STEAM_ID, Uploads, body_of, minimal_run, named  # noqa: E402
 
 RUN_IDS = modded.run_ids  # the real loader, before Tables replaces it
+KNOWN_IDS = handler.known_ids
 T = 1700000001
 SHOP_BUILD = "v0.99.1"
 
@@ -190,6 +192,45 @@ class Reader(Tables, unittest.TestCase):
                 mock.patch.object(modded, "run_ids", side_effect=AssertionError("read")):
             self.assertEqual(modded.classify(clean_run()), (modded.KNOWN, set()))
 
+    def test_a_misshapen_run_id_table_is_treated_as_missing(self):
+        d, _, _ = planted("potion")
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        table = Path(folder.name) / "run_ids.json"
+        many = [f"CARD.N{i}" for i in range(2000)]
+        for name, doc in (("null", None), ("a dict", {"ids": {"CARD": many}}), ("a number", 7),
+                          ("non-strings", many + [1]), ("unhashable", many + [{}]), ("too small", ["CARD.REAL"])):
+            table.write_text(json.dumps(doc), encoding="utf-8")
+            said = io.StringIO()
+            with self.subTest(name), mock.patch.object(modded, "_run_ids", None), \
+                    mock.patch.object(modded, "_RUN_IDS", table), \
+                    mock.patch.dict("os.environ", {"AWS_LAMBDA_FUNCTION_NAME": "x"}), \
+                    mock.patch.object(modded, "run_ids", RUN_IDS), contextlib.redirect_stdout(said):
+                self.assertEqual(modded.offgame_ids(d), [])
+                self.assertEqual(health.failure_keys(said.getvalue()), ["run_ids_failed"])
+        table.write_text(json.dumps(many), encoding="utf-8")
+        with mock.patch.object(modded, "_run_ids", None), mock.patch.object(modded, "_RUN_IDS", table):
+            self.assertEqual(RUN_IDS(), frozenset(many))
+
+    def test_a_typed_seed_that_looks_like_an_id_is_not_read(self):
+        for seed in ("ACT.3", "CARD.MY_SEED"):
+            self.assertEqual(modded.offgame_ids(clean_run() | {"seed": seed}), [], seed)
+
+    def test_the_in_repo_table_knows_the_builds_and_the_digest_leaves_them_out(self):
+        """What the rebuild and patch tools decide holds with, without a bundled known_ids.json."""
+        import build_known_ids
+        d, _, _ = planted("potion", build_id="v9.9.9")
+        deck, _, _ = planted("deck", build_id="v9.9.9")
+        load = lambda with_builds=False: sorted(KNOWN if with_builds else EXTRA)
+        with mock.patch.object(build_known_ids, "load", load), mock.patch.object(handler, "_known", None), \
+                mock.patch.object(handler, "_KNOWN_IDS", Path("no/such")), \
+                mock.patch.object(handler, "known_ids", KNOWN_IDS):
+            self.assertEqual(modded.offgame_ids(d), [])
+            self.assertEqual(handler.unknown_ids(deck), set())
+            self.assertEqual(handler.table_ids(), EXTRA)
+            form = json.dumps(sorted(EXTRA), separators=(",", ":")).encode()
+            self.assertEqual(handler.known_ids_digest(), hashlib.sha256(form).hexdigest())
+
     def test_no_coverage_is_its_own_outcome(self):
         d, made, _ = planted("potion", build_id="v9.9.9")
         self.assertEqual(modded.classify(d), (modded.NO_COVERAGE, {made}))
@@ -329,6 +370,13 @@ class Deploy(unittest.TestCase):
             (root / "game_ids.json").write_text('["CARD.A", "CARD.B"]', encoding="utf-8")
             after = deploy.profile_rebuild_inputs()
         self.assertEqual([k for k in after if before[k] != after[k]], ["run_ids_sha256"])
+
+    def test_a_changed_run_id_table_is_more_than_a_patch(self):
+        """A held run is replayed by a rebuild only, so such a release must not be only patched."""
+        live = {"parser_version": 1, "known_ids_sha256": "k", "derivation": 4, "stats_layout": "1",
+                "run_ids_sha256": "a"}
+        self.assertTrue(deploy.patch_only(live, live | {"parser_version": 2}))
+        self.assertFalse(deploy.patch_only(live, live | {"parser_version": 2, "run_ids_sha256": "b"}))
 
     def test_the_export_borrows_game_ids_the_main_checkout_does_not_ignore(self):
         main = self.folder()

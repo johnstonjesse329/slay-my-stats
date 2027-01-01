@@ -1027,7 +1027,7 @@ def _marker_gate(store, manifest, known: str) -> tuple | None:
         return s3, etag, None
     old = previous if isinstance(previous, dict) else {}
     owed = (old.get("patch_owed") == inputs and old.get("parser_version") == manifest["old_parser"]
-            and all(old.get(k) == inputs[k] for k in ("derivation", "stats_layout")))
+            and all(old.get(k) == inputs.get(k) for k in ("derivation", "stats_layout", "run_ids_sha256")))
     rolled = bool(old.get("rolled_back")) and all(old.get(k) == v for k, v in inputs.items())
     if not mine or old.get("reason") == deploy.UNFINISHED or not (owed or rolled):
         raise Stop("not stamped: the deploy's rebuild marker does not show this code as deployed "
@@ -1063,7 +1063,7 @@ def stamp(store, manifest, journal=None) -> tuple[int, int, bool]:
     if manifest["parser"] != handler.run.PARSER_VERSION:
         raise Stop("the manifest was planned with another parser")
     marker = store.etag(rebuild_scope.SIDECAR_KEY)
-    ctx = rebuild_scope.Context(manifest["parser"], handler.known_ids_digest(), handler.known_ids())
+    ctx = rebuild_scope.Context(manifest["parser"], handler.known_ids_digest(), handler.table_ids())
     if ctx.new_hash is None:
         raise Stop("no known-ID table here, so nothing can be stamped")
     gate = _marker_gate(store, manifest, ctx.new_hash)

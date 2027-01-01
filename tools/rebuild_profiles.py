@@ -411,7 +411,7 @@ def plan_scoped(store, players: dict, targets: list, workers: int, dry_run: bool
     every profile that can be skipped (not on a dry run). A skip whose summary changed since it was read
     is rebuilt instead, so it is never marked current over an upload that arrived after the scan."""
     old_hash, old_ids = rebuild_scope.read_sidecar(store)
-    ctx = rebuild_scope.Context(run.PARSER_VERSION, handler.known_ids_digest(), handler.known_ids(), old_hash, old_ids,
+    ctx = rebuild_scope.Context(run.PARSER_VERSION, handler.known_ids_digest(), handler.table_ids(), old_hash, old_ids,
                                 run_ids=modded.run_ids() or frozenset())
 
     def decide(steam_id):
@@ -614,7 +614,7 @@ def main():
         print("Left out of those, by reason: " + ", ".join(f"{why} {n}" for why, n in sorted(reasons.items())) + ".")
     if scoped and not dry_run and not failed:
         # Every profile now carries the current table: the next deploy compares against it.
-        rebuild_scope.write_sidecar(store, handler.known_ids_digest(), handler.known_ids())
+        rebuild_scope.write_sidecar(store, handler.known_ids_digest(), handler.table_ids())
     print(f"{rebuilt} profile(s) {'would be ' if dry_run else ''}rebuilt with parser v{run.PARSER_VERSION}.")
     if rebuilt and not dry_run:
         print("Now run tools/rebuild_stats.py" + (f" --bucket {bucket}" if bucket else "") + " to recount the site stats.")

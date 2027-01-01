@@ -1454,14 +1454,14 @@ ALLOW_REBUILD = "--allow-rebuild"
 
 def patch_only(marker, inputs: dict) -> bool:
     """A clean (or patch_owed) marker, a newer parser (not below an owed one), and the same log reading,
-    stats layout and known IDs: what tools/patch_runs.py can bring up to date without a rebuild."""
+    stats layout, known IDs and run IDs: what tools/patch_runs.py can bring up to date without a rebuild."""
     if not isinstance(marker, dict) or marker.get("rolled_back") or marker.get("reason") == UNFINISHED:
         return False
     live, new = marker.get("parser_version"), inputs.get("parser_version")
     return (type(live) is int and type(new) is int and new > live
             and new >= marker.get("patch_owed", {}).get("parser_version", new)   # lower than owed is an undo
             and marker.get("known_ids_sha256") == inputs.get("known_ids_sha256")   # held runs need a rebuild
-            and all(marker.get(k) == inputs.get(k) for k in ("derivation", "stats_layout")))
+            and all(marker.get(k) == inputs.get(k) for k in ("derivation", "stats_layout", "run_ids_sha256")))
 
 
 def rebuild_reason(argv: list) -> str:

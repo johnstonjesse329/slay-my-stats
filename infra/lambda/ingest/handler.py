@@ -772,7 +772,7 @@ def known_ids() -> frozenset | None:
             try:
                 sys.path.append(str(Path(__file__).resolve().parents[3] / "tools"))
                 import build_known_ids
-                _known = frozenset(build_known_ids.load())
+                _known = frozenset(build_known_ids.load(with_builds=True))
             except (OSError, ValueError, ImportError, IndexError):
                 _known = frozenset()
     return _known or None
@@ -2317,10 +2317,17 @@ def _total(doc: dict) -> int:
     return sum(len(ts) for ts in doc.get("months", {}).values())
 
 
+def table_ids() -> frozenset | None:
+    """The known IDs without the BUILD.* entries: the one form the digest, the stamps and the
+    scoped-rebuild sidecar use. The builds only feed the hold decision (known_ids)."""
+    known = known_ids()
+    return frozenset(k for k in known if not k.startswith("BUILD.")) if known else None
+
+
 def known_ids_digest() -> str | None:
     """sha256 of the known-ID table as the deploy hashes it (tools/deploy.py profile_rebuild_inputs):
-    the sorted list, compact JSON. None without a table."""
-    known = known_ids()
+    the sorted list without builds, compact JSON. None without a table."""
+    known = table_ids()
     return hashlib.sha256(json.dumps(sorted(known), separators=(",", ":")).encode()).hexdigest() if known else None
 
 
