@@ -192,7 +192,7 @@ def test_a_right_page_passes_every_rule(party):
     results = judge(party)
     assert {name: (bad, unjudged) for name, (_, bad, unjudged) in results.items() if bad or unjudged} == {}
     nothing = {name for name, (n, _, _) in results.items() if not n}
-    assert nothing == ({"log_support"} if party == 1 else set())
+    assert nothing == {"log_unsettled"} | ({"log_support"} if party == 1 else set())
 
 
 ROW, REC = ("measured", 0), ("records",)
@@ -548,6 +548,19 @@ def test_a_log_with_no_hp_change_of_the_player_is_judged_by_the_hp_it_opens_and_
         assert any("HP lost" in field for field, _, _ in mod_log.rule_taken(run)[1]) is failed
 
 
+def test_the_hp_a_fight_opens_and_closes_on_does_not_vouch_for_the_breakdown():
+    events = [(e["f"], e["k"], e["a"]) for e in solo_events() if not (e["k"] == "hp" and e["a"]["c"] == "P")
+              and not (e["k"] == "recv" and e["a"].get("t") == "P")]
+    events[0] = (0, "fight0", {"enc": ENC, "hp": 66})
+    events[-1] = (0, "fight1", {"hp": 41})
+    events = numbered(events)
+    source = doc(1)
+    source["map_point_history"][0][0]["player_stats"][0]["damage_taken"] = 25
+    page = solo_page()
+    run = cp.Run(page, source, 0, cp.facts_of(events, 0, source, source), None, raw_log=events)
+    assert any("misses damage" in field for field, _, _ in mod_log.rule_taken(run)[1])
+
+
 def test_a_breakdown_published_over_a_log_that_misses_damage_fails():
     events = numbered([(e["f"], e["k"], e["a"]) for e in solo_events()])
     source = doc(1)
@@ -565,7 +578,7 @@ def test_a_breakdown_published_over_a_log_that_misses_damage_fails():
 
 
 def test_what_was_lost_outside_the_fight_excuses_only_that_much():
-    def short(taken, before=0, closed=True, after=(), blow=False, file_damage=0):
+    def short(taken, before=0, closed=True, after=(), blow=False, file_damage=0, row=None):
         events = [("fight0", {"enc": ENC, "hp": 50}),
                   ("snap", {"creatures": [{"you": True, "hp": 50}]}),
                   ("recv", {"by": "Nibbit", "t": "P", "unb": taken, "blk": 0})]
@@ -578,13 +591,38 @@ def test_what_was_lost_outside_the_fight_excuses_only_that_much():
         source["map_point_history"][0].insert(0, {"player_stats": [{"current_hp": 50 + before, "max_hp": 80}]})
         source["map_point_history"][0][1]["player_stats"][0]["damage_taken"] = file_damage
         run = cp.Run(solo_page(), source, 0, cp.facts_of(events, 0, source, source), None, raw_log=events)
-        return mod_log.breakdown_short(run, fight, 2, taken)
+        return mod_log.breakdown_short(run, fight, 2, row or taken)
 
     assert not short(6, before=5, closed=False, file_damage=11)
     assert short(6, before=1, file_damage=16)
     assert not short(6, after=[("hp", {"c": "P", "d": -4, "hp": 40})], file_damage=10)
     assert not short(6, closed=False, blow=True, file_damage=10)
     assert short(6, closed=False, blow=True, file_damage=19)
+    # a second death's overkill counts too, or it would cover for damage the log lacks
+    again = [("hit", {"by": "Nibbit", "t": "P", "unb": 5, "ovk": 8}), ("die", {"c": "P"})]
+    assert not short(6, closed=False, after=again, blow=True, file_damage=15, row=19)
+    assert short(6, closed=False, after=again, blow=True, file_damage=17, row=19)
+
+
+def test_a_floor_listed_as_unsettled_must_be_one_the_log_cannot_settle():
+    source = doc(1)
+    source["map_point_history"][0][0]["rooms"][0]["turns_taken"] = 2
+
+    def bad(events, floor=1, row=False):
+        page = {**solo_page(), "logUnsettled": [floor]}
+        if not row:
+            page["measured"] = []
+        events = numbered(events)
+        run = cp.Run(page, source, 0, cp.facts_of(events, 0, source, source), None, raw_log=events)
+        return [expected for _, _, expected in mod_log.rule_unsettled(run)[1]]
+
+    clean = [(e["f"], e["k"], e["a"]) for e in solo_events()]
+    clean[-1] = (0, "fight1", {"round": 2})
+    assert bad(clean) == ["the log settles this fight"]
+    assert bad(clean, row=True) == ["has a measured row"]
+    assert bad(clean, floor=9) == ["not a fight floor"]
+    assert bad(clean[:-1]) == []  # cut off
+    assert bad(clean + clean) == []  # logged twice, met once
 
 
 def test_a_power_played_again_without_returning_to_hand_was_taken_back():
