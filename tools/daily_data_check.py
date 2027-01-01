@@ -1168,8 +1168,10 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
                         scoped_check.move(index["agg"], name, ts, contribs[name].pop(ts), -1, judged["owned"])
                     scoped_check.forget(index, name, ts)
                 index["seconds"] = baseline["seconds"]
-                # a rule's hash moves only once it has judged every run
-                index["hashes"] = {**baseline["hashes"], **{n: judged["hashes"][n] for n in rejudged}}
+                # a rule's hash moves only once it has judged every run. A rejected one must match no code, not even
+                # the old: runs recorded now lack its figures, so reverting the change must still rebuild it
+                index["hashes"] = {**baseline["hashes"], **dict.fromkeys(judged["changed_rules"] - rejudged, "rejected"),
+                                   **{n: judged["hashes"][n] for n in rejudged}}
                 index["sources"] = {**baseline.get("sources", {}), **scoped_check.rule_sources(rejudged)}
                 index["failed_empty"] = failed_empty
                 index["failed_rules"] = failed_rules

@@ -896,12 +896,11 @@ def test_a_changed_rule_catches_an_old_wrong_number_as_a_full_check_does(tmp_pat
 def test_a_changed_rule_that_crashes_stays_moved(tmp_path, monkeypatch):
     real = cp.BY_NAME["hp_entering"].fn
     baseline(tmp_path, bucket())
-    old_hash = stored(tmp_path)["hashes"]["hp_entering"]
     with_fn(monkeypatch, "hp_entering", broken_rule)
     for _ in range(2):  # rerun each time until it answers
         rc, _, _, text, _ = run(tmp_path, bucket(), bare=True)
         assert rc == 1 and "checking these rules over every run" in text, text
-        assert stored(tmp_path)["hashes"]["hp_entering"] == old_hash
+        assert stored(tmp_path)["hashes"]["hp_entering"] == "rejected"
     with_fn(monkeypatch, "hp_entering", real)
     assert run(tmp_path, bucket(), bare=True)[0] == 0
 
@@ -1008,8 +1007,28 @@ def test_a_rejected_rerun_keeps_the_stored_figures_and_hash(tmp_path, monkeypatc
         with_fn(monkeypatch, "hp_entering", broken_rule if how == "crash" else few)
     assert run(tmp_path, bucket(), bare=True)[0] == 1
     after = stored(tmp_path)
-    assert after["hashes"]["hp_entering"] == "old" and after["agg"]["tally"] == {("made", "up"): 1}
+    assert after["hashes"]["hp_entering"] == "rejected" and after["agg"]["tally"] == {("made", "up"): 1}
     assert scoped_check.load_contrib(folder(tmp_path), made.SLUG) == runs
+
+
+def test_a_run_added_while_a_rerun_was_rejected_is_counted_after_a_revert(tmp_path, monkeypatch):
+    def tallying(run):
+        run.tally["made up"] += 1
+        return 1, []
+
+    monkeypatch.setattr(scoped_check, "TALLIED", ("hp_entering",))
+    with_fn(monkeypatch, "hp_entering", tallying)
+    baseline(tmp_path, bucket())
+    with_fn(monkeypatch, "hp_entering", few)
+    assert run(tmp_path, bucket(second()), bare=True)[0] == 1
+    with_fn(monkeypatch, "hp_entering", tallying)
+    assert run(tmp_path, bucket(second()), bare=True)[0] == 0
+    install_ledger(tmp_path / "full")
+    assert run(tmp_path / "full", bucket(second()), "--all")[0] == 0
+    daily, full = stored(tmp_path), stored(tmp_path / "full")
+    assert daily["agg"]["tally"] == full["agg"]["tally"]
+    assert (scoped_check.load_contrib(folder(tmp_path), made.SLUG)
+            == scoped_check.load_contrib(folder(tmp_path / "full"), made.SLUG))
 
 
 def test_every_binding_of_a_name_and_every_setting_moves_the_hash(tmp_path, monkeypatch):
