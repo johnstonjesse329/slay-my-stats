@@ -74,8 +74,8 @@ More (local uploads, previews, the build tools) in [docs/development.md](docs/de
 
 ## Deploys
 
-Releases go through `tools/golive.py`, never a hand-typed push: see
-[Releasing](docs/development.md#releasing) and [Deploying](docs/development.md#deploying).
+Deploys go through `tools/ship.py` and releases, never a hand-typed push: see
+[Deploying](docs/development.md#deploying) and the [releases](docs/development.md#releases).
 
 ## Docs
 
