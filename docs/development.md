@@ -221,32 +221,35 @@ The commands and their rules are in the file's docstring.
 
 ### Checking numbers
 
-`tools/daily_data_check.py` checks the live numbers. With no arguments (the 05:15 task) it checks every run with
-every rule. `--changed` judges only the runs that are new or changed since the last passing check, and does not open
-the files of other runs.
+`tools/daily_data_check.py` checks the live numbers. With no arguments (the 05:15 task) it judges the runs that are
+new, changed or still failing, runs every site-wide rule over every run and compares every stored total. It checks
+every run with every rule instead, and says why, when there is no baseline or a rule's hash moved (its code, or an
+input or game data file it reads). `--all` does that by hand. `--changed` and `--runs` are for after a patch: they do
+not open the files of other runs.
 
 | Command | Checks |
 | --- | --- |
-| `python tools/daily_data_check.py` or `... --all` | every run; stores the baseline of the runs that pass |
+| `python tools/daily_data_check.py` | new, changed and failing runs, all site-wide rules and stored totals |
+| `... --all` | every run; stores the baseline of the runs that pass |
 | `... --changed` | new and changed runs |
 | `... --all --rules NAME ...` | every run, those rules only |
 | `... --runs SLUG:TS ...` or `--runs-file FILE` (`--stage gamma`) | those runs |
 
-- With no baseline `--changed` checks every run once and records the runs that pass.
+- With no baseline the daily check and `--changed` check every run once and records the runs that pass.
 - The baseline records each passing run. A failing run, and a failing total, is judged again next time. `--runs`
   leaves the baseline alone and writes `last_runs.json`, not `last.json`.
 - `tools/patch_runs.py` `apply`, `stamp` and `undo` with `--bucket` start a `--runs` check of the runs they touched
   and do not wait for it. Any other tool that changes numbers can run the same command.
 - Site totals, the pick and event totals, the player list, the co-op copies and the build-wide shop figures are
   checked by difference: stored per-run counts, less a changed run's old ones, plus its new ones.
-- Every scoped report names the site-wide rules it did not check (`site-wide rules not checked:`), those run again
+- Every `--changed` and `--runs` report names the site-wide rules it did not check (`site-wide rules not checked:`), those run again
   and those carried as still failing, on a pass too.
 - A failed stored total (not the shop figures `shop_replay`, `card_replay`, `shop_log` and `card_verdict`, which
   show as `not checked`) whose stored counts are out of date stays failing until it is compared and passes.
 - A failure of a per-run rule that names no run and no known player holds no run back. It is listed on every scoped
   report with its count and date, and only an `--all` check that runs the rule and passes clears it.
 - Rules with no scoped form are printed on every scoped run as `not run in scoped mode` with the time they took in the
-  last full check. Only `--all` runs them. One that failed is the exception: it stays failing, listed with its
+  last full check. The daily check and `--all` run them. One that failed is the exception: it stays failing, listed with its
   finding count and the date it was last judged, and is run over every run again only when its code, its inputs or
   any downloaded file (or vote count) changes (or the game source, for `game_values` and `debuff_list`), or with
   `--all`.
@@ -256,7 +259,12 @@ the files of other runs.
 - Under pytest the check refuses to start without a made-up client and temporary folders.
 
 Rule code hashes are kept in `local_data/daily_data_check/rule_parts.json` while no Python or input file
-changes; `--all` works them out again.
+changes; a check of every run works them out again.
+
+Memory: after waiting for the daily tests and any deploy, the check reads the free commit memory. A check of every
+run needs about 8 GB with one worker and 0.2 GB for each further one; any other check needs 3.5 GB and 0.5 GB for
+each further one. It uses as many of its 6 workers as fit, and fails with the free and needed amounts when not even
+one fits. A crash is logged with its traceback as file, line and function only.
 
 The code is `tools/scoped_check.py`.
 
@@ -371,7 +379,7 @@ only the files the check reads, through the S3 cache. That covers the runs, prof
 files, seed and co-op files and the mod pack. It also writes `listing.json` (when each `users/`, `raw/` and `mod/`
 key last changed; it names private folders and stays in the scratch data folder) and `votes.json` (the live
 feedback table's counters and row counts, with no player, name or text). If the table can't be read, the `votes`
-rule is skipped and the rest runs. It waits for the daily test run and for a deploy to end. In `--all` the rules
+rule is skipped and the rest runs. It waits for the daily test run and for a deploy to end. In a check of every run the rules
 share a 10 minute limit; a rule over 30 s is named as slow without an alert. The log (`<date>.log`, the last 14)
 and `last.json` are in the repo folder's `local_data/daily_data_check/`. It shows a popup for:
 

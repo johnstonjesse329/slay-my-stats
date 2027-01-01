@@ -1,6 +1,6 @@
-"""The daily data check over only the runs that are new or changed, or over a named list of runs.
+"""The data check over only the runs that are new or changed, or over a named list of runs.
 
-daily_data_check.py is the command; this is what it runs for --changed and --runs. Nothing here has its own
+daily_data_check.py is the command; this is what it runs with no arguments and for --changed and --runs. Nothing here has its own
 rules: it hands check_published and tools/number_checks the files of the chosen runs only.
 
 The baseline (local_data/daily_data_check/baseline/) is what the last check saw of the runs that passed it
@@ -15,7 +15,8 @@ How each rule is run:
 - STORED rules compare published totals with the stored per-run counts, less the old count of each changed
   run, plus its new one;
 - the build-wide shop figures (TALLIED) are the stored per-run tallies, changed the same way;
-- every other rule is not run, and is named with the time it took in the last full check. One that did not pass
+- the daily check runs every other rule over every run, and compares every stored total, each time;
+- for --changed and --runs every other rule is not run, and is named with the time it took in the last full check. One that did not pass
   the last time it ran is the exception: it stays failing, and is run over every run again when its code or
   anything it could read changes (see remember and data_stamp).
 """
@@ -886,10 +887,11 @@ def _tally_findings(agg: dict, touched: list, rules: set, checked) -> list:
 
 
 def judge(folder: Path, work: Path, data: Path, etags: dict, baseline, explicit: dict | None,
-          workers: int, link, say) -> dict:
+          workers: int, link, say, daily: bool = False) -> dict:
     """One scoped check of the downloaded `data`. `baseline` is the stored index or None (only with an explicit
     list); `explicit` {slug: {ts}} or None for the runs new or changed since the baseline. Returns checked,
-    passed, found, the runs chosen, and what saving the baseline takes."""
+    passed, found, the runs chosen, and what saving the baseline takes. `daily` also runs every site-wide rule
+    over every run and compares every stored total."""
     import check_published as cp
     before = baseline or empty_index()
     if baseline is None:  # an explicit list with no baseline: find the files of the named players only
@@ -926,8 +928,11 @@ def judge(folder: Path, work: Path, data: Path, etags: dict, baseline, explicit:
     failed = set(index.get("failed_rules", {})) & set(cp.BY_NAME)
     again, unpassed = {n for n in failed if not _same_answer(
         n, index.get("judged", {}).get(n), hashes[n], stamp, explicit is not None)}, set()
+    if daily:
+        again = set(unscoped_rules())
     if again:
-        say(f"running again, over every run, as their code or data changed: {', '.join(sorted(again))}")
+        why = "site-wide rules, over every run" if daily else "again, over every run, as their code or data changed"
+        say(f"running {why}: {', '.join(sorted(again))}")
         c, p, f = cp.check(data, None, again, None, workers)
         unpassed = set(cp.unchecked(again, c, check_least=True))
         mine = lambda k: (k[1] if isinstance(k, tuple) else k) in again
@@ -969,8 +974,8 @@ def judge(folder: Path, work: Path, data: Path, etags: dict, baseline, explicit:
             contribs[pkey] = mine
         totals_file_moved = any(before["keys"].get(k) != etags.get(k) for k in TOTALS_FILES)
         recheck = before.get("recheck_totals", False)  # a total failed last time: compare it again
-        if moved or totals_file_moved or recheck:
-            if not moved or recheck:  # a recount with no run changed: every stored tally
+        if daily or moved or totals_file_moved or recheck:
+            if daily or not moved or recheck:  # a recount with no run changed: every stored tally
                 touched.append(agg.get("tally", {}))
             _stored_findings(data, index, agg, stored & set(STORED), checked, passed, found)
             found += _tally_findings(agg, touched, stored, checked)
@@ -1001,11 +1006,11 @@ def site_wide_lines(checked, again: set, carried: set, stale: list) -> list:
     return lines
 
 
-def report_lines(result: dict, baseline) -> list:
-    """What a scoped check did not look at."""
+def report_lines(result: dict, baseline, daily: bool = False) -> list:
+    """What a scoped check did not look at. A daily one ran every site-wide rule."""
     seconds = (baseline or {}).get("seconds", {})
     took = lambda n: f"{seconds[n]:.1f} s in the last full check" if n in seconds else "time not measured"
-    lines = [f"not run in scoped mode: {n} ({took(n)})" for n in unscoped_rules()]
+    lines = [f"not run in scoped mode: {n} ({took(n)})" for n in unscoped_rules() if not daily]
     command = "python tools/daily_data_check.py --all"
     if baseline is not None:
         command += f" --rules {' '.join(result['stale_stored'])}"

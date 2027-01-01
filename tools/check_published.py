@@ -174,6 +174,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import zlib
 from collections import Counter, defaultdict
 from bisect import bisect_left, bisect_right
@@ -305,6 +306,7 @@ LEDGER = "ledger"  # key of the informational counts of the energy ledger
 FINAL = "final"  # key of the informational counts of the facts a final version must hold
 SKIPPED = "skipped"  # (SKIPPED, rule, reason): what a rule could not run on
 SECONDS = "seconds"  # (SECONDS, rule): time spent in the rule, over all workers
+TRACEBACK = "traceback"  # (TRACEBACK, rule, frames): where a rule that could not run raised
 CRASHED = "could not run"  # (CRASHED, rule, type and place): players or runs the rule raised on
 UNFINISHED = "unfinished"  # (UNFINISHED, rule): the time budget ran out before the rule was done
 RUN_TALLY = "run tally"  # key in check's `keep` of {ts: one run's tally}, for the scoped daily check
@@ -5568,11 +5570,11 @@ def _timed(checked, name, call, *args):
 
 
 def _crashed(checked, name, e):
-    """Counts a rule as not run. Type and place only: a message may hold a private folder name."""
-    tb = e.__traceback__
-    while tb.tb_next:
-        tb = tb.tb_next
-    checked[CRASHED, name, f"{type(e).__name__} at {Path(tb.tb_frame.f_code.co_filename).name}:{tb.tb_lineno}"] += 1
+    """Counts a rule as not run. Type and places only: a message may hold a private folder name."""
+    frames = traceback.extract_tb(e.__traceback__)
+    kind = "out of memory (MemoryError)" if isinstance(e, MemoryError) else type(e).__name__
+    checked[CRASHED, name, f"{kind} at {Path(frames[-1].filename).name}:{frames[-1].lineno}"] += 1
+    checked[TRACEBACK, name, " > ".join(f"{Path(f.filename).name}:{f.lineno} in {f.name}" for f in frames)] += 1
 
 
 @contextlib.contextmanager

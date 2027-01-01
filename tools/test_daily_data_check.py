@@ -218,6 +218,7 @@ def quiet(monkeypatch, tmp_path, made_up_key):
     accepted = tmp_path / "accepted.json"
     accepted.write_text('{"accepted": []}', encoding="utf-8")
     monkeypatch.setattr(ddc, "ACCEPTED", accepted)
+    monkeypatch.setattr(ddc, "free_commit_gb", lambda: 100.0)  # not this machine's
     return accepted
 
 

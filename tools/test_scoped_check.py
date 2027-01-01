@@ -81,6 +81,7 @@ def quiet(monkeypatch, tmp_path, made_up_key):
     accepted = tmp_path / "accepted.json"
     accepted.write_text('{"accepted": []}', encoding="utf-8")
     monkeypatch.setattr(ddc, "ACCEPTED", accepted)
+    monkeypatch.setattr(ddc, "free_commit_gb", lambda: 100.0)  # not this machine's
 
 
 def folder(tmp_path):
@@ -568,15 +569,114 @@ def test_a_failed_total_with_a_stale_hash_stays_failing_until_compared_and_passi
     assert (rc, result["verdict"]) == (0, "passed") and "still failing" not in text, text
 
 
-def test_no_arguments_judges_every_run_and_rule_and_stores_the_baseline(tmp_path, monkeypatch):
-    whole_rule(monkeypatch, ["ok"])
+def test_the_daily_check_runs_every_site_wide_rule_and_total_without_reading_old_runs(tmp_path, monkeypatch):
+    state = ["ok"]
+    whole_rule(monkeypatch, state)
+    compared = []
+    real = cp.compare_totals
+    monkeypatch.setattr(cp, "compare_totals", lambda *a: (compared.append(1), real(*a))[1])
     baseline(tmp_path, bucket())
-    for _ in range(2):  # with a baseline and nothing changed, still everything
-        rc, result, _, text, _ = run(tmp_path, bucket(second()), bare=True)
-        assert (rc, result["mode"], result["verdict"]) == (0, "all", "passed"), text
-        assert "read 2 runs" in text and "baseline stored" in text and "whole_thing" in text, text
-        assert "not run in scoped mode" not in text and "site-wide rules not checked" not in text, text
-    assert "judged 0 runs" in run(tmp_path, bucket(second()))[3]
+    for _ in range(2):  # nothing changed, and still every site-wide rule and total
+        compared.clear()
+        rc, result, _, text, _ = run(tmp_path, bucket(), bare=True)
+        assert (rc, result["mode"], result["verdict"]) == (0, "daily", "passed"), text
+        assert "running site-wide rules, over every run: whole_thing" in text and compared, text
+        assert "judged 0 runs" in text and "baseline stored" in text, text
+        assert "not checked" not in text and "not run in scoped mode" not in text, text
+        assert result["not_checked"] == [] and result["site_wide"] == [], result
+    state[0] = "bad"  # nothing changed at all
+    rc, result, _, text, _ = run(tmp_path, bucket(), bare=True)
+    assert (rc, result["failures_by_rule"]) == (1, {"whole_thing": 1}), text
+    state[0] = "ok"
+    assert run(tmp_path, bucket(second()), bare=True)[1]["verdict"] == "passed"
+    rc, result, _, text, _ = run(tmp_path, bucket(second(wrong=True)), bare=True)
+    assert (result["mode"], result["failures_by_rule"]) == ("daily", {"hp_entering": 1}), text
+    assert "judged 1 runs" in run(tmp_path, bucket(second(wrong=True)), bare=True)[3]  # still failing
+
+
+def test_the_daily_check_without_a_baseline_checks_every_run(tmp_path):
+    rc, result, _, text, _ = run(tmp_path, bucket(), bare=True)
+    assert (rc, result["mode"]) == (0, "all") and ddc.FIRST_RUN in text and "baseline stored" in text, text
+
+
+def test_the_daily_check_checks_every_run_when_a_rule_hash_moved(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "made_up.json").write_text("1", encoding="utf-8")
+    monkeypatch.setattr(scoped_check, "ROOT", repo)
+    rule = replace(cp.BY_NAME["hp_entering"], needs=("made_up.json",))
+    monkeypatch.setattr(cp, "RULES", [rule if r.name == rule.name else r for r in cp.RULES])
+    monkeypatch.setitem(cp.BY_NAME, rule.name, rule)
+    baseline(tmp_path, bucket())
+    (repo / "made_up.json").write_text("22", encoding="utf-8")
+    rc, result, _, text, opened = run(tmp_path, bucket(), bare=True)
+    assert (rc, result["mode"]) == (0, "all") and opened, text
+    assert "rules changed since the last full check: hp_entering (input file changed: made_up.json)" in text, text
+    assert run(tmp_path, bucket(), bare=True)[1]["mode"] == "daily"
+
+
+@pytest.mark.parametrize("free, says", [(4.6, "3 of 6 workers"), (3.6, "1 of 6 workers"), (64.0, "6 of 6 workers")])
+def test_fewer_workers_when_memory_is_short(tmp_path, monkeypatch, free, says):
+    baseline(tmp_path, bucket())
+    used = []
+    real = scoped_check.judge
+    monkeypatch.setattr(scoped_check, "judge", lambda *a: (used.append(a[6]), real(*a[:6], 0, *a[7:]))[1])
+    monkeypatch.setattr(ddc, "free_commit_gb", lambda: free)
+    monkeypatch.setattr(ddc, "WORKERS", 6)
+    s3 = FakeS3(bucket())
+    clock = Clock()
+    assert ddc.main([], client=s3, popup=lambda *a: None, workers=6, home=tmp_path / "home",
+                    cache_root=tmp_path / "cache", sleep=clock.sleep, clock=clock,
+                    deploy_lock=tmp_path / "deploy.lock", db=FakeDB()) == 0
+    log = "".join(p.read_text(encoding="utf-8") for p in folder(tmp_path).glob("*.log"))
+    assert says in log and used == [int(says[0])], log
+
+
+@pytest.mark.parametrize("argv, needed", [((), "3.5"), (("--all",), "8.0")])
+def test_too_little_memory_for_one_worker_fails_clearly(tmp_path, monkeypatch, argv, needed):
+    baseline(tmp_path, bucket())
+    monkeypatch.setattr(ddc, "free_commit_gb", lambda: 2.0)
+    popups: list = []
+    rc, result, s3, text, _ = run(tmp_path, bucket(), *argv, popups=popups, bare=True)
+    said = f"not enough memory: 2.0 GB free, about {needed} GB needed"
+    assert (rc, result["verdict"]) == (1, "error") and said in result["reason"], result
+    assert said in text and said in popups[0][1] and s3.got == [], text
+
+
+def test_the_free_memory_of_this_machine_can_be_read(monkeypatch):
+    monkeypatch.undo()
+    free = ddc.free_commit_gb()
+    assert free is None if sys.platform != "win32" else 0 < free < 100_000
+
+
+def allocate_too_much(*_):
+    raise MemoryError("made up secret account")
+
+
+def test_a_memory_error_logs_its_frames_and_no_message(tmp_path, monkeypatch):
+    baseline(tmp_path, bucket())
+    monkeypatch.setattr(scoped_check, "judge", allocate_too_much)
+    rc, result, _, text, _ = run(tmp_path, bucket(), bare=True)
+    assert (rc, result["verdict"]) == (1, "error") and "out of memory (MemoryError)" in result["reason"], result
+    assert "in allocate_too_much" in text and "test_scoped_check.py:" in text, text
+    assert "secret account" not in text + json.dumps(result), text
+
+
+def test_a_rule_that_runs_out_of_memory_logs_its_frames(tmp_path, monkeypatch):
+    rule = replace(cp.BY_NAME["hp_entering"], fn=allocate_too_much)
+    monkeypatch.setattr(cp, "RULES", [rule if r.name == rule.name else r for r in cp.RULES])
+    monkeypatch.setitem(cp.BY_NAME, rule.name, rule)
+    rc, result, _, text, _ = run(tmp_path, bucket(), "--all")
+    assert rc == 1 and "out of memory (MemoryError)" in result["reason"], result
+    assert "traceback: " in text and "in allocate_too_much" in text and "secret account" not in text, text
+
+
+def test_a_workers_traceback_is_kept_without_its_message():
+    error = ValueError("made up secret")
+    error.__cause__ = Exception()
+    error.__cause__.tb = ('\n"""\nTraceback (most recent call last):\n  File "C:\\x\\deep.py", line 7, in work\n'
+                          '    raise ValueError("made up secret")\nValueError: made up secret\n"""')
+    assert ddc.frames(error) == ["worker: deep.py:7 in work"]
 
 
 def test_a_passing_scoped_check_says_which_site_wide_rules_it_did_not_check(tmp_path, monkeypatch):

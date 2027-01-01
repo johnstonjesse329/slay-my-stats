@@ -1,17 +1,29 @@
 """Once a day, check the live published data against the raw uploads. Silent unless something fails.
 
-    python tools/daily_data_check.py [--no-popup]                  every run and rule (the same as --all)
-    python tools/daily_data_check.py --all [--rules NAME ...]      every run
+    python tools/daily_data_check.py [--no-popup]                  the daily check (the 05:15 task)
+    python tools/daily_data_check.py --all [--rules NAME ...]      every run and rule
     python tools/daily_data_check.py --changed                     the runs new or changed since the last pass
     python tools/daily_data_check.py --runs slug:ts ... | --runs-file F [--stage gamma]    those runs
 
---changed and --runs are scoped (tools/scoped_check.py): the files of other runs are not opened, and a rule
-that cannot be scoped is named as not run; every scoped report names the site-wide rules it did not check, and
-those run again or carried as still failing. A --changed or --all check records in the baseline each run that
+The daily check (no arguments) judges the runs that are new, changed or still failing by the rules that judge
+one run, runs every site-wide rule over every run, and compares every stored total, each time. It checks every
+run by every rule instead, saying why, when there is no baseline or when any rule's hash moved (its code, or
+an input or game data file it reads).
+
+--changed and --runs are the scoped checks for after a patch (tools/scoped_check.py): the files of other runs are
+not opened, and a site-wide rule that cannot be scoped is named as not run; each of their reports names the
+site-wide rules it did not check, and those run again or carried as still failing.
+
+The daily, --changed and --all checks record in the baseline each run that
 passed; a failing run is judged again next time, and a failing rule that scoped mode does not run is run until
 it passes. Totals a check could not compare give the verdict "not checked". --all --rules moves its rules only when it passes, and a
 --runs check moves nothing. With no baseline --changed does one --all check and records what passed. --runs
-writes last_runs.json, leaving the daily result alone. No rule in a scoped check has a time budget.
+writes last_runs.json, leaving the daily result alone. Only a check of every run has a time budget.
+
+Memory: after waiting, the free commit memory is read. A check of every run needs about 8 GB with one worker and
+0.2 GB for each further one; any other check 3.5 GB and 0.5 GB for each further one. It uses as many of its 6
+workers as fit. When not even one fits it fails and says how much is free and needed. A crash is logged with its
+traceback as file, line and function only.
 
 Read only on AWS (list, get and a DynamoDB scan, profile AWS_PROFILE, default sms-claude). Only what
 check_published reads is fetched (users/<slug>/<month> files, the users/<slug> summaries, the users/_ site
@@ -26,7 +38,7 @@ This is its own result, not part of the test suite.
 
 Results go to the repo folder's local_data/daily_data_check/: a log per day (the last 14), last.json and
 input_hashes.json (the ignored files the rules read, so check_published --changed can tell they changed).
-In --all the rules share a time budget; one that takes long is named as slow without an alert.
+In a check of every run the rules share a time budget; one that takes long is named as slow without an alert.
 An alert is shown when a rule fails for a run that
 is not one of the rule's known mistakes and that tools/daily_data_check_accepted.json does not account for, when a rule checked nothing, was
 skipped, raised or ran out of time, or when the check
@@ -40,6 +52,7 @@ tools/install_daily_data_check.ps1 registers the task.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import datetime as dt
 import gzip
 import hashlib
@@ -53,6 +66,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 from collections import Counter
 from pathlib import Path
 
@@ -72,6 +86,8 @@ FETCHERS = 8
 FEEDBACK_TABLE = "slay-my-stats-feedback"  # feedback_stack.TABLE_NAME
 FEEDBACK_ENV = "prod"  # the partition of the live site's notes and reactions
 WORKERS = 6
+GB = 1024 ** 3
+MEMORY_GB = {True: (8.0, 0.2), False: (3.5, 0.5)}  # {every run?: (with one worker, each further one)}
 BUDGET_S = 600  # for all the rules of one check, the retries of site_totals included
 SLOW_S = 30  # a rule over this much wall time (worker seconds / workers) is named as slow
 MARGIN = dt.timedelta(minutes=15)  # an upload this close to the start may not be on the page yet
@@ -106,18 +122,60 @@ def error_code(e: BaseException) -> str:
     return response.get("Error", {}).get("Code", "") if isinstance(response, dict) else ""
 
 
+def free_commit_gb() -> float | None:
+    """The memory this process can still commit, in GB. None where Windows cannot be asked."""
+    if not hasattr(ctypes, "windll"):
+        return None
+
+    class Status(ctypes.Structure):
+        _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong),
+                    *((name, ctypes.c_ulonglong) for name in ("total_physical", "free_physical", "total_commit",
+                                                              "free_commit", "total_virtual", "free_virtual",
+                                                              "free_extended"))]
+
+    status = Status(length=ctypes.sizeof(Status))
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+        return None
+    return status.free_commit / GB
+
+
+def fit_workers(wanted: int, every_run: bool, free: float | None) -> int:
+    """As many of `wanted` workers as `free` GB holds (MEMORY_GB). Raises Failure when not even one fits."""
+    if free is None:
+        return wanted
+    one, more = MEMORY_GB[every_run]
+    if free < one:
+        raise Failure(f"not enough memory: {free:.1f} GB free, about {one:.1f} GB needed")
+    return min(wanted, 1 + int((free - one) / more + 1e-9))
+
+
+def frames(e: BaseException) -> list:
+    """Where `e` was raised, and where in a worker: file, line and function only. No message."""
+    out = [f"{Path(f.filename).name}:{f.lineno} in {f.name}" for f in traceback.extract_tb(e.__traceback__)]
+    remote = getattr(e.__cause__, "tb", None)  # a worker's traceback comes back as text
+    if isinstance(remote, str):
+        out += [f"worker: {Path(file).name}:{line} in {name}"
+                for file, line, name in re.findall(r'^  File "(.+)", line (\d+), in (\S+)$', remote, re.M)]
+    return out
+
+
 def describe(e: BaseException) -> str:
     """What may be said about an exception. Another tool's message can hold an account id."""
     if isinstance(e, Failure):
         return str(e)
     if type(e).__name__ in EXPIRED_TYPES or error_code(e) in EXPIRED_CODES:
         return "AWS sign-in expired"
+    kind = type(e).__name__
+    if isinstance(e, MemoryError) or getattr(e, "winerror", None) == 1455:  # 1455: the paging file is too small
+        kind = f"out of memory ({kind})"
+    elif kind == "BrokenProcessPool":
+        kind = f"a worker process died, often for lack of memory ({kind})"
     tb = e.__traceback__
     if tb is None:
-        return type(e).__name__
+        return kind
     while tb.tb_next:
         tb = tb.tb_next
-    return f"{type(e).__name__} at {Path(tb.tb_frame.f_code.co_filename).name}:{tb.tb_lineno}"
+    return f"{kind} at {Path(tb.tb_frame.f_code.co_filename).name}:{tb.tb_lineno}"
 
 
 def now() -> dt.datetime:
@@ -474,7 +532,8 @@ def check(s3, db, work: Path, cache_root: Path, started: dt.datetime, say, worke
             again = judge(data, {"site_totals"})
             checked["site_totals"], passed["site_totals"] = again[0]["site_totals"], again[1]["site_totals"]
             checked.update({k: v for k, v in again[0].items()
-                            if isinstance(k, tuple) and k[0] in (cp.SKIPPED, cp.CRASHED, cp.UNFINISHED)})
+                            if isinstance(k, tuple) and k[0] in (cp.SKIPPED, cp.CRASHED, cp.UNFINISHED,
+                                                                 cp.TRACEBACK)})
             found = [f for f in found if f["rule"] != "site_totals"] + again[2]
     finally:
         say(f"fetched {s3.objects} objects, {s3.bytes:,} bytes")
@@ -506,7 +565,7 @@ def arguments(argv):
     ap = argparse.ArgumentParser(description="Check the live published data against the raw uploads")
     ap.add_argument("--no-popup", action="store_true")
     what = ap.add_mutually_exclusive_group()
-    what.add_argument("--all", action="store_true", help="every run and rule (also what no argument does)")
+    what.add_argument("--all", action="store_true", help="every run and rule")
     what.add_argument("--changed", action="store_true", help="only the runs new or changed since the last pass")
     what.add_argument("--runs", nargs="+", metavar="SLUG:TS", help="these runs only")
     what.add_argument("--runs-file", type=Path, help="a file of SLUG:TS, one a line")
@@ -516,7 +575,6 @@ def arguments(argv):
     if args.rules and not args.all:
         ap.error("--rules goes with --all")
     listed = args.runs_file.read_text(encoding="utf-8").split() if args.runs_file else args.runs
-    args.all = args.all or not (args.changed or listed is not None)
     args.listed = None
     if listed is not None:
         args.listed = {}
@@ -542,6 +600,7 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, popup=default
             raise RuntimeError("daily_data_check under pytest needs a fake client and a temp home and cache root")
         if popup is default_popup:
             popup = lambda title, text: print(text)  # noqa: E731
+    folder = None
     try:
         args = arguments(argv)
         if args.no_popup:
@@ -570,6 +629,12 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, popup=default
     except BaseException as e:  # noqa: BLE001 - anything unseen would be silent under pythonw
         if isinstance(e, SystemExit) and e.code == 0:  # --help
             raise
+        if folder is not None:
+            try:
+                with open(folder / f"{now():%Y-%m-%d}.log", "a", encoding="utf-8") as log:
+                    log.write("".join(f"{x}\n" for x in [f"could not finish: {describe(e)}", *frames(e)]))
+            except OSError:
+                pass
         popup(TITLE, f"Daily data check: error\ncould not finish: {describe(e)}")
         return 1
 
@@ -615,8 +680,20 @@ def follow_main(root: Path, home: Path) -> None:
 FIRST_RUN = "no baseline: checking every run this once, and recording the runs that pass"
 
 
+def why_full(baseline) -> str:
+    """Why the daily check has to check every run, or "" when it need not."""
+    if baseline is None:
+        return FIRST_RUN
+    moved = sorted(n for n, h in scoped_check.rule_hashes(cp.BY_NAME).items() if baseline["hashes"].get(n) != h)
+    if not moved:
+        return ""
+    named = "; ".join(f"{n} ({scoped_check.why_stale(n, baseline)})" for n in moved[:5])
+    more = f" and {len(moved) - 5} more" if len(moved) > 5 else ""
+    return f"checking every run: rules changed since the last full check: {named}{more}"
+
+
 def scoped(s3, db, work: Path, cache_root: Path, started: dt.datetime, say, workers: int, wait, sleep,
-           folder: Path, baseline, args) -> tuple:
+           folder: Path, baseline, args, daily: bool = False) -> tuple:
     """(judge's result, the runs set aside). Totals that fail with runs set aside are judged again."""
     source = {}
     if args.stage != "prod":
@@ -628,7 +705,7 @@ def scoped(s3, db, work: Path, cache_root: Path, started: dt.datetime, say, work
             write_votes(db, data, say)
         etags = json.loads((data / "etags.json").read_text(encoding="utf-8"))
         result = scoped_check.judge(folder, work / f"judged-{attempt}", data, etags, baseline, args.listed,
-                                    workers, link, say)
+                                    workers, link, say, daily)
         if attempt == TOTALS_RETRIES or not aside or not any(
                 f["rule"] in scoped_check.STORED for f in cp.failures(result["found"])):
             return result, aside
@@ -712,7 +789,7 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
     known, test_here = {}, False
     skipped, crashed, unfinished_rules, slow_rules = {}, {}, [], {}
     rules = set(args.rules) if args.rules else None
-    mode = "listed" if listed else "all" if args.all else "scoped"
+    mode = "listed" if listed else "all" if args.all else "scoped" if args.changed else "daily"
     judged = None
     remembered_lines: list = []
     unchecked_lines: list = []
@@ -743,10 +820,17 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
             # read before the rules run, so a file changed while they do still counts as changed
             hashes = registry.ignored_hashes(root, cp.RULES)
             baseline = scoped_check.load_baseline(folder) if args.stage == "prod" else None
-            if mode == "scoped" and baseline is None:
-                mode = "all"
-                say(FIRST_RUN)
             scoped_check.open_rule_cache(folder, read=mode != "all")
+            why = (why_full(baseline) if mode == "daily"
+                   else FIRST_RUN if mode == "scoped" and baseline is None else "")
+            if why:
+                mode = "all"
+                say(why)
+                scoped_check.open_rule_cache(folder, read=False)
+            free = free_commit_gb()
+            workers, wanted = fit_workers(workers, mode == "all", free), workers
+            if free is not None:
+                say(f"{free:.1f} GB of memory free, {workers} of {wanted} workers")
             shutil.rmtree(scratch, ignore_errors=True)  # a run that died left its folder
             s3 = Watched(client or connect(), deploy_lock)
             work = scratch / f"{started:%Y%m%d-%H%M%S}"
@@ -763,14 +847,17 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
                     f"from {sum(p.is_file() for p in full.rglob('*'))} files")
             else:
                 judged, aside = scoped(s3, db, work, cache_root, started, say, workers, wait, sleep, folder,
-                                       baseline, args)
+                                       baseline, args, mode == "daily")
                 say(f"fetched {s3.objects} objects, {s3.bytes:,} bytes")
                 checked, passed, found = judged["checked"], judged["passed"], judged["found"]
                 if aside:
                     found = [f for f in found if (f["run"], f["ts"]) not in aside]
                     say(f"set aside {len(aside)} runs uploaded during the check")
                 say("read {} runs from {} files".format(*judged["read"]))
-                for line in scoped_check.report_lines(judged, baseline):
+                if mode == "daily":  # every site-wide rule ran and every total was compared
+                    empty = sorted({*judged["unpassed"], *cp.unchecked(
+                        [n for n in scoped_check.STORED if n in cp.BY_NAME], checked, check_least=True)})
+                for line in scoped_check.report_lines(judged, baseline, mode == "daily"):
                     if args.stage != "prod" and line.startswith("not checked: "):  # only prod has stored counts
                         line = f"out of scope on {args.stage}: {line.removeprefix('not checked: ').split('. To check:')[0]}"
                     say(line)
@@ -801,6 +888,13 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
                 ran, unpassed = rules or set(cp.BY_NAME), set(empty)
                 failed_before = (baseline or {}).get("failed_rules", {})
             skipped, crashed, unfinished_rules = not_run(checked)
+            traces: dict = {}  # {frames: rules}
+            for key in sorted(k for k in checked if isinstance(k, tuple) and k[0] == cp.TRACEBACK):
+                traces.setdefault(key[2], []).append(key[1])
+            for trace, names in traces.items():
+                say(f"could not run: {', '.join(names)}; traceback: {trace}")
+            if any("a worker process died" in why for where in crashed.values() for why in where):
+                say("a worker process that died leaves no traceback; lack of memory is the usual reason")
             failed_rules = scoped_check.remember(failed_before, ran, checked, bad,
                                                  unpassed | {*crashed, *unfinished_rules}, set(skipped))
             for name, findings in sorted(failed_rules.items()):
@@ -834,7 +928,7 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
                 say(remembered_lines[-1])
                 if judged:
                     remembered += [f for f in mine if f not in bad]
-            if judged:  # a scoped check says which site-wide rules it leaves unchecked, even on a pass
+            if judged and mode != "daily":  # a scoped check says which site-wide rules it leaves unchecked, even on a pass
                 site_lines = scoped_check.site_wide_lines(checked, judged["again"], set(kept), judged["stale_stored"])
                 for line in site_lines:
                     say(line)
@@ -866,7 +960,7 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
             problem = ". ".join(parts)
             if problem:
                 say(problem)
-            if mode == "all" and not rules and not crashed and not unfinished_rules:
+            if mode in ("all", "daily") and not rules and not crashed and not unfinished_rules:
                 write_json(folder / Path(registry.HASHES).name, hashes)
             passing = not (failing or empty or skipped or crashed or unfinished_rules or test_here)
             broken = {*skipped, *crashed, *unfinished_rules}
@@ -886,7 +980,7 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
                                 failed_nameless=failed_nameless)
                 scoped_check.hold(baseline, bad, broken | (set(empty) & {*scoped_check.STORED, *scoped_check.TALLIED}))
                 scoped_check.save_baseline(folder, baseline, {})
-            elif mode == "scoped":
+            elif mode in ("scoped", "daily"):
                 index = judged["index"]
                 contribs = judged["contribs"]
                 for name, ts in aside:  # set aside: not judged, so not part of the baseline
@@ -910,6 +1004,9 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
         except BaseException as e:  # noqa: BLE001 - SystemExit too: check_published raises it
             problem = f"could not finish: {describe(e)}"
             say(problem)
+            if not isinstance(e, Failure):
+                for frame in frames(e):
+                    say(f"  {frame}")
         finally:
             scoped_check.save_rule_cache()
             shutil.rmtree(scratch, ignore_errors=True)
