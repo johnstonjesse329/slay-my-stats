@@ -10,8 +10,9 @@ the totals, and a hash of each rule's code. A run is chosen when a file that hol
 unchanged runs only is never opened.
 
 How each rule is run:
-- rules that judge one run (and SUBSET_PARTIAL, whole-site rules that also judge each run on its own) see the
-  chosen runs only;
+- rules that judge one run see the chosen runs only, as do the SUBSET_PARTIAL rules of a --changed or --runs check
+  that judge each run on its own; PLAYER_WIDE ones also average over a player's runs, so they get every run of each
+  chosen player. The daily check runs all SUBSET_PARTIAL rules over every run;
 - STORED rules compare published totals with the stored per-run counts, less the old count of each changed
   run, plus its new one;
 - the build-wide shop figures (TALLIED) are the stored per-run tallies, changed the same way;
@@ -42,6 +43,7 @@ from cpu_affinity import avoid_cpu0
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parent
 SUBSET_PARTIAL = ("page_run", "modded_content", "field_coverage")  # their finish only adds the players up
+PLAYER_WIDE = ("page_run",)  # its partial averages over all of a player's runs
 ADDITIVE = ("act_totals", "card_since", "event_totals")  # finish sums {"totals", "gone"} partials
 STORED = ("site_totals", *ADDITIVE, "player_list", "party_copies")
 TALLIED = ("shop_replay", "card_replay", "shop_log", "card_verdict")
@@ -909,7 +911,9 @@ def judge(folder: Path, work: Path, data: Path, etags: dict, baseline, explicit:
             known = all_runs(index["players"].get(slug) or {"months": {}, "raw": {}})
             if runs - known:
                 raise ValueError(f"no published or uploaded run {slug}:{sorted(runs - known)[0]}")
-    names = per_run_rules()
+    whole = set(SUBSET_PARTIAL) & set(cp.BY_NAME)
+    wide = set() if daily else set(PLAYER_WIDE) & set(cp.BY_NAME)
+    names = per_run_rules() - wide - (whole if daily else set())
     checked, passed, found, keep = Counter(), Counter(), [], {}
     scoped = work / "scoped"
     place_scoped(index, data, scoped, chosen, link)
@@ -918,6 +922,10 @@ def judge(folder: Path, work: Path, data: Path, etags: dict, baseline, explicit:
         # a worker pool costs seconds to start: only as many as there are players
         checked, passed, found = cp.check(scoped, None, names, None, min(workers, len(only)) if len(only) > 1 else 0,
                                           only=only, keep=keep)
+        if wide:
+            theirs = {k.removeprefix("account:"): all_runs(index["players"][k]) for k in chosen if k in index["players"]}
+            c, p, f = cp.check(data, None, wide, None, min(workers, len(theirs)) if len(theirs) > 1 else 0, only=theirs)
+            checked, passed, found = checked + c, passed + p, found + f
     if explicit is None:  # a failing run whose files are gone cannot be judged: it still fails
         for (pkey, ts), findings in sorted(index.get("pending", {}).items(), key=repr):
             if not uploaded(index, pkey, ts):
@@ -929,7 +937,7 @@ def judge(folder: Path, work: Path, data: Path, etags: dict, baseline, explicit:
     again, unpassed = {n for n in failed if not _same_answer(
         n, index.get("judged", {}).get(n), hashes[n], stamp, explicit is not None)}, set()
     if daily:
-        again = set(unscoped_rules())
+        again = set(unscoped_rules()) | whole
     if again:
         why = "site-wide rules, over every run" if daily else "again, over every run, as their code or data changed"
         say(f"running {why}: {', '.join(sorted(again))}")

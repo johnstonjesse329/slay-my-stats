@@ -815,3 +815,16 @@ def test_only_a_full_check_works_every_rule_hash_out_again(tmp_path, monkeypatch
     baseline(tmp_path, bucket())
     run(tmp_path, bucket())
     assert reads == [False, True] and (folder(tmp_path) / "rule_parts.json").is_file()
+
+
+@pytest.mark.parametrize("bare", [True, False], ids=["daily", "changed"])
+def test_page_run_sees_every_run_of_a_touched_player(tmp_path, monkeypatch, bare):
+    seen: list = []
+    rule = cp.Rule("page_run", "x", "y", partial=lambda player: sorted(player.pubs),
+                   finish=lambda data, parts: (seen.extend(parts.values()), (1, [], []))[1])
+    monkeypatch.setattr(cp, "RULES", [*cp.RULES, rule])
+    monkeypatch.setitem(cp.BY_NAME, rule.name, rule)
+    baseline(tmp_path, bucket())
+    seen.clear()
+    rc, result, _, text, _ = run(tmp_path, bucket(second()), bare=bare)
+    assert (rc, seen) == (0, [[made.TS, made.TS + 1]]), text
