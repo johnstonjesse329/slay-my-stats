@@ -1031,3 +1031,14 @@ def test_a_stuck_test_times_out_on_the_default_cap(tree, monkeypatch, capsys):
     rc = rt.main(["--root", str(tree), "--baseline", str(tree / "b.json"), "--timings", str(tree / "t.json"),
                   "--no-rerun"])
     assert rc == 1 and "TIMEOUT: infra/tests/test_t.py" in capsys.readouterr().out
+
+
+def test_a_childs_tmp_path_is_inside_its_temp_folder(tree, tmp_path):
+    # code that only writes under tempfile.gettempdir() while under pytest must accept tmp_path
+    path = tree / "tools" / "test_where.py"
+    path.write_text("import tempfile\nfrom pathlib import Path\n\n\ndef test_ok(tmp_path):\n"
+                    "    assert tmp_path.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())\n",
+                    encoding="utf-8")
+    rt._STOP.clear()  # left set by an earlier in-process run
+    out = rt.run_file(path, tree, tmp_path, 0, 100, time.monotonic() + 100)
+    assert out["status"] == "OK" and out["passed"] == 1, out

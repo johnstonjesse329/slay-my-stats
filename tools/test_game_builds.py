@@ -81,7 +81,10 @@ class SinceRuleParity(unittest.TestCase):
                   "console.log(JSON.stringify(cases.map(([b, s]) => runCountsSince(b, s))));"
                   % (src[start:end], has, json.dumps(self.CASES)))
         out = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout
-        want = [True if s is None else handler.counts_since(b, s) for b, s in self.CASES]
+        # no known-ID table, as the script has no build index: the version rule only, whatever
+        # snapshots this checkout holds (the next test covers builds without game data)
+        with mock.patch.object(handler, "_known", frozenset()):
+            want = [True if s is None else handler.counts_since(b, s) for b, s in self.CASES]
         self.assertEqual(json.loads(out), want)
 
 

@@ -25,6 +25,13 @@ def run(build, won=True, picked=True, card="CARD.CHANGED", mode_mp=False):
 
 
 class SinceTally(unittest.TestCase):
+    def setUp(self):
+        # the version rule only: counts_since also drops builds with no game-data snapshot, and which
+        # snapshots exist depends on the checkout (tools/test_game_builds.py covers that rule)
+        no_table = patch.object(handler, "_known", frozenset())
+        no_table.start()
+        self.addCleanup(no_table.stop)
+
     def tally(self, *runs):
         with patch.object(handler, "_since_rules", [RULES]):
             return handler.tally(list(runs), "slug")
