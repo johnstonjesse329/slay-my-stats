@@ -817,6 +817,7 @@ def scoped(s3, db, work: Path, cache_root: Path, started: dt.datetime, say, work
            folder: Path, baseline, args, daily: bool = False) -> tuple:
     """(judge's result, the runs set aside). Totals that fail with runs set aside are judged again."""
     source = {}
+    deadline = time.monotonic() + BUDGET_S  # for what is run over every run because its code moved
     if args.stage != "prod":
         import deploy
         source = {"bucket": deploy.DATA_BUCKETS[args.stage], "stage": args.stage}
@@ -826,7 +827,7 @@ def scoped(s3, db, work: Path, cache_root: Path, started: dt.datetime, say, work
             write_votes(db, data, say)
         etags = json.loads((data / "etags.json").read_text(encoding="utf-8"))
         result = scoped_check.judge(folder, work / f"judged-{attempt}", data, etags, baseline, args.listed,
-                                    workers, link, say, daily)
+                                    workers, link, say, daily, deadline)
         if attempt == TOTALS_RETRIES or not aside or not any(
                 f["rule"] in scoped_check.STORED for f in cp.failures(result["found"])):
             return result, aside

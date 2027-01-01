@@ -16,6 +16,7 @@ from number_checks.base import Rule
 from number_checks.run_file import _NEEDS, floors, lost_cards, seat_stats
 
 EXCEPTIONS = Path(__file__).with_name("balance_exceptions.json")
+NEEDS = (*_NEEDS, "tools/number_checks/balance_exceptions.json")
 TEAMMATE = ("the run file is the uploader's machine's view of a teammate, which can miss gold spent or "
             "health changes")
 ROWS, USED = "balance rows judged", "balance exception used"
@@ -178,7 +179,7 @@ def report_lines(rule_names, checked, full):
 FIGURES = {"gold_balance": GOLD, "hp_balance": HEALTH}
 RULES = [
     Rule("gold_balance", "timeline[] gold, goldGained", "the floor before and the floor's gold changes",
-         rule_gold_balance, needs=_NEEDS, least=20000, exceptions=exceptions_of(load(), GOLD)),
+         rule_gold_balance, needs=NEEDS, least=20000, exceptions=exceptions_of(load(), GOLD)),
     Rule("hp_balance", "timeline[] hpAfter, maxHp", "the floor before and the floor's HP changes",
-         rule_hp_balance, needs=_NEEDS, least=20000, exceptions=exceptions_of(load(), HEALTH)),
+         rule_hp_balance, needs=NEEDS, least=20000, exceptions=exceptions_of(load(), HEALTH)),
 ]
