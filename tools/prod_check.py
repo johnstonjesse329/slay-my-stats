@@ -14,8 +14,7 @@ Read-only: AWS reads through boto3, so it runs on the infra venv's python (profi
 sms-claude; region us-west-2, and us-east-1 for the two CloudFront edge alarms), plain GETs of the public site,
 git fetches, and the local Task Scheduler. Checks run side by side, as do their log reads (at most LOG_REQUESTS
 requests at once and LOG_RATE a second, retries included). Every list is read to its last page, and a read that
-fails or is incomplete fails its check as crashed. Nothing is written. Check 1 reads gamma's session key to
-mint a cookie for the gate probe; it is never printed.
+fails or is incomplete fails its check as crashed. Nothing is written.
 
 Why it exists: ad-hoc checks missed the CloudWatch alarm history and the SNS sends, so a LambdaErrors alarm
 fired and was only found later. The list below is fixed and numbered (CHECKS); every run prints one
@@ -23,8 +22,7 @@ PASS / FAIL / SKIP line with one line of evidence per check, then a summary that
 against how many are expected. A check that raises counts as a FAIL for that check, and a check missing from
 the run fails the whole run. Exit code 0 only when nothing FAILed.
 
-Prod and gamma tell apart by name: prod's resources start "SlayMyStatsStack-", gamma's "SlayMyStatsGammaStack-".
-Gamma problems are reported as notes, never failures; prod's fail the run.
+Only the live site is checked: its resources are the ones whose names start "SlayMyStatsStack-".
 
 Checks: 1 versions, 2 site, 3 alarms now, 4 alarm history, 5 SNS, 6 Lambda errors/throttles, 7 log error scan,
 8 upload stalls, 9 mod and site upload counts, 10 hourly build watch (Task Scheduler "SlayMyStats build watch").
@@ -54,9 +52,8 @@ sys.path.insert(0, str(HERE))
 
 PASS, FAIL, SKIP = "PASS", "FAIL", "SKIP"
 REGION, EDGE_REGION = "us-west-2", "us-east-1"
-PROD_PREFIX, GAMMA_PREFIX = "SlayMyStatsStack-", "SlayMyStatsGammaStack-"
+PROD_PREFIX = "SlayMyStatsStack-"
 SITE = "https://slay-my-stats.com"
-GAMMA_HOST = "gamma.slay-my-stats.com"
 TASK_NAME = "SlayMyStats build watch"
 WATCH_MAX_AGE_S = 2 * 3600
 # What a failed prod invocation leaves in its log. The stack's ProdLambdaErrors metric filter
@@ -88,13 +85,8 @@ LOG_RETENTION_HELPER = re.compile(r"^/aws/lambda/SlayMyStatsStack-LogRetention[0
 
 
 def stage_of(name: str) -> str:
-    """Gamma's prefix first: "SlayMyStatsStack-" is not a prefix of "SlayMyStatsGammaStack-"."""
     n = name.lstrip("/").removeprefix("aws/lambda/")
-    if n.startswith(GAMMA_PREFIX):
-        return "gamma"
-    if n.startswith(PROD_PREFIX):
-        return "prod"
-    return "other"
+    return "prod" if n.startswith(PROD_PREFIX) else "other"
 
 
 def module_constants(path: Path, *names: str) -> dict:
@@ -258,11 +250,6 @@ def site_problems(base: str, path: str | None) -> list[str]:
     return smoke_site.check_page(base, path)
 
 
-def gate_problems(host: str) -> list[str]:
-    import smoke_site
-    return smoke_site.check_gamma_gate(host)
-
-
 def git_tip(branch: str) -> str:
     import whats_at
     return whats_at.fetch_branch(branch)
@@ -294,7 +281,6 @@ class Ctx:
     aws: Callable = aws_call
     http_get: Callable = http_get
     site_problems: Callable = site_problems
-    gate_problems: Callable = gate_problems
     git_tip: Callable = git_tip
     served_stamp: Callable = served_stamp
     task_info: Callable = task_info
@@ -463,28 +449,15 @@ class State(str):
 
 
 def check_versions(ctx: Ctx):
-    """Prod must serve origin/main's tip. Gamma drifting from origin/gamma is a note, not a prod failure."""
-    main, gamma = ctx.git_tip("main"), ctx.git_tip("gamma")
-    notes, prod_bad, drift, unreadable = [], [], [], []
-    for stage, tip, branch in (("prod", main, "origin/main"), ("gamma", gamma, "origin/gamma")):
-        try:
-            served = ctx.served_stamp(stage)["commit"]
-        except Exception as e:  # noqa: BLE001 - gamma sits behind a sign-in gate; say why it could not be read
-            notes.append(f"{stage} deployed UNREADABLE ({str(e)[:80]})")
-            (prod_bad if stage == "prod" else unreadable).append(stage)
-            continue
-        if served == tip:
-            notes.append(f"{stage} {served[:7]} == {branch}")
-        else:
-            notes.append(f"{stage} serves {served[:7]} but {branch} is {tip[:7]}")
-            (prod_bad if stage == "prod" else drift).append(notes[-1])
-    if prod_bad:
-        return FAIL, "; ".join(notes), ["prod"]
-    if unreadable:
-        return SKIP, "; ".join(notes) + " (gamma's build.json needs the gamma session cookie from the main checkout)"
-    if drift:
-        return PASS, "; ".join(notes) + " (gamma drift: not a prod failure)"
-    return PASS, "; ".join(notes)
+    """Prod must serve origin/main's tip."""
+    main = ctx.git_tip("main")
+    try:
+        served = ctx.served_stamp("prod")["commit"]
+    except Exception as e:  # noqa: BLE001 - say why it could not be read
+        return FAIL, f"prod deployed UNREADABLE ({str(e)[:80]})", ["prod"]
+    if served != main:
+        return FAIL, f"prod serves {served[:7]} but origin/main is {main[:7]}", ["prod"]
+    return PASS, f"prod {served[:7]} == origin/main"
 
 
 def check_site(ctx: Ctx):
@@ -496,14 +469,9 @@ def check_site(ctx: Ctx):
     data = ctx.site_problems(SITE, None)
     problems += data
     bad_paths += ["catalog"] if data else []
-    try:
-        gate = ctx.gate_problems(GAMMA_HOST)
-        gamma = "gamma sign-in gate holds" if not gate else f"gamma note: {gate[0][:80]}"
-    except Exception as e:  # noqa: BLE001
-        gamma = f"gamma note: unreachable ({str(e)[:60]})"
     if problems:
         return FAIL, f"{len(problems)} problem(s): {problems[0][:160]}", bad_paths
-    return PASS, f"home, /u/ page and catalog.json answer 200 on slay-my-stats.com; {gamma}"
+    return PASS, f"home, /u/ page and catalog.json answer 200 on slay-my-stats.com"
 
 
 def check_alarms_now(ctx: Ctx):
@@ -594,50 +562,41 @@ def lambda_names(ctx: Ctx) -> list[str]:
 
 def check_lambda(ctx: Ctx):
     """Errors/Throttles per prod function. A response with no datapoints is how CloudWatch says zero for
-    these two metrics, and the evidence says so. Gamma's are a note. ProdLambdaErrors is the metric behind
-    the (prod-scoped) LambdaErrors alarm."""
+    these two metrics, and the evidence says so. ProdLambdaErrors is the metric behind the (prod-scoped)
+    LambdaErrors alarm."""
     prod = silent = 0
-    gamma_errors = 0
     problems, keys = [], []
-    fns = [fn for fn in lambda_names(ctx) if stage_of(fn) != "other"]
+    fns = [fn for fn in lambda_names(ctx) if stage_of(fn) == "prod"]
     queries = [("AWS/Lambda", what, ("FunctionName", fn)) for fn in fns for what in ("Errors", "Throttles")]
     queries.append((METRIC_NAMESPACE, PROD_ERRORS_METRIC, None))
     answers = ctx.metrics(REGION, queries)
     for i, fn in enumerate(fns):
-        stage = stage_of(fn)
         (errs, e_pts), (thr, t_pts) = answers[2 * i], answers[2 * i + 1]
-        if stage == "prod":
-            prod += 1
-            silent += (not e_pts) + (not t_pts)
-            if errs or thr:
-                problems.append(f"{fn.removeprefix(PROD_PREFIX)[:40]} errors={int(errs)} throttles={int(thr)}")
-                keys += [f"{fn.removeprefix(PROD_PREFIX)} {what}" for what, n in (("errors", errs), ("throttles", thr)) if n]
-        else:
-            gamma_errors += int(errs + thr)
+        prod += 1
+        silent += (not e_pts) + (not t_pts)
+        if errs or thr:
+            problems.append(f"{fn.removeprefix(PROD_PREFIX)[:40]} errors={int(errs)} throttles={int(thr)}")
+            keys += [f"{fn.removeprefix(PROD_PREFIX)} {what}" for what, n in (("errors", errs), ("throttles", thr)) if n]
     metric, m_pts = answers[-1]
     metric_text = f"{PROD_ERRORS_METRIC} {int(metric)}" + ("" if m_pts else " (no datapoints: none logged, or the metric is not deployed yet)")
-    note = f"gamma errors: {gamma_errors}; {metric_text}"
     if not prod:
         return FAIL, "no prod Lambda functions found", [State("no prod functions")]
     if problems or metric:
         keys += [PROD_ERRORS_METRIC] if metric else []
-        return FAIL, f"{len(problems)} of {prod} prod functions: " + "; ".join(problems[:5]) + f"; {note}", keys
+        return FAIL, f"{len(problems)} of {prod} prod functions: " + "; ".join(problems[:5]) + f"; {metric_text}", keys
     return PASS, (f"0 errors and 0 throttles across {prod} prod functions (no datapoints = zero for these metrics: "
-                  f"{silent} empty answers); {note}")
+                  f"{silent} empty answers); {metric_text}")
 
 
 def check_log_scan(ctx: Ctx):
-    prod_counts, gamma_counts = {}, 0
-    groups = [g for g in ctx.log_groups() if stage_of(g) != "other"]
+    prod_counts = {}
+    groups = [g for g in ctx.log_groups() if stage_of(g) == "prod"]
     scanned = len(groups)
     for g, n in zip(groups, side_by_side(lambda g: len(ctx.filter_events(g, ERROR_PATTERN)), groups)):
-        if stage_of(g) == "prod":
-            if n:
-                prod_counts[g] = n
-        else:
-            gamma_counts += n
+        if n:
+            prod_counts[g] = n
     invariants = len(ctx.filter_events(ctx.prod_group("ProcessLogGroup"), INVARIANT_PATTERN))
-    info = f"INFO run.help invariant lines (prod Process): {invariants}; gamma matches: {gamma_counts}"
+    info = f"INFO run.help invariant lines (prod Process): {invariants}"
     if not scanned:
         return FAIL, "no log groups found", [State("no log groups")]
     if prod_counts:

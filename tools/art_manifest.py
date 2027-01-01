@@ -11,7 +11,7 @@ served art file with its sha256, written by the bake scripts, so:
   * a re-bake shows up in `git diff tools/art_manifest.json`;
   * tools/deploy.py and tools/serve_site.py refuse to run when the art on
     disk differs from the manifest of the code being built;
-  * bake scripts refuse to run from a checkout behind origin/gamma.
+  * bake scripts refuse to run from a checkout behind origin/main.
 
     python tools/art_manifest.py            check disk against the manifest
     python tools/art_manifest.py --write    rewrite the whole manifest from disk
@@ -112,21 +112,21 @@ def require_match(art_root: Path, manifest: Path = MANIFEST, what: str = "this",
         raise SystemExit(
             f"Refusing to run {what}: the art in {art_root} doesn't match {manifest.name} "
             f"({len(found)} file(s)):\n  {shown}\n"
-            "Re-bake from an up-to-date origin/gamma checkout (see README \"Art\"), "
+            "Re-bake from an up-to-date origin/main checkout (see README \"Art\"), "
             "or restore the art the manifest lists.")
 
 
 def require_up_to_date(root: Path = ROOT) -> None:
-    """Bake scripts call this first: a checkout behind origin/gamma would write
+    """Bake scripts call this first: a checkout behind origin/main would write
     an older bake over the shared art."""
     def git(*args):
         return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
-    git("fetch", "--quiet", "origin", "gamma")
-    if git("rev-parse", "--verify", "--quiet", "refs/remotes/origin/gamma").returncode:
-        raise SystemExit("Refusing to bake: no origin/gamma to compare this checkout with.")
-    if git("merge-base", "--is-ancestor", "refs/remotes/origin/gamma", "HEAD").returncode:
-        raise SystemExit("Refusing to bake: this checkout is behind origin/gamma. Bake from a "
-                         "checkout of the current origin/gamma (or a branch that contains it).")
+    git("fetch", "--quiet", "origin", "main")
+    if git("rev-parse", "--verify", "--quiet", "refs/remotes/origin/main").returncode:
+        raise SystemExit("Refusing to bake: no origin/main to compare this checkout with.")
+    if git("merge-base", "--is-ancestor", "refs/remotes/origin/main", "HEAD").returncode:
+        raise SystemExit("Refusing to bake: this checkout is behind origin/main. Bake from a "
+                         "checkout of the current origin/main (or a branch that contains it).")
 
 
 def main(argv) -> int:

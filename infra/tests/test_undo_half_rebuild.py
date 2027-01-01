@@ -19,7 +19,6 @@ sys.path[:0] = [str(REPO / "tools"), str(REPO / "infra" / "tests"), str(REPO),
 import deploy  # noqa: E402
 import rebuild_profiles as rp  # noqa: E402
 import test_deploy as td  # noqa: E402
-import test_release as tr  # noqa: E402
 
 OLD = {"parser_version": 37, "derivation": 4, "stats_layout": "1", "known_ids_sha256": "k"}
 PARSER = {**OLD, "parser_version": 38}
@@ -383,41 +382,6 @@ class RunsStampedByTheTakenBackParser(unittest.TestCase):
         narrow = {39: {"label": "x", "line_contains": "nothing", "handler_unchanged": True}}
         self.assertEqual(self.decide(39, narrow).action, "skip")
         self.assertEqual(self.decide(39, {39: {"all": "takes back 38"}}).action, "rebuild")
-
-
-class UndoKeepsTheVersionUp(tr.UndoBase):
-    """release.py undo itself, on a throwaway git world: the undone tree goes back to the old number, so
-    nothing in the files says stored runs may be half rebuilt. Only the rebuild marker does."""
-
-    def setUp(self):
-        super().setUp()
-        # intent specs are about what visitors see, not about this
-        p = mock.patch.dict(tr.release.SITE, {"INTENT": False})
-        p.start()
-        self.addCleanup(p.stop)
-
-    def version(self, path, name, value):
-        tr.sh(self.work, "git", "checkout", "-q", "-B", "main", "origin/main")
-        self.write(path, f"{name} = {value}\n")
-        self.commit(f"{name} {value}")
-        tr.sh(self.work, "git", "push", "-q", "origin", "main", "main:gamma")
-
-    def check(self, path, name, old):
-        self.version(path, name, old)
-        self.released("bump", bump={path: f"{name} = {old + 1}\n"})
-        try:
-            rc, wt = self.undo("bump", data_ok="checked")
-        except tr.release.Refused:
-            return   # refusing is safe too
-        self.assertEqual(rc, 0, self.out())
-        got = (wt / path).read_text().strip()
-        self.assertEqual(got, f"{name} = {old}")
-
-    def test_undo_of_a_parser_bump_restores_the_old_number(self):
-        self.check("run.py", "PARSER_VERSION", 37)
-
-    def test_undo_of_a_derivation_bump_restores_the_old_number(self):
-        self.check("infra/lambda/ingest/handler.py", "DERIVATION_VERSION", 4)
 
 
 if __name__ == "__main__":

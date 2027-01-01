@@ -54,12 +54,12 @@ parse against the game's own labels.
 ### Running the suite
 
 While building, run only the test files you touched, and run `tools/run_tests.py --changed` once after review fixes
-are in. A release runs the same selection once, on the final merged commit. The full suite is never the default: it
-takes `--all --reason "..."` (`release.py run --all-tests "..."` for a release), for a change that really does affect
+are in. The full suite is never the default: it
+takes `--all --reason "..."`, for a change that really does affect
 everything, and the reason is printed in the log.
 
 A `--changed` run that picks more than a third of the test files stops before starting and prints why. Give
-`--reason "<why>"`, or set `SMST_TESTS_REASON` for `release.py run`.
+`--reason "<why>"`, or set `SMST_TESTS_REASON`.
 
 `infra\.venv\Scripts\python.exe tools/run_tests.py` runs every test file in its own pytest process, several
 at a time, and prints one row per file (collected, passed, failed, skipped, errors, seconds, status) plus totals.
@@ -75,27 +75,16 @@ adding up to 60 seconds or less does not wait: it runs beside the current one wi
 If whatever starts the run has a time limit, run it in the background, or pass `--max-wait SECONDS` to have it give
 up with exit code 2.
 
-**Progress records.** A test run, `release.py run` and `release.py ready` (or `requeue`) record what they are doing in `progress/` under the shared git
-folder (`SMS_PROGRESS_DIR` overrides it), through `tools/progress.py`. Read the status with `python tools/work_status.py` (`--watch` waits for news). Each job has a snapshot
-(`<kind>-<pid>-<start>.json`: step, done of total, failures, what it waits for and since when, expected seconds, how it
-ended) and a journal (`.jsonl`). `history.jsonl` gets one row per finished job. A job with no `ended` whose process is
-gone died without saying so. Files of jobs ended or dead for 7 days are removed. Child runs, `--root` elsewhere,
-`--lock-dir`, `--calibrate` and `--list` record nothing. A recording failure prints one warning and changes nothing
-else. A `ready` record names its step and why the branch did not get into the queue.
-Deploys keep their own record (`::step` lines and `deploy-timings.jsonl`).
-
-A test run's usual time comes from the last 10 green test runs whose estimate was within a factor of 3 of this run's:
-their median preflight, plus this run's estimate times the median of their testing time over estimate, with waits for
-a turn left out of both. With fewer than 3 such runs it is "not recorded" and no run is called stuck for
-being slow.
-While a release is ready for prod, the status says what `release.py waiting` recorded, and the watch says it once
-when it is set or changed instead of repeating that the release is still waiting.
+**Progress records.** A test run records what it is doing in `progress/` under the shared git folder
+(`SMS_PROGRESS_DIR` overrides it), through `tools/progress.py`. Each job has a snapshot (`<kind>-<pid>-<start>.json`)
+and a journal (`.jsonl`), and `history.jsonl` gets one row per finished job. Deploys keep their own record (`::step`
+lines and `deploy-timings.jsonl`).
 
 A plain run leaves two groups out unless what differs from `--base COMMIT` (default `origin/main`, uncommitted files
 included) selects them:
 
-- tests of the workflow tools (`TOOL_TESTS` in `tools/select_tests.py`: ship, release and the release run, the data
-  refresh queue, the runner and its lock, the git hooks, worktree removal, `whats_at`);
+- tests of the workflow tools (`TOOL_TESTS` in `tools/select_tests.py`: the push guard, the data
+  refresh branch, the runner and its lock, the git hooks, worktree removal, `whats_at`);
 - finished-study tests in `tools/power_curve/` (all but `STUDY_KEPT`: `derive_telemetry`, `fight_demand`,
   `real_runs`, `data_coverage`).
 
@@ -103,9 +92,9 @@ They are selected as under `--changed`, so a diff that cannot be read, or a file
 everything, and so does a base that does not resolve (the run says so). The summary says how many files were left out
 and names the base, with the file names on the next line. `--all` runs them too; `--files`, `--calibrate` and `--update-*` always work on the full set.
 
-Once prod has moved `main` to the release commit, the diff against `origin/main` is empty, so pass the commit prod was
-on before: `tools/run_tests.py --base <sha>`. A run whose HEAD is the base with nothing uncommitted warns that nothing
-can be selected. `--base` cannot be combined with `--changed`, which takes its own BASE.
+After a release has moved `main`, the diff against `origin/main` is empty, so pass the commit live was on before:
+`tools/run_tests.py --base <sha>`. A run whose HEAD is the base with nothing uncommitted warns that nothing can be
+selected. `--base` cannot be combined with `--changed`, which takes its own BASE.
 
 `tools/run_tests.py` (or `--changed [BASE]`, default `origin/main`; uncommitted, new and deleted files included) runs
 only the test files the change can break. `--list` prints each one and why. `tools/areas.py` holds the rules:
@@ -154,8 +143,8 @@ only inside a command line string.
   files it lists show NO DATA: counted, not run, not failures, with the missing inputs named. With only part of it
   the run stops with an error. With all of it, those tests run and none may skip for lack of data.
 - **No run logs.** The tests that read the synced event logs (`tools/power_curve/telemetry_raw` and `gamma_raw`) skip in a
-  checkout without them. A `NO RUN LOGS` line counts those skips per file and the result stays green. A release and the
-  daily run copy the logs from the repo folder and do not pass without them.
+  checkout without them. A `NO RUN LOGS` line counts those skips per file and the result stays green. The
+  daily run copies the logs from the repo folder and does not pass without them.
 - **Baseline.** `tools/test_baseline_failures.json` lists the tests known to fail in a checkout without local
   data, each with its normalized failure reason. A test fails the run unless both its id and its reason match
   an entry; a different reason is a new failure. Fixed tests are reported so their entries can be removed.
@@ -358,8 +347,7 @@ with the most events, the later on a tie). A figure that differs is listed as pu
 failed, only when one copy with `records.events` public events, fewer than the kept log's, gives both turn records
 and the page's note. `log_coverage` fails when a run with records has a fight its log lacks or cut off (worked out
 from the log, not from `logCut`) and the page does not treat the run as partial, or the reverse; the report counts
-runs lacking a fight by mod version. The same set of failures pops up once, and `release.py run` keeps printing a
-warning that never blocks. Install the task only once the check passes. A deliberate change to a published field
+runs lacking a fight by mod version. The same set of failures pops up once. Install the task only once the check passes. A deliberate change to a published field
 updates `tools/answer_key.json` in the same commit. `tools/install_daily_data_check.ps1` registers the
 05:15 task, after the nightly files are built (`-DryRun`, `-Remove`), which runs from the daily tests worktree.
 
@@ -385,42 +373,63 @@ The rebuild tools and data snapshots use a second cache, `tools/blob_cache.py` (
 download and what they write. An object is served from it when a listing shows it unchanged, or a
 GET conditional on its ETag says so (no download).
 
-`tools/data_backup.py take <gamma|prod>` snapshots a data bucket (`raw/` listed only) under
+`tools/data_backup.py take prod` snapshots a data bucket (`raw/` listed only) under
 `D:\SlayMyStats\backups`, downloading only what changed since the cache saw it. `verify <snapshot>`
 re-hashes it and `export <snapshot> --to <folder>` copies it out. Read-only on S3.
 
 `infra/tests/test_s3_reads_guard.py` fails when a tool under `tools/` gains a new S3 read that is not
 listed there with its reason.
 
+### Checking prod's health
+
+    infra\.venv\Scripts\python.exe tools/prod_check.py [--since 24h] [--json]
+    infra\.venv\Scripts\python.exe tools/prod_check.py --against before.json [--json]
+
+One read-only command, ten fixed numbered checks, each with PASS / FAIL / SKIP and one line of evidence:
+the deployed version against `origin/main`, the site, alarm states, alarm history
+(every move to ALARM and every SNS action, sent or failed), the SNS alert topic's counts, Lambda
+errors and throttles, a scan of every log group for failures, upload stall reports, mod and site upload
+counts against the refusal alarms' thresholds, and the hourly build watch's last run. It uses profile
+`sms-claude` (`AWS_PROFILE` overrides; credentials in the environment win over the profile) and exits 0 only when nothing failed. Only the live site is checked. The summary says how many checks ran of the ten expected, and a dropped check
+fails the run. A check that crashes is that check's FAIL. Tests: `tools/test_prod_check.py`.
+
+`--against` compares with an earlier `--json` report (save one before a release); the window starts at that
+report's time. State checks (versions, site, alarms now, build watch) report NEW only for items that were not
+failing before, and print the rest as still failing. Event checks (the others) report anything that happens in
+the new window as NEW. A check that had a verdict before and now SKIPs or crashes, or a missing or unusable
+before report, is COULD NOT CHECK. Exit 0 nothing new, 1 something NEW, 2 could not check and nothing NEW.
+
+### Releasing
+
+    infra\.venv\Scripts\python.exe tools/golive.py <branch>...
+    infra\.venv\Scripts\python.exe tools/golive.py undo
+
+There is no test site, queue or approval. Push the branch, then `golive.py`:
+
+1. merges the pushed branches onto `origin/main` in `../<repo>-release` (a conflict stops it with nothing pushed),
+2. pushes `main`, then has `tools/deploy.py` build and deploy that commit live,
+3. asks live whether uploads answer and pages load.
+
+Broken uploads put the previous version back by itself. A broken page is only reported. It stops only on a merge
+conflict, a refused push, or a build or AWS failure. `undo` puts back what was live before the last release. Putting
+back is a new commit on `main` with the old files, so a branch taken out this way needs that commit reverted to go in
+again. The run is detached from the shell: if the command is killed, run it again to follow it.
+
 ### Deploying
 
-**Deploy with `tools/ship.py`**, not a hand-typed `git push`:
+`tools/golive.py` runs `tools/deploy.py` for you. The hooks and the guard around it:
 
-    infra\.venv\Scripts\python.exe tools/ship.py gamma
-    infra\.venv\Scripts\python.exe tools/ship.py prod                    # prints the plan, exits 2
-    infra\.venv\Scripts\python.exe tools/ship.py prod --confirm-prod <sha7>
+A plain `git push` of `main` runs `tools/deploy.py --pre-push` and is refused with `use: python tools/golive.py <branch>`.
+Claude's `.claude/settings.json` also registers `tools/claude_push_guard.py`, which blocks `git push` to `main` or
+`gamma` and direct `tools/deploy.py` deploys. It reads the repo from the command (`git -C`, a preceding `cd`) or the
+cwd, resolves a bare push through `@{push}` then `@{upstream}`, looks inside `pwsh -c`/`bash -c`/`cmd /c` strings, and
+only acts on slay-my-stats repos. For sessions started in the parent folder, run `python tools/ship.py --install-guard`
+once (an owner step, again after the guard changes): it copies the guard to `~/.claude/hooks/` and merges its hook and
+env from `tools/claude_settings_parent.json` into that folder's `.claude/settings.json`. The hook is a guard against
+mistakes, not a lock. `SKIP_DEPLOY=1` is for humans.
 
-It fetches, pins full commit IDs, and prints the commit and the merges riding along. gamma ships the
-current HEAD. prod ships `origin/gamma` as a fast-forward of `origin/main` (it refuses when main has
-commits gamma lacks, or when gamma hasn't passed that commit) and only runs with `--confirm-prod <sha7>`
-matching the planned commit, so a stale approval can't ship a different commit. It sets the deploy flags
-itself (`DEPLOY_YES`, `DEPLOY_NONINTERACTIVE=1`) and pushes `<sha>:refs/heads/<branch>` with
-`--force-with-lease` on the pinned tip. A gamma ship whose commit lacks something already on `origin/gamma`
-is refused, listing the commits it would drop; rebuild on the current `origin/gamma`, or pass `--allow-rewrite`
-if dropping them is intended. The pre-push hook only validates (nothing goes live); once
-`git ls-remote` shows the branch at that sha, ship.py runs `tools/deploy.py --shipped` on exactly that commit
-(under the deploy lock; if the branch moved on it prints `stale: ...` and writes nothing). The full output goes to `local_data/deploy-logs/<stage>-<sha7>-<time>.log`
-in the main checkout; every 30 s it prints which step it is in. A step over its budget (2x the p90 of its
-successful runs on that stage, at least 120 s, or 300 s with under three runs) prints STALLED and writes
-the one-line `local_data/deploy-logs/ALERT`; the deploy keeps going and ship.py stays attached. The exit
-code is the push's, or the deploy's once the push landed. A push git rejects deploys nothing.
-
-Under `DEPLOY_NONINTERACTIVE=1` (ship.py sets it) or `CLAUDECODE=1` (Claude Code sets it in every command it runs, wherever the session started) every y/N in
-`tools/deploy.py` exits 2 at once and prints the command that answers it, instead of waiting on a console.
-A human pushing by hand is unchanged: the prompt still reads the console. Claude's
-`.claude/settings.json` also registers `tools/claude_push_guard.py`, which blocks `git push` to gamma or
-main and direct `tools/deploy.py` deploys unless they go through ship.py. It reads the repo from the command (`git -C`, a preceding `cd`) or the cwd, resolves a bare push through `@{push}` then `@{upstream}`, looks inside `pwsh -c`/`bash -c`/`cmd /c` strings, and only acts on slay-my-stats repos. For sessions started in the parent folder, run `python tools/ship.py --install-guard` once (an owner step): it copies the guard to `~/.claude/hooks/` (ship.py checks that copy on every run: a copy that differs from `tools/claude_push_guard.py` stops it with "run: python tools/ship.py --install-guard", and a missing copy prints a one-line warning) and merges its hook and env from `tools/claude_settings_parent.json` into that folder's `.claude/settings.json`. `ship.py <stage> --redeploy <sha>` deploys a commit already on the branch again without pushing. A commit older than the branch tip prints ROLLBACK and needs `--rollback`. That hook is a guard against
-mistakes, not a lock; the escape hatches (`DEPLOY_SKIP_GAMMA=1`, `SKIP_DEPLOY=1`) are for humans.
+Under `DEPLOY_NONINTERACTIVE=1` (golive.py sets it) or `CLAUDECODE=1` every y/N in `tools/deploy.py` exits 2 at once and
+prints the command that answers it, instead of waiting on a console.
 
 Before any of that, every push (any branch or tag, `SKIP_DEPLOY` included) runs `tools/check_pushed_history.py` on
 the new commits only: it refuses one whose message or added lines hold a quoted, dated or attributed remark, one that
@@ -435,35 +444,6 @@ folder `core.hooksPath` held before (the delegate), so a pre-push there may repe
 `<git common dir>/old-history-shas.txt`. Pointing `core.hooksPath` at `githooks` by hand bypasses the shared hooks:
 the branch hooks then print `SHARED HOOKS NOT ACTIVE` and a push is refused. The wrappers set `SHARED_HOOKS=1` for
 the branch hooks they run.
-
-The mechanism underneath: `python tools/install_shared_hooks.py` (once per clone) makes every push of `main` or
-`gamma` run `tools/deploy.py --pre-push`, which validates it (and refuses a push ship.py didn't start); then
-ship.py runs the same tool on the accepted commit to deploy it ([gamma](#gamma) for `gamma`). The chart is the
-whole sequence: the validation steps up to "validated", then the live ones:
-
-```mermaid
-flowchart TB
-    push["tools/ship.py: git push (main or gamma)"] --> hook["githooks/pre-push<br/>(validation only)"]
-    hook --> check{"fast-forward (main)?<br/>no other deploy holding the lock?"}
-    check -- no --> abort["push aborted"]
-    check -- yes --> export["export the pushed commit<br/>to local_data/deploy-build/"]
-    export --> build["art, data, bundle and build checks<br/>build_site.py"] --> diff["cdk diff"]
-    diff -- "changes" --> ask{"Deploy these<br/>infra changes? y/N<br/>(asked after the push landed)"}
-    ask -- N --> abort2["deploy declined"]
-    ask -- y --> deploy["cdk deploy"] --> smoke
-    diff -- "no differences" --> smoke
-    smoke{"ingest function answers an<br/>empty POST below 500?"} -- no --> abort3["push aborted"]
-    smoke -- yes --> upload["Write build.json (commit, time, stage, dirty),<br/>then upload changed art and site files<br/>using the stage's art manifest<br/>and top-level S3 ETags<br/>(HTML and manifest after the rest, build.json last)"]
-    upload --> inval["prod: CloudFront invalidation of the changed<br/>files that keep their name (/* past 10)"]
-    inval --> visit{"tools/smoke_site.py: the site loads<br/>for a visitor, fast, with other hosts hanging?"}
-    visit -- no --> abort4["deploy fails"]
-    visit -- yes --> done["Deployed &lt;sha7&gt;."]
-```
-
-The validation keeps its `cdk diff` result and the synthesized assembly. The deploy after the push reuses them
-(no second diff, no second synth) only if it is the same stage and commit, under 30 minutes old, with no deploy of
-any stack since; otherwise it diffs afresh. Prod's validation diff always runs. Gamma deploys with
-`--method=direct`.
 
 The upload sends changed art, then the changed site files that pages point to, then HTML and
 `asset-manifest.json`, then `build.json`, so a page is never live before its files. Before prod uploads a site
@@ -481,42 +461,14 @@ is served at its root), and anything under 500 passes; a 5xx, or no answer, stop
 That is what a bundle that crashes on import looks like (a 502 for every upload from the mod), and the
 tests alone can't see it, since they import the code from the repo rather than from the Lambda's flat layout.
 After the site goes up, `tools/smoke_site.py` loads it as a visitor would, retrying for four minutes while
-CloudFront finishes invalidating (prod only; gamma caches nothing, and content-hashed files are new names, so
-neither needs one; the first 1,000 invalidated paths a month are free across both stages): the pages answer, every script and stylesheet is served with the right type,
-nothing that blocks rendering comes from another host, and `catalog.json` parses. With Playwright installed
-(`pip install playwright`, `playwright install chromium`) it also opens the home page in Chromium with every
-request to another host left hanging and fails unless content is on screen within two seconds; that is what a
-slow CDN script looked like when Chart.js still came from jsdelivr. Without Playwright that step is skipped with
-a note. On gamma, where the deploy mints a session, it also asks `POST /auth/upload` for one upload slot and
-requires a presigned POST back (never used, so no run data is stored); with `SMS_SMOKE_BUCKET` set (the deploy sets
-it) it reads that upload's private analytics note and fails if the viewer address is empty or one of CloudFront's own.
-A check that could not run fails the smoke test (and the gamma deploy) as a `COULD NOT CHECK:` line: 429 `rate_limited` (the per-address hourly cap), 429 `cooldown` still there after one retry, or `SMS_SMOKE_BUCKET` set without boto3. When those are the only problems it stops at once instead of retrying. The deploy signs in as `gammaUploadCheckSteamId` when configured (not held to the per-address cap), else the first of `gammaAllowedSteamIds`. A `rate_limited` answer for an account that is held to the cap can also mean a broken origin-verify setting (every visitor sharing one CloudFront address): check `ORIGIN_VERIFY_SHA256`.
-Run it by hand with `python tools/smoke_site.py [host] [--player slug] [--browser]`.
+CloudFront finishes invalidating (the first 1,000 invalidated paths a month are free): the pages answer, every script
+and stylesheet is served with the right type, nothing that blocks rendering comes from another host, and
+`catalog.json` parses. With Playwright installed (`pip install playwright`, `playwright install chromium`) it also
+opens the home page in Chromium with every request to another host left hanging and fails unless content is on screen
+within two seconds; that is what a slow CDN script looked like when Chart.js still came from jsdelivr. Without
+Playwright that step is skipped with a note. Run it by hand with
+`python tools/smoke_site.py [host] [--player slug] [--browser]`.
 
-`tools/upload_check.py --expect-commit <sha>` is the fuller gamma check of the signed-in upload: it mints a
-5-minute session cookie for a dedicated test Steam ID, uploads one fresh run the way the Upload page does, waits for
-the result, finds the run on the profile, replays it (expecting 0 added, 1+ duplicates) and checks that a request
-with no cookie (401) and one with another Origin (403) are refused with the exact answers. It runs only against
-gamma, first checks that `/build.json` names the expected commit and that the test player is there, and exits 0
-(proven), 1 (the site answered wrongly), 2 (not proven: rate limited, timed out, config or version marker missing) or 3
-(not proven: the test player is missing on gamma, so nothing was uploaded; run `--seed`). Treat 2 and 3 as "not
-checked", never as a pass. It needs `gammaUploadCheckSteamId` in the ignored `infra/cdk.context.json`, and that ID must
-also
-be in `gammaAllowedSteamIds`. Gamma's upload function gets the ID as `UPLOAD_CHECK_STEAM_ID` and does not hold it to
-the 5 uploads an hour per address limit (it neither reads nor adds to that count). The 60 second cooldown per account
-still applies, and prod never gets the setting. The synth fails if the ID is malformed, is a real account number or is
-not in `gammaAllowedSteamIds`. The test ID is synthetic (a negative Steam account number), so it cannot be a real
-player. Ingest asks Steam for a new player's name and answers 502 `steam_unreachable` when that fails, which it does
-for this ID, so the test player must exist first: `tools/upload_check.py --seed` (AWS profile `sms-claude`, gamma's
-data bucket only) writes the id record `ids/<id>.json.gz` and an empty profile `users/uploadchecktest.json.gz`
-with the handler's own helpers, leaves anything already there alone, and does not touch the players index. The
-default run stays HTTP-only and needs no AWS credentials. A check leaves a raw object, result files, month files, the
-profile and a players-index entry for the test player on gamma. `--cleanup` lists them (dry run);
-`--cleanup --yes` deletes them, and only objects holding the test ID, the test slug or an upload id found under the
-test raw prefix; it also drops the test entry from the index, then puts the empty test player back as `--seed` does.
-`--cleanup --remove-player --yes` removes the player for good. Site-wide stats the run added are not reverted. Prod is
-not covered: its sign-in secret is not available to agents. A minted cookie skips
-Steam's login and the step that issues the cookie, so neither is tested.
 Every step is timed. When a deploy ends, passed or failed, it prints a table (step, status of ok, failed,
 warned or skipped, time, note; then the total) and appends one JSON line to `local_data/deploy-timings.jsonl`
 in the main checkout: stage, commit, whether it came from a "commit export", a "clean working tree" or a "dirty working tree", the total,
@@ -528,17 +480,12 @@ rebuild, broken uploads included: they are skipped and counted, with the runs an
 reason (`refused` by rule, `broken <exception class>`, `unreadable`), also under `--dry-run`. A player who should
 have a profile (an `ids/` record, an existing profile or accepted runs) and gets none still fails. S3 clients retry InternalError and SlowDown with backoff (eight attempts) first.
 
-Production only deploys a commit that gamma has already deployed and passed: a successful gamma deploy of a
-commit records it inside the git directory, and a prod deploy of any other commit stops and says to push to
-gamma first. `DEPLOY_SKIP_GAMMA=1` overrides it for a hotfix.
-
 A push builds the pushed commit, not the checkout it is pushed from: `git archive` exports it to the main
 checkout's `local_data/deploy-build/`, which borrows that checkout's ignored inputs (the infra venv,
 `infra/cdk.context.json`, the art folders and game data) and is deleted afterwards. So you can push from any
-worktree, and no checkout needs to be clean or on that commit. By hand, `tools/deploy.py --stage gamma --ref
-origin/gamma` does the same; without `--ref` it deploys the working tree as it is.
+worktree, and no checkout needs to be clean or on that commit. By hand, `tools/deploy.py --ref origin/main` does the same; without `--ref` it deploys the working tree as it is.
 
-One deploy runs at a time, of either stage or any stack, across every checkout and worktree: each takes
+One deploy runs at a time, of any stack, across every checkout and worktree: each takes
 `slay-my-stats-deploy.lock` in the git directory, and a second one stops and names the holder, its commit and
 when it started. `tools/deploy.py --lock-status` shows it. A deploy killed part-way (a closed terminal) leaves
 the lock behind; once nothing is still deploying, `tools/deploy.py --break-lock` clears it.
@@ -553,560 +500,14 @@ Set up once, outside CDK:
   ingest Lambda, which only trusts the viewer address CloudFront reports when the secret matches;
 - the Steam Web API key: `aws ssm put-parameter --name /slay-my-stats/steam-api-key --type SecureString`;
 - the session key, a random 64-character hex string: `aws ssm put-parameter --name /slay-my-stats/session-key --type SecureString`;
-- gamma's session key, a random string of at least 64 characters, in two places that must hold the same value: `"gammaSessionSecret"` in `infra/cdk.context.json` (CloudFront's gate checks the cookie with it and can't read Parameter Store) and `aws ssm put-parameter --name /slay-my-stats/gamma-session-key --type SecureString`. The gamma functions read the parameter and refuse to sign when its SHA-256 differs from the context key's;
 - `cdk bootstrap` for the account and region.
 
-### Checking prod's health
-
-    infra\.venv\Scripts\python.exe tools/prod_check.py [--since 24h] [--json]
-    infra\.venv\Scripts\python.exe tools/prod_check.py --against before.json [--json]
-
-One read-only command, ten fixed numbered checks, each with PASS / FAIL / SKIP and one line of evidence:
-deployed versions against `origin/main` and `origin/gamma`, the site, alarm states, alarm history
-(every move to ALARM and every SNS action, sent or failed), the SNS alert topic's counts, Lambda
-errors and throttles, a scan of every log group for failures, upload stall reports, mod and site upload
-counts against the refusal alarms' thresholds, and the hourly build watch's last run. It uses profile
-`sms-claude` (`AWS_PROFILE` overrides; credentials in the environment win over the profile) and exits 0 only when nothing failed. Prod problems fail the
-run; gamma's are notes. The summary says how many checks ran of the ten expected, and a dropped check
-fails the run. A check that crashes is that check's FAIL. Tests: `tools/test_prod_check.py`.
-
-`--against` compares with an earlier `--json` report (save one before a release); the window starts at that
-report's time. State checks (versions, site, alarms now, build watch) report NEW only for items that were not
-failing before, and print the rest as still failing. Event checks (the others) report anything that happens in
-the new window as NEW. A check that had a verdict before and now SKIPs or crashes, or a missing or unusable
-before report, is COULD NOT CHECK. Exit 0 nothing new, 1 something NEW, 2 could not check and nothing NEW.
-
-### Shipping
-
-`python tools/golive.py <branch>...` merges the pushed branches onto `main`, deploys that commit live, checks that
-uploads answer and pages load, and puts the previous version back if uploads are broken. `python tools/golive.py undo`
-puts back what was live before the last release. There is no test site, queue or approval. The older release flow
-described below (`release.py`, `ship.py`, gamma) is no longer used and is being removed.
-
-## Releases
-
-Feature work ends with `python tools/release.py ready <branch> --summary "..."` (the branch is pushed and cut from
-`origin/main`); it never touches gamma or prod. One shipper, the project coordinator, runs
-`python tools/release.py merge <branch>...`: in a worktree on a detached HEAD at `origin/gamma` it merges the
-named branches and no others (with no names it lists the ready ones; conflicting or failing ones are bounced with a
-reason, and the release is then invalid), so the release is a fast-forward of gamma and never rewrites it. Every
-commit in `origin/main..<release tip>` must belong to a named branch: `merge` and `ship.py` refuse a leftover, such
-as an earlier change still waiting on gamma (name it too) or a commit pushed straight to gamma (accept it with
-`--also <sha>`). Then it ships with `ship.py gamma` from the release's worktree, verifies, and promotes gamma to prod. A second
-`merge` while one runs is refused. `ship.py` refuses anything that is not the active release's tip, or a release
-whose gamma base moved (merge again); for prod the owner approves that exact sha (`--confirm-prod <sha7>`), and a
-subset is a new release. The queue lives in the git common dir (`release-queue.json`), never in a commit.
-`python tools/release.py --help` has the whole workflow; `SHIP_ALLOW_ADHOC=1` skips the check for humans only.
-
-A release that changes numbers (parser, log reading, stats layout or a page rule's code) needs the local number
-check before it goes to gamma. From the release worktree:
-
-```sh
-python tools/number_check.py
-```
-
-It copies gamma's stored data (read only), rebuilds the copy with the checkout's code, runs
-`release_data_check.py` on it and records the verdict with a digest of the rebuild inputs and of the code that makes
-or checks numbers (the files the page rules list, and the checks; not the release tooling).
-`release.py run` refuses such a release when there is no record, the check failed, or the digest differs from the
-tip's. When `release_data_check.py` could not judge or ran out of time (exit 2 or 3), the record says unchecked,
-and a person may accept it with `release.py waive number --reason "..."`. `--data <folder>` checks a copy already
-downloaded.
-
-#### The release command
-
-`python tools/release.py run <branch>...` does a whole release with one stop: merge, intent check locally, ship
-gamma with the tests (below) running alongside it,
-upload check (only when the upload path changed; a change to `infra/tests/` alone does not count), the published
-numbers check (below), then it writes
-`output/releases/<release id>.md` (members,
-checks, the full diff, and the resource lines of `cdk diff` when the stack, a Lambda input or the set of site pages
-changed) and stops. Under the suite's line the file names the test files the suite left out, and without a `cdk diff` it says none was needed. That `cdk diff` (ended after 10 minutes, unchecked) runs in a clean export of the tip under `local_data/deploy-build-approval/`,
-removed afterwards.
-The `cdk diff` for that file starts after gamma and the upload check, beside what is left of the suite. A failed gamma intent check stops the release only after the suite has finished and its result is recorded.
-`run --continue <sha7>` is the approval: it runs the prod check, ships prod, and compares the prod check with the one
-from before. After an interruption, plain `run` carries on from what is already done (an `undo` release too), and
-`run --dry-run` lists the steps. Exit codes: 0 done, 1 failed, 2 could not check, 3 waiting for approval.
-`run` and `merge` start by reading the month's spend from the `slay-my-stats-kill-switch` budget
-(`tools/spend_check.py`) and stop when that plus the release's estimated cost is over $2.10 (70% of $3), or when the
-budget cannot be read. A rebuild and its backups are counted only when the release changes a file a rebuild reads.
-`--spend-ok "<reason>"` goes on anyway and is logged in
-`local_data/deploy-logs/spend-ok.log`. `undo`, a plain `run` of an undo release, `run --continue` and `--dry-run`
-only warn.
-
-A `run` (and a `ship.py` that deploys, called directly) is started apart from the shell that asked for it
-(`tools/detach.py`), so a tool timeout or a closed shell does not stop it. The calling command only prints the run's
-log and returns its exit code. The same command again (or plain `run`) follows a run that is still going, or gives
-the result of one that finished after its caller was gone; a different command is refused while one goes. Ctrl+C is
-passed on to the run. State and logs are in the main checkout's `local_data/detached/`. A WARNING that the shell's
-job object refused breakaway (Claude Code's Bash tool does) means the run survives a killed command, but not the
-whole app being ended.
-
-When the upload check could not run, the stop leaves the test suite running and the next `run` uses its result; a
-missing test player is not retried, and the stop names the `--seed` command.
-
-A stage counts as live only when its deploy passed every step: `deploy.py` then writes `slay-my-stats-gamma-ok` or
-`slay-my-stats-prod-ok` in the git common dir, and removes it when the next live deploy of that stage starts. A branch
-readied again with new commits is merged into a new release. If prod's health cannot be read before shipping (a check
-that crashes or SKIPs counts), nothing
-ships to prod. If `main` already has the tip and there is no saved before-report, the prod comparison is unchecked.
-
-Tests run once per release, on the final merged commit, after any test run already going. Every file belongs to a
-check domain (`tools/check_domains.py`, by folder): `styling`, `page` and `docs` are light, the rest is `full`, and
-full wins, and the upload path's site files are `full`. `ready` and `run` read the map of the commit being released.
-`release.py run` runs `--release --changed` with the `origin/main` commit, so only the tests the release's changes
-need run. `--all-tests "<reason>"` runs every test instead. The approval file says which ran (`scoped: <domains>` or
-`full suite`).
-
-After a small fix, the next `run` does not repeat every file that passed (`tools/carry.py`). A pass is carried only
-on the same `origin/main` and the same game data, and only when nothing the test file reaches, through the whole import
-chain or a file it names, has changed. A test that can open a file under a name built at run time always reruns. A
-changed file no test can be linked to, or a change to how tests run, drops every pass. The approval file says how many
-were carried. `release.py ready` also runs the tests of the modules the branch changed.
-A file no domain owns is refused by `ready` and stops `run`: the coordinator maps it in that file. A branch that
-changes a tool also runs the tool list guards (`GUARDS` in `tools/select_tests.py`) at `ready`. Output is in
-`output/releases/<release id>.tests-<pid>.log`. The release worktree must have no uncommitted files when it starts, and one that gained any while
-it ran leaves the result unchecked. If `run` is killed, or stops on the upload check, while the suite runs on, the next
-`run` waits for it, or takes it as it is if it has finished, and reads the verdict from the log's last line
-(`RESULT: green` or `RESULT: not green`); a suite that died without that line is started again; a suite still running for an
-older tip is ended. Branches run only what they need. A failed or unchecked run stops before approval, cannot be
-waived, and runs again on the next `run`. A release already on prod is never deployed again: every `run` of a release
-that was approved checks prod still serves it with a recorded pass, and stops if not, naming the undo command (or, when
-prod serves the tip without a pass, the `ship.py prod --redeploy` command first).
-
-While a release waits for the go-ahead, `python tools/release.py waiting "<what>"` records what it waits for and
-`release.py waiting --clear` removes it. A new release, a new tip or going to prod drops it by itself.
-
-`ship.py prod` is refused without the approval file, a passing test run (below) and,
-when the upload path changed, a passing upload check for
-that tip, and the published numbers check where it applies. `release.py waive <upload|number|published|aws|prod> --reason "..."` accepts a check that could not run. The one failure it
-accepts is a prod comparison whose new problems are all one-off events with every check read. It is for a person, not an agent. Nothing rolls prod back by itself: a new prod problem prints the two ways back.
-
-#### Reporting progress
-
-Whoever runs a release or a long test run watches it and posts its progress, then stops watching.
-
-- Start, in the background, from your own checkout: `python tools/work_status.py --watch --state
-  local_data/progress/<name>.json`. It exits with `UPDATE <id>` and a short status when something starts, finishes,
-  fails or stalls, and at least every 15 minutes while work runs.
-- Post what concerns your own work (it reports everything running on the machine), then start it again with
-  `--ack <id>` added.
-- Stop: when your work is done, end the watch and delete its state file.
-
-#### What to check by hand
-
-The release command does not do these. How many apply depends on the risk of the change.
-
-Every release:
-
-- Read the members in `output/releases/<release id>.md` and stop if one was not meant to ship. Do it again before
-  `--continue`.
-- Check that the ignored game data a deploy borrows from the main checkout has not changed since the gamma deploy. It
-  is in no commit, so no diff shows it, and a change makes prod differ from the gamma build that was tested. If it
-  changed, run `python tools/ship_live.py gamma --redeploy <release tip>` and repeat the gamma checks yourself
-  (`python tools/release.py intent run gamma`, the changed pages, and the upload check if it applied): plain
-  `release.py run` sees the same commit on gamma and skips them. `fight_demand.json` is the exception: every deploy replaces it with the
-  live cutoffs. Art needs no check by hand, because a deploy refuses art that does not match
-  `tools/art_manifest.json`.
-- Look at every changed page, on gamma and then on prod, at desktop and phone width.
-- Note the commit prod serves before you continue. It is the rollback target.
-
-When nothing under `infra/` (its tests aside), no game data and none of `LAMBDA_INPUTS` in `tools/release_run.py`
-(which includes `run.py`) changed, record each Lambda's `CodeSha256`, last change and a hash of its settings, and a hash of the data bucket's
-event notifications (they start upload processing). Compare them after gamma and after prod: nothing should differ.
-Never print the settings, which hold account ids.
-
-When uploads, sign-in, stored player data, deletions or the stack change:
-
-- Copy the data bucket first (gamma's before gamma, prod's right before prod), with each object's content type,
-  encoding, cache header and metadata, and a hash of every file. A redeploy brings back code, never stored data. The
-  copy holds player data, so keep it out of git (the ignored `local_data/`, or outside the repo). List `raw/` without
-  copying it. Check afterwards that nothing in it changed, and explain anything missing (junk uploads are deleted on
-  purpose).
-- Prove the way back on gamma before `--continue`: `python tools/ship_live.py gamma --redeploy <previous sha>
-  --rollback`, restore the copy and compare it with the bucket. Then plain `python tools/release.py run` puts the
-  release back on gamma. Do not use `release.py undo` for this: it replaces the release, and the change cannot come
-  back until the undo is on prod.
-- After prod, watch for 30 minutes, or until a real upload arrives, and check its runs are in the player's stored
-  months. The upload check only proves gamma. If nothing arrives in that time, say so; that is not a pass.
-
-If `--continue` stops with "prod's health could not be read", nothing has shipped to prod. Run
-`infra\.venv\Scripts\python.exe tools/prod_check.py` by itself and read its lines, not only the exit code (a SKIP
-still exits 0, and a crashed check shows as a FAIL reading "check raised ..."). If all ten checks ran and none SKIPs or
-crashes, it was a one-off, so repeat the same `--continue` once: the suite and gamma results still count. Look into
-any FAIL first. If it stops again, find the cause.
-
-#### Undoing a release
-
-`python tools/release.py undo <branch>...` makes a new release that reverts the branch's merges (and the rest of its
-`--with` group), then ships like any other: gamma, then prod. It looks at every release the branch was in. If it has
-several merges on gamma and one is already on prod, `undo` refuses and lists them; pick with `--merge <sha7>`
-(repeatable) or take `--all`. `--keep <branch>` takes another change waiting on gamma to prod in the same trip (with its
-`--with` group). A change to `infra/lambda/`, `run.py` or `tools/rebuild_scope.py` needs `--data-ok "<reason>"`,
-because undoing code does not restore stored player data. The intent check for an undo runs the undone branches' specs
-the other way round: what they added must be gone. A queue entry becomes "undone" once the revert is on gamma. To bring
-a change back, ship the undo to prod first, then on a new branch from `origin/main` run `git revert <revert sha>`
-(printed by `undo`), fix, and `ready` that branch. A branch built from the old feature branch is refused, whatever its
-name, because git counts those commits as already merged. Site only.
-
-#### Checks on a clean export
-
-A deploy builds a clean export of the commit, which lacks things a feature folder has (local data, the decompiled
-game source). So `release.py ready` (site repo) runs the deploy's own checks on such an export of the pushed sha
-first, and refuses it when they fail or give no verdict:
-
-- the test gate (`check_tests`), when a `TEST_FILES` path changed since the merge base with `origin/gamma`;
-- the browser checks `tools/ui_checks.py` selects for the files changed since then, on the export's build;
-- always, the tests that scan the whole tree (`ALWAYS` in the commit's `tools/select_tests.py`), since any new file
-  can break one. They need a git repository, which an export is not, so they run in a throwaway clone of
-  the sha (`local_data/ready-builds/<sha7>-<pid>-tree`, the game data they read copied from the repo folder), with 4
-  workers (2 beside browser checks) and no test-run turn. A failing test is named in the refusal; skipped tests are listed as not checked. A listed file that is missing, shows NO DATA, passes nothing or does not finish in time means the checks could not run, and it is named.
-
-They run side by side, without the deploy lock and without writing a deploy stamp. Each run has its own folder,
-`local_data/ready-builds/<sha7>-<pid>`, removed afterwards (folders left by dead runs are removed by the next one).
-By hand: `python tools/release.py export-check [<ref>] [--base <ref>]`, exit 0 pass, 1 fail, 2 could not run.
-A failed fetch or rating cutoffs
-(`fight_demand.json`) too old to build with count as could not run. `RELEASE_SKIP_EXPORT_CHECKS=1` skips the step and
-is for the owner only. It checks the branch alone, not the merged release, and leaves out
-the deploy's art and game data checks, `cdk diff` and everything that needs AWS.
-
-Each browser job (a check with its pages and window sizes) that passes on an export is recorded in the git common
-dir (`slay-my-stats-ui-proof.json`, the newest 500). The gamma deploy does not run a job again when the same job
-passed with the same committed files it depends on, ignored inputs (art and game data), local profiles and Python and
-Playwright versions, within the last 7 days. A `.py` file counts only when building or checking the site can load it:
-`tools/ui_closure.py` follows imports and file or module names from the build, the preview server, the checks and the
-deploy, in the commit's own sources, wherever the file lives (the ingest Lambda included, since the preview server
-serves it). A file there that does not parse, or a load by a name it does not spell out, means everything runs. Other
-files count except `infra/`, `docs/`, `.md` and the tool pages under `tools/` that `NO_UI` in `tools/ui_checks.py`
-names. Either kind is left out of a job when the `tools/ui_checks.py` selection places it only on other checks or other
-pages; a file the selection ignores or does not know counts for every job. The ignored inputs and profiles are read before the export and again after the
-checks; if they differ, nothing is recorded and the gamma UI baseline does not move. Borrowed folders (art
-included) count by each file's path, size and modified time; one that can't be listed, or holds a directory
-symlink, means everything runs. Anything else runs it, and the output says what was reused and why the rest was not. Failed and
-could-not-run jobs are never recorded, nor is any run with a `DEPLOY_SKIP_*` check switch set. So a merge of branches
-that only changed files a job does not depend on reuses that job's pass.
-
-#### Published numbers check
-
-`tools/release_data_check.py` runs the published-number rules on gamma's data, which the release's own code built,
-beside the test suite. It reads AWS only and writes nothing under `local_data/`.
-
-Gamma has no nightly job, so when the release rebuilt gamma's runs, `release.py run` first runs
-`tools/build_showcase.py --write` from the release checkout (about 4 minutes), which refreshes what the job publishes
-(showcase, fight demand, OP runs, Hall of Fame, mod snapshot) in gamma's bucket. If that fails, the run stops and the
-check is left not run, with nothing to waive; running again retries both.
-
-| The release | Rules | Workers, time limit |
-|---|---|---|
-| Rebuilds gamma's runs (its rebuild inputs differ from prod's marker, or prod was rolled back) | all | 5, 600 s |
-| No rebuild, but changes a file a page rule lists | those page rules | 5, 180 s |
-| Anything else | none | |
-
-The answer is saved for the release tip, and `ship.py prod` is refused while it is missing or not passed. A failure
-cannot be waived. When the check could not judge (sign-in expired, data never settled, a rebuild marker unreadable,
-gamma not rebuilt, a rule skipped without
-checking anything, the tool crashed), `release.py waive published --reason "..."` accepts it. A run out of time is tried once more
-after the suite. After a release that rebuilt runs is live, the daily data check is started once.
-
-Written exceptions, gamma only. Findings about the upload tester's account (`uploadchecktest`) are left out, because
-its runs are made up; the tool prints how many of its runs that was. A rule that crashes on its data, or a whole-site
-finding that does not have the account as its subject, still fails. `EXCEPTIONS` in the tool covers one other test
-profile's "uploader not in the run" findings; remove it when that test data is deleted.
-
-A row a rule could not judge does not fail the check. Every run prints `Not proven: N rows`, N being all such rows,
-and the last line carries N. The `unjudged` list of `tools/release_data_check_accepted.json` holds a ceiling per rule
-and reason (never per run or player). Rows over a ceiling, or with no entry, are listed as ones that would fail once
-ceilings are enforced. They are report only because they were measured on prod's data and gamma's rebuilt data does
-not stay within them; `ENFORCE_CEILINGS` in the tool turns them on. An entry:
-
-```json
-{"rule": "<rule>", "unjudged": "<reason as printed>", "rows": 0, "reason": "<why>"}
-```
-
-`rows` is the most rows allowed; `share` (0 to 1, of the rule's checked plus not judged rows) may be given instead.
-The check prints every (rule, reason) with its count and share, so the entries can be written from its output.
-`--data <folder>` runs the same judgement on data already downloaded, without AWS.
-
-Rows where two sources differ, and rows whose cause the code does not settle, have entries marked `"open": true`,
-capped at the measured share plus 1% of itself (under 50 rows also the count plus 2; the entry is over only when over
-both). Those reasons are listed under `Not proven`. `tools/release_check_unjudged.py <full run log>` writes
-[the classed list](release-check-unjudged.md). Lower a ceiling by editing its number. Raising one above the copy on
-`origin/main` (or adding an entry) also needs a `"raised because"` field, which a test checks.
-
-Gamma's own test data is listed in the same file under `accepted` (same format as the daily list). Rules
-that cannot work on gamma are in `NOT_ON_GAMMA` with the reason. With all rules, each rule's `least` is scaled to
-the runs gamma holds. All rules took 279 s on 23,066 gamma runs (50 s of it download).
-
-A branch that changes the site also names the figures it adds or changes, under `numbers` in its intent file; see
-`intent-checks/README.md`.
-
-#### Intent checks
-
-Regression checks and Q&A can all pass while the thing a branch was agreed to change never shipped, so every branch that
-changes what visitors see also commits a short spec, `intent-checks/<slug>.json` (slug: the branch name with each run
-of characters outside `a-z0-9` replaced by `-`). It states the user-visible delta as assertions; `tools/intent_check.py`
-runs it in a real browser, in seconds. The same spec runs three times, and each run has to pass:
-
-1. **Local**: `release.py ready` builds the branch in a disposable worktree and runs the spec, then builds `origin/main`
-   and runs it again in baseline mode, where every expectation marked `"new": true` must fail (a spec the old build
-   already passes proves nothing). The shipper repeats it on the release tip with `release.py intent run local`, from the
-   release worktree, before `ship.py gamma`. A branch that touches no site build input (the list is `UI_PATHS` in
-   `tools/intent_check.py`) needs no spec; one that does is refused at `ready` without a valid spec.
-2. **Gamma** and 3. **prod**: `ship.py` runs `release.py intent run gamma|prod` after each deploy. It polls which commit the
-   stage serves until it is the release tip (`--wait`, default 10 minutes), then runs every member's spec against it. Prod
-   cannot ship without a passing gamma run for that tip. A prod failure never undoes the deploy: `release.py status`
-   says so loudly until `release.py intent run prod` passes (it re-runs without redeploying).
-
-Format (full schema and an example in `intent-checks/README.md`): `branch`, `summary`, `acceptance` (plain-language
-criteria; `release.py status` prints them next to the checks that assert them, so the shipper compares what was agreed
-with what is asserted), an optional `player` (a profile with the data the check needs, such as two or more characters),
-and `checks`, each with a `path` (`{player}` is replaced), a required `ready_when` selector, optional `steps`
-(`click`, `select`, `fill`, `wait_for`) and `expect` entries (`count`, `min`, `max`, `absent`, `visible`, `text`,
-`attr`), at least one marked `"new": true`. A check may also set `patch_runs` to add a mod to the newest run in the
-browser's copy of the data (see "Patched runs" in `intent-checks/README.md`).
-
-A change whose visible effect comes from how a run is derived at ingest (numbers read from a stored event log) shows
-nothing in a local run, because both builds serve the same stored profile. Such a spec sets `"rederive": true`: the
-local runs (branch and baseline) then each re-derive a scratch copy of the player's profile with their own worktree's
-code (under `D:\smst-intent-scratch`, removed afterwards) and serve that. A parser change also lists the timestamps of the
-raw uploads to re-parse (`"reparse"`), so each side shows its own parse of those runs. Both keys change nothing on gamma and prod, and
-a spec without them runs exactly as before; see "Re-derived data" and "Re-parsed uploads" in `intent-checks/README.md`. The gate code that runs
-is the `tools/` of the checkout `release.py` is started from.
-
-What to assert: the delta a user would see, not that the page still works. Element counts per mode, the per-character
-cards for a named character with a player who has two or more, the legacy element gone, an exact piece of text.
-Always give the check a positive loaded state (`ready_when`) before a negative assertion: an `absent` on a page that
-never loaded passes for the wrong reason, so a page that never reaches its loaded state is inconclusive, never a pass.
-The one exception to a single load: a stalled run-data download gets one retry (see "Stalled data downloads" in
-`intent-checks/README.md`).
-A typo in a key or operator fails at `ready`. Failures print the URL, selector, operator, expected and observed values;
-screenshots of failures go to `output/intent/<release id or branch>/`.
-
-### Gamma
-
-`tools/deploy.py --stage gamma` deploys the same checkout to gamma.slay-my-stats.com: a second copy of the
-stack, with its own buckets and upload function, for checking a change against real CloudFront before
-production gets it. `python tools/ship.py gamma` pushes the `gamma` branch (leased; a push that would drop commits other sessions put on `origin/gamma` is refused unless `--allow-rewrite` is given) and deploys what git took; `ship.py prod` always deploys
-production. `DEPLOY_YES=1` in the environment answers gamma's "Deploy these infra changes?" up front;
-production only takes `DEPLOY_YES=prod` (anything else, `1` included, still asks, and the prompt reads the
-console, so a push with nobody at it stalls there). It needs its own
-certificate (for `gamma.slay-my-stats.com`, in us-east-1) and the hosted zone that subdomain is delegated to,
-as `"gammaCertificateArn"` and `"gammaHostedZoneId"` in `infra/cdk.context.json`. Without those two the gamma
-stack isn't built at all.
-
-Gamma requires Steam sign-in. Only SteamID64 strings listed in `"gammaAllowedSteamIds"` in
-`infra/cdk.context.json` can enter, for example `["76561198000000001"]`. Set `"gammaSessionSecret"`
-to a cryptographically random secret (at least 64 characters; `python -c "import secrets; print(secrets.token_hex(32))"`).
-Set `"ownerSteamId"` to your own id from that list: only it can resolve, reopen or backlog feedback notes.
-Keep this ignored configuration and generated CDK templates private: the signing key is deployed in the
-CloudFront function and login Lambda. Rotating it invalidates existing sessions.
-
-Signed out, only page addresses are redirected to sign-in. A request for a file (`/app.js`,
-`/wp-config.php`) or for anything under a dot-name (`/.git/config`, `/.env`) gets a 404 from
-CloudFront itself, so a scanner's burst never reaches the login Lambda.
-
-Visitors are redirected through Steam; a verified, allowed account receives a Secure, HttpOnly,
-host-only cookie valid for 30 days. Site updates reuse the session while the cookie is valid and
-the signing key and reviewer access are unchanged. CloudFront checks its signature, expiry and current
-allowlist before serving pages, assets or profile data, including cached files. Upload endpoints independently
-check the Steam account in the session or the mod's ticket, including direct Function URL calls.
-Removing an account and redeploying revokes its access. Production stays public, with its own 30-day sign-in.
-Gamma deploy smoke checks use a short-lived signed session from the same private configuration.
-
-Signed-in reviewers get a **Feedback** button in the lower right, carrying the number of notes open on
-the page. It opens one panel with a **New note** view — pin an element or region, or comment on the page,
-with the exact page URL and the earlier notes for that target in front of you — and an **Inbox** view that
-switches between This page and Whole site, groups notes into one bucket per page and per pinned element or
-region, loads them 25 at a time, and offers search, an author filter, a +1 per person, resolve, reopen and a copy-ready report. Notes live
-in the feedback table as `env=gamma`, reached through `/auth/feedback`. Production shows the same button to
-everyone; signed out, it leads to the Steam sign-in, and its notes are `env=prod`. The 8 AM digest email carries
-both stages' new notes, and on Mondays the weekly counts. Signed-in players can also read every note on the
-**Feedback** page (`/feedback`, in the site bar between About and What's new), switch between Everyone and Mine,
-and reply to a note (the admin can hide a reply, and any player can report one). The admin's notes and replies
-carry a **Maintainer** tag, and a note waiting on its author's answer is tagged **Needs info**. A count on the site bar's
-Feedback link and a red badge on the button show followed notes with new replies or a status change; clicking either opens them under New for you. See
-[docs/gamma-feedback.md](docs/gamma-feedback.md).
-
-### Publishing gamma to production
-
-Run these in order, from the repo root. Each step says what you should see before going on.
-
-1. **Sign in to AWS** (the deploy uses your session):
-
-   ```sh
-   aws login
-   ```
-
-2. **Check gamma is the build you looked at.** It should be clean, and the same as what is on gamma.slay-my-stats.com:
-
-   ```sh
-   git checkout gamma
-   git status                        # nothing to commit (untracked notes are fine)
-   git fetch origin
-   git status -sb                    # "## gamma...origin/gamma", with no ahead or behind
-   ```
-
-   If it says ahead, push gamma first (`git push origin gamma`) and look at it again.
-
-3. **See what is going out:**
-
-   ```sh
-   git log --oneline origin/main..gamma
-   ```
-
-   That is the list of changes production will get. If it is empty, there is nothing to publish.
-
-4. **Run the tests:**
-
-   ```sh
-   infra\.venv\Scripts\python.exe -m unittest discover infra/tests
-   ```
-
-   It must end in `OK`.
-
-5. **Bring `main` up to gamma.** This only moves forward:
-
-   ```sh
-   git checkout main
-   git pull
-   git merge --ff-only gamma
-   ```
-
-   If the merge refuses, `main` has a commit gamma doesn't. Go back (`git checkout gamma`), run
-   `git merge main`, redeploy gamma, look at it again, and start over from step 2.
-
-6. **Ship `main`.** The push is validated by the hook, then ship.py deploys it:
-
-   ```sh
-   infra\.venv\Scripts\python.exe tools/ship.py prod --confirm-prod <sha7>
-   ```
-
-   - If the stack changed it prints the `cdk diff` and asks *Deploy these infra changes? y/N*. Read the diff,
-     then answer `y` (production always asks). Any change to `run.py` or the handler shows as new Lambda code;
-     that is normal.
-   - It ends with `Deployed.`. If it stops earlier, the push did not happen: fix what it said and run the
-     command again.
-
-7. **Look at https://slay-my-stats.com.** Hard-refresh (the stylesheets can be up to 5 minutes old). Check
-   the page you changed, and that the browser console has no errors.
-
-8. **Go back to gamma** for the next change: `git checkout gamma`.
-
-To take a change back, `git revert <commit>` on `gamma`, then run these steps again. A deploy never touches
-stored runs (`users/` and `raw/` in the data bucket), only the stack, the site files and the art.
-
-#### Taking a release back without the owner
-
-Use the agent role (`AWS_PROFILE=sms-claude`), from a release worktree, with the repo folder's `infra/.venv`
-python. Use the release's own folder and the current tools. You don't need a worktree of the old commit.
-
-- It works back to the first `main` commit with `INGEST_BUNDLE_FILES` (c916530, 2026-12-11). Older ones are refused.
-- All the file, art, game-data and build checks run before anything live changes, so such a refusal leaves the
-  stage as it was.
-- Browser and intent checks don't run on a rollback.
-- A newer parser alone never rebuilds stored runs and never stops a release. When the parser version is higher
-  than the one in the stage's rebuild marker and the log reading and stats layout are unchanged, the deploy skips
-  the rebuild and recount, records `patch_owed` in that marker and prints a `PATCH OWED` line. Writing the clean
-  marker clears it: `tools/patch_runs.py stamp --bucket` does once the owed code is deployed (`undo` marks it owed
-  again). Shipping the old code again rebuilds every profile. To rebuild instead, run `tools/deploy.py` with
-  `--allow-rebuild "<reason>"`; the reason is logged in `local_data/deploy-logs/rebuild-ok.log`. Every other
-  change (log reading, stats layout, known IDs, unfinished, rollback) rebuilds as described below.
-- A forward deploy (including one that ships a revert) marks the stage's rebuild marker unfinished before it
-  switches anything, whenever the parser, known IDs, log reading or stats layout differ from the last finished
-  rebuild, and writes the clean marker only after every pass succeeded. If it can't write the mark, it is
-  refused. The next deploy of an unfinished stage (also one declined or failed before the rebuild) rebuilds
-  what was owed: every profile for a parser or known-ID change, every stored log for a log reading change, the
-  stats for a layout change (only the stats if the passes finished and the recount failed). The forced re-read can also change runs
-  the failed release never touched (it takes what the current reader says); the log pass saves replaced files
-  in `local_data/rebuild-backups`, the parser rebuild saves none. Numbers stay half new until that deploy
-  finishes. Before rehearsing this on gamma, copy its profiles and marker and write down how to restore them.
-- A forward deploy whose rebuild does not finish fails (non-zero, no deploy pass recorded), the first time too.
-  While the marker says `unfinished rebuild`, `ship.py`'s plan says so and what would run, and `ship.py` and
-  `deploy.py` refuse the stage. To accept the rebuild, pass `--allow-unfinished-rebuild` to
-  `python tools/release.py run` (with `--continue <sha7>` for prod), `tools/ship.py` or `tools/deploy.py`. The
-  flag is per command, and gamma and prod each have their own marker. `release.py undo` takes it too and adds
-  it to the `ship.py` commands it prints. `ship.py` also refuses without it when the marker can't be read.
-  The release that first brings the flag in must be run by its own runner, because an older one rejects the
-  flag: build it with `python tools/release.py merge <branch>`, then from the release worktree it makes, run
-  `python tools/release.py run --allow-unfinished-rebuild`. The same holds for `undo`: use the release
-  worktree's `tools/release.py`. A rebuild that finishes writes the clean
-  marker, which clears it. A `--rollback` needs no flag.
-- If a profile keeps failing `--strict`, the ways out are a `--rollback`, or `tools/rebuild_profiles.py` with
-  `--bucket`, `--steam-id` and `--allow-drop <start times>` (removes those published runs), then redeploy.
-- Stored runs are not put back. A rollback restores code and never rebuilds profiles. Restoring stored runs is a
-  separate step, from the backup or with a rebuild.
-- The site-wide stats are recounted only when what the rebuild reads differs from the stage's last rebuild, or the
-  branch tip has another parser or log reading version (a release that failed part way). A failed recount only
-  warns. If the stage's rebuild marker can't be read or written, the rollback is refused
-  before anything changes.
-
-1. Pick the last good commit `<good>` (the previous prod tip, see `git log origin/main`).
-2. Gamma first: `python tools/ship_live.py gamma --redeploy <good> --rollback` (no push). Check the deploy
-   ends with `Smoke test passed` (the signed-in upload check is part of it). The upload check's test account is
-   not held to the per-address cap of 5 uploads an hour, and neither is the deploy's smoke check when it signs in as
-   that account. If the smoke test says `COULD NOT CHECK`, clear the cause and re-run it rather than skipping it.
-3. Then prod: `python tools/ship_live.py prod --redeploy <good> --rollback --confirm-prod <good7>`
-   (`<good7>` is the first 7 characters of `<good>`). Prod refuses unless gamma last passed that commit, so
-   step 2 must come first.
-4. Check: `python tools/whats_at.py live` shows `<good>` on prod, the Lambda `CodeSha256` changed
-   (`aws lambda get-function-configuration`), the site pages return 200, a signed-out `/auth/upload` returns
-   401, and the alarms are OK.
-5. To go forward again, redeploy the branch tip the same way (gamma, then prod), without `--rollback`. Only a
-   deploy of the tip re-reads the runs uploaded during the rollback, and it rebuilds every profile once. If the
-   rollback crossed a `DERIVATION_VERSION` change, the next forward deploy (the tip or a revert) also re-reads
-   every log, so compare the numbers before and after.
-
-This was tested on gamma (b2ab140 to 07d5d38 and back); the same two-step order applies to prod.
-
-### Rolling a change out by hand
-
-From a change to gamma, with the commands to type. Production comes after, once you have looked at gamma.
-
-1. Start from `gamma`, on a branch of its own:
-
-   ```sh
-   git checkout gamma && git pull
-   git checkout -b my-change
-   ```
-
-2. Make the change, then check it locally:
-
-   ```sh
-   infra\.venv\Scripts\python.exe build_site.py                   # builds dist/
-   infra\.venv\Scripts\python.exe -m unittest discover infra/tests # must end in OK
-   infra\.venv\Scripts\python.exe tools/serve_site.py --port 8123 # http://127.0.0.1:8123/
-   ```
-
-   Start `serve_site.py` fresh each time; a long-running one can serve an older build.
-
-3. Commit, merge into `gamma` and ship it. ship.py pushes, then deploys what git took:
-
-   ```sh
-   git commit -am "What changed and why"
-   git checkout gamma
-   git merge --no-ff my-change
-   infra\.venv\Scripts\python.exe tools/ship.py gamma
-   ```
-
-   The hook stops the push if there are uncommitted changes to tracked files, or if `gamma` isn't what is
-   checked out. If the stack changed it shows the `cdk diff` and asks y/N (any change to `run.py` or the
-   handler counts, as new Lambda code). It ends with `Deployed.`
-
-4. Look at https://gamma.slay-my-stats.com after signing in with an account in `gammaAllowedSteamIds`. `app.js` and `index.html` are
-   invalidated by the deploy; the stylesheets can be up to 5 minutes old, so hard-refresh if a style looks
-   wrong.
-
-5. Production: follow [Publishing gamma to production](#publishing-gamma-to-production).
-
-To deploy without pushing, run the same tool directly. It deploys the working tree as it is, committed or not:
-
-```sh
-infra\.venv\Scripts\python.exe tools/deploy.py --stage gamma    # gamma
-infra\.venv\Scripts\python.exe tools/deploy.py                  # production
-```
-
-By hand (an undo, for one), run `tools/rebuild_profiles.py --all --strict` once. One run rebuilds every
-profile and then refreshes the multiplayer links, and prints the seconds each profile and the links pass took.
+### Feedback
+
+Production shows a **Feedback** button to everyone; signed out, it leads to the Steam sign-in. The 8 AM digest email
+carries the new notes, and on Mondays the weekly counts. Signed-in players can read every note on the **Feedback** page
+(`/feedback`) and reply to one. Set `"ownerSteamId"` in the ignored `infra/cdk.context.json` to your own id: only it can
+resolve, reopen or backlog notes. See [gamma-feedback.md](gamma-feedback.md).
 
 ### Where the build watch runs from
 

@@ -18,6 +18,11 @@ this process has just written) is a GET conditional on the cached ETag, which br
 unchanged: a listing costs about 12 GETs, more than it would save on those. A metadata-only rewrite
 inside the same second as the cached one, or before a put's row has a LastModified, is not seen.
 
+`attach(store, synced=folder)` also reads a folder copy of the bucket (tools/s3_cache.py's
+<root>/<stage>), only read: an object whose bytes there have the MD5 that a listing of this scope
+gives as its ETag is served from it, with or without `revalidate`, and with no metadata. Writes stay
+conditional against S3, and a key this process has written is never served from the copy.
+
 `attach(store)` puts this behind a handler.S3Store. Call store.new_scope() before each player's work
 so the listings are fresh. coop/ writes and deletes are conditional (412), and coop/ is listed again
 after every links read, so a links file is never built from seeds older than itself.
@@ -175,8 +180,11 @@ class BlobCache:
 class _Reads:
     """The get, put and delete of one S3Store, with the listings of the current scope."""
 
-    def __init__(self, store, cache, revalidate):
+    def __init__(self, store, cache, revalidate, synced=None):
         self.revalidate = revalidate
+        self.synced = Path(synced) if synced else None
+        self.wrote = set()
+        self.from_synced, self.fetched = set(), set()  # keys, for the count a tool prints
         self.s3, self.bucket, self.cache = store._s3, store._bucket, cache
         self.live_put, self.live_delete = store.put, store.delete
         self.listings = {}  # prefix -> {key: (etag, size, modified in whole seconds)}
@@ -213,7 +221,26 @@ class _Reads:
             self._drop_listings("telemetry/")
         return got
 
+    def _copy(self, key):
+        """The synced folder's bytes, when they are the listed version."""
+        if self.synced is None or key in self.wrote:
+            return None
+        listed = self._listed(key)
+        if listed is None:
+            return None
+        try:
+            body = (self.synced / key).read_bytes()
+        except OSError:
+            return None
+        if f'"{hashlib.md5(body).hexdigest()}"' != listed[0]:
+            return None
+        self.from_synced.add(key)
+        return body, listed[2], listed[0], {}
+
     def _read(self, key):
+        copy = self._copy(key)
+        if copy is not None:
+            return copy
         if CACHEABLE.match(key) and not self.revalidate:
             listed = self._listed(key)
             if listed is not None:
@@ -248,6 +275,7 @@ class _Reads:
         if len(body) != obj["ContentLength"]:
             raise OSError(f"S3 download cut short: {len(body)} of {obj['ContentLength']} bytes")
         self.cache.save(self.bucket, key, body, obj)
+        self.fetched.add(key)
         return body, obj["LastModified"].timestamp(), obj["ETag"], obj.get("Metadata", {})
 
     def forget(self, key):
@@ -260,6 +288,7 @@ class _Reads:
                 listing.pop(key, None)
 
     def _write(self, write, key, *args):
+        self.wrote.add(key)
         self.forget(key)
         try:
             return write(key, *args)
@@ -296,12 +325,13 @@ class _Client:
         return answer
 
 
-def attach(store, cache=None, revalidate=False):
+def attach(store, cache=None, revalidate=False, synced=None):
     """`store` (a handler.S3Store) with its reads going through the cache; lists, HEADs and the
     conditions on writes are S3Store's own. With `revalidate`, no read is served from a listing: every
     get asks S3 at that moment (a conditional GET when there is a copy), for output that gets published."""
-    reads = _Reads(store, cache or BlobCache(), revalidate)
+    reads = _Reads(store, cache or BlobCache(), revalidate, synced)
     store._s3 = _Client(store._s3, store._bucket, reads.cache)
     store.get, store.put, store.delete = reads.get, reads.put, reads.delete
     store.new_scope = reads.new_scope
+    store.reads = reads
     return store

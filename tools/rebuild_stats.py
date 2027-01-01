@@ -10,7 +10,7 @@ figure is added to the stats, a profile is removed, or a best-effort update
 was missed (the card and relic picks behind the Cards page's All players
 favorites were such a new figure). Run it by hand; nothing schedules it.
 
-Normally this runs in AWS: tools/rebuild.py --env gamma|prod --stats-only. This
+Normally this runs in AWS: tools/rebuild.py --env prod --stats-only. This
 script is the offline fallback, and the way to recount local_data/.
 
 Usage:

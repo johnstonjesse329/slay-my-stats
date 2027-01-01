@@ -13,7 +13,7 @@ import blob_cache  # noqa: E402
 import data_backup  # noqa: E402
 from test_blob_cache import FakeS3  # noqa: E402
 
-BUCKET = data_backup.BUCKETS["gamma"]
+BUCKET = data_backup.BUCKETS["prod"]
 
 
 class HeaderS3(FakeS3):
@@ -72,7 +72,7 @@ class DataBackupTests(unittest.TestCase):
 
     def take(self, name, **kw):
         cache = blob_cache.BlobCache(self.tmp / "cache")
-        data_backup.take("gamma", self.tmp / name, s3=self.s3, cache=cache, **kw)
+        data_backup.take("prod", self.tmp / name, s3=self.s3, cache=cache, **kw)
         return self.tmp / name
 
     def exported(self, snapshot):
@@ -240,7 +240,7 @@ class DataBackupTests(unittest.TestCase):
         self.take("first")
         self.s3 = None
         with self.assertRaisesRegex(data_backup.BackupError, "already exists"):
-            data_backup.take("gamma", self.tmp / "first", s3=object(), cache=object())
+            data_backup.take("prod", self.tmp / "first", s3=object(), cache=object())
 
     def test_low_disk_is_refused_before_any_get(self):
         with self.assertRaisesRegex(data_backup.BackupError, "low disk"):

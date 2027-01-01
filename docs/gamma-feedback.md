@@ -1,9 +1,8 @@
 # Gamma feedback
 
-After deploying the site and gamma CDK stack, signed-in gamma reviewers get a
-gold **Feedback** button in the lower right on every page, carrying the number of
-open notes on the page they are looking at. Production shows the same button to
-everyone, leading to the Steam sign-in while signed out; its notes are `env=prod`. It opens
+Every page has a gold **Feedback** button in the lower right, carrying the number of
+open notes on the page you are looking at. It is shown to everyone, leading to the Steam
+sign-in while signed out; its notes are `env=prod`. It opens
 one panel with two views, **New note** and **Inbox**; either is closed with the
 panel's X or Escape.
 
@@ -115,7 +114,7 @@ full-width bottom sheet (no dragging or resizing, 16px inputs so iOS doesn't zoo
 tap targets). **Clear** on the New note tab drops a pinned
 element and the typed text.
 
-**Emails.** The gamma stack also emails the alert address: each morning (8 AM
+**Emails.** The morning digest email includes production's notes: each morning (8 AM
 Central, Tuesday to Sunday) the notes that came in over the last day with the number open, and nothing
 on a quiet day; on Mondays one weekly email instead (never two) with the open total (with the backlog counted apart), the notes that came in and the ones
 resolved that week, and the open notes. Both name the author by Steam name. Notes resolved before resolutions were
@@ -129,7 +128,7 @@ the same-site `path`, which **Open location** uses. They are accessed through
 the existing signed gamma session independently of CloudFront, checks the Steam
 allowlist, and checks Origin on writes. IAM lets the gamma auth Lambda read the
 gamma and prod partitions and write only gamma's (and the FB-n counter); prod's
-ingest Lambda reads and writes only prod's, and the production digest Lambda reads both. Notes do not include screenshots.
+ingest Lambda reads and writes only prod's, and the production digest Lambda reads only prod's. Notes do not include screenshots.
 
 Besides notes and +1s the table holds `reply#<note id>#<created>-<hex>` items (the reply body as JSON,
 hidden flags, report counts), `follow#<steam id>#<note id>` items (`at`, `seen`) and
@@ -151,17 +150,17 @@ infra/.venv/Scripts/python.exe -m unittest infra.tests.test_feedback infra.tests
 infra/.venv/Scripts/python.exe tools/browser_checks/test_feedback_browser.py
 ```
 
-Admin commands in `tools/feedback_batch.py`, each with `--env gamma|prod` (the admin id comes from
+Admin commands in `tools/feedback_batch.py`, each with `--env prod` (`--env gamma` for an old gamma note; the admin id comes from
 `ownerSteamId` in `cdk.context.json`, or `--as`):
 
 ```powershell
-infra/.venv/Scripts/python.exe tools/feedback_batch.py reply   --env gamma --id FB-12 --text "Thanks, fixed" --apply   # reply as the admin
-infra/.venv/Scripts/python.exe tools/feedback_batch.py replies --env gamma --id FB-12                            # list a note's replies
-infra/.venv/Scripts/python.exe tools/feedback_batch.py hide    --env gamma --reply "<reply id>" --apply          # hide a reply and clear its reports (--off shows it again)
-infra/.venv/Scripts/python.exe tools/feedback_batch.py ask     --env gamma --id FB-12 --text "Which run?" --apply # ask the author; tags Needs info (--off clears)
-infra/.venv/Scripts/python.exe tools/feedback_batch.py reports --env gamma                                       # notes with reported replies
-infra/.venv/Scripts/python.exe tools/feedback_batch.py clear-reports --env gamma --reply "<reply id>" --apply    # keep the reply, drop its reports
-infra/.venv/Scripts/python.exe tools/feedback_batch.py follow-backfill --env gamma --apply                       # once per environment after deploy
+infra/.venv/Scripts/python.exe tools/feedback_batch.py reply   --env prod  --id FB-12 --text "Thanks, fixed" --apply   # reply as the admin
+infra/.venv/Scripts/python.exe tools/feedback_batch.py replies --env prod  --id FB-12                            # list a note's replies
+infra/.venv/Scripts/python.exe tools/feedback_batch.py hide    --env prod  --reply "<reply id>" --apply          # hide a reply and clear its reports (--off shows it again)
+infra/.venv/Scripts/python.exe tools/feedback_batch.py ask     --env prod  --id FB-12 --text "Which run?" --apply # ask the author; tags Needs info (--off clears)
+infra/.venv/Scripts/python.exe tools/feedback_batch.py reports --env prod                                        # notes with reported replies
+infra/.venv/Scripts/python.exe tools/feedback_batch.py clear-reports --env prod  --reply "<reply id>" --apply    # keep the reply, drop its reports
+infra/.venv/Scripts/python.exe tools/feedback_batch.py follow-backfill --env prod --apply                        # once per environment after deploy
 ```
 
 `follow-backfill` makes each existing author and +1'er follow their notes, so Unread works on old ones.

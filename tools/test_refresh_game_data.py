@@ -27,7 +27,7 @@ class RefreshBaseTest(unittest.TestCase):
         from unittest import mock
         with mock.patch.dict(os.environ):
             os.environ.pop("SMS_REFRESH_BASE", None)
-            self.assertEqual(rgd.refresh_base(), "origin/gamma")
+            self.assertEqual(rgd.refresh_base(), "origin/main")
             os.environ["SMS_REFRESH_BASE"] = "my-branch"
             self.assertEqual(rgd.refresh_base(), "my-branch")
 

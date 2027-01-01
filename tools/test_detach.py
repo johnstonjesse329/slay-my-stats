@@ -15,8 +15,6 @@ TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 import detach  # noqa: E402
 import progress  # noqa: E402
-import release  # noqa: E402
-import ship  # noqa: E402
 
 # The command under test: notes that it started, waits for the file "go" (or Ctrl+C), then writes "done".
 STUB = """
@@ -191,23 +189,6 @@ class Detach(unittest.TestCase):
                 logs.append(json.loads((self.repo / "local_data" / "detached" / "k.json").read_text())["log"])
         self.assertNotEqual(logs[0], logs[1])
 
-    def test_a_result_is_not_replayed_after_a_later_ship_or_release_change(self):
-        ok = self.repo / ".git" / "slay-my-stats-prod-ok"
-        queue = self.repo / ".git" / release.QUEUE_FILE
-        changes = [lambda: ok.write_text("b" * 40),
-                   lambda: (self.repo / ".git" / release.GAMMA_OK_FILE).write_text("c" * 40),
-                   lambda: queue.write_text('{"version": 1, "release": {"state": "deployed"}}')]
-        (self.d / "go").write_text("1")
-        results = self.repo / "local_data" / "detached"
-        for n, change in enumerate(changes, 1):
-            self.again()
-            result = max(results.glob("*.result.json"), key=lambda f: f.stat().st_mtime_ns)
-            doc = json.loads(result.read_text())
-            result.write_text(json.dumps({**doc, "delivered": False}))   # as if its caller had gone
-            change()
-            rc, out = self.again()
-            self.assertNotIn("whose caller was gone", out, n)
-
     def test_a_ship_run_is_not_shared_with_another_folder_or_head(self):
         other = self.d / "other"
         self.git("worktree", "add", "-q", "--detach", str(other))
@@ -234,16 +215,6 @@ class Detach(unittest.TestCase):
         (self.d / "go").write_text("1")
         self.assertTrue(wait_for(self.d / "s.result.json"))
         self.assertEqual((recorded or {}).get("pid"), json.loads(p.stdout)["pid"])
-
-    def test_release_run_and_ship_go_through_it(self):
-        with mock.patch.object(detach, "run", return_value=3) as run, \
-                mock.patch.object(release, "toplevel", return_value=self.repo):
-            self.assertEqual(release.main(["run"]), 3)
-            self.assertEqual(run.call_args.args[1], "release-run")
-            self.assertTrue(run.call_args.kwargs["bare"])
-            self.assertEqual(ship.main(["gamma"]), 3)
-            self.assertEqual(run.call_args.args[1], "ship-gamma")
-
 
 if __name__ == "__main__":
     unittest.main()

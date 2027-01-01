@@ -1,6 +1,6 @@
 """tools/auto_queue.py (the build watch opening and queuing the data branch after a snapshot), the refresh
 worktree cleanup in tools/auto_snapshot.py, and the --dry-run / --out-root modes. Real git in temp repos
-(a bare "origin" and a clone); the card_versions generator and release.py ready are fakes.
+(a bare "origin" and a clone); the card_versions generator is a fake.
 
     infra\\.venv\\Scripts\\python.exe -m unittest infra/tests/test_auto_queue.py
 """
@@ -44,7 +44,7 @@ class QueueFixture(unittest.TestCase):
         self.addCleanup(self._t.cleanup)
         self.tmp = Path(self._t.name)
         self.origin = self.tmp / "origin.git"
-        git(self.tmp, "init", "--bare", "-b", "gamma", str(self.origin))
+        git(self.tmp, "init", "--bare", "-b", "main", str(self.origin))
         seed = self.tmp / "seed"
         git(self.tmp, "clone", str(self.origin), str(seed))
         for k, v in (("user.name", "t"), ("user.email", "t@example.com")):
@@ -54,9 +54,9 @@ class QueueFixture(unittest.TestCase):
         (seed / ".gitignore").write_text("game_builds/\nlocal_data/\n", encoding="utf-8")
         git(seed, "add", "-A")
         git(seed, "commit", "-m", "seed")
-        git(seed, "push", "origin", "gamma")
+        git(seed, "push", "origin", "main")
         self.root = self.tmp / "repo"
-        git(self.tmp, "clone", "-b", "gamma", str(self.origin), str(self.root))
+        git(self.tmp, "clone", "-b", "main", str(self.origin), str(self.root))
         for k, v in (("user.name", "t"), ("user.email", "t@example.com")):
             git(self.root, "config", k, v)
         gbd = self.root / "game_builds"
@@ -67,7 +67,7 @@ class QueueFixture(unittest.TestCase):
         self.state = bw.load_state(self.p)
         self.info = {"version": V, "commit": "c"}
         self.state["auto_snapshot"] = {bw.identity(self.info): {"fails": 0, "taken": "2026-01-01T00:00:00Z"}}
-        self.calls, self.queue_set, self.write = [], set(), True
+        self.calls, self.write = [], True
         self.stray = False
 
     def runner(self, fail=None):
@@ -77,10 +77,6 @@ class QueueFixture(unittest.TestCase):
                     return SimpleNamespace(returncode=1, stdout="", stderr=f"{fail} refused")
                 return aq._run(cmd, cwd, timeout)
             self.calls.append((Path(cmd[1]).name, cmd[2:], Path(cwd)))
-            if Path(cmd[1]).name == "release.py":
-                if fail == "ready":
-                    return SimpleNamespace(returncode=1, stdout="", stderr="refused")
-                self.queue_set.add(cmd[3])
             return SimpleNamespace(returncode=0, stdout="", stderr="")
         return run
 
@@ -97,7 +93,7 @@ class QueueFixture(unittest.TestCase):
     def go(self, fail=None, alerts=None, generate=None):
         alerts = [] if alerts is None else alerts
         res = aq.reconcile(bw, self.p, self.state, self.info, alerts, runner=self.runner(fail),
-                           queued=lambda repo, b: b in self.queue_set, generate=generate or self.generate)
+                           generate=generate or self.generate)
         return res, alerts
 
     @property
@@ -109,14 +105,9 @@ class QueueFixture(unittest.TestCase):
 
 
 class Reconcile(QueueFixture):
-    def test_tracked_change_commits_pushes_and_readies_once_then_is_a_noop(self):
+    def test_tracked_change_commits_and_pushes_once_then_is_a_noop(self):
         res, alerts = self.go()
-        self.assertEqual(res, "queued")
-        ready = [c for c in self.calls if c[0] == "release.py"]
-        self.assertEqual(len(ready), 1)
-        self.assertEqual(ready[0][1][:3], ["ready", f"data-{V}", "--summary"])
-        self.assertEqual(ready[0][1][3], f"Game data snapshot {V} (1 cards changed, 1 new): card_versions refreshed")
-        self.assertEqual(ready[0][2], self.wt)                               # run from the worktree
+        self.assertEqual(res, "pushed")
         self.assertTrue(git(self.origin, "rev-parse", "--verify", f"refs/heads/data-{V}"))
         msg = git(self.root, "log", "-1", "--format=%B", f"data-{V}")
         self.assertTrue(msg.rstrip().endswith("Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"))  # secrets-ok
@@ -128,8 +119,8 @@ class Reconcile(QueueFixture):
         self.assertFalse(self.wt.exists())                                   # worktree removed
         self.calls.clear()
         res2, alerts2 = self.go()
-        self.assertEqual((res2, self.calls, alerts2), ("done:queued", [], []))
-        # a fresh state (state file lost): the branch is on origin and queued -> still nothing
+        self.assertEqual((res2, self.calls, alerts2), ("done:pushed", [], []))
+        # a fresh state (state file lost): the branch is on origin -> still nothing
         self.state = bw.load_state(bw.Paths(self.root, self.root, self.tmp / "other"))
         self.state["auto_snapshot"] = {bw.identity(self.info): {"fails": 0, "taken": "2026-01-01T00:00:00Z"}}
         self.assertEqual(self.go()[0], "exists")
@@ -140,7 +131,6 @@ class Reconcile(QueueFixture):
         res, alerts = self.go()
         self.assertEqual(res, "no-change")
         self.assertEqual(alerts, [f"snapshot {V} taken; card_versions unchanged, so no data branch was needed"])
-        self.assertEqual([c for c in self.calls if c[0] == "release.py"], [])
         self.assertEqual(self.branches(self.root), "")
         self.assertEqual(git(self.root, "ls-remote", "--heads", "origin", f"data-{V}"), "")
         self.assertFalse(self.wt.exists())
@@ -148,27 +138,18 @@ class Reconcile(QueueFixture):
 
     def test_allowlist_staging_excludes_stray_files(self):
         self.stray = True
-        self.assertEqual(self.go()[0], "queued")
+        self.assertEqual(self.go()[0], "pushed")
         files = git(self.root, "show", "--name-only", "--format=", f"data-{V}").split()
         self.assertEqual(sorted(files), ["card_versions.json", "card_versions_changes.json"])
 
     def test_push_failure_is_retried_next_run_on_the_same_branch(self):
         res, _ = self.go(fail="push")
         self.assertEqual(res, "failed")
-        self.assertEqual([c for c in self.calls if c[0] == "release.py"], [])
         self.assertFalse(self.wt.exists())                                   # cleaned up on failure too
         tip = git(self.root, "rev-parse", f"data-{V}")                       # the commit is kept for the retry
         res, _ = self.go()
-        self.assertEqual(res, "queued")
+        self.assertEqual(res, "pushed")
         self.assertEqual(git(self.root, "rev-parse", f"data-{V}"), tip)      # reused, not redone
-        self.assertEqual(len([c for c in self.calls if c[0] == "release.py"]), 1)
-
-    def test_ready_failure_after_the_push_is_retried_with_ready_only(self):
-        self.assertEqual(self.go(fail="ready")[0], "failed")
-        self.assertTrue(git(self.root, "ls-remote", "--heads", "origin", f"data-{V}"))
-        self.assertEqual(self.go()[0], "queued")
-        self.assertEqual(len([c for c in self.calls if c[0] == "release.py"]), 2)
-        self.assertEqual(self.state["auto_queue"][V]["done"], "queued")
 
     def test_generator_failure_cleans_up_and_alerts_once_after_three(self):
         def boom(wt, root, runner):
@@ -181,46 +162,42 @@ class Reconcile(QueueFixture):
         self.assertEqual(alerts, [])
         self.assertEqual(self.go(generate=boom, alerts=alerts)[0], "given-up")
         self.assertEqual(len(alerts), 1)
-        self.assertIn(f"data-{V} NOT QUEUED after 3 tries", alerts[0])
+        self.assertIn(f"data-{V} NOT PUSHED after 3 tries", alerts[0])
         self.assertTrue(self.state["auto_queue"][V]["given_up"])
         fetches = []
         run = self.runner()
         def counting(cmd, cwd, timeout):
             fetches.append(cmd)
             return run(cmd, cwd, timeout)
-        res = aq.reconcile(bw, self.p, self.state, self.info, alerts, runner=counting,
-                           queued=lambda r, b: False, generate=boom)
+        res = aq.reconcile(bw, self.p, self.state, self.info, alerts, runner=counting, generate=boom)
         self.assertEqual((res, fetches), ("given-up", []))                   # stopped: no hourly fetch, no 2nd alert
         self.assertEqual(len(alerts), 1)
-        res = aq.reconcile(bw, self.p, self.state, self.info, alerts, runner=self.runner(),
-                           queued=lambda r, b: b in self.queue_set, generate=self.generate, retry=True)
-        self.assertEqual(res, "queued")                                      # --retry-snapshot recovers
+        res = aq.reconcile(bw, self.p, self.state, self.info, alerts, runner=self.runner(), generate=self.generate, retry=True)
+        self.assertEqual(res, "pushed")                                      # --retry-snapshot recovers
 
     def test_missing_snapshot_file_fails_before_any_git_call(self):
         (self.root / "game_builds" / f"{V}.json").unlink()
         seen = []
-        res = aq.reconcile(bw, self.p, self.state, self.info, [], runner=lambda *a: seen.append(a),
-                           queued=lambda r, b: False, generate=self.generate)
+        res = aq.reconcile(bw, self.p, self.state, self.info, [], runner=lambda *a: seen.append(a), generate=self.generate)
         self.assertEqual((res, seen), ("failed", []))
 
     def test_already_covered_build_is_never_queued(self):
         self.state["auto_snapshot"] = {}                                     # covered at install: no "taken" record
         seen = []
-        res = aq.reconcile(bw, self.p, self.state, self.info, [], runner=lambda *a: seen.append(a),
-                           queued=lambda r, b: False, generate=self.generate)
+        res = aq.reconcile(bw, self.p, self.state, self.info, [], runner=lambda *a: seen.append(a), generate=self.generate)
         self.assertEqual((res, seen, self.state.get("auto_queue")), ("not-taken", [], None))
         self.assertEqual(self.branches(self.root), "")
         self.assertFalse(self.wt.exists())
         self.assertEqual(git(self.root, "ls-remote", "--heads", "origin", f"data-{V}"), "")
 
     def test_branch_already_on_origin_is_left_alone(self):
-        git(self.root, "push", "origin", f"origin/gamma:refs/heads/data-{V}")
+        git(self.root, "push", "origin", f"origin/main:refs/heads/data-{V}")
         self.assertEqual(self.go()[0], "exists")
         self.assertEqual(self.calls, [])
 
     @unittest.skipUnless(sys.platform == "win32", "junctions are a Windows thing")
     def test_remove_worktree_unlinks_junctions_without_touching_the_target(self):
-        git(self.root, "worktree", "add", "-b", "tmpb", str(self.wt), "origin/gamma")
+        git(self.root, "worktree", "add", "-b", "tmpb", str(self.wt), "origin/main")
         target = self.tmp / "precious"
         target.mkdir()
         (target / "keep.txt").write_text("keep", encoding="utf-8")
@@ -256,13 +233,13 @@ class KillTree(unittest.TestCase):
 class Hook(QueueFixture):
     def test_covered_build_reconciles_and_a_taken_snapshot_queues(self):
         seen = []
-        queue = lambda p, st, info, alerts: seen.append(info["version"]) or "queued"  # noqa: E731
+        queue = lambda p, st, info, alerts: seen.append(info["version"]) or "pushed"  # noqa: E731
         game = self.tmp / "game"
         (game / bw.DATA_DIR).mkdir(parents=True)
         (game / "release_info.json").write_text(json.dumps({"version": V, "commit": "c", "date": "d"}), encoding="utf-8")
         code, _ = bw.check_installed(self.p, self.state, game, [], queue=queue)
         self.assertEqual((code, seen), (0, [V]))
-        self.assertEqual(self.state["seen"][bw.identity(bw.read_release_info(game))]["auto_queue"], "queued")
+        self.assertEqual(self.state["seen"][bw.identity(bw.read_release_info(game))]["auto_queue"], "pushed")
 
 
 class RefreshCleanup(Fixture):
@@ -270,7 +247,7 @@ class RefreshCleanup(Fixture):
 
     def setUp(self):
         super().setUp()
-        git(self.root, "init", "-b", "gamma")
+        git(self.root, "init", "-b", "main")
         for k, v in (("user.name", "t"), ("user.email", "t@example.com")):
             git(self.root, "config", k, v)
         (self.root / "README").write_text("x", encoding="utf-8")
@@ -356,7 +333,7 @@ class DryRun(Fixture):
         code, text = self.run_dry()
         self.assertIn("covered", text)
         self.assertIn("release prep: the watch did not take the snapshot", text)
-        self.assertIn("nothing to queue", text)
+        self.assertIn("nothing to prepare", text)
 
     def test_plan_reports_a_running_game(self):
         lines = asn.plan(bw, self.p, self.state, self.game, self.info, running=lambda: True)
