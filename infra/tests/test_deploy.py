@@ -1269,7 +1269,8 @@ class ProfileRebuildGuard(unittest.TestCase):
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
-        with mock.patch.object(deploy, "record_gamma_ok", stamped),                 mock.patch.object(deploy, "use_stage", return_value="gamma"),                 mock.patch.object(deploy, "use_ref", return_value="a" * 40),                 mock.patch.object(deploy, "deploy_lock"),                 mock.patch.object(sys, "argv", ["deploy.py"]):
+        with mock.patch.object(deploy, "record_gamma_ok", stamped),                 mock.patch.object(deploy, "use_stage", return_value="gamma"),                 mock.patch.object(deploy, "use_ref", return_value="a" * 40),                 mock.patch.object(deploy, "deploy_lock"),                 mock.patch.object(deploy, "log_allowed_rebuild"), \
+                mock.patch.object(sys, "argv", ["deploy.py", deploy.ALLOW_REBUILD, "test"]):
             return deploy.main(), stamped
 
     def test_an_unreadable_marker_fails_the_deploy_and_stamps_nothing(self):
@@ -1338,6 +1339,100 @@ class RollbackInputs(unittest.TestCase):
                 deploy.profile_rebuild_inputs()
             with mock.patch.object(sys, "argv", ["deploy.py", "--rollback"]):
                 self.assertTrue(deploy.profile_rebuild_inputs()["stats_layout"].startswith("1.1.1.1.1.-.1."))
+
+
+class PatchGate(unittest.TestCase):
+    """A release never starts a rebuild silently."""
+    def setUp(self):
+        self.old = {"parser_version": 6, "stats_layout": "1", "derivation": 3, "known_ids_sha256": "k"}
+        self.new = {**self.old, "parser_version": 7}
+        self.other = {**self.old, "parser_version": 8}
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        for p in (mock.patch.object(deploy, "LOCAL", Path(self.tmp.name)), mock.patch.object(deploy, "run")):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def store(self, value):
+        store = FakeMarkerStore(value)
+        p = mock.patch("boto3.client", return_value=store)
+        p.start()
+        self.addCleanup(p.stop)
+        return store
+
+    def release(self, inputs, **kw):
+        deploy.rebuild_held_runs("gamma", inputs, deploy.mark_unfinished("gamma", inputs, **kw))
+
+    def scripts(self):
+        return [Path(c.args[0][1]).name + " " + c.args[0][2] for c in deploy.run.call_args_list]
+
+    def test_a_release_that_would_rebuild_stops_before_writing(self):
+        for marker in (self.old, None, {**self.old, "rolled_back": True}):
+            with self.subTest(marker=marker):
+                store = self.store(marker)
+                with self.assertRaises(deploy.DeployError) as stopped:
+                    self.release(self.new)
+                self.assertIn(deploy.PATCH_OWED, str(stopped.exception))
+                self.assertIn(deploy.ALLOW_REBUILD, str(stopped.exception))
+                self.assertEqual(store.writes, 0)
+                deploy.run.assert_not_called()
+
+    def test_patch_owed_skips_and_records_then_only_that_code_ships(self):
+        store = self.store(self.old)
+        self.release(self.new, patch_owed=True)
+        self.assertEqual(store.marker, {**self.old, "patch_owed": self.new})
+        self.release(self.new)   # same parser code, no flag
+        for inputs, kw in ((self.other, {}), (self.other, {"patch_owed": True}), (self.old, {})):
+            with self.subTest(inputs=inputs, kw=kw), self.assertRaises(deploy.DeployError):
+                self.release(inputs, **kw)
+        deploy.run.assert_not_called()
+        self.assertEqual(store.marker, {**self.old, "patch_owed": self.new})
+        store.body = json.dumps(self.new).encode()   # what patch_runs stamp writes clears it
+        self.release(self.new)
+        deploy.run.assert_not_called()
+
+    def test_an_allowed_rebuild_runs_and_is_logged(self):
+        store = self.store(self.old)
+        self.release(self.new, allow_rebuild="card rework")
+        self.assertEqual(self.scripts(), ["rebuild_profiles.py --scoped", "rebuild_stats.py --bucket"])
+        self.assertEqual(store.marker, self.new)
+        log = (Path(self.tmp.name) / "local_data" / "deploy-logs" / "rebuild-ok.log").read_text(encoding="utf-8")
+        self.assertIn("gamma", log)
+        self.assertIn("card rework", log)
+
+    def test_allowing_a_rebuild_over_owed_old_code_rebuilds_everything(self):
+        store = self.store({**self.old, "patch_owed": {**self.new, "derivation": 4}})
+        self.release(self.old, allow_rebuild="patch dropped")
+        self.assertEqual(self.scripts(), ["rebuild_profiles.py --all", "rebuild_profiles.py --measured",
+                                          "rebuild_stats.py --bucket"])
+        self.assertEqual(store.marker, self.old)
+
+    def test_patch_owed_is_refused_when_more_than_the_parser_changed(self):
+        for change in ({"derivation": 4}, {"stats_layout": "2"}):
+            with self.subTest(change=change):
+                store = self.store(self.old)
+                with self.assertRaisesRegex(deploy.DeployError, "parser change only"):
+                    self.release({**self.new, **change}, patch_owed=True)
+                self.assertEqual(store.writes, 0)
+
+    def test_patch_owed_cannot_skip_an_unfinished_rebuild(self):
+        store = self.store({**self.old, "rolled_back": True, "reason": deploy.UNFINISHED})
+        with self.assertRaises(deploy.DeployError):
+            self.release(self.new, patch_owed=True, allow_unfinished=True)
+        self.assertEqual(store.writes, 0)
+
+    def test_a_rollback_to_the_owed_code_recounts_nothing(self):
+        store = self.store({**self.old, "patch_owed": self.new})
+        with mock.patch.object(deploy, "tip_has_versions", return_value=True):
+            self.assertFalse(deploy.mark_rollback("gamma", self.new))
+            self.assertEqual(store.writes, 0)
+            self.assertTrue(deploy.mark_rollback("gamma", self.old))
+
+    def test_allow_rebuild_needs_a_reason(self):
+        self.assertEqual(deploy.rebuild_reason(["deploy.py", deploy.ALLOW_REBUILD, "why"]), "why")
+        for argv in ([deploy.ALLOW_REBUILD], [deploy.ALLOW_REBUILD, "--shipped"], [deploy.ALLOW_REBUILD, " "]):
+            with self.assertRaises(deploy.DeployError):
+                deploy.rebuild_reason(argv)
 
 
 class FakeMarkerStore:
@@ -1666,6 +1761,10 @@ class PushThenDeploy(unittest.TestCase):
             return mock.Mock(stdout="[~] changed")
         argv = ["--rollback"] if rollback else []
         argv += [deploy.ALLOW_UNFINISHED] if accept else []
+        argv += [deploy.ALLOW_REBUILD, "test"]
+        patcher = mock.patch.object(deploy, "log_allowed_rebuild")   # would write the real log
+        patcher.start()
+        self.addCleanup(patcher.stop)
         with mock.patch.object(deploy, "use_stage", return_value="gamma"), mock.patch.object(deploy, "run", run):
             code = self.main(["--stage", "gamma", "--ref", self.SHA, "--shipped", *argv],
                              {"SHIP_ORCHESTRATED": "1", "DEPLOY_YES": "1"})

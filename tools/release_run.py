@@ -382,7 +382,7 @@ def page_rules(files: list) -> list[str]:
                   and any(registry.matches(f, p) for f in files for p in registry.needs_of(r)))
 
 
-def published_needed(repo, c: dict, wt: Path) -> tuple | None:
+def published_needed(repo, c: dict, wt: Path, patch_owed: bool = False) -> tuple | None:
     """Which published-number rules this release needs: ("all", []) when it rebuilds runs, ("some", rules) for the
     page rules whose files it changed, None when neither. Right only before prod ships: the markers match after."""
     try:
@@ -393,7 +393,8 @@ def published_needed(repo, c: dict, wt: Path) -> tuple | None:
     prod = ship.read_rebuild_marker("prod")
     if prod is None:   # missing and unreadable look the same, and neither means "no rebuild"
         raise Stop(UNCHECKED, "whether this release rebuilds runs is unknown: prod's rebuild marker cannot be read.")
-    if prod.get("rolled_back") or prod != inputs:
+    patched = patch_owed or prod.get("patch_owed") == inputs   # deployed without a rebuild
+    if not patched and (prod.get("rolled_back") or prod != inputs):
         return "all", []
     base = release.rev(repo, f"origin/{release.settings(repo)['BASE']}")
     files = release.changed_files(repo, base, c["tip"])
@@ -635,6 +636,7 @@ class Run:
         self.all_tests = all_tests   # why this release needs every test; "" runs only what its changes need
         self.repo, self.say, self.sleep = Path(repo), say, sleep
         self.allow_unfinished = allow_unfinished
+        self.patch_owed, self.allow_rebuild = False, ""
         self.runner = runner or Runner()
         self.cfg = release.settings(repo)
         self.main_dir = release.common_dir(repo).parent
@@ -984,6 +986,7 @@ class Run:
             args = [stage, *(["--redeploy", tip] if pushed else []), *extra]
             if self.allow_unfinished:
                 args.append(ship.ALLOW_UNFINISHED)
+            args += ship.rebuild_flags(self.patch_owed, self.allow_rebuild)
             rc, _ = self.tool(c, "ship.py", *args)
             release.fetch_all(self.repo)
             if rc == ship.UNFINISHED_REFUSED:
@@ -991,6 +994,10 @@ class Run:
                 raise Stop(FAILED, f"{stage} has an unfinished rebuild (or its marker could not be read), so this "
                                    f"deploy was refused; nothing was {'' if pushed else 'pushed or '}deployed.",
                            f"{CMD}{again} {ship.ALLOW_UNFINISHED}")
+            if rc == ship.REBUILD_REFUSED:
+                raise Stop(FAILED, f"the {stage} deploy would rebuild stored runs (see the line above), so it was "
+                                   f"refused; nothing was {'' if pushed else 'pushed or '}deployed.",
+                           self.rebuild_next(tip, confirm))
             if self.origin(branch) != tip:
                 raise Stop(FAILED, f"ship.py {stage} did not push {tip[:7]} (exit {rc}).")
             seen = self.served(stage)
@@ -1004,6 +1011,29 @@ class Run:
         if not recorded and release.mark_shipped(self.repo, stage, tip, say=self.say):
             raise Stop(FAILED, f"{stage} serves {tip[:7]} but the release could not be marked shipped.")
         self.intent(stage)
+
+    def rebuild_next(self, tip: str, confirm) -> str:
+        again = f" --continue {tip[:7]}" if confirm else ""
+        return f'{CMD}{again} {ship.PATCH_OWED}  (or {ship.ALLOW_REBUILD} "<reason>")'
+
+    def rebuild_gate(self, c: dict, confirm) -> None:
+        """Before anything is pushed or deployed: neither stage may need a rebuild nobody asked for, so gamma
+        is not shipped for a release prod would refuse."""
+        stages = [s for s, b in (("gamma", "GAMMA"), ("prod", "BASE")) if self.origin(b) != c["tip"]]
+        if not stages:
+            return
+        try:
+            inputs = rebuild_inputs(self.game_data(c))
+        except Exception:  # noqa: BLE001 -- ship.py and deploy.py ask again
+            return
+        import deploy
+        for stage in stages:
+            marker = ship.read_rebuild_marker(stage)
+            if marker is None:   # absent or unreadable: ship.py tells them apart
+                continue
+            why = deploy.rebuild_refusal(stage, marker, inputs, self.patch_owed, self.allow_rebuild)
+            if why:
+                raise Stop(FAILED, f"{why} Nothing was pushed or deployed.", self.rebuild_next(c["tip"], confirm))
 
     def upload_proof(self) -> None:
         c = self.rel()
@@ -1072,7 +1102,7 @@ class Run:
         saved = c.get("published") or {}
         if saved.get("tip") == c["tip"]:
             return saved
-        got = published_needed(self.repo, c, self.game_data(c))
+        got = published_needed(self.repo, c, self.game_data(c), self.patch_owed)
         saved = {"tip": c["tip"], "gate": got[0] if got else "none", "rules": got[1] if got else []}
         update(self.repo, c, lambda cur: cur.__setitem__("published", saved))
         return saved
@@ -1432,6 +1462,7 @@ class Run:
             raise Stop(FAILED, f"gamma moved to {gamma[:7]} since this release was built.",
                        "python tools/release.py undo <branch>..." if c.get("kind") == "undo"
                        else f"{CMD} {' '.join(c['members'])}")
+        self.rebuild_gate(c, confirm)
         self.intent("local")
         tests = self.start_tests()
         try:
@@ -1517,7 +1548,8 @@ class Run:
 
 
 def cmd_run(repo, names=(), also=(), confirm: str | None = None, dry_run: bool = False, say=print, runner=None,
-            sleep=time.sleep, allow_unfinished: bool = False, all_tests: str = "") -> int:
+            sleep=time.sleep, allow_unfinished: bool = False, all_tests: str = "", patch_owed: bool = False,
+            allow_rebuild: str = "") -> int:
     if not release.settings(repo).get("PROOF"):
         raise release.Refused("run is for the site repo.")
     if all_tests and not all_tests.strip():
@@ -1526,6 +1558,7 @@ def cmd_run(repo, names=(), also=(), confirm: str | None = None, dry_run: bool =
     if (confirm is not None and names) or (also and not names):
         raise release.Refused("--continue takes no branch names, and --also needs them.")
     r = Run(repo, say, runner, sleep, allow_unfinished, all_tests)
+    r.patch_owed, r.allow_rebuild = patch_owed, allow_rebuild.strip()
     if warning := r.daily_warning():
         say(warning)
     try:

@@ -693,6 +693,33 @@ class Confirm(Base):
         self.assertEqual((rc, ran, r.remote("main")), (ship.UNFINISHED_REFUSED, [], before), out)
         self.assertIn("could not be read", out)
 
+    def test_a_release_that_would_rebuild_is_refused_before_anything_is_pushed(self):
+        r, ran = self.ready_prod(), []
+        before, old = r.remote("main"), {"parser_version": 6, "known_ids_sha256": "k"}
+        with mock.patch.object(ship, "checkout_inputs", lambda repo: {"parser_version": 7, "known_ids_sha256": "k"}):
+            rc, out = self.run_ship(r, "prod", r.remote("gamma")[:7], read_marker=lambda s: old,
+                                    build_cmd=lambda p: ran.append(p) or py("pass"))
+            self.assertEqual((rc, ran, r.remote("main")), (ship.REBUILD_REFUSED, [], before), out)
+            self.assertIn(ship.PATCH_OWED, out)
+            self.assertIn(ship.ALLOW_REBUILD, out)
+
+    def accepted_flags(self, **kw):
+        """The flags deploy.py gets when a release that would rebuild is shipped with `kw`."""
+        r, plans = self.ready_prod(), []
+        new = {"parser_version": 7, "known_ids_sha256": "k"}
+        with mock.patch.object(ship, "checkout_inputs", lambda repo: new):
+            rc, out = self.run_ship(r, "prod", r.remote("gamma")[:7], deploy_cmd=lambda p: plans.append(p) or py("pass"),
+                                    read_marker=lambda s: {**new, "parser_version": 6}, **kw)
+        self.assertEqual(rc, 0, out)
+        cmd = plans[0].deploy_command()
+        return cmd[cmd.index("--ref") + 2:-1]
+
+    def test_patch_owed_reaches_the_deploy(self):
+        self.assertEqual(self.accepted_flags(patch_owed=True), [ship.PATCH_OWED])
+
+    def test_allow_rebuild_and_its_reason_reach_the_deploy(self):
+        self.assertEqual(self.accepted_flags(allow_rebuild="why"), [ship.ALLOW_REBUILD, "why"])
+
     def test_prod_without_confirm_prints_the_plan_and_exits_2(self):
         r = self.ready_prod()
         ran = []
