@@ -860,6 +860,43 @@ class PatchRuns(unittest.TestCase):
         with self.assertRaisesRegex(patch_runs.Stop, "digest"):
             patch_runs.apply(self.store, manifest, self.journal)
 
+    def leaving_b(self, **extra):
+        return [*self.items(A), {"slug": self.slug, "ts": B, "exclude": "kept as is", **extra}]
+
+    def test_an_excluded_run_is_recorded_printed_and_never_changed(self):
+        before = self.record(B)
+        manifest = self.manifest(self.leaving_b())
+        self.assertEqual(manifest["excluded"], [{"slug": self.slug, "ts": B, "exclude": "kept as is"}])
+        self.assertEqual([o["ts"] for o in manifest["ops"]], [A])
+        self.assertIn(f"excluded {self.slug} {B}: kept as is", patch_runs.summary_lines(self.store, manifest))
+        patch_runs.apply(self.store, manifest, self.journal)
+        self.assertEqual((self.record(A)["planted"], self.record(B)), (1, before))
+        self.assertEqual(patch_runs.verify(self.store, manifest), [])
+        self.assertEqual(patch_runs.undo(self.store, manifest, self.journal), [])
+        self.assertEqual((self.record(A).get("planted"), self.record(B)), (None, before))
+
+    def test_verify_fails_when_an_excluded_record_changed(self):
+        manifest = self.manifest(self.leaving_b())
+        patch_runs.apply(self.store, manifest, self.journal)
+        self.later(B)  # even a re-upload that explains the new record
+        self.assertEqual(self.record(B)["planted"], 1)
+        self.assertIn(f"{self.slug} {B}: the excluded record changed since plan",
+                      patch_runs.verify(self.store, manifest))
+
+    def test_a_bad_exclusion_is_refused(self):
+        for reason in ("", "  ", None):
+            with self.assertRaisesRegex(patch_runs.Stop, "needs a reason"):
+                self.manifest(self.leaving_b(exclude=reason))
+        for extra in ({"set": {"planted": 1}}, {"remove": True}):
+            with self.assertRaisesRegex(patch_runs.Stop, "cannot also be changed"):
+                self.manifest(self.leaving_b(**extra))
+        with self.assertRaisesRegex(patch_runs.Stop, "names a run twice"):
+            self.manifest([*self.items(), *self.leaving_b()[1:]])
+        compared = self.compare()
+        compared["differences"] = [d for d in compared["differences"] if d["ts"] == A]
+        with self.assertRaisesRegex(patch_runs.Stop, "not a difference"):
+            self.manifest(self.leaving_b(), compare=compared)
+
     def refused(self, call):
         with self.assertRaisesRegex(patch_runs.Stop, "^[^\n]*not in this version$"):
             call()
