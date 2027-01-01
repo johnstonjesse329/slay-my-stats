@@ -604,18 +604,19 @@ def snapshot_hash(path):
     return hashlib.sha256(json.dumps(_load(path), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def _snapshots(tally, source_checked):
-    """Every game_builds snapshot against its verified hash. `source_checked` names the one the game source is
-    compared with instead."""
+def _snapshots(tally):
+    """Every game_builds snapshot against its verified hash, and every recorded snapshot is still there. The one
+    the game source is compared with counts too: the source covers only some of what a snapshot holds."""
     record = ROOT / VERIFIED
     verified = _load(record) if record.is_file() else {}
     for path in sorted((ROOT / "game_builds").glob("v*.json"), key=_version_key):
-        if path.name == source_checked:
-            continue
         now, then = snapshot_hash(path), verified.get(path.stem)
         tally.check(f"game_builds/{path.name} is not the snapshot last verified (if the change is right, check its "
                     f"values, then run: python tools/record_game_builds.py {path.stem})",
                     now[:12], then[:12] if then else "a verified hash, none is recorded")
+    for version in sorted(verified):
+        there = (ROOT / "game_builds" / f"{version}.json").is_file()
+        tally.check(f"game_builds/{version}.json is recorded as verified", "there" if there else "missing", "there")
 
 
 def game_values(data, partials):
@@ -623,9 +624,7 @@ def game_values(data, partials):
     source cannot be read."""
     tally = Tally()
     result = _against_source(tally)
-    newest = sorted((ROOT / "game_builds").glob("v*.json"), key=_version_key)[-1:]
-    compared = newest[0].name if newest and not isinstance(result, Skipped) and newest[0].stem == result else None
-    _snapshots(tally, compared)
+    _snapshots(tally)
     if isinstance(result, Skipped) and not tally.bad:
         return result
     return tally.n, tally.bad, tally.unjudged()

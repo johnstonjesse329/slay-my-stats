@@ -15,7 +15,7 @@ def main(argv):
         print("name snapshots that are in game_builds/, as in v0.115.0")
         return 2
     tally = gd.Tally()
-    gd._against_source(tally)
+    result = gd._against_source(tally)
     if tally.bad:
         print(f"not recorded: {len(tally.bad)} values differ from the game source, first {tally.bad[0]}")
         return 1
@@ -24,6 +24,11 @@ def main(argv):
     verified.update({p.stem: gd.snapshot_hash(p) for p in paths})
     record.write_text(json.dumps(verified, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     print(f"recorded {', '.join(argv)}")
+    newest = sorted((gd.ROOT / "game_builds").glob("v*.json"), key=gd._version_key)[-1].stem
+    uncompared = [v for v in argv if isinstance(result, gd.Skipped) or v != newest or v != result]
+    if uncompared:
+        why = f": {result.reason}" if isinstance(result, gd.Skipped) else ""
+        print(f"NOT compared with the game source{why}: {', '.join(uncompared)}")
     return 0
 
 
