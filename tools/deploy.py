@@ -8,7 +8,7 @@ ingest tests, feedback-table and gamma gates, `cdk diff`, art check, site build,
 site lane, since gamma passed the same commit and the live phase rebuilds the site), records
 `<stage> <sha>` in `slay-my-stats-validated` in the git directory, and exits 0 so git updates the ref. A
 plain `git push` to main or gamma, not started by ship.py (which sets SHIP_ORCHESTRATED=1), is refused
-with `use: python tools/ship.py gamma|prod`. Nothing live is written before git has taken the ref, so a
+with `use: python tools/golive.py <branch>`. Nothing live is written before git has taken the ref, so a
 rejected push (the remote moved, "cannot lock ref") can no longer leave a stage serving a commit that never
 landed. ship.py then runs `deploy.py --stage <stage> --ref <sha> --shipped`: it takes the deploy lock,
 re-reads the branch with `git ls-remote`, and if it no longer points at the sha prints
@@ -63,11 +63,8 @@ Neither upload re-sends a file whose bytes didn't change, so a new
 Cache-Control value won't reach what's already up there. Push it to the whole
 bucket by hand, once, with `tools/deploy.py --reheader`.
 
-`--stage gamma` deploys the same checkout to gamma.slay-my-stats.com instead: a
-separate copy of the stack for trying a change against real CloudFront first.
-Pushing the gamma branch does the same; pushing main always deploys production.
-
-    infra\\.venv\\Scripts\\python.exe tools/deploy.py --stage gamma
+There is no test site: `--stage` takes only `prod`, and any other value (`--stage=gamma` included) is refused
+before anything runs.
 
 `--reheader` takes `--stage` too. `DEPLOY_YES=1` skips the y/N on gamma's stack changes, so
 it can run with nobody at the terminal. Production only skips it for `DEPLOY_YES=prod`, a
@@ -628,12 +625,15 @@ def set_stage(stage: str) -> None:
 
 
 def use_stage(argv) -> str:
-    """Point the deploy at the stage named by `--stage <name>` (default prod)."""
-    stage = argv[argv.index("--stage") + 1] if "--stage" in argv[:-1] else "prod"
-    if "--stage" in argv[-1:] or stage not in STAGES:
-        raise DeployError(f"--stage takes one of: {', '.join(STAGES)}")
-    set_stage(stage)
-    return stage
+    """Point the deploy at prod, the only stage `--stage` takes. Every spelling argparse would read as --stage
+    (`--stage=x`, `--st x`) is checked: one read as "no stage given" would deploy prod."""
+    for i, arg in enumerate(argv):
+        flag, eq, value = arg.partition("=")
+        if len(flag) > 2 and "--stage".startswith(flag):
+            if (value if eq else "".join(argv[i + 1:i + 2])) != "prod":
+                raise DeployError("--stage takes only prod; there is no test site")
+    set_stage("prod")
+    return "prod"
 
 
 _SECRET_KEY = re.compile(r"key|secret|token|password", re.I)
@@ -1026,10 +1026,9 @@ def note_synth_time(output: str, within: str) -> None:
 
 
 def _infra_rerun() -> str:
-    """The command that answers the infra y/N for the stage being deployed."""
-    if STACK_NAME == STAGES["prod"][2]:
-        return f"tools/ship.py prod --confirm-prod {(CURRENT_COMMIT or '<sha7>')[:7]}"
-    return "tools/ship.py gamma"
+    """The command that answers the infra y/N."""
+    from ship import SHIP_USAGE
+    return SHIP_USAGE
 
 
 # ---- the validation's diff, kept for the live phase ----
@@ -3085,6 +3084,7 @@ def main() -> int:
     TIMINGS = Timings()
     pre_push = "--pre-push" in sys.argv
     try:
+        stage = use_stage(sys.argv)   # first: a refused --stage must not reach anything below
         if "--lock-status" in sys.argv or "--break-lock" in sys.argv:
             lock_status(break_it="--break-lock" in sys.argv)
             return 0
@@ -3113,7 +3113,6 @@ def main() -> int:
             stage, commit = pushed
             set_stage(stage)
         else:
-            stage = use_stage(sys.argv)
             commit = use_ref(sys.argv)
         if stage != "prod":
             print(f"Deploying to {stage}: {DOMAIN_NAME}")

@@ -380,6 +380,25 @@ re-hashes it and `export <snapshot> --to <folder>` copies it out. Read-only on S
 `infra/tests/test_s3_reads_guard.py` fails when a tool under `tools/` gains a new S3 read that is not
 listed there with its reason.
 
+### Checking prod's health
+
+    infra\.venv\Scripts\python.exe tools/prod_check.py [--since 24h] [--json]
+    infra\.venv\Scripts\python.exe tools/prod_check.py --against before.json [--json]
+
+One read-only command, ten fixed numbered checks, each with PASS / FAIL / SKIP and one line of evidence:
+the deployed version against `origin/main`, the site, alarm states, alarm history
+(every move to ALARM and every SNS action, sent or failed), the SNS alert topic's counts, Lambda
+errors and throttles, a scan of every log group for failures, upload stall reports, mod and site upload
+counts against the refusal alarms' thresholds, and the hourly build watch's last run. It uses profile
+`sms-claude` (`AWS_PROFILE` overrides; credentials in the environment win over the profile) and exits 0 only when nothing failed. Only the live site is checked. The summary says how many checks ran of the ten expected, and a dropped check
+fails the run. A check that crashes is that check's FAIL. Tests: `tools/test_prod_check.py`.
+
+`--against` compares with an earlier `--json` report (save one before a release); the window starts at that
+report's time. State checks (versions, site, alarms now, build watch) report NEW only for items that were not
+failing before, and print the rest as still failing. Event checks (the others) report anything that happens in
+the new window as NEW. A check that had a verdict before and now SKIPs or crashes, or a missing or unusable
+before report, is COULD NOT CHECK. Exit 0 nothing new, 1 something NEW, 2 could not check and nothing NEW.
+
 ### Releasing
 
     infra\.venv\Scripts\python.exe tools/golive.py <branch>...

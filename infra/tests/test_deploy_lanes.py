@@ -351,5 +351,28 @@ class BenchOutput(unittest.TestCase):
         self.assertIsNotNone(p.wait(10))
 
 
+class OnlyProdStage(unittest.TestCase):
+    REFUSED = (["--stage=gamma"], ["--stage", "gamma"], ["--stag=gamma"], ["--st", "gamma"], ["--s=gamma"],
+               ["--stage=prod", "--stage=gamma"], ["--stage="], ["--stage"])
+
+    def test_every_other_stage_is_refused_before_anything_runs(self):
+        for argv in self.REFUSED:
+            for extra in ([], ["--live-check"], ["--break-lock"], ["--feedback-table"], ["--edge-alarms"], ["--preflight"]):
+                reached = mock.Mock(side_effect=AssertionError(f"ran past the refusal: {argv + extra}"))
+                names = ("main_checkout", "lock_status", "live_check", "preflight", "deploy_lock")
+                with mock.patch.multiple(deploy, **{n: reached for n in names}), \
+                        mock.patch.object(sys, "argv", ["deploy.py", *argv, *extra]), \
+                        mock.patch.object(sys, "stdout", io.StringIO()), mock.patch.object(sys, "stderr", io.StringIO()):
+                    sys.stdout.reconfigure = lambda **kw: None
+                    self.assertEqual(deploy.main(), 1, argv + extra)
+                    self.assertIn("--stage takes only prod", sys.stderr.getvalue())
+                reached.assert_not_called()
+
+    def test_prod_spellings_and_golives_calls_are_accepted(self):
+        for argv in ([], ["--live-check"], ["--stage=prod"], ["--stage", "prod", "--ref", "a" * 40, "--rollback"],
+                     ["--stage", "prod", "--ref", "a" * 40, "--shipped", "--allow-unfinished-rebuild"]):
+            self.assertEqual(deploy.use_stage(["deploy.py", *argv]), "prod", argv)
+
+
 if __name__ == "__main__":
     unittest.main()

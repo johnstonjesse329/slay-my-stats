@@ -171,6 +171,7 @@ WORKFLOW = (
         "patch_runs",
         "install_shared_hooks",
         "pck_root",
+        "prod_check",
         "progress",
         "rebuild_profiles",
         "rebuild_scope",

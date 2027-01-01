@@ -187,7 +187,7 @@ class PromptContract(Base):
             with self.assertRaises(SystemExit) as cm:
                 deploy.deploy_infra()
         self.assertEqual(cm.exception.code, 2)
-        self.assertIn("tools/ship.py prod --confirm-prod abcdef1", err.getvalue())
+        self.assertIn("python tools/golive.py <branch>", err.getvalue())
 
     def test_feedback_and_edge_prompts_name_their_commands(self):
         for fn, want in ((deploy.deploy_feedback_table, "owner step, not for agents: DEPLOY_YES=feedback"), (deploy.deploy_edge_alarms, "owner step, not for agents: DEPLOY_YES=edge")):

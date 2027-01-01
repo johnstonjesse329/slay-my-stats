@@ -275,6 +275,10 @@
     "seconds": 3,
     "basis": "estimated"
   },
+  "tools/test_prod_check.py": {
+    "seconds": 2,
+    "basis": "estimated"
+  },
   "tools/test_recovery_patches.py": {
     "seconds": 2,
     "basis": "estimated"
