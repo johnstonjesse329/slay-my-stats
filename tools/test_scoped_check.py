@@ -382,3 +382,62 @@ def test_a_check_that_cannot_be_imported_does_not_fail_the_patch(monkeypatch, ca
     monkeypatch.setitem(sys.modules, "daily_data_check", None)
     patch_runs._check_changed(type("Args", (), {"bucket": "x", "stage": "prod"}), {"ops": []})
     assert "NOT started" in capsys.readouterr().err
+
+
+def whole_rule(monkeypatch, state):
+    """A rule scoped mode does not run: state is "ok", "bad" or "crash"."""
+    def finish(data, parts):
+        if state[0] == "crash":
+            raise ValueError("made up")
+        return 1, [("x", 1, 2)] if state[0] == "bad" else [], []
+
+    extra = cp.Rule("whole_thing", "x", "y", partial=lambda player: 1, finish=finish)
+    monkeypatch.setattr(cp, "RULES", [*cp.RULES, extra])
+    monkeypatch.setitem(cp.BY_NAME, extra.name, extra)
+
+
+@pytest.mark.parametrize("argv", [("--all",), ("--all", "--rules", "whole_thing")], ids=["full", "one rule"])
+def test_a_failed_whole_site_rule_fails_every_check_until_it_passes(tmp_path, monkeypatch, argv):
+    state = ["ok"]
+    whole_rule(monkeypatch, state)
+    baseline(tmp_path, bucket())
+    state[0] = "bad"
+    assert run(tmp_path, bucket(), *argv)[0] == 1
+    for now in ("bad", "crash"):
+        state[0] = now
+        rc, result, _, text, _ = run(tmp_path, bucket())
+        assert (rc, result["verdict"], list(result["failures_by_rule"])) == (1, "failed", ["whole_thing"]), text
+    assert run(tmp_path, bucket(), "--all")[1]["verdict"] == "failed"  # a full run that crashed keeps it
+    assert run(tmp_path, bucket())[0] == 1
+    state[0] = "ok"
+    assert run(tmp_path, bucket())[1]["verdict"] == "passed"
+    assert "running again" not in run(tmp_path, bucket())[3]
+
+
+def test_a_full_check_keeps_the_failure_of_a_run_whose_files_are_gone(tmp_path):
+    baseline(tmp_path, bucket())
+    assert run(tmp_path, bucket(second(wrong=True)))[0] == 1
+    for argv in (("--all",), ()):
+        rc, result, _, text, _ = run(tmp_path, bucket(), *argv)
+        assert rc == 1 and result["failures_by_rule"] == {"hp_entering": 1}, text
+    assert run(tmp_path, bucket(second()), "--all")[0] == 0
+    assert run(tmp_path, bucket())[0] == 0
+
+
+def test_totals_skipped_after_an_input_file_changed_are_not_checked_not_passed(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "made_up.json").write_text("1", encoding="utf-8")
+    monkeypatch.setattr(scoped_check, "ROOT", repo)
+    totals_rule = replace(cp.BY_NAME["site_totals"], needs=("made_up.json",))
+    monkeypatch.setattr(cp, "RULES", [totals_rule if r.name == "site_totals" else r for r in cp.RULES])
+    monkeypatch.setitem(cp.BY_NAME, "site_totals", totals_rule)
+    baseline(tmp_path, bucket())
+    (repo / "made_up.json").write_text("22", encoding="utf-8")
+    popups: list = []
+    rc, result, _, text, _ = run(tmp_path, bucket(), popups=popups)
+    assert (rc, result["verdict"]) == (1, "not checked") and text.rstrip().endswith("--- not checked"), text
+    assert "input file changed: made_up.json" in text and "its code changed" not in text, text
+    assert "--all --rules site_totals" in popups[0][1]
+    assert run(tmp_path, bucket(), "--all", "--rules", "site_totals")[0] == 0
+    assert run(tmp_path, bucket())[1]["verdict"] == "passed"

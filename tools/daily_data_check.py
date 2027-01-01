@@ -6,7 +6,8 @@
 
 The default and --runs are scoped (tools/scoped_check.py): the files of other runs are not opened, and a rule
 that cannot be scoped is named as not run. A default or --all check records in the baseline each run that
-passed; a failing run is judged again next time. --all --rules moves its rules only when it passes, and a
+passed; a failing run is judged again next time, and a failing rule that scoped mode does not run is run until
+it passes. Totals a check could not compare give the verdict "not checked". --all --rules moves its rules only when it passes, and a
 --runs check moves nothing. With no baseline the default does one --all check and records what passed. --runs
 writes last_runs.json, leaving the daily result alone. No rule in a scoped check has a time budget.
 
@@ -633,7 +634,7 @@ def scoped(s3, db, work: Path, cache_root: Path, started: dt.datetime, say, work
 
 
 def full_baseline(folder: Path, data: Path, checked, keep: dict, rules: set | None, workers: int,
-                  bad: list = (), broken: set = frozenset()) -> None:
+                  bad: list = (), broken: set = frozenset(), failed: dict | None = None) -> None:
     """Stores the baseline of an --all check, less its failing runs (scoped_check.settle). With `rules`, which
     the caller gives only for a passing check, moves only those rules' hashes and counts."""
     before = scoped_check.load_baseline(folder)
@@ -652,9 +653,12 @@ def full_baseline(folder: Path, data: Path, checked, keep: dict, rules: set | No
                 month.pop(ts, None)
     if rules is None:
         index.update(agg=scoped_check.aggregate(contribs), hashes=scoped_check.rule_hashes(names),
-                     seconds=seconds)
-        scoped_check.settle(index, {k: scoped_check.all_runs(v) for k, v in index["players"].items()},
-                            bad, broken)
+                     sources=scoped_check.rule_sources(names), seconds=seconds, failed_rules=failed or {},
+                     pending=dict((before or {}).get("pending", {})))  # only judged and passed leaves it
+        aside = {(index["accounts"].get(a) or f"account:{a}", ts)
+                 for a, runs in json.loads((data / "aside.json").read_text(encoding="utf-8")).items() for ts in runs}
+        scoped_check.settle(index, {k: {ts for ts in scoped_check.all_runs(v) if (k, ts) not in aside}
+                                    for k, v in index["players"].items()}, bad, broken)
         scoped_check.save_baseline(folder, index, contribs, fresh=True)
         return
     if before is None:
@@ -671,6 +675,8 @@ def full_baseline(folder: Path, data: Path, checked, keep: dict, rules: set | No
                 merged[pkey][ts] = value
     before["agg"] = scoped_check.aggregate(merged)
     before["hashes"].update(scoped_check.rule_hashes(names))
+    before.setdefault("sources", {}).update(scoped_check.rule_sources(names))
+    before["failed_rules"] = failed or {}
     before["seconds"].update(seconds)
     scoped_check.save_baseline(folder, before, merged)
 
@@ -698,6 +704,7 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
     rules = set(args.rules) if args.rules else None
     mode = "listed" if listed else "all" if args.all else "scoped"
     judged = None
+    unchecked_lines: list = []
     write_json(last, result)
     with open(log_path, "a", encoding="utf-8") as log:
         def say(line):
@@ -750,6 +757,8 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
                     say(f"set aside {len(aside)} runs uploaded during the check")
                 for line in scoped_check.report_lines(judged, baseline):
                     say(line)
+                    if line.startswith("not checked: "):
+                        unchecked_lines.append(line)
                 seen = set()
                 for f in cp.failures(found):
                     if f["rule"] not in seen:
@@ -760,6 +769,26 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
             if unproven:
                 say(f"could not judge {len(unproven)} rows, {cp.STALE_WHY}: counted as failures")
             bad = [f for f in cp.failures(found) if not accepted(f, entries)] + unproven
+            # a failure stays one until what failed is judged again and passes
+            if mode == "all" and not rules and baseline and baseline.get("pending"):  # of files now gone
+                data = sorted(work.glob("first-*"))[-1]
+                etags = json.loads((data / "etags.json").read_text(encoding="utf-8"))
+                now_index = scoped_check.update(baseline, data, etags, workers)[0]
+                for (pkey, ts), findings in sorted(baseline["pending"].items(), key=repr):
+                    if not scoped_check.uploaded(now_index, pkey, ts):
+                        bad += [f for f in findings if f not in bad]
+            if judged:
+                ran, unpassed = judged["again"], judged["unpassed"]
+                failed_before = judged["index"].get("failed_rules", {})
+            else:
+                ran, unpassed = rules or set(cp.BY_NAME), set(empty)
+                failed_before = (baseline or {}).get("failed_rules", {})
+            skipped, crashed, unfinished_rules = not_run(checked)
+            failed_rules = scoped_check.remember(failed_before, ran, checked, bad,
+                                                 unpassed | {*crashed, *unfinished_rules}, set(skipped))
+            for name, findings in sorted(failed_rules.items()):
+                if name in ran and name in failed_before and not any(f["rule"] == name for f in bad):
+                    bad += findings
             note = cp.NO_KEY_PROFILE if any(f["field"] == cp.NO_KEY_PROFILE for f in bad) else ""
             failing = sorted({item(f) for f in bad}, key=str)
             by_rule = dict(Counter(x[0] for x in failing))
@@ -769,7 +798,6 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
             if mode == "all" and not rules:
                 for rule, reason in gone(checked, found):
                     say(f"{rule}: known mistake no longer seen: {reason}: remove it from the rule")
-            skipped, crashed, unfinished_rules = not_run(checked)
             slow_rules = slow(checked, workers)
             if slow_rules:
                 say(f"slow rules, over {SLOW_S} s: {', '.join(f'{r} {s} s' for r, s in slow_rules.items())}")
@@ -794,8 +822,12 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
             passing = not (failing or empty or skipped or crashed or unfinished_rules or test_here)
             broken = {*skipped, *crashed, *unfinished_rules}
             if mode == "all" and (passing or not rules):
-                full_baseline(folder, sorted(work.glob("first-*"))[-1], checked, keep, rules, workers, bad, broken)
+                full_baseline(folder, sorted(work.glob("first-*"))[-1], checked, keep, rules, workers, bad, broken,
+                              failed_rules)
                 say("baseline stored" if rules is None else "baseline moved for these rules")
+            elif mode == "all" and baseline is not None:  # --rules that did not pass moves nothing else
+                baseline["failed_rules"] = failed_rules
+                scoped_check.save_baseline(folder, baseline, {})
             elif mode == "scoped":
                 index = judged["index"]
                 contribs = judged["contribs"]
@@ -807,7 +839,9 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
                 index["seconds"] = baseline["seconds"]
                 # a rule's hash moves only with --all: until then older runs are not checked by it
                 index["hashes"] = baseline["hashes"]
-                scoped_check.settle(index, judged["chosen"], bad, broken)
+                index["failed_rules"] = failed_rules
+                scoped_check.settle(index, {k: {ts for ts in v if (k, ts) not in aside}
+                                            for k, v in judged["chosen"].items()}, bad, broken)
                 # a total this check could not compare stays to be compared
                 index["recheck_totals"] |= bool(baseline.get("recheck_totals") and judged["stale_stored"])
                 scoped_check.save_baseline(folder, index, contribs)
@@ -819,11 +853,12 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
             shutil.rmtree(scratch, ignore_errors=True)
         verdict = ("error" if problem.startswith("could not finish")
                    else "failed" if failing or empty or skipped or unfinished_rules or test_here
-                   else "error" if crashed else "passed")
+                   else "error" if crashed else "not checked" if unchecked_lines else "passed")
         say(f"--- {verdict}")
     result.pop("previous", None)
     write_json(last, {**result, "status": "finished", "finished": now().isoformat(), "verdict": verdict,
-                      "mode": mode, "reason": problem, "failures_by_rule": by_rule,
+                      "mode": mode, "reason": problem,
+                      "not_checked": unchecked_lines, "failures_by_rule": by_rule,
                       "known_mistakes": known, "skipped": skipped, "crashed": crashed,
                       "unfinished": unfinished_rules, "slow": slow_rules})
     prune(folder)
@@ -833,11 +868,12 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
         (shown / "shown.json").unlink(missing_ok=True)
         return 0
     body = [f"Daily data check: {verdict}"]
-    body += [x for x in (problem, note) if x]
+    body += [x for x in (problem, note, *unchecked_lines) if x]
     if by_rule:
         body.append("Failing runs: " + ", ".join(f"{r} {n}" for r, n in by_rule.items()))
     body.append(f"Log: {log_path}")
-    show_once(shown, [verdict, failing, re.sub(r"\d+", "N", problem), skipped, crashed], "\n".join(body), popup)
+    show_once(shown, [verdict, failing, re.sub(r"\d+", "N", problem), skipped, crashed, unchecked_lines],
+              "\n".join(body), popup)
     return 1
 
 

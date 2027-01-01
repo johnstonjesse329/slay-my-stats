@@ -15,7 +15,8 @@ How each rule is run:
 - STORED rules compare published totals with the stored per-run counts, less the old count of each changed
   run, plus its new one;
 - the build-wide shop figures (TALLIED) are the stored per-run tallies, changed the same way;
-- every other rule is not run, and is named with the time it took in the last full check.
+- every other rule is not run, and is named with the time it took in the last full check. One that did not pass
+  the last time it ran is the exception: it is run over every run until it passes (see remember).
 """
 from __future__ import annotations
 
@@ -398,6 +399,22 @@ def settle(index: dict, chosen: dict, bad: list, broken: set) -> None:
     index["recheck_totals"] = recheck
 
 
+def remember(failed: dict, ran: set, checked, bad: list, broken: set, skipped: set) -> dict:
+    """{rule: its findings} of the rules scoped mode does not run that have not passed since they failed. `ran`
+    are the rules this check ran, `broken` those of them that crashed, ran out of time or checked nothing. A
+    skipped rule (`skipped`) failed nothing, but does not pass either. A rule leaves only by running and passing."""
+    out, unscoped = dict(failed), set(unscoped_rules())
+    for name in ran & (unscoped | set(out)):
+        mine = [f for f in bad if f["rule"] == name]
+        if mine or name in broken:
+            out[name] = mine or out.get(name) or [{
+                "rule": name, "run": "_site", "ts": None, "version": "all", "field": "not passed since it failed",
+                "published": "not judged", "expected": "a passing run", "exception": None, "unjudged": None}]
+        elif checked[name] and name not in skipped:
+            out.pop(name, None)
+    return out
+
+
 def uploaded(index: dict, pkey: str, ts) -> bool:
     return any(ts in runs for runs in index["players"].get(pkey, {}).get("raw", {}).values())
 
@@ -488,8 +505,8 @@ def _file_hash(path: Path, changed_ns: int, size: int) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def rule_hash(rule) -> str:
-    """Moves when the code the rule runs, its list of inputs, or the content of one changes."""
+def _rule_parts(rule) -> tuple:
+    """(its list of inputs, the code it runs, the content hash of each input file)."""
     from number_checks.registry import needs_of
     parts, code = {}, set()
     for path, name in _functions(rule):
@@ -504,8 +521,47 @@ def rule_hash(rule) -> str:
             if file.is_file() and (file.suffix != ".py" or file.name == "run.py" or file.resolve() not in code):
                 stat = file.stat()
                 inputs[file.relative_to(ROOT).as_posix()] = _file_hash(file, stat.st_mtime_ns, stat.st_size)
-    text = json.dumps([list(needs), sorted((*k, v) for k, v in parts.items()), sorted(inputs.items())])
-    return hashlib.sha256(text.encode()).hexdigest()[:20]
+    return list(needs), sorted((*k, v) for k, v in parts.items()), inputs
+
+
+def _short(doc) -> str:
+    return hashlib.sha256(json.dumps(doc).encode()).hexdigest()[:20]
+
+
+def rule_hash(rule) -> str:
+    """Moves when the code the rule runs, its list of inputs, or the content of one changes."""
+    needs, code, inputs = _rule_parts(rule)
+    return _short([needs, code, sorted(inputs.items())])
+
+
+def rule_sources(names) -> dict:
+    """{rule: what its hash is made of}, so a moved hash can be named."""
+    import check_published as cp
+    out = {}
+    for name in sorted(names):
+        needs, code, inputs = _rule_parts(cp.BY_NAME[name])
+        out[name] = {"code": _short([needs, code]), "inputs": inputs}
+    return out
+
+
+def why_stale(name: str, baseline) -> str:
+    """Why the stored counts of a rule cannot be used."""
+    if baseline is None:
+        return "no baseline"
+    if name not in baseline["hashes"]:
+        return "no counts stored for it yet"
+    old = baseline.get("sources", {}).get(name)
+    if not old:
+        return "its code or an input file changed (this baseline does not record which)"
+    now = rule_sources([name])[name]
+    files = sorted(k for k in {*old["inputs"], *now["inputs"]} if old["inputs"].get(k) != now["inputs"].get(k))
+    why = []
+    if files:
+        why.append(f"input file changed: {', '.join(files[:5])}"
+                   + (f" and {len(files) - 5} more" if len(files) > 5 else ""))
+    if old["code"] != now["code"]:
+        why.append("its code changed")
+    return "; ".join(why)
 
 
 def rule_hashes(names) -> dict:
@@ -629,6 +685,16 @@ def judge(folder: Path, work: Path, data: Path, etags: dict, baseline, explicit:
         for (pkey, ts), findings in sorted(index.get("pending", {}).items(), key=repr):
             if not uploaded(index, pkey, ts):
                 found = [*found, *(f for f in findings if f not in found)]
+    # a rule scoped mode does not run, not passed since it failed: run over every run until it passes
+    again, unpassed = set(index.get("failed_rules", {})) & set(cp.BY_NAME), set()
+    if again:
+        say(f"running again, over every run, until they pass: {', '.join(sorted(again))}")
+        c, p, f = cp.check(data, None, again, None, workers)
+        unpassed = set(cp.unchecked(again, c, check_least=True))
+        mine = lambda k: (k[1] if isinstance(k, tuple) else k) in again
+        checked.update({k: v for k, v in c.items() if mine(k)})
+        passed.update({k: v for k, v in p.items() if mine(k)})
+        found = [*found, *(x for x in f if x["rule"] in again)]
     say(f"judged {sum(map(len, chosen.values()))} runs of {len(chosen)} players"
         + ("" if explicit is None else ", as listed"))
 
@@ -672,7 +738,7 @@ def judge(folder: Path, work: Path, data: Path, etags: dict, baseline, explicit:
             found += _tally_findings(agg, touched, stored, checked)
     index["agg"] = agg
     return {"checked": checked, "passed": passed, "found": found, "chosen": chosen, "index": index,
-            "contribs": contribs, "hashes": hashes,
+            "contribs": contribs, "hashes": hashes, "again": again, "unpassed": unpassed,
             "stale_stored": sorted({n for n in (*STORED, *TALLIED) if n in cp.BY_NAME} - stored)}
 
 
@@ -681,9 +747,12 @@ def report_lines(result: dict, baseline) -> list:
     seconds = (baseline or {}).get("seconds", {})
     took = lambda n: f"{seconds[n]:.1f} s in the last full check" if n in seconds else "time not measured"
     lines = [f"not run in scoped mode: {n} ({took(n)})" for n in unscoped_rules()]
+    command = "python tools/daily_data_check.py --all"
+    if baseline is not None:
+        command += f" --rules {' '.join(result['stale_stored'])}"
     for name in result["stale_stored"]:
-        why = "no baseline" if baseline is None else "its code changed since its stored counts were made"
-        lines.append(f"not run in scoped mode: {name}, totals over all runs: {why} ({took(name)})")
+        lines.append(f"not checked: {name}, totals over all runs: {why_stale(name, baseline)} ({took(name)}). "
+                     f"To check: {command}")
     if baseline is not None:
         moved = sorted(n for n, h in result["hashes"].items() if baseline["hashes"].get(n) != h)
         if moved:
