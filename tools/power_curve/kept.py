@@ -357,8 +357,8 @@ def _published(events):
     return repr(turns)
 
 
-def kept(fight_events, turns=None, gap=False):
-    """See the module docstring."""
+def kept(fight_events, turns=None, gap=False, candidates=None):
+    """See the module docstring. An "ambiguous" fight adds every version it could be to `candidates`."""
     events = fight_events
     try:
         sign = _solo(events) and _signed(events)
@@ -380,11 +380,15 @@ def kept(fight_events, turns=None, gap=False):
             if not versions:
                 return events, "turns"
         elif len({_turn_count(v) for v in versions}) > 1:
+            if candidates is not None:
+                candidates.extend(versions)
             return events, "ambiguous"
         versions = [v for v in versions if not _over_block(v)]
         if not versions:
             return events, "block"
         if len(versions) > 1 and len({_published(v) for v in versions}) > 1:
+            if candidates is not None:
+                candidates.extend(versions)
             return events, "ambiguous"
     except (AttributeError, KeyError, TypeError, ValueError):
         return events, "unsolved"

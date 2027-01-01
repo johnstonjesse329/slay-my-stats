@@ -58,6 +58,9 @@ are in. A release runs the same selection once, on the final merged commit. The 
 takes `--all --reason "..."` (`release.py run --all-tests "..."` for a release), for a change that really does affect
 everything, and the reason is printed in the log.
 
+A `--changed` run that picks more than a third of the test files stops before starting and prints why. Give
+`--reason "<why>"`, or set `SMST_TESTS_REASON` for `release.py run`.
+
 `infra\.venv\Scripts\python.exe tools/run_tests.py` runs every test file in its own pytest process, several
 at a time, and prints one row per file (collected, passed, failed, skipped, errors, seconds, status) plus totals.
 Counts come from each process's JUnit XML. It covers `infra/tests`, `tools` and `tools/power_curve`.
@@ -217,6 +220,15 @@ spells out `(file)`. A listed file missing from its folder, or a `users/` or `mo
 not compared; with `listing.json`, the kinds the daily data check never downloads are only counted ("never
 downloaded, not compared"). Exit 0 means no unexpected difference and everything else compared, 1 unexpected
 differences, 2 something was not compared (listed with the reason).
+
+### Patching stored runs
+
+`tools/patch_runs.py` changes listed run records without a rebuild: `seed-baseline`, `plan`, `apply`, `verify`,
+`stamp`, `undo`, on a local copy (`--data`) or a bucket (`--bucket`, where writing also needs `--confirm-write`).
+`plan` needs a `compare_runs.py --out` file from the current code and a baseline of raw uploads taken from a clean
+comparison under the old parser. `verify` re-checks what players uploaded after `plan` instead of failing on it.
+`stamp` and `undo` take the apply's `--journal`, and `undo` also puts back what `stamp` moved.
+The commands and their rules are in the file's docstring.
 
 ### Checking published numbers
 
@@ -564,7 +576,14 @@ failing before, and print the rest as still failing. Event checks (the others) r
 the new window as NEW. A check that had a verdict before and now SKIPs or crashes, or a missing or unusable
 before report, is COULD NOT CHECK. Exit 0 nothing new, 1 something NEW, 2 could not check and nothing NEW.
 
-### Releases
+### Shipping
+
+`python tools/golive.py <branch>...` merges the pushed branches onto `main`, deploys that commit live, checks that
+uploads answer and pages load, and puts the previous version back if uploads are broken. `python tools/golive.py undo`
+puts back what was live before the last release. There is no test site, queue or approval. The older release flow
+described below (`release.py`, `ship.py`, gamma) is no longer used and is being removed.
+
+## Releases
 
 Feature work ends with `python tools/release.py ready <branch> --summary "..."` (the branch is pushed and cut from
 `origin/main`); it never touches gamma or prod. One shipper, the project coordinator, runs
@@ -985,6 +1004,13 @@ python. Use the release's own folder and the current tools. You don't need a wor
 - All the file, art, game-data and build checks run before anything live changes, so such a refusal leaves the
   stage as it was.
 - Browser and intent checks don't run on a rollback.
+- A newer parser alone never rebuilds stored runs and never stops a release. When the parser version is higher
+  than the one in the stage's rebuild marker and the log reading and stats layout are unchanged, the deploy skips
+  the rebuild and recount, records `patch_owed` in that marker and prints a `PATCH OWED` line. Writing the clean
+  marker clears it: `tools/patch_runs.py stamp --bucket` does once the owed code is deployed (`undo` marks it owed
+  again). Shipping the old code again rebuilds every profile. To rebuild instead, run `tools/deploy.py` with
+  `--allow-rebuild "<reason>"`; the reason is logged in `local_data/deploy-logs/rebuild-ok.log`. Every other
+  change (log reading, stats layout, known IDs, unfinished, rollback) rebuilds as described below.
 - A forward deploy (including one that ships a revert) marks the stage's rebuild marker unfinished before it
   switches anything, whenever the parser, known IDs, log reading or stats layout differ from the last finished
   rebuild, and writes the clean marker only after every pass succeeded. If it can't write the mark, it is

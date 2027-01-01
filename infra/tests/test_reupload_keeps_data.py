@@ -208,6 +208,13 @@ class Reupload(Uploads, unittest.TestCase):
         handler.rebuild_profile(self.store, STEAM_ID)
         self.assertEqual(self.stored(), uploaded)
 
+    def test_a_rebuild_takes_no_figures_from_a_stored_log_of_another_play(self):
+        self.send(copy(MORE, mod={}))
+        self.send(copy(FIGHT[:2], mod={}, floors=(80, 55, 40)))
+        uploaded = self.stored()  # what the new play's own log gives
+        handler.rebuild_profile(self.store, STEAM_ID)
+        self.assertEqual(self.stored(), uploaded)
+
     def multiplayer(self, floors, **kw):
         r = copy(floors=floors, seed="SHARED", **kw)
         r["players"] = [{"id": STEAM_ID, "character": "CHARACTER.IRONCLAD"},
@@ -255,6 +262,15 @@ class Combine(unittest.TestCase):
         prev = self.record(2, measured=[{"floor": 1}])
         new = self.record(3, measured=[{"floor": 1}, {"floor": 2}, {"floor": 3}])
         self.assertEqual(handler.combine(prev, new, True)["measured"], [{"floor": 1}, {"floor": 3}])
+
+    def test_a_copy_without_a_log_keeps_the_unsettled_floors(self):
+        prev = self.record(2, logUnsettled=[1])
+        self.assertEqual(handler.combine(prev, self.record(2)).get("logUnsettled"), [1])
+
+    def test_a_further_copy_adds_only_the_unsettled_floors_past_the_fuller_log(self):
+        prev = self.record(2, logUnsettled=[1])
+        new = self.record(4, measured=[{"floor": 4}], logUnsettled=[2, 3, 4])
+        self.assertEqual(handler.combine(prev, new, True)["logUnsettled"], [1, 3])
 
     def test_a_log_cut_never_names_a_floor_with_a_row(self):
         prev = self.record(1, measured=[{"floor": 1}])

@@ -528,11 +528,12 @@ def test_hp_the_terminal_modifier_cut_on_entering_counts():
         run = cp.Run(page, source, 0, cp.facts_of(events, 0, source, source), None, raw_log=events)
         return [field for field, _, _ in mod_log.rule_taken(run)[1]]
 
-    assert bad() == ["measured floor 2 seat 0 HP lost in log"]  # no modifier: nothing explains the 1
+    missed = ["measured floor 2 seat 0 HP lost in log", "measured floor 2 arrived over a log that misses damage"]
+    assert bad() == missed  # no modifier: nothing explains the 1
     source["modifiers"] = [{"id": "MODIFIER.TERMINAL"}]
     assert bad() == []
     node["player_stats"][0]["damage_taken"] = 6
-    assert bad() == ["measured floor 2 seat 0 HP lost in log"]
+    assert bad() == missed
 
 
 def test_a_log_with_no_hp_change_of_the_player_is_judged_by_the_hp_it_opens_and_closes_on():
@@ -545,6 +546,45 @@ def test_a_log_with_no_hp_change_of_the_player_is_judged_by_the_hp_it_opens_and_
         source["map_point_history"][0][0]["player_stats"][0]["damage_taken"] = lost
         run = cp.Run(solo_page(), source, 0, cp.facts_of(events, 0, source, source), None, raw_log=events)
         assert any("HP lost" in field for field, _, _ in mod_log.rule_taken(run)[1]) is failed
+
+
+def test_a_breakdown_published_over_a_log_that_misses_damage_fails():
+    events = numbered([(e["f"], e["k"], e["a"]) for e in solo_events()])
+    source = doc(1)
+    stats = source["map_point_history"][0][0]["player_stats"][0]
+    stats["damage_taken"] = stats.get("damage_taken", 0) + 20
+
+    def bad():
+        run = cp.Run(page, source, 0, cp.facts_of(events, 0, source, source), None, raw_log=events)
+        return [field for field, _, _ in mod_log.rule_taken(run)[1] if "misses damage" in field]
+
+    page = solo_page()
+    assert bad() == ["measured floor 1 arrived over a log that misses damage"]
+    del page["measured"][0]["arrived"]
+    assert bad() == []
+
+
+def test_what_was_lost_outside_the_fight_excuses_only_that_much():
+    def short(taken, before=0, closed=True, after=(), blow=False, file_damage=0):
+        events = [("fight0", {"enc": ENC, "hp": 50}),
+                  ("snap", {"creatures": [{"you": True, "hp": 50}]}),
+                  ("recv", {"by": "Nibbit", "t": "P", "unb": taken, "blk": 0})]
+        if blow:
+            events += [("hit", {"by": "P", "t": "P", "unb": 4, "ovk": 2}), ("die", {"c": "P"})]
+        events = numbered([(0, k, a) for k, a in [*events, *([("fight1", {})] if closed else []), *after]])
+        end = next((i + 1 for i, e in enumerate(events) if e["k"] == "fight1"), len(events))
+        fight = mod_log.Fight(events[:end], events[end:])
+        source = doc(1)
+        source["map_point_history"][0].insert(0, {"player_stats": [{"current_hp": 50 + before, "max_hp": 80}]})
+        source["map_point_history"][0][1]["player_stats"][0]["damage_taken"] = file_damage
+        run = cp.Run(solo_page(), source, 0, cp.facts_of(events, 0, source, source), None, raw_log=events)
+        return mod_log.breakdown_short(run, fight, 2, taken)
+
+    assert not short(6, before=5, closed=False, file_damage=11)
+    assert short(6, before=1, file_damage=16)
+    assert not short(6, after=[("hp", {"c": "P", "d": -4, "hp": 40})], file_damage=10)
+    assert not short(6, closed=False, blow=True, file_damage=10)
+    assert short(6, closed=False, blow=True, file_damage=19)
 
 
 def test_a_power_played_again_without_returning_to_hand_was_taken_back():

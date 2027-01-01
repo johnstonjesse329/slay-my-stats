@@ -1034,7 +1034,10 @@ def parse_run(path: Path) -> dict:
 # Also v39: two finished fights for one floor with the file's turns_taken are told apart by the HP the player
 # went in with, and ones that agree in every figure are no doubt (derive_telemetry.unproven_fights).
 # v39 affects: a run with a shop, or a log with two finished fights for one floor.
-PARSER_VERSION = 39
+# v40: a fight whose undone turns can't be settled publishes only the figures every version of it agrees on, or no
+# row (its floor listed in "logUnsettled"), and a row whose log misses damage the run file counts has no "arrived"
+# (infra/lambda/ingest/measured.py). v40 affects: a run with a mod log.
+PARSER_VERSION = 40
 
 # What the ancient's pick upgrades the starter relic into (Touch of Orobas).
 TOUCH_UPGRADES = {

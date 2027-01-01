@@ -23,7 +23,7 @@ the site keeps: of the publishable copies' logs the one with the most events, th
 
 copies_kept says a poorer copy removed nothing: where a run's uploaded copies played the same floors the same
 way as the published one (not a shorter copy sent after it, nor an equally long one with another win or
-abandoned result), the page holds log figures (measured, records or logCut) when such a copy's log has a
+abandoned result), the page holds log figures (measured, records, logCut or logUnsettled) when such a copy's log has a
 finished fight, help when one lists a suggestion and maps when one lists a map.
 
 A turn is the seat's own turn number (erese, turn0, extra and playerTurn in the log), so extra turns
@@ -1820,10 +1820,11 @@ def _lacks_fight(run, facts):
 
 
 def _page_partial(run):
-    """Whether the run page takes the run's fight numbers as partial: a fight floor with no measured row."""
-    measured = {row.get("floor") for row in run.pub.get("measured") or []}
+    """Whether the run page takes the run's fight numbers as partial: a fight floor with no measured row and not
+    in logUnsettled."""
+    known = {row.get("floor") for row in run.pub.get("measured") or []} | set(run.pub.get("logUnsettled") or [])
     return any(e.get("turns") and (e.get("fight") or e.get("enc"))
-               and (e.get("floor") is None or e["floor"] + 1 not in measured)
+               and (e.get("floor") is None or e["floor"] + 1 not in known)
                for e in run.timeline)
 
 
@@ -2662,7 +2663,7 @@ def rule_copies_kept(run):
     bad = [(field, "none", "a copy of this run lists them")
            for field, gives in (("help", _gives_help), ("maps", _gives_map))
            if not run.pub.get(field) and any(gives(d) and same(d) for d in run.copies)]
-    if not any(run.pub.get(k) for k in ("measured", "records", "logCut")) \
+    if not any(run.pub.get(k) for k in ("measured", "records", "logCut", "logUnsettled")) \
             and any(same(doc) and _finished_fight(packed.unpack()) for doc, packed in run.uploaded):
         bad.append(("measured, records, logCut", "none", "a log of this run has a finished fight"))
     return 1, bad

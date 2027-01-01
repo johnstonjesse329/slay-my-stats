@@ -1216,6 +1216,17 @@ def test_a_cut_fight_is_worked_out_from_the_log(tmp_path, monkeypatch, kind, has
                                         [("whole", "partial")] if cut else [("partial", "whole")])
 
 
+@pytest.mark.parametrize("unsettled, bad", [
+    ([3], []),
+    ([2], [("partial", "whole")]),  # the floor that has no row is not the unsettled one
+])
+def test_an_unsettled_fight_is_not_a_missing_fight(tmp_path, unsettled, bad):
+    raw, pub = covered(())
+    pub["logUnsettled"] = unsettled
+    checked, _, found = coverage(folder(tmp_path, pub, raw=raw))
+    assert checked["log_coverage"] == 1 and coverage_failures(found) == bad
+
+
 def test_a_timeline_fight_with_no_floor_has_no_row(tmp_path):
     raw, pub = covered()
     del pub["timeline"][2]["floor"]
@@ -3639,6 +3650,12 @@ def test_a_run_lacking_what_an_earlier_copy_gives_fails(tmp_path):
     data = folder(tmp_path, pub, events=FINISHED, raw={**run_file(), "slay_my_stats_mod": {"help": HELP, "maps": MAPS}})
     add_copy(data, run_file())
     assert kept_failures(data) == ["help", "maps", "measured, records, logCut"]
+
+
+def test_a_run_holding_only_unsettled_floors_has_log_figures(tmp_path):
+    pub = {k: v for k, v in page().items() if k not in ("records", "measured")}
+    data = folder(tmp_path, {**pub, "logUnsettled": [2]}, events=FINISHED)
+    assert kept_failures(data) == []
 
 
 def test_a_copy_that_went_another_way_owes_the_page_nothing(tmp_path):

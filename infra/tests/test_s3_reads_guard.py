@@ -90,6 +90,20 @@ def reads(folder):
 ALLOWED = {
     ("apply_agent_readonly.py", "check", "get_object"):
         "one object per bucket, a permission check",
+    ("compare_runs.py", "Overlay", "list"):
+        "passes listings on; compare_runs reads a folder copy, not a bucket",
+    ("patch_runs.py", "_Only", "list"):
+        "narrows the listing of one player's uploads; reads nothing",
+    ("patch_runs.py", "_times", "list"):
+        "upload times only",
+    ("patch_runs.py", "_uploaded", "list"):
+        "names only: who uploaded after the plan",
+    ("patch_runs.py", "main", "S3Store"):
+        "bulk, read through tools/blob_cache.py",
+    ("patch_runs.py", "object_hashes", "list_objects"):
+        "names and ETags only",
+    ("patch_runs.py", "uploads", "list"):
+        "bulk, its store is read through tools/blob_cache.py",
     ("blob_cache.py", "_Reads", "get_object"):
         "the cache itself",
     ("build_mod_pack.py", "publish_gamma", "S3Store"):

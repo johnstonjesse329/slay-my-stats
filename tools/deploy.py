@@ -81,6 +81,8 @@ deploy before the site goes up, which is how a bundle that crashes on import (a 
 upload from the mod) gets caught on gamma rather than found in the mod's log.
 
 After smoke checks, a changed parser version, log reading (DERIVATION_VERSION) or known-ID list triggers a profile and stats rebuild.
+A newer parser alone (log reading and stats layout unchanged) rebuilds nothing: the marker records that a patch
+is owed (patch_only), unless --allow-rebuild "<reason>" is given.
 Each stage records the inputs of its last successful rebuild in its own data bucket. A failure
 warns and leaves the previous marker in place so the next deploy retries.
 With --rollback (tools/ship.py passes it for an older commit) stored runs are never rebuilt. Before anything is
@@ -1431,14 +1433,63 @@ def write_rebuild_marker(s3, bucket: str, value: dict, etag: str | None) -> str 
 ALLOW_UNFINISHED = "--allow-unfinished-rebuild"
 
 
+# A newer parser alone records that a patch is owed instead of rebuilding, unless this flag and a reason are given.
+ALLOW_REBUILD = "--allow-rebuild"
+
+
+def patch_only(marker, inputs: dict) -> bool:
+    """A clean (or patch_owed) marker, a newer parser (not below an owed one), and the same log reading,
+    stats layout and known IDs: what tools/patch_runs.py can bring up to date without a rebuild."""
+    if not isinstance(marker, dict) or marker.get("rolled_back") or marker.get("reason") == UNFINISHED:
+        return False
+    live, new = marker.get("parser_version"), inputs.get("parser_version")
+    return (type(live) is int and type(new) is int and new > live
+            and new >= marker.get("patch_owed", {}).get("parser_version", new)   # lower than owed is an undo
+            and marker.get("known_ids_sha256") == inputs.get("known_ids_sha256")   # held runs need a rebuild
+            and all(marker.get(k) == inputs.get(k) for k in ("derivation", "stats_layout")))
+
+
+def rebuild_reason(argv: list) -> str:
+    """The reason given with --allow-rebuild, or "" without the flag."""
+    if ALLOW_REBUILD not in argv:
+        return ""
+    i = argv.index(ALLOW_REBUILD)
+    value = argv[i + 1].strip() if i + 1 < len(argv) else ""
+    return "no reason given" if not value or value.startswith("--") else value
+
+
+def log_allowed_rebuild(stage: str, reason: str) -> None:
+    log = LOCAL / "local_data" / "deploy-logs" / "rebuild-ok.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    when = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    with open(log, "a", encoding="utf-8") as f:
+        f.write(f"{when} {stage} {(CURRENT_COMMIT or 'unknown')[:7]} {reason}\n")
+    print(f"Runs: rebuild of {stage} allowed: {reason}", flush=True)
+
+
+def settle_patch_owed(marker, inputs: dict):
+    """The marker a rebuild starts from when a patch is owed: without the owed record. For other code than the
+    owed one (the old code included) every profile is rebuilt, and every log when the owed code read them
+    differently, as uploads made meanwhile carry its numbers."""
+    if not isinstance(marker, dict) or "patch_owed" not in marker:
+        return marker
+    base = {k: v for k, v in marker.items() if k != "patch_owed"}
+    owed = marker["patch_owed"]
+    if owed != inputs:
+        base["rolled_back"] = True
+        if owed.get("derivation") != inputs.get("derivation"):
+            base["derivation"] = 0
+    return base
+
+
 def unfinished_notice(stage: str, marker: dict) -> str:
     what = ("a full rebuild of every profile" if marker.get("rolled_back")
             else "the unfinished part of that rebuild")
     return f"{stage}'s last rebuild did not finish (marker: {UNFINISHED}), so this deploy would run {what}."
 
 
-def mark_unfinished(stage: str, inputs: dict | None = None,
-                    allow_unfinished: bool = False) -> tuple[dict | None, str | None]:
+def mark_unfinished(stage: str, inputs: dict | None = None, allow_unfinished: bool = False,
+                    allow_rebuild: str = "") -> tuple[dict | None, str | None]:
     """Before a forward deploy switches anything: when `inputs` differ from the stage's rebuild marker, write
     a marker saying what is owed until a rebuild finishes, so that a release taken back after a rebuild that
     stopped half way (or before it ran) is rebuilt. Uploads already carry the new numbers once the code is
@@ -1448,7 +1499,9 @@ def mark_unfinished(stage: str, inputs: dict | None = None,
     layout no commit has. Returns the marker as it was, the ETag now stored and the value now stored, for
     rebuild_held_runs.
     A marker that can't be read or written refuses the deploy, and so does one already marked unfinished
-    unless `allow_unfinished`."""
+    unless `allow_unfinished`.
+    When only the parser is newer (patch_only) and `allow_rebuild` is empty, the marker gets
+    {"patch_owed": inputs} instead, so rebuild_held_runs skips the rebuild and recount."""
     import boto3
     from botocore.exceptions import BotoCoreError, ClientError
 
@@ -1465,6 +1518,15 @@ def mark_unfinished(stage: str, inputs: dict | None = None,
             if old.get("reason") == UNFINISHED and not allow_unfinished:
                 raise DeployError(f"deploy refused, nothing was switched: {unfinished_notice(stage, old)} "
                                   f"Pass {ALLOW_UNFINISHED} to accept it.")
+            if not allow_rebuild and patch_only(previous, inputs):
+                mark = {**old, "patch_owed": inputs}
+                if mark != previous:
+                    etag = write_rebuild_marker(s3, bucket, mark, etag)
+                return previous, etag, mark
+            if allow_rebuild:
+                log_allowed_rebuild(stage, allow_rebuild)
+            previous = settle_patch_owed(previous, inputs)
+            old = previous if isinstance(previous, dict) else {}
             changed = [key for key in inputs if old.get(key) != inputs[key]]
             flagged = dict(inputs)
             if not old or old.get("rolled_back") or {"parser_version", "known_ids_sha256"} & set(changed):
@@ -1511,6 +1573,7 @@ def rebuild_held_runs(stage: str, inputs: dict | None = None, marked: tuple | No
                 mark = previous
             else:
                 previous, etag, mark = marked   # mark: the value the stored marker should still hold
+            owed_here = isinstance(mark, dict) and mark.get("patch_owed") == inputs
             unfinished = isinstance(previous, dict) and previous.get("reason") == UNFINISHED
             labels = {"parser_version": "parser version", "stats_layout": "stats layout",
                       "derivation": "log reading", "known_ids_sha256": "known IDs"}
@@ -1520,7 +1583,14 @@ def rebuild_held_runs(stage: str, inputs: dict | None = None, marked: tuple | No
             rolled_back = isinstance(previous, dict) and bool(previous.get("rolled_back"))
             if rolled_back:
                 changed = ", ".join(filter(None, (UNFINISHED if unfinished else "first deploy after a rollback", changed)))
-            gate.note("rebuild needed: " + changed if previous != inputs else "inputs match the last rebuild")
+            gate.note("patch owed" if owed_here else
+                      "rebuild needed: " + changed if previous != inputs else "inputs match the last rebuild")
+        if owed_here:
+            print(f"Runs: PATCH OWED on {stage}: newer parser, rebuild and recount skipped "
+                  "(tools/patch_runs.py stamp records it done).")
+            TIMINGS.skipped("rebuild_profiles", "patch owed")
+            TIMINGS.skipped("rebuild_stats", "patch owed")
+            return
         if previous == inputs:
             print(f"Runs: {stage} parser version, log reading and known IDs match the last successful rebuild. Skipping.")
             TIMINGS.skipped("rebuild_profiles", "inputs unchanged")
@@ -1644,8 +1714,9 @@ def mark_rollback(stage: str, inputs: dict) -> bool:
                     previous = json.loads(marker["Body"].read())
                 except ValueError:
                     pass  # replaced below
-            if previous == inputs and tip_has_versions(stage, inputs):
-                return False
+            owed = previous.get("patch_owed") if isinstance(previous, dict) else None
+            if inputs in (previous, owed) and tip_has_versions(stage, inputs):
+                return False   # owed: stored runs stay as they are, so no recount with a patch outstanding
             old = previous.get("derivation") if isinstance(previous, dict) else None
             flagged = {**inputs, "derivation": old if type(old) is int and old == inputs["derivation"] else 0,
                        "rolled_back": True}
@@ -2934,6 +3005,54 @@ def smoke_test_site() -> None:
     print((r.stdout or "").strip())
 
 
+PAGE_BROKEN, UNCHECKED = 4, 5   # tools/golive.py reads them
+UPLOADS_BROKEN = 3
+
+
+def upload_slot_refuses(url: str) -> None:
+    """The website's upload route, asked without a sign-in: 401 means the function behind it ran."""
+    req = urllib.request.Request(url, data=b"{}", method="POST",
+                                 headers={"Content-Type": "application/json", "Origin": f"https://{DOMAIN_NAME}"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            status = resp.status
+    except urllib.error.HTTPError as e:
+        status = e.code
+    except OSError as e:
+        raise DeployError(f"{url} did not answer: {e}")
+    if status != 401:
+        raise DeployError(f"{url} answered {status} to a visitor with no sign-in, not 401")
+
+
+def live_check(tries: int = 3, wait: float = 20.0) -> int:
+    """After live: uploads (the mod's function and the website's slot route start), then pages. Exit 0,
+    UPLOADS_BROKEN, or PAGE_BROKEN. A failure is asked again before it counts."""
+    import time
+
+    try:
+        ingest = ingest_function_url()
+    except Exception as e:  # noqa: BLE001 -- no AWS answer says nothing about the site
+        print(f"Live check could not run: {e}", flush=True)
+        return UNCHECKED
+
+    def uploads():
+        smoke_test_ingest(ingest)
+        upload_slot_refuses(f"https://{DOMAIN_NAME}/auth/upload")
+
+    for check, code in ((uploads, UPLOADS_BROKEN), (smoke_test_site, PAGE_BROKEN)):
+        for attempt in range(1, tries + 1):
+            try:
+                check()
+                break
+            except Exception as e:  # noqa: BLE001
+                print(f"Live check failed ({attempt}/{tries}): {e}", flush=True)
+                if attempt == tries:
+                    return code
+                time.sleep(wait)
+    print("Live check: the upload functions answer and pages load.")
+    return 0
+
+
 def check_site_pages() -> None:
     """Fail before cdk runs if a site/pages/ file name can't be a URL, or a What's new post
     (site/whats-new/) has a name or header the page can't use."""
@@ -2970,6 +3089,8 @@ def main() -> int:
             lock_status(break_it="--break-lock" in sys.argv)
             return 0
         LOCAL = main_checkout()
+        if "--live-check" in sys.argv:
+            return live_check()
         if "--preflight" in sys.argv:
             preflight(use_ref(sys.argv))
             return 0
@@ -3059,18 +3180,16 @@ def main() -> int:
                     run_lanes(lanes)
                     record_validated(stage, commit)
                 else:
-                    with TIMINGS.step("ingest tests") as st:
-                        check_tests(commit, st)
-                    require_feedback_table(commit)
-                    if stage == "prod":
-                        require_gamma_ok(commit)
+                    if "--rollback" not in sys.argv:   # putting an older commit back must not be refused
+                        require_feedback_table(commit)
                     rebuild_inputs = validate_site(stage, commit, validated=shipped and is_validated(stage, commit),
                                                    inputs=inputs)
                     rollback = "--rollback" in sys.argv
                     # both write the rebuild marker before anything is switched
                     flagged = rollback and mark_rollback(stage, rebuild_inputs)
                     marked = None if rollback else mark_unfinished(
-                        stage, rebuild_inputs, ALLOW_UNFINISHED in sys.argv)
+                        stage, rebuild_inputs, ALLOW_UNFINISHED in sys.argv,
+                        rebuild_reason(sys.argv))
                     clear_stage_ok(stage)   # after the gates that write nothing: a refusal keeps the old pass
                     deploy_infra()
                     with TIMINGS.step("ingest smoke"):

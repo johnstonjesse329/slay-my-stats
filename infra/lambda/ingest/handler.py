@@ -513,6 +513,8 @@ class Spool:
         self._files = {}
         self.ts = set()
         self._copies = {}     # ts -> log events of each copy, in the order they were added
+        self._events = {}     # ts -> (log events of the latest copy, most of any copy)
+        self._health = {}     # ts -> {log events: logHealth of the latest copy with that many}
         self._telemetry = {}  # ts -> path of that run's gzip JSON file in _dir
         self._kept = {}       # ts -> log events of the copy in that file
         self._coop = {}       # ts -> co-op entry (see coop_entry) of each copy, in order
@@ -520,8 +522,25 @@ class Spool:
         self.snap = {}        # ts -> (mod version, snapshot record) the mod reported (snapshots.py)
         self.health = {}      # ts -> (mod version, health.run_flags) of a mod run: its log's health, for the digest
 
-    def count_events(self, ts: int, events: int) -> None:
+    def count_events(self, ts: int, events: int, log_health: dict | None = None) -> None:
         self._copies.setdefault(ts, []).append(events)
+        self._health.setdefault(ts, {})[events] = log_health
+        self._events[ts] = (events, max(events, self._events.get(ts, (0, 0))[1]))
+
+    def short_logs(self) -> dict[int, int]:
+        """{ts: events of the latest copy} for runs where an earlier copy's log had more."""
+        return {ts: last for ts, (last, most) in self._events.items() if last < most}
+
+    def health_of(self, ts: int, events: int, otherwise: dict | None) -> dict | None:
+        """The logHealth sent with the copy whose log has `events` events, `otherwise` if no copy does."""
+        return self._health.get(ts, {}).get(events, otherwise)
+
+    def latest_is_fullest_play(self, ts: int, copies: list[dict]) -> bool:
+        """Whether the latest of a run's copies (`copies`, as runs() gives them) is the same play as the one
+        with the most log events (the later on a tie), whose log is the one stored."""
+        events = self._copies[ts]
+        fullest = max(range(len(copies)), key=lambda i: (events[i], i))
+        return same_play(copies[fullest], copies[-1])
 
     def poorer(self, runs: list[dict], stored: dict) -> set[int]:
         """Positions in `runs` (a month's, as runs() gives them) of the copies whose log has fewer events than
@@ -621,16 +640,18 @@ def _final_log(cleaned: dict, parsed: dict):
 
 
 def _measured_rows(cleaned: dict, parsed: dict, *, strict: bool = False, cut: dict | None = None,
-                   final=None) -> list[dict]:
+                   final=None, unsettled: list | None = None) -> list[dict]:
     """The run's per-floor numbers from its event log, or none: a log in an older
     shape has nothing to read, and a log this can't read costs the run's charts, not
     the run. `strict` lets the exception through, for a re-read that must tell "nothing
     to read" from "could not read" before it replaces what a run published.
     A fight whose log was cut off (measured.withheld_fights, using the run's `logHealth`) gets no row;
     a `cut` dict, when given, receives {"floor", "reason"} of the first one, which the caller keeps as the
-    run's `logCut`."""
+    run's `logCut`. An `unsettled` list receives the floors left without a row because their undone turns
+    could not be settled (the run's `logUnsettled`)."""
     try:
-        return measured.measured(cleaned, parsed.get("timeline"), run=parsed, cut=cut, final=final)
+        return measured.measured(cleaned, parsed.get("timeline"), run=parsed, cut=cut, final=final,
+                                 unsettled_floors=unsettled)
     except Exception:  # noqa: BLE001 -- derived from game-process input; never fail an upload over it
         if strict:
             raise
@@ -664,14 +685,14 @@ def _slot_records(cleaned: dict, slot: int, *, strict: bool = False, timeline: l
         return None
 
 
-def log_figures(cleaned: dict, r: dict) -> tuple[list[dict], dict | None, dict]:
-    """(measured rows, records, logCut) that this log gives an already parsed run. Raises on a log
+def log_figures(cleaned: dict, r: dict) -> tuple[list[dict], dict | None, dict, list]:
+    """(measured rows, records, logCut, logUnsettled) that this log gives an already parsed run. Raises on a log
     that can't be read, so a caller never takes that for "nothing to read"."""
-    cut = {}
+    cut, unsettled = {}, []
     final = _final_log(cleaned, r)
-    rows = _measured_rows(cleaned, r, strict=True, cut=cut, final=final)
+    rows = _measured_rows(cleaned, r, strict=True, cut=cut, final=final, unsettled=unsettled)
     return rows, _slot_records(cleaned, r.get("partySlot") or 0, strict=True, timeline=r.get("timeline"),
-                               log_health=r.get("logHealth"), final=final, build=r.get("build")), cut
+                               log_health=r.get("logHealth"), final=final, build=r.get("build")), cut, unsettled
 
 
 def missing_floors(cleaned: dict, r: dict, rows: list) -> tuple[list, list]:
@@ -703,6 +724,47 @@ def missing_floors(cleaned: dict, r: dict, rows: list) -> tuple[list, list]:
     gone = {node["floor"] + 1 for f, node in dt.align_fights(last, r.get("timeline") or [])
             if f["abandoned"] and id(f) not in misread}
     return sorted(lost - gone), sorted(lost & gone)
+
+
+def _use_stored_log(store, steam_id: str, r: dict, events: int, health_of) -> None:
+    """Give a run whose raw copy has only `events` log events the figures of its stored log, when that
+    log is fuller. It is read with health_of(its events), the logHealth of the copy it came from, which
+    stays on the run so a later re-read agrees. The log is only read."""
+    got = store.get(telemetry_key(steam_id, r["ts"]))
+    if got is None:
+        return
+    try:
+        cleaned = _unpack(got[0])
+        count = len(cleaned.get("log") or [])
+        if cleaned.get("v") != 3 or count <= events:
+            return
+        read = {**r, "logHealth": health_of(count)}
+        figures = log_figures(cleaned, read)
+        withheld = set()
+        measured.measured(cleaned, read.get("timeline"), run=read, withheld_floors=withheld)
+    except Exception as e:  # noqa: BLE001 -- an unreadable log leaves the raw copy's own figures
+        print(json.dumps({"warning": "stored_log_unreadable", "ts": r["ts"], "error": type(e).__name__}))
+        return
+    if read["logHealth"]:
+        r["logHealth"] = read["logHealth"]
+    else:
+        r.pop("logHealth", None)
+    rows, found, cut, unsettled = figures
+    # A floor the copy's own log gave and this one lacks keeps its row, unless this log says its last attempt
+    # was abandoned, withholds the fight (incomplete or cut off) or cannot prove its figures (logUnsettled):
+    # then neither it nor the copy's records stay.
+    missing, abandoned = missing_floors(cleaned, r, rows)
+    dropped = (withheld | set(unsettled)) & set(missing)
+    if abandoned or dropped:
+        missing = [floor for floor in missing if floor not in dropped]
+    else:
+        found = {**(r.get("records") or {}), **(found or {})}
+    rows = sorted(rows + [row for row in r.get("measured") or [] if row.get("floor") in missing],
+                  key=lambda row: row.get("floor"))
+    for name, value in (("measured", rows), ("records", found), ("logCut", cut), ("logUnsettled", unsettled)):
+        r.pop(name, None)
+        if value:
+            r[name] = value
 
 
 def _run_badges(data: dict, steam_id: str) -> list | None:
@@ -920,7 +982,7 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
                     parsed["versionStatus"] = "unverified"  # beta-info-ok: a label; the run is kept either way
                     versions.note_unverified(parsed.get("build"))
             cleaned = clean_telemetry(telemetry)
-            spool.count_events(parsed["ts"], len((cleaned or {}).get("log") or []))
+            spool.count_events(parsed["ts"], len((cleaned or {}).get("log") or []), parsed.get("logHealth"))
             if cleaned:
                 if keep_telemetry:
                     spool.add_telemetry(ts, cleaned)
@@ -928,7 +990,10 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
                 # draws its energy and card-draw charts without fetching the log.
                 cut = {}
                 final = _final_log(cleaned, parsed)
-                rows = _measured_rows(cleaned, parsed, cut=cut, final=final)
+                unsettled = []
+                rows = _measured_rows(cleaned, parsed, cut=cut, final=final, unsettled=unsettled)
+                if unsettled:
+                    parsed["logUnsettled"] = unsettled
                 if rows:
                     parsed["measured"] = rows
                 if cut:
@@ -2341,8 +2406,8 @@ def stored_months(store, slug: str, doc: dict, etags: dict | None = None):
 
 # What a copy of a run can say that a poorer copy of the same run cannot. parse_run_data's fields that only a
 # mod upload has are all listed here (test_reupload_keeps_data.py fails on a new one).
-LOG_BLOCK = ("measured", "records", "logCut", "logHealth")  # read from the event log, taken together
-LOG_FIGURES = ("measured", "records", "logCut")             # a copy with none of these has no log block
+LOG_BLOCK = ("measured", "records", "logCut", "logUnsettled", "logHealth")  # read from the event log, taken together
+LOG_FIGURES = ("measured", "records", "logCut", "logUnsettled")  # a copy with none of these has no log block
 CARRIED_LISTS = {"help": ("helpEvery",), "maps": (), "mods": ()}  # list -> the fields that go with it
 LIST_IDS = {"help": ("floor", "kind"), "maps": ("act",), "mods": ("id",)}  # what makes two entries the same one
 LIST_ORDER = {"help": "floor", "maps": "act"}  # re-sorted by this when entries are added
@@ -2354,6 +2419,16 @@ def history_key(r: dict) -> list[tuple]:
     """What has to agree, floor by floor, for two copies of a run to be the same play."""
     return [(n.get("floor"), n.get("type"), n.get("enc"), n.get("hpBefore"), n.get("hpAfter"))
             for n in r.get("timeline") or []]
+
+
+def same_play(a: dict, b: dict) -> bool:
+    """Whether two copies of a run are the same play: one's history starts with the other's, and copies
+    equally long don't differ in result."""
+    old_way, new_way = history_key(a), history_key(b)
+    shared = min(len(old_way), len(new_way))
+    other_result = len(old_way) == len(new_way) and any(
+        k in a and k in b and a[k] != b[k] for k in ("won", "end"))
+    return old_way[:shared] == new_way[:shared] and not other_result
 
 
 def _union(prev: list, new: list, name: str) -> tuple[list, bool]:
@@ -2389,8 +2464,10 @@ def _add_floors(prev: dict, new: dict, out: dict) -> None:
     cut = prev.get("logCut") or new.get("logCut")
     if cut and cut.get("floor") in {row.get("floor") for row in rows}:
         cut = None
+    unsettled = set(prev.get("logUnsettled") or ()) | {f for f in new.get("logUnsettled") or () if f > last}
     block = {"measured": rows, "records": found,
              "logCut": cut,
+             "logUnsettled": sorted(unsettled - {row.get("floor") for row in rows}),
              "logHealth": prev.get("logHealth") or new.get("logHealth")}
     for name in LOG_BLOCK:
         out.pop(name, None)
@@ -2406,11 +2483,8 @@ def combine(prev: dict, new: dict, poorer_log: bool = False) -> dict:
     lists. Copies that went different ways, or are equally long with a different result, carry nothing.
     The auto-play flag stays in every case."""
     old_way, new_way = history_key(prev), history_key(new)
-    shared = min(len(old_way), len(new_way))
     out = new
-    other_result = len(old_way) == len(new_way) and any(
-        k in prev and k in new and prev[k] != new[k] for k in ("won", "end"))
-    if old_way[:shared] == new_way[:shared] and not other_result:
+    if same_play(prev, new):
         if len(new_way) < len(old_way):
             out = prev
         else:
@@ -2975,10 +3049,24 @@ def _rebuild_profile_once(store, steam_id: str, now: float | None = None, dry_ru
         # profile still counts the run as raw-backed.
         keep = no_raw | ((guarded | held_ts) - spool.ts)
         fresh_months = set(spool.months())
+        short = spool.short_logs()  # their latest copy's figures would be from part of the log
+
+        def month_runs(m, old):
+            """The month's raw copies, the latest copy of a short one reading the stored log."""
+            runs = spool.runs(m)
+            published = {r["ts"]: r.get("logHealth") for r in old}  # for a log no raw copy matches
+            copies = {}  # ts -> its positions in runs
+            for i, r in enumerate(runs):
+                copies.setdefault(r["ts"], []).append(i)
+            for ts, at in copies.items():
+                if ts in short and spool.latest_is_fullest_play(ts, [runs[i] for i in at]):
+                    _use_stored_log(store, steam_id, runs[at[-1]], short[ts],
+                                    lambda n: spool.health_of(ts, n, published.get(ts)))
+            return runs
 
         def rebuilt(m, old):
             """A month's records: the published ones that stay, with the raw copies combined as uploads are."""
-            runs = spool.runs(m)
+            runs = month_runs(m, old)
             return merge_runs([r for r in old if r["ts"] in keep or r["ts"] in no_raw], runs,
                               spool.poorer(runs, {}))[0]
 

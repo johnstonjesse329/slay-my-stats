@@ -151,6 +151,8 @@ import progress  # noqa: E402
 from local_game_data import RUN_LOG_DIRS  # noqa: E402
 import run_lock  # noqa: E402
 from progress import pid_alive  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent / "reads_plugin"))
+import reads_hook  # noqa: E402
 
 SMALL_RUN_S = 60  # a run this short may go beside another one
 SMALL_WORKERS = 2
@@ -237,7 +239,20 @@ def base_warning(root: Path, base: str) -> str:
     return ""
 
 
-def changed_files(discovered: list[Path], root: Path, base: str, listing: bool) -> list[Path] | None:
+BIG_PICK_MIN = 30   # below this many test files a third is a handful
+
+
+def too_many(picked: dict, total: int) -> str:
+    """Why a selection this big must not start without a reason, or "" when it may."""
+    if total < BIG_PICK_MIN or len(picked) * 3 <= total:
+        return ""
+    reasons = Counter(picked.values()).most_common()
+    return (f"{len(picked)} of {total} test files is more than a third of the suite, so it needs a stated reason:\n  "
+            + "\n  ".join(f"{n} file(s): {why}" for why, n in reasons)
+            + "\nRun it again with --reason \"<why this change needs them>\", or set SMST_TESTS_REASON (release.py).")
+
+
+def changed_files(discovered: list[Path], root: Path, base: str, listing: bool, reason: str = "") -> list[Path] | None:
     """The discovered files the changes since `base` need (tools/areas.py); prints what was picked. None, with the
     reason printed, when the change cannot be tested by areas: the full suite is never a fallback."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -257,11 +272,16 @@ def changed_files(discovered: list[Path], root: Path, base: str, listing: bool) 
     print(f"Changed since {base}: {len(changed)} file(s); running {len(picked)} of {len(rel)} test files")
     for name in unseen:
         print(f"NO TEST SEES: {name}")
-    if listing:
+    if listing is True:
         for name in changed:
             print(f"  changed: {name}")
         for name in sorted(picked):
             print(f"  {name}: {picked[name]}")
+    if listing != True and (why := too_many(picked, len(rel))):  # noqa: E712 - "size" still judges
+        if not reason:
+            print(f"ERROR: {why}", file=sys.stderr)
+            return None
+        print(f"BIG SELECTION requested: {reason}")
     return [rel[n] for n in sorted(picked)]
 
 
@@ -468,6 +488,36 @@ def child_env(tmp: Path, idx: int) -> dict:
     return env
 
 
+def reads_dir(tmp: Path, rel: str) -> Path:
+    """Where the processes of one test file (every shard) leave what they read."""
+    return tmp / "reads" / rel.replace("/", "~")
+
+
+def clean_head(root: Path) -> str:
+    """HEAD, or "" when the tree differs from it: a record made from other code must not carry its name."""
+    try:
+        git = lambda *a: subprocess.run(["git", "-C", str(root), *a], capture_output=True, text=True,  # noqa: E731
+                                        check=True).stdout.strip()
+        return "" if git("status", "--porcelain") else git("rev-parse", "HEAD")
+    except (OSError, subprocess.CalledProcessError):
+        return ""
+
+
+def keep_reads(root: Path, tmp: Path, results: list, head: str) -> None:
+    """Add this run's records to the shared store (tools/reads_plugin/reads_hook.py). Never fails a run."""
+    if not head or head != clean_head(root):
+        return
+    try:
+        records = {r["file"]: reads_hook.collected(reads_dir(tmp, r["file"])) for r in results}
+        git = lambda *a: subprocess.run(["git", "-C", str(root), *a], capture_output=True, text=True,  # noqa: E731
+                                        check=True).stdout.strip()
+        store = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir"), reads_hook.STORE)
+        # a skipped test reads nothing, so a file with one would record less than it needs
+        reads_hook.save(store, head, records, {r["file"] for r in results if r["status"] == "OK" and not r["skipped"]})
+    except Exception as e:  # noqa: BLE001
+        print(f"reads: nothing recorded ({type(e).__name__}: {e})")
+
+
 def blank(rel: str, label: str | None = None) -> dict:
     return {"file": rel, "label": label or rel, "collected": 0, "passed": 0, "failed": 0,
             "skipped": 0, "errors": 0, "secs": 0.0, "status": "", "failures": {},
@@ -505,12 +555,16 @@ def run_file(path: Path, root: Path, tmp: Path, idx: int, cap: float,
            f"--junitxml={xml_path}", f"--basetemp={tmp / f'bt{idx}'}",
            "-o", "junit_family=xunit2"]
     kw = {"start_new_session": True} if os.name != "nt" else {}
+    env = child_env(tmp, idx)
+    reads = reads_dir(tmp, rel)
+    reads.mkdir(parents=True, exist_ok=True)
+    env.update(reads_hook.child_env(root, reads, env.get("PYTHONPATH", "")))
     start_wall = time.time()
     start = time.monotonic()
     with open(log_path, "wb") as log:
         try:
             proc = spawn(cmd, cwd=root, stdout=log, stderr=subprocess.STDOUT,
-                         env=child_env(tmp, idx), **kw)
+                         env=env, **kw)
         except OSError as e:
             out["status"] = "CRASH"
             out["detail"] = f"could not start pytest: {e}"
@@ -1344,6 +1398,7 @@ def _main(argv: list[str] | None, held: list, on_turn, jobs: list) -> int:
                     help="run only the files the changes since BASE (default origin/main) need")
     ap.add_argument("--list", action="store_true", help="with --changed: print the selection and why, run nothing")
     ap.add_argument("--reason", help="with --all: why this change needs every test; it is printed in the log")
+    ap.add_argument("--size-only", action="store_true", help="with --changed: only say whether the selection may start")
     ap.add_argument("--carried", metavar="FILE", help="release.py: a JSON list of test files whose earlier pass holds")
     ap.add_argument("--no-rerun", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--all", action="store_true",
@@ -1405,6 +1460,8 @@ def _main(argv: list[str] | None, held: list, on_turn, jobs: list) -> int:
         ap.error("--all runs every test and needs --reason \"<why this change needs it>\"")
     if a.all:
         print(f"FULL SUITE requested: {a.reason.strip()}")
+    if a.size_only and a.changed is None:
+        ap.error("--size-only needs --changed")
     if a.base is not None and a.changed is not None:
         ap.error("--base cannot be combined with --changed; use --changed BASE")
 
@@ -1418,10 +1475,11 @@ def _main(argv: list[str] | None, held: list, on_turn, jobs: list) -> int:
         warning = base_warning(root, a.changed)
         if warning:
             print(warning)
-        files = changed_files(discovered, root, a.changed, a.list)
+        files = changed_files(discovered, root, a.changed, "size" if a.size_only else a.list,
+                              (a.reason or os.environ.get("SMST_TESTS_REASON") or "").strip())
         if files is None:
             return 2
-        if a.list:
+        if a.list or a.size_only:
             return 0
     if a.carried:
         carried = set(json.loads(Path(a.carried).read_text(encoding="utf-8")))
@@ -1511,6 +1569,7 @@ def _main(argv: list[str] | None, held: list, on_turn, jobs: list) -> int:
         return 2
     before_top = top_level(root)
     started_wall = time.time()
+    head = clean_head(root)
     before_pyc = bytecode_dirs(root)
     t0 = time.monotonic()
     turn.deadline_at = t0 + a.deadline
@@ -1601,6 +1660,7 @@ def _main(argv: list[str] | None, held: list, on_turn, jobs: list) -> int:
             parts = by_file[f]
             parts_all += parts
             results.append(parts[0] if len(parts) == 1 else merge_shards(rel_of[f], parts))
+        keep_reads(root, tmp, results, head)
         if a.collect_check:
             with turn.step() as go:
                 if go:

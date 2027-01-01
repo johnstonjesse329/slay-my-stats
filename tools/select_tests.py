@@ -143,6 +143,7 @@ TOOL_TESTS = (
     "tools/test_whats_at.py",
     "tools/test_work_status.py",
     "tools/test_areas.py",
+    "tools/test_reads_hook.py",
     "tools/test_carry.py",
     "tools/test_worktree_remove.py",
 )
@@ -161,6 +162,7 @@ WORKFLOW = (
         "check_published",
         "check_pushed_history",
         "claude_push_guard",
+        "compare_runs",
         "concoct_fingerprint",
         "cpu_affinity",
         "daily_data_check",
@@ -174,6 +176,7 @@ WORKFLOW = (
         "export_check",
         "game_builds",
         "game_data_resolver",
+        "patch_runs",
         "install_shared_hooks",
         "intent_check",
         "number_check",

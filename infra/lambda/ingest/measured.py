@@ -119,10 +119,6 @@ def throughput(fight, costs):
     }
 
 
-# Left out of a fight whose undone turns could not be settled: each could count plays that never happened.
-_UNSETTLED = ("gained", "resourceTurns", "stars", "spent", "played", "listPrice", "draw", "junk")
-
-
 def floor_numbers(fight, costs):
     """What one fight actually did, for the page's three charts."""
     turns = fight["turns"]
@@ -177,18 +173,22 @@ def _segments(events):
     return before, fights
 
 
-def final_log(events, timeline, incomplete=frozenset()):
+def final_log(events, timeline, incomplete=frozenset(), candidates=None):
     """(events, whys): a solo run's public events with each fight's undone turns left out (kept.py), and
     {index of the fight in log order: why} for the fights that could not be settled. `events` itself is
     returned when nothing was dropped. `timeline` gives the run file's turns_taken, which settles ties;
-    `incomplete` holds the fight0 `q` of fights the mod's logHealth lists (incomplete_fights)."""
+    `incomplete` holds the fight0 `q` of fights the mod's logHealth lists (incomplete_fights). A `candidates` dict
+    receives {index: [versions]} for the "ambiguous" ones."""
     before, fights = _segments(events)
     pseudo = [{"enc": (f[0].get("a") or {}).get("enc"), "closed": any(e.get("k") == "fight1" for e in f),
                "turns": True, "rounds": dt.turns_of(f), "hp_start": dt.entry_hp(f)} for f in fights]
     turns = {id(fight): node.get("turns") for fight, node in align(pseudo, timeline or [])}
     out, whys, changed = list(before), {}, False
     for i, (fight, stand_in) in enumerate(zip(fights, pseudo)):
-        final, why = kept_log.kept(fight, turns.get(id(stand_in)), fight[0].get("q") in incomplete)
+        versions = []
+        final, why = kept_log.kept(fight, turns.get(id(stand_in)), fight[0].get("q") in incomplete, versions)
+        if versions and candidates is not None:
+            candidates[i] = versions
         out += final
         changed = changed or final is not fight
         if why not in (None, "none"):
@@ -209,7 +209,7 @@ def incomplete_fights(raw_events, log_health):
 # One run's log read once for everything that adds it up: `projected` is dt.public_log's result,
 # `events` the final version of its events, `whys` final_log's, and `solved` and `unsure` the fight
 # numbers (`f`) with an undo left out and of unsettled fights.
-Final = namedtuple("Final", "projected events whys solved unsure discarded doubtful")
+Final = namedtuple("Final", "projected events whys solved unsure discarded doubtful candidates")
 
 
 def other_attempts(public, timeline, seat=None, incomplete=frozenset()):
@@ -247,13 +247,14 @@ def read_final(log, timeline, log_health=None, seat=None):
     projected = dt.public_log(log)
     public = projected.get("log") or []
     incomplete = incomplete_fights(log.get("log") or [], log_health)
-    events, whys = final_log(public, timeline, incomplete)
+    candidates = {}
+    events, whys = final_log(public, timeline, incomplete, candidates)
     solved = set()
     if events is not public:
         solved = set(Counter(e.get("f") for e in public) - Counter(e.get("f") for e in events))
     numbers = [f[0].get("f") for f in _segments(public)[1]] if whys else []
     return Final(projected, events, whys, solved, {numbers[i] for i in whys},
-                 *other_attempts(public, timeline, seat, incomplete))
+                 *other_attempts(public, timeline, seat, incomplete), candidates)
 
 
 def party_fights(events):
@@ -651,16 +652,71 @@ def withheld_fights(raw_events, fights, log_health, last_is_final):
     return out
 
 
+def damage_short(fight, events, node):
+    """Whether the log misses damage the run file counts for this floor, so what arrived and was blocked
+    would come out too low. The game adds every HP the player loses to the floor's damage_taken, self-inflicted
+    included and overkill left out (CreatureCmd.Damage: DamageTaken += UnblockedDamage). Damage that the log does
+    hold, or that was lost outside the fight, is not a miss."""
+    want = node.get("dmg")
+    if want is None:
+        return False
+    base = want - (fight["taken"] - fight["overkill"] + fight["self_taken"])
+    if base <= 0:
+        return False
+    args = [(e.get("k"), e.get("a") or {}) for e in events]
+    received = sum(a.get("unb") or 0 for k, a in args if k == "recv" and a.get("t") == "P")
+    if want in (received, received - fight["overkill"]):  # every receipt, some outside the fight's turns
+        return False
+    # HP lost on the floor before the fight began
+    if fight["hp0"] is not None and node.get("hpBefore") is not None:
+        base -= max(node["hpBefore"] - fight["hp0"], 0)
+    # HP drops logged after the fight closed
+    closed = next((i for i, (k, _) in enumerate(args) if k == "fight1"), len(args))
+    base += sum(min(a.get("d") or 0, 0) for k, a in args[closed:] if k == "hp" and a.get("c") == "P")
+    # A self-inflicted killing blow has no receipt, so it is in neither sum: the HP it removed is held.
+    death = next((i for i, (k, a) in enumerate(args) if k == "die" and a.get("c") == "P"), None)
+    if death is not None:
+        blow = next((i for i in reversed(range(death)) if args[i][0] == "hit" and args[i][1].get("t") == "P"), None)
+        if blow is not None and args[blow][1].get("by") == "P" \
+                and not any(k == "recv" and a.get("t") == "P" for k, a in args[blow:]):
+            base -= args[blow][1].get("unb") or 0
+    return base > 0
+
+
+# What a fight's row may still show when its undone turns could not be settled: a figure every version of the
+# fight agrees on.
+_PROVABLE = ("taken", "arrived", "enemyTurns", "removed", "overkillDealt", "overkillBest")
+
+
+def agreed_numbers(projected, before, versions, costs, **derive_args):
+    """(figures, read): the _PROVABLE figures that are the same in every version an ambiguous fight could be,
+    and each version's (fight, events). No figure when a version has no turn to read."""
+    found, read = [], []
+    for version in versions:
+        fight = dt.derive({**projected, "log": before + version}, {}, **derive_args)["fights"][-1]
+        if not fight["turns"]:
+            return {}, read
+        read.append((fight, version))
+        numbers = floor_numbers(fight, costs)
+        found.append({k: round(v, 2) if isinstance(v, float) else v for k, v in numbers.items() if k in _PROVABLE})
+    same = {k: v for k, v in found[0].items() if all(k in other and other[k] == v for other in found)}
+    return same, read
+
+
 def measured(log, timeline, *, run=None, build=None, log_health=None, cut=None, final=None,
-             withheld_floors=None) -> list[dict]:
+             withheld_floors=None, unsettled_floors=None) -> list[dict]:
     """One row per fight the log and the run's timeline both have, with a turn to read.
     Empty for a log in an older shape, or one nothing could be read from. Card costs and junk come from the
     run's own game build (`build`, else the run's, else the log's); for a build with no game data the rows
     leave out what needs them (listPrice, junk, ...) and carry "unknownBuild": true.
     A fight whose log was cut off gets no row (withheld_fights), and neither does one whose floor cannot be
     told from another attempt's (dt.unproven_fights). `log_health` is the mod's logHealth for the run
-    (default: the run's own); a `withheld_floors` set receives every floor withheld that way; when `cut` is a dict and a fight was withheld it gets {"floor", "reason"} of the
-    first (lowest-floor) one. `final` is read_final's result for this log, when the caller has it."""
+    (default: the run's own); a `withheld_floors` set receives every floor withheld that way; when `cut` is a dict
+    and a fight was withheld it gets {"floor", "reason"} of the first (lowest-floor) one. `final` is read_final's
+    result for this log, when the caller has it.
+    A fight whose undone turns could not be settled publishes only what every version of it agrees on
+    (agreed_numbers), and nothing where the versions aren't known; `unsettled_floors`, a list, receives the floors
+    left without a row that way, and those whose fight can't be told from another attempt's."""
     if not isinstance(log, dict) or log.get("v") != 3 or not log.get("log"):
         return []
     build = build or (run or {}).get("build") or log.get("build")
@@ -679,7 +735,8 @@ def measured(log, timeline, *, run=None, build=None, log_health=None, cut=None, 
         projected = dt.public_log(log)
         public = events = projected["log"]
     else:
-        final = final or read_final(log, timeline, log_health)
+        final_read = final or read_final(log, timeline, log_health)
+        final = final_read
         public, events, unsettled = final.projected["log"], final.events, final.whys
         projected = {**final.projected, "log": events}
     # `{}` on purpose: published numbers never read the move table (it feeds `intent`, what an enemy was about to do).
@@ -700,6 +757,7 @@ def measured(log, timeline, *, run=None, build=None, log_health=None, cut=None, 
                 fight["resources"] = resource_numbers(fight_events, run, len(fight["turns"]), energy_recorded)
     rows = []
     public_fights = list(party_fights(public))  # as logged: an error in an undone turn still counts
+    segments = dict(zip(map(id, derived["fights"]), _segments(events)[1]))
     aligned = align(dt.eligible_fights(derived["fights"]), timeline or [])
     combats = [n["floor"] for n in timeline or [] if n.get("turns") or str(n.get("enc") or "").startswith("ENCOUNTER.")]
     final = dt.eligible_fights(derived["fights"])[-1:]
@@ -710,7 +768,7 @@ def measured(log, timeline, *, run=None, build=None, log_health=None, cut=None, 
     withheld = withheld_fights(log["log"], public_fights, log_health, last_is_final)
     by_fight = {id(f): withheld.get(fe[0].get("q"))
                 for f, fe in zip(derived["fights"], public_fights) if not f["abandoned"]}
-    unsure = {id(derived["fights"][i]) for i in unsettled if i < len(derived["fights"])}
+    unsure = {id(derived["fights"][i]): i for i in unsettled if i < len(derived["fights"])}
     # An attempt the player quit and replayed is never public, and goes before alignment so
     # it cannot take the floor the finished attempt belongs to.
     # Two finished fights for one floor that the turn count cannot tell apart: no row for either.
@@ -728,14 +786,35 @@ def measured(log, timeline, *, run=None, build=None, log_health=None, cut=None, 
             # "unproven" is one floor without a row: later floors have theirs, so the run is not cut there
             if cut is not None and "floor" not in cut and why != "unproven":
                 cut.update(floor=node["floor"] + 1, reason=why)
+            if why == "unproven" and unsettled_floors is not None:
+                unsettled_floors.append(node["floor"] + 1)  # dropped on purpose: not where the log stops
             continue
         row = {"floor": node["floor"] + 1}
+        if id(fight) in unsure:
+            i = unsure[id(fight)]
+            versions = final_read.candidates.get(i) if unsettled[i] == "ambiguous" else None
+            if not versions:
+                if unsettled_floors is not None:
+                    unsettled_floors.append(row["floor"])
+                continue
+            logged = _segments(events)
+            before = logged[0] + [e for f in logged[1][:i] for e in f]
+            same, read = agreed_numbers(projected, before, versions, costs, build=build, junk=junk,
+                                                seat=(run or {}).get("partySlot"))
+            if "arrived" in same and any(damage_short(one, version, node) for one, version in read):
+                same.pop("arrived")
+            if not same:
+                if unsettled_floors is not None:
+                    unsettled_floors.append(row["floor"])
+                continue
+            row.update(same)
+            rows.append(row if table else {**row, "unknownBuild": True})
+            continue
         row.update({k: round(v, 2) if isinstance(v, float) else v
                     for k, v in floor_numbers(fight, costs).items()})
         row.update(fight.get("partyNumbers", {}))
         row.update(fight.get("resources", {}))
-        if id(fight) in unsure:
-            for key in _UNSETTLED:
-                row.pop(key, None)
+        if not (run or {}).get("mp") and damage_short(fight, segments[id(fight)], node):
+            row.pop("arrived")
         rows.append(row if table else _strip_unknown(row))
     return rows
