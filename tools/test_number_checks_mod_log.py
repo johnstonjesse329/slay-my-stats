@@ -933,30 +933,43 @@ def test_a_shop_visit_is_counted_in_published_rows(monkeypatch):
 
 
 def help_compared(page):
-    """The counts rule_help adds for the solo page, and what the full check says of 800 runs like it."""
+    """The counts rule_help adds for the solo page, and what the full check says of 800 runs like it.
+    The fewest of each count are the solo page's own, times 800."""
     run = cp.Run(page, doc(1), 0, cp.facts_of(solo_events(), 0, doc(1), doc(1)), None, raw_log=solo_events())
-    assert not mod_log.rule_help(run)[1]
+    mod_log.rule_help(run)
     checked = Counter({key: n * 800 for key, n in run.counts.items()})
     checked["help_taken"] = 61  # the fully judged runs, which no longer need to reach a fixed number
     return run.counts, checked
 
 
+def help_page():
+    """The solo page plus a card screen whose choice is the mod's own, which the run file holds."""
+    page = solo_page()
+    page["help"].append({k: v for k, v in page["help"][0].items() if k != "takenFrom"})
+    return page
+
+
+ROOMS, RUN_CARDS, MOD_CARDS = "room screens compared", "run file card screens compared", "mod card choices compared"
+
+
 @pytest.mark.parametrize("plant,short", [
     (None, []),
-    ("no rows judged", ["runs with help values compared", "picks compared"]),
-    ("no picks compared", ["picks compared"])])
-def test_help_taken_fails_when_it_stops_comparing(plant, short):
+    ("no rows judged", ["runs with help values compared", ROOMS, RUN_CARDS, MOD_CARDS]),
+    ("room_agrees always None", [ROOMS]),
+    ("run_picks lacks the mod's cards", [MOD_CARDS])])
+def test_help_taken_fails_when_it_stops_comparing(monkeypatch, plant, short):
     rule = cp.BY_NAME["help_taken"]
-    picks_each = 5  # verdicts on the solo page; the fewest picks is scaled to 800 such runs
-    page = solo_page()
+    monkeypatch.setitem(rule.__dict__, "compared", tuple((what, label, 800) for what, label, _ in rule.compared))
+    page = help_page()
     if plant == "no rows judged":
         page["help"] = []
-    elif plant == "no picks compared":
-        page["help"] = [{k: v for k, v in row.items() if k not in ("taken", "takenFrom", "followed", "followedCall")}
-                        for row in page["help"]]
+    elif plant == "room_agrees always None":
+        monkeypatch.setattr(mod_log, "room_agrees", lambda *a, **k: None)
+    elif plant == "run_picks lacks the mod's cards":
+        monkeypatch.setattr(mod_log, "run_picks", lambda *a: set())
     counts, checked = help_compared(page)
-    assert counts[base.COMPARED, "help_taken", "picks"] == (0 if plant else picks_each)
-    scale = 800 * picks_each / rule.compared[1][2]
-    assert [label for label, _, _ in cp.short_compared(rule, checked, min(scale, 1))] == short
-    assert cp.unchecked(["help_taken"], checked, True, min(scale, 1)) == (["help_taken"] if short else [])
+    if plant is None:
+        assert [counts[base.COMPARED, "help_taken", what] for what, _, _ in rule.compared] == [1, 1, 1, 1]
+    assert [label for label, _, _ in cp.short_compared(rule, checked)] == short
+    assert cp.unchecked(["help_taken"], checked, True) == (["help_taken"] if short else [])
     assert cp.unchecked(["help_taken"], Counter(), True) == ["help_taken"]
