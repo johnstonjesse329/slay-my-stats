@@ -106,7 +106,7 @@ def card_figures(cards):
 
 
 def tip_figures(tip):
-    found = re.search(r"took (\d+) after healing in fights\. The average win took (\d+)\.", tip)
+    found = re.search(r"took (\d+) after healing on those floors\. The average win took (\d+)\.", tip)
     return int(found[1]), int(found[2])
 
 
@@ -127,7 +127,8 @@ class RunBadgeLink(unittest.TestCase):
 
     def test_an_act_left_out_for_fur_coat_has_a_card(self):
         page = render(fights(1, 30) + fights(2, 10, n=1, furCoat=True))
-        self.assertIn('data-keep-card="1"', page["cards"])
+        # Act 2 is unrated, its one marked fight left out: its card is the Fur Coat note.
+        self.assertEqual(self.check_links(page), [("button", "1"), ("button", "2"), ("button", "run")])
 
     def test_no_badge_is_a_button_without_the_charts(self):
         page = render(fights(1, 30), noCharts=True)
@@ -145,8 +146,8 @@ class RunBadgeLink(unittest.TestCase):
         tip = badges(page["header"])[-1][3]
         first, second = tip.split("\n")
         self.assertIn("OP: Acts 2 and 3 each rated Hype on their own", first)
-        self.assertEqual(second, "Compared with the average win on the same fights: You took 72 after healing in "
-                                 "fights. The average win took 180.")
+        self.assertEqual(second, "Compared with the average win on the same fights: You took 72 after healing on "
+                                 "those floors. The average win took 180.")
         self.assertEqual(tip_figures(tip), card_figures(page["cards"]))
 
     def test_a_partner_is_named(self):

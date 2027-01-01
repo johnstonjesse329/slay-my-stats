@@ -4657,6 +4657,10 @@ html:not(:has(body[data-page]:not([data-page="overview"]))) { scroll-padding-top
   .event-share { height: 44px; padding-block: 17px; background-clip: content-box; margin-block: calc(0.25rem - 17px) calc(0.15rem - 17px); }
   .keep-bars[data-tip], .osyn-link, .pb-med { position: relative; }
   .keep-bars[data-tip]::before, .osyn-link::before, .pb-med::before { content: ""; position: absolute; inset: -14px -9px; }
+  /* The header's rating badges: 44px tall to a finger, no wider than the gap between two of them allows. */
+  button.ram-act, button.ram-run { position: relative; }
+  button.ram-act::before, button.ram-run::before { content: ""; position: absolute; inset: min(0px, calc(50% - 22px)) -2px; }
+  .rh-result .run-act-marks { row-gap: 14px; }   /* two 30px rows, 44px hit areas, none shared */
   /* A party chip whose name wraps keeps its icon at the first line. */
   .party-toggle button, .party-tab { align-items: flex-start; padding-block: 0.4rem; text-align: left; }
 }

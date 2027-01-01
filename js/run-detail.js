@@ -5187,7 +5187,7 @@ const keepOpLine = () => `${keepBarsHtml("op", 4, "OP", ` aria-hidden="true"`)} 
 // The header's Run badge hover: the verdict, then this reading's damage beside the average win's.
 // `who` is whose damage it is, already HTML-escaped; the whole is escaped again for the data-tip attribute.
 function keepBadgeTip(x, who) {
-  const damage = `${who} took ${Math.round(x.taken)} after healing in fights. The average win took ${Math.round(x.winTaken)}.`;
+  const damage = `${who} took ${Math.round(x.taken)} after healing on those floors. The average win took ${Math.round(x.winTaken)}.`;
   const tip = x.op
     ? `${keepOpLine()}\nCompared with the average win on the same fights: ${damage}`
     : `${KEEP_WORDS[x.verdict]} compares damage with the average win on the same fights. ${damage}`;
@@ -5410,7 +5410,7 @@ function renderKeepActs(run, nodes, measured) {
   const whole = runReading(acts);
   const wholeCard = whole ? `<div class="keep-run keep-act" data-keep-card="run" tabindex="-1"><h3><span class="ka-title">Run rating</span>${runReadingHtml(run, { reading: whole })}</h3>` +
     (full ? partyRatingGridHtml(full, party) : "") +
-    `<p class="kr-desc">Damage taken and fight turns from every act added up, against the average win on the same fights. OP means Acts ${KEEP_OP_ACTS.join(" and ")} each rated Hype on their own, which signals a consistently strong deck through mid and late game. Damage taken here leaves out damage healed during fights.</p>` +
+    `<p class="kr-desc">Damage taken and fight turns from every act added up, against the average win on the same fights. OP means Acts ${KEEP_OP_ACTS.join(" and ")} each rated Hype on their own, which signals a consistently strong deck through mid and late game. Damage taken here leaves out damage healed on the same floor.</p>` +
     `<div class="kr-meters">${totals(whole).map(m => `<div class="ka-half ka-main">${m}</div>`).join("")}</div></div>` : "";
   const unratedCards = acts.unrated.map(u => `<div class="keep-act" data-keep-card="${u.act}" tabindex="-1"><h3><span class="ka-title">Act ${u.act}</span></h3>` +
     `<p class="keep-note">Fur Coat: ${u.n} marked ${u.n === 1 ? "fight" : "fights"} left out (enemies started at 1 HP each), too few other fights to rate this act.</p></div>`).join("");
