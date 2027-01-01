@@ -189,6 +189,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(ROOT / "tools" / "power_curve"), str(ROOT)]
 from cpu_affinity import avoid_cpu0  # noqa: E402
 import shop_prices_seed  # noqa: E402
+import fast_json  # noqa: E402
 import fight_hp  # noqa: E402
 from game_builds import build_key  # noqa: E402
 from game_data_resolver import Resolver  # noqa: E402
@@ -341,8 +342,8 @@ FALLBACK_REACH = 40  # events searched for the card of an old log, or for a loss
 # -- Reading ------------------------------------------------------------------
 
 def read_gz(path):
-    with gzip.open(path, "rt", encoding="utf-8") as f:
-        return json.load(f)
+    with gzip.open(path, "rb") as f:
+        return fast_json.loads(f.read())
 
 
 def number(v):
@@ -5605,7 +5606,7 @@ def raw_runs(data, account, wanted):
         with gzip.open(path, "rt", encoding="utf-8") as f:
             for line in f:
                 try:
-                    doc = json.loads(line)
+                    doc = fast_json.loads(line)
                 except ValueError:
                     continue
                 if not isinstance(doc, dict):

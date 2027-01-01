@@ -82,6 +82,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import cache_home  # noqa: E402
+import fast_json  # noqa: E402
 import install_s3_ledger  # noqa: E402
 import run_lock  # noqa: E402
 import not_judged  # noqa: E402
@@ -315,7 +316,7 @@ def late_runs(path: Path) -> set:
     with gzip.open(path, "rt", encoding="utf-8") as f:
         for line in f:
             try:
-                out.add(json.loads(line).get("start_time"))
+                out.add(fast_json.loads(line).get("start_time"))
             except (ValueError, AttributeError):
                 continue
     return out
@@ -944,6 +945,9 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
             log.flush()
 
         say(f"--- daily data check ({mode}), {started.isoformat(timespec='seconds')}")
+        counted = folder / "json_fallbacks.count"
+        counted.unlink(missing_ok=True)
+        os.environ[fast_json.COUNT_FILE] = str(counted)  # the worker processes add to it
         try:
             if not aside_result:
                 uninstalled = install_ledger(home, say)
@@ -1231,6 +1235,9 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
         verdict = ("error" if problem.startswith("could not finish")
                    else "failed" if failing or empty or skipped or unfinished_rules or test_here or repeated or jumped
                    else "error" if crashed else "not checked" if unchecked_lines else "passed")
+        os.environ.pop(fast_json.COUNT_FILE, None)
+        say(f"json fallbacks: {counted.stat().st_size if counted.is_file() else 0}")
+        counted.unlink(missing_ok=True)
         say(f"--- {verdict}")
     result.pop("previous", None)
     write_json(last, {**result, "status": "finished", "finished": now().isoformat(), "verdict": verdict,

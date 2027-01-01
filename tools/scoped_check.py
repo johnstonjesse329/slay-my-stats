@@ -42,6 +42,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 from cpu_affinity import avoid_cpu0
+import fast_json
 
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parent
@@ -146,8 +147,8 @@ def month_hashes(records: list) -> dict:
 
 
 def read_gz(path: Path):
-    with gzip.open(path, "rt", encoding="utf-8") as f:
-        return json.load(f)
+    with gzip.open(path, "rb") as f:
+        return fast_json.loads(f.read())
 
 
 def starts(path: Path) -> list:
@@ -156,7 +157,7 @@ def starts(path: Path) -> list:
     with gzip.open(path, "rt", encoding="utf-8") as f:
         for line in f:
             try:
-                ts = json.loads(line).get("start_time")
+                ts = fast_json.loads(line).get("start_time")
             except (ValueError, AttributeError):
                 continue
             if ts is not None:

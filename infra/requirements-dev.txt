@@ -6,3 +6,5 @@ moto[dynamodb]>=5.0,<6.0
 tzdata>=2024.1
 # Analysis only: tools/run_db.py builds the local run database (see AGENTS.md).
 duckdb>=2.0,<3.0
+# Optional: the data checks parse with it (tools/fast_json.py) and fall back to json without it.
+orjson>=3.10,<4
