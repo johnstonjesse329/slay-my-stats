@@ -142,7 +142,8 @@ def test_a_right_page_passes_every_rule(tmp_path):
     rules = ORIGINAL - {"choice_gain", "relic_rolls", "relics_afford", "relics_vote", "shop_replay", "shop_verdict",
                         "card_replay", "card_rows", "card_verdict", "shop_afford", "shop_bought", "shop_for_sale", "shop_potions", "shop_log",
                         "card_source", "card_table",
-                        "damage_owner", "damage_leader"}  # no chest or shop log on the made-up run
+                        "damage_owner", "damage_leader",  # no chest or shop log on the made-up run
+                        "fight_missing"}  # nor a floor whose room names the logged fight
     ledger = {(cp.LEDGER, "turns balanced"), (cp.LEDGER, "spend missing")}
     counted = {k for k in checked if not (isinstance(k, tuple) and k[0] == cp.SECONDS)}
     assert counted == rules | ledger and passed == {rule: checked[rule] for rule in rules}
@@ -1206,7 +1207,7 @@ def cut_case(kind):
 def test_a_cut_fight_is_worked_out_from_the_log(tmp_path, monkeypatch, kind, has_row):
     # an open earlier fight would be an abandoned attempt to the real projection: keep every event
     if kind == "open, not last":
-        monkeypatch.setattr(cp, "public_events", lambda events: events)
+        monkeypatch.setattr(cp, "kept_events", lambda events: events)
     events, health = cut_case(kind)
     raw, pub = covered((3,) if has_row else ())
     if health:
@@ -1741,7 +1742,7 @@ def test_damage_leader_reads_the_log_once(monkeypatch):
 
     def again(*_):
         raise AssertionError("the log was read again")
-    monkeypatch.setattr(cp, "public_events", again)
+    monkeypatch.setattr(cp, "kept_events", again)
     monkeypatch.setattr(cp.fight_hp, "read", again)
     assert cp.rule_damage_leader(run) == (1, [])
 
