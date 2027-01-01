@@ -105,7 +105,7 @@ class GoLive(unittest.TestCase):
 
     def test_broken_uploads_go_back_by_themselves(self):
         self.commit("x", {"x.txt": "x"}, "origin/main")
-        self.live.checks = [golive.UPLOADS_BROKEN, 0]
+        self.live.checks = [3, 0]
         self.assertEqual(self.live.main(["x"]), 1)
         self.assertEqual(self.main_files(), ["a.txt"])
         self.assertIn("--rollback", self.live.calls[-1])
@@ -113,7 +113,7 @@ class GoLive(unittest.TestCase):
 
     def test_a_put_back_that_leaves_uploads_broken_is_said(self):
         self.commit("x", {"x.txt": "x"}, "origin/main")
-        self.live.checks = [golive.UPLOADS_BROKEN, golive.UPLOADS_BROKEN]
+        self.live.checks = [3, 3]
         self.assertEqual(self.live.main(["x"]), 1)
         self.assertIn("BACK FAILED", self.said_all())
 
