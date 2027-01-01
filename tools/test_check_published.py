@@ -1216,6 +1216,17 @@ def test_a_cut_fight_is_worked_out_from_the_log(tmp_path, monkeypatch, kind, has
                                         [("whole", "partial")] if cut else [("partial", "whole")])
 
 
+@pytest.mark.parametrize("unsettled, bad", [
+    ([3], []),
+    ([2], [("partial", "whole")]),  # the floor that has no row is not the unsettled one
+])
+def test_an_unsettled_fight_is_not_a_missing_fight(tmp_path, unsettled, bad):
+    raw, pub = covered(())
+    pub["logUnsettled"] = unsettled
+    checked, _, found = coverage(folder(tmp_path, pub, raw=raw))
+    assert checked["log_coverage"] == 1 and coverage_failures(found) == bad
+
+
 def test_a_timeline_fight_with_no_floor_has_no_row(tmp_path):
     raw, pub = covered()
     del pub["timeline"][2]["floor"]

@@ -52,6 +52,24 @@ def test_a_module_no_test_imports_runs_the_tests_of_its_users(tree):
     assert picked(tree, "tools/lonely.py") == {"tools/test_hidden.py"}
 
 
+def test_an_ignore_list_line_runs_only_the_tests_that_read_it(tree):
+    """Planted mistake: a test that writes its own .gitignore in a temp repo names the file and must not run."""
+    root, tests = tree
+    (root / ".gitignore").write_text("x\n", encoding="utf-8")
+    for name in ("test_game_builds.py", "test_writes_one.py"):
+        (root / "tools" / name).write_text("open('.gitignore', 'w')\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+    tests += ["tools/test_game_builds.py", "tools/test_writes_one.py"]
+    assert picked((root, tests), ".gitignore") == {"tools/test_game_builds.py"}
+
+
+def test_more_than_a_third_of_the_suite_needs_a_reason():
+    picked = {f"t{i}": "why" for i in range(11)}
+    assert "11 of 30" in rt.too_many(picked, 30) and "11 file(s): why" in rt.too_many(picked, 30)
+    assert rt.too_many(dict(list(picked.items())[:10]), 30) == ""
+    assert rt.too_many(picked, 29) == ""
+
+
 def test_a_style_sheet_runs_no_unit_test_that_merely_scans_it(tree):
     assert picked(tree, "dashboard.css") == set()
 

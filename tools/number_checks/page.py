@@ -44,7 +44,7 @@ PAGE_FILES = ("tools/number_checks/*.py", "tools/number_checks/page_harness.js",
               # The harness reads the site's build script for its file list, and the Partners page's synergy
               # table is built by it, so it and all it imports are listed.
               "build_site.py", *(f"tools/{n}.py" for n in (
-                  "areas", "check_domains", "cpu_affinity", "deploy", "detach", "export_check", "intent_check", "power_curve/archetypes", "progress",
+                  "areas", "carry", "check_domains", "cpu_affinity", "deploy", "detach", "export_check", "intent_check", "power_curve/archetypes", "progress",
                   "rebuild_scope", "refresh_fight_demand", "spend_check", "release", "release_run", "run_lock", "run_tests",
                   "select_tests", "ship", "synergy_precision", "ui_checks", "ui_closure", "upload_check",
                   "whats_at", "auto_queue", "auto_snapshot", "build_watch", "check_published", "daily_data_check",

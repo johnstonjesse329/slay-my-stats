@@ -272,7 +272,7 @@ def _raw_logs(store, steam_id: str, wanted: set) -> dict:
 _missing_floors = handler.missing_floors
 
 
-_read_log = handler.log_figures  # (rows, records, logCut) that a log gives a run
+_read_log = handler.log_figures  # (rows, records, logCut, logUnsettled) that a log gives a run
 
 
 def rederive_measured(store, steam_id: str, slug: str, dry_run: bool = False, redo: bool = False) -> dict:
@@ -337,7 +337,7 @@ def rederive_measured(store, steam_id: str, slug: str, dry_run: bool = False, re
                 counts["runs"] += 1
                 summary["keptRuns"].pop(r["ts"], None)
                 try:
-                    rows, found, cut = _read_log(cleaned, r)
+                    rows, found, cut, unsettled = _read_log(cleaned, r)
                     missing, gone = _missing_floors(cleaned, r, rows) if redo else ([], [])
                     if missing or gone:
                         if raw_logs is None:  # read the uploads outside this try, then start it again
@@ -351,13 +351,14 @@ def rederive_measured(store, steam_id: str, slug: str, dry_run: bool = False, re
                                 fuller = handler._unpack(store.get(log_key)[0])
                             if len(fuller.get("log") or []) >= events:
                                 restored.add(r["ts"])
-                            rows, found, cut = _read_log(fuller, r)
+                            rows, found, cut, unsettled = _read_log(fuller, r)
                             missing, gone = _missing_floors(fuller, r, rows)
                 except handler.IngestError:
                     raise
                 except Exception:  # noqa: BLE001 -- a log that could not be read must not clear what the run published
                     counts["errors"] += 1
                     continue
+                missing = [f for f in missing or [] if f not in unsettled]  # dropped on purpose, not lost
                 if missing:
                     summary["keptRuns"][r["ts"]] = missing
                     rows = sorted(rows + [row for row in r["measured"] if row.get("floor") in missing],
@@ -370,15 +371,15 @@ def rederive_measured(store, steam_id: str, slug: str, dry_run: bool = False, re
                     counts["unreadable"] += 1
                 if not redo and not rows:
                     continue
-                before = (r.get("measured"), r.get("records"), r.get("logCut"))
-                for name, value in (("measured", rows), ("records", found), ("logCut", cut)):
+                before = (r.get("measured"), r.get("records"), r.get("logCut"), r.get("logUnsettled"))
+                for name, value in (("measured", rows), ("records", found), ("logCut", cut), ("logUnsettled", unsettled)):
                     if name == "records" and not redo:
                         continue  # a first fill gives numbers only; records are re-read by a redo
                     if value:
                         r[name] = value
                     else:
                         r.pop(name, None)
-                if (r.get("measured"), r.get("records"), r.get("logCut")) == before:
+                if (r.get("measured"), r.get("records"), r.get("logCut"), r.get("logUnsettled")) == before:
                     continue
                 if not (r.get("measured") or r.get("records")):
                     counts["cleared"] += 1

@@ -58,6 +58,9 @@ are in. A release runs the same selection once, on the final merged commit. The 
 takes `--all --reason "..."` (`release.py run --all-tests "..."` for a release), for a change that really does affect
 everything, and the reason is printed in the log.
 
+A `--changed` run that picks more than a third of the test files stops before starting and prints why. Give
+`--reason "<why>"`, or set `SMST_TESTS_REASON` for `release.py run`.
+
 `infra\.venv\Scripts\python.exe tools/run_tests.py` runs every test file in its own pytest process, several
 at a time, and prints one row per file (collected, passed, failed, skipped, errors, seconds, status) plus totals.
 Counts come from each process's JUnit XML. It covers `infra/tests`, `tools` and `tools/power_curve`.
@@ -217,6 +220,15 @@ spells out `(file)`. A listed file missing from its folder, or a `users/` or `mo
 not compared; with `listing.json`, the kinds the daily data check never downloads are only counted ("never
 downloaded, not compared"). Exit 0 means no unexpected difference and everything else compared, 1 unexpected
 differences, 2 something was not compared (listed with the reason).
+
+### Patching stored runs
+
+`tools/patch_runs.py` changes listed run records without a rebuild: `seed-baseline`, `plan`, `apply`, `verify`,
+`stamp`, `undo`, on a local copy (`--data`) or a bucket (`--bucket`, where writing also needs `--confirm-write`).
+`plan` needs a `compare_runs.py --out` file from the current code and a baseline of raw uploads taken from a clean
+comparison under the old parser. `verify` re-checks what players uploaded after `plan` instead of failing on it.
+`stamp` and `undo` take the apply's `--journal`, and `undo` also puts back what `stamp` moved.
+The commands and their rules are in the file's docstring.
 
 ### Checking published numbers
 
@@ -564,7 +576,14 @@ failing before, and print the rest as still failing. Event checks (the others) r
 the new window as NEW. A check that had a verdict before and now SKIPs or crashes, or a missing or unusable
 before report, is COULD NOT CHECK. Exit 0 nothing new, 1 something NEW, 2 could not check and nothing NEW.
 
-### Releases
+### Shipping
+
+`python tools/golive.py <branch>...` merges the pushed branches onto `main`, deploys that commit live, checks that
+uploads answer and pages load, and puts the previous version back if uploads are broken. `python tools/golive.py undo`
+puts back what was live before the last release. There is no test site, queue or approval. The older release flow
+described below (`release.py`, `ship.py`, gamma) is no longer used and is being removed.
+
+## Releases
 
 Feature work ends with `python tools/release.py ready <branch> --summary "..."` (the branch is pushed and cut from
 `origin/main`); it never touches gamma or prod. One shipper, the project coordinator, runs
@@ -587,7 +606,8 @@ python tools/number_check.py
 ```
 
 It copies gamma's stored data (read only), rebuilds the copy with the checkout's code, runs
-`release_data_check.py` on it and records the verdict with a digest of the tracked code and the rebuild inputs.
+`release_data_check.py` on it and records the verdict with a digest of the rebuild inputs and of the code that makes
+or checks numbers (the files the page rules list, and the checks; not the release tooling).
 `release.py run` refuses such a release when there is no record, the check failed, or the digest differs from the
 tip's. When `release_data_check.py` could not judge or ran out of time (exit 2 or 3), the record says unchecked,
 and a person may accept it with `release.py waive number --reason "..."`. `--data <folder>` checks a copy already
@@ -609,7 +629,8 @@ from before. After an interruption, plain `run` carries on from what is already 
 `run --dry-run` lists the steps. Exit codes: 0 done, 1 failed, 2 could not check, 3 waiting for approval.
 `run` and `merge` start by reading the month's spend from the `slay-my-stats-kill-switch` budget
 (`tools/spend_check.py`) and stop when that plus the release's estimated cost is over $2.10 (70% of $3), or when the
-budget cannot be read. `--spend-ok "<reason>"` goes on anyway and is logged in
+budget cannot be read. A rebuild and its backups are counted only when the release changes a file a rebuild reads.
+`--spend-ok "<reason>"` goes on anyway and is logged in
 `local_data/deploy-logs/spend-ok.log`. `undo`, a plain `run` of an undo release, `run --continue` and `--dry-run`
 only warn.
 
@@ -636,6 +657,12 @@ full wins, and the upload path's site files are `full`. `ready` and `run` read t
 `release.py run` runs `--release --changed` with the `origin/main` commit, so only the tests the release's changes
 need run. `--all-tests "<reason>"` runs every test instead. The approval file says which ran (`scoped: <domains>` or
 `full suite`).
+
+After a small fix, the next `run` does not repeat every file that passed (`tools/carry.py`). A pass is carried only
+on the same `origin/main` and the same game data, and only when nothing the test file reaches, through the whole import
+chain or a file it names, has changed. A test that can open a file under a name built at run time always reruns. A
+changed file no test can be linked to, or a change to how tests run, drops every pass. The approval file says how many
+were carried. `release.py ready` also runs the tests of the modules the branch changed.
 A file no domain owns is refused by `ready` and stops `run`: the coordinator maps it in that file. A branch that
 changes a tool also runs the tool list guards (`GUARDS` in `tools/select_tests.py`) at `ready`. Output is in
 `output/releases/<release id>.tests-<pid>.log`. The release worktree must have no uncommitted files when it starts, and one that gained any while
@@ -977,6 +1004,13 @@ python. Use the release's own folder and the current tools. You don't need a wor
 - All the file, art, game-data and build checks run before anything live changes, so such a refusal leaves the
   stage as it was.
 - Browser and intent checks don't run on a rollback.
+- A newer parser alone never rebuilds stored runs and never stops a release. When the parser version is higher
+  than the one in the stage's rebuild marker and the log reading and stats layout are unchanged, the deploy skips
+  the rebuild and recount, records `patch_owed` in that marker and prints a `PATCH OWED` line. Writing the clean
+  marker clears it: `tools/patch_runs.py stamp --bucket` does once the owed code is deployed (`undo` marks it owed
+  again). Shipping the old code again rebuilds every profile. To rebuild instead, run `tools/deploy.py` with
+  `--allow-rebuild "<reason>"`; the reason is logged in `local_data/deploy-logs/rebuild-ok.log`. Every other
+  change (log reading, stats layout, known IDs, unfinished, rollback) rebuilds as described below.
 - A forward deploy (including one that ships a revert) marks the stage's rebuild marker unfinished before it
   switches anything, whenever the parser, known IDs, log reading or stats layout differ from the last finished
   rebuild, and writes the clean marker only after every pass succeeded. If it can't write the mark, it is

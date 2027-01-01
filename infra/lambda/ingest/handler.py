@@ -613,16 +613,18 @@ def _final_log(cleaned: dict, parsed: dict):
 
 
 def _measured_rows(cleaned: dict, parsed: dict, *, strict: bool = False, cut: dict | None = None,
-                   final=None) -> list[dict]:
+                   final=None, unsettled: list | None = None) -> list[dict]:
     """The run's per-floor numbers from its event log, or none: a log in an older
     shape has nothing to read, and a log this can't read costs the run's charts, not
     the run. `strict` lets the exception through, for a re-read that must tell "nothing
     to read" from "could not read" before it replaces what a run published.
     A fight whose log was cut off (measured.withheld_fights, using the run's `logHealth`) gets no row;
     a `cut` dict, when given, receives {"floor", "reason"} of the first one, which the caller keeps as the
-    run's `logCut`."""
+    run's `logCut`. An `unsettled` list receives the floors left without a row because their undone turns
+    could not be settled (the run's `logUnsettled`)."""
     try:
-        return measured.measured(cleaned, parsed.get("timeline"), run=parsed, cut=cut, final=final)
+        return measured.measured(cleaned, parsed.get("timeline"), run=parsed, cut=cut, final=final,
+                                 unsettled_floors=unsettled)
     except Exception:  # noqa: BLE001 -- derived from game-process input; never fail an upload over it
         if strict:
             raise
@@ -656,14 +658,14 @@ def _slot_records(cleaned: dict, slot: int, *, strict: bool = False, timeline: l
         return None
 
 
-def log_figures(cleaned: dict, r: dict) -> tuple[list[dict], dict | None, dict]:
-    """(measured rows, records, logCut) that this log gives an already parsed run. Raises on a log
+def log_figures(cleaned: dict, r: dict) -> tuple[list[dict], dict | None, dict, list]:
+    """(measured rows, records, logCut, logUnsettled) that this log gives an already parsed run. Raises on a log
     that can't be read, so a caller never takes that for "nothing to read"."""
-    cut = {}
+    cut, unsettled = {}, []
     final = _final_log(cleaned, r)
-    rows = _measured_rows(cleaned, r, strict=True, cut=cut, final=final)
+    rows = _measured_rows(cleaned, r, strict=True, cut=cut, final=final, unsettled=unsettled)
     return rows, _slot_records(cleaned, r.get("partySlot") or 0, strict=True, timeline=r.get("timeline"),
-                               log_health=r.get("logHealth"), final=final, build=r.get("build")), cut
+                               log_health=r.get("logHealth"), final=final, build=r.get("build")), cut, unsettled
 
 
 def missing_floors(cleaned: dict, r: dict, rows: list) -> tuple[list, list]:
@@ -720,17 +722,19 @@ def _use_stored_log(store, steam_id: str, r: dict, events: int, health_of) -> No
         r["logHealth"] = read["logHealth"]
     else:
         r.pop("logHealth", None)
-    rows, found, cut = figures
+    rows, found, cut, unsettled = figures
     # A floor the copy's own log gave and this one lacks keeps its row, unless this log says its last attempt
-    # was abandoned or withholds the fight (incomplete or cut off): then neither it nor the copy's records stay.
+    # was abandoned, withholds the fight (incomplete or cut off) or cannot prove its figures (logUnsettled):
+    # then neither it nor the copy's records stay.
     missing, abandoned = missing_floors(cleaned, r, rows)
-    if set(abandoned) | (withheld & set(missing)):
-        missing = [floor for floor in missing if floor not in withheld]
+    dropped = (withheld | set(unsettled)) & set(missing)
+    if abandoned or dropped:
+        missing = [floor for floor in missing if floor not in dropped]
     else:
         found = {**(r.get("records") or {}), **(found or {})}
     rows = sorted(rows + [row for row in r.get("measured") or [] if row.get("floor") in missing],
                   key=lambda row: row.get("floor"))
-    for name, value in (("measured", rows), ("records", found), ("logCut", cut)):
+    for name, value in (("measured", rows), ("records", found), ("logCut", cut), ("logUnsettled", unsettled)):
         r.pop(name, None)
         if value:
             r[name] = value
@@ -957,7 +961,10 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
                 # draws its energy and card-draw charts without fetching the log.
                 cut = {}
                 final = _final_log(cleaned, parsed)
-                rows = _measured_rows(cleaned, parsed, cut=cut, final=final)
+                unsettled = []
+                rows = _measured_rows(cleaned, parsed, cut=cut, final=final, unsettled=unsettled)
+                if unsettled:
+                    parsed["logUnsettled"] = unsettled
                 if rows:
                     parsed["measured"] = rows
                 if cut:

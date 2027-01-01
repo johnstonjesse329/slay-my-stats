@@ -69,7 +69,8 @@ class Deploys(unittest.TestCase):
                   mock.patch.object(deploy, "rebuild_held_runs", self.real_rebuild),
                   mock.patch.object(deploy, "mark_rollback", self.real_mark),
                   mock.patch.object(deploy, "mark_unfinished", self.real_unfinished),
-                  mock.patch.object(deploy, "seal_builds")):
+                  mock.patch.object(deploy, "seal_builds"),
+                  mock.patch.object(deploy, "log_allowed_rebuild")):   # would write the real log
             p.start()
             self.addCleanup(p.stop)
         # stored runs per stage: one with a raw upload, one without (a re-parse cannot reach that one)
@@ -106,6 +107,9 @@ class Deploys(unittest.TestCase):
             return mock.Mock(stdout="[~] changed")
         argv = ["--stage", stage, "--ref", self.SHA, "--shipped"] + (["--rollback"] if rollback else [])
         argv += [deploy.ALLOW_UNFINISHED] if accept else []
+        # a first parser rebuild is started on purpose; take-backs and finishing get no flag
+        if self.marker(stage) == OLD and inputs["parser_version"] > OLD["parser_version"]:
+            argv += [deploy.ALLOW_REBUILD, "test"]
         with mock.patch.object(deploy, "use_stage", return_value=stage), mock.patch.object(deploy, "run", run), \
                 mock.patch.object(deploy, "require_gamma_ok"):
             code = self.main(argv, {"SHIP_ORCHESTRATED": "1", "DEPLOY_YES": "prod" if stage == "prod" else "1"})

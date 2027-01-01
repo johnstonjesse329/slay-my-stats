@@ -1950,17 +1950,50 @@ def mark_shipped(repo, stage: str, sha: str, say=print) -> int:
 
 # ---- CLI ----
 
-def spend_gate(repo, spend_ok: str = "", warn_only: bool = False) -> None:
+def game_data_newer(common: Path) -> bool:
+    """True when the ignored game data changed after prod last shipped (or that is unknown): a rebuild reads it."""
+    stamp = common / "slay-my-stats-prod-ok"
+    if not stamp.is_file():
+        return True
+    since = stamp.stat().st_mtime
+    # ctime too: a restored file keeps its old modification time, not its creation time
+    return any(f.is_file() and max(f.stat().st_mtime, f.stat().st_ctime) > since
+               for f in _run().game_data_files(common.parent))
+
+
+def release_changes(repo, names) -> list | None:
+    """The files a release of `names` (or every queued branch) would change on prod; None when that is unknown."""
+    try:
+        cfg = settings(repo)
+        base = f"origin/{cfg['BASE']}"
+        entries = read_state(repo)["entries"]
+        tips = [e["sha"] for b, e in entries.items() if (b in names if names else e["state"] == "ready")]
+        import ship
+        for stage in ("gamma", "prod"):   # a rollback owes a rebuild whatever this release changes
+            marker = ship.read_rebuild_marker(stage, strict=True)
+            if marker and marker.get("rolled_back"):
+                return None
+        if game_data_newer(common_dir(repo)):   # ignored files, so no diff lists them
+            return None
+        return sorted({f for tip in [f"origin/{cfg['GAMMA']}", *tips] for f in changed_files(repo, base, tip)})
+    except Exception:  # noqa: BLE001 - unknown is estimated in full
+        return None
+
+
+def spend_gate(repo, spend_ok: str = "", warn_only: bool = False, names=()) -> None:
     """tools/spend_check.py on this month's AWS spend (site repo only). Refused when the release must not start."""
     if not settings(repo).get("PROOF"):
         return
     import spend_check
     log = common_dir(repo).parent / "local_data" / "deploy-logs" / "spend-ok.log"
-    if not spend_check.check(print, log, spend_ok, warn_only):
+    if not spend_check.check(print, log, spend_ok, warn_only, release_changes(repo, list(names))):
         raise Refused("this month's AWS spend does not allow a release (see the spend lines above).")
 
 
 def main(argv=None) -> int:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import cpu_affinity
+    cpu_affinity.avoid_cpu0()   # intent checks, ship and deploy inherit it
     ap = argparse.ArgumentParser(description="Releases: ready queue, one shipper merges onto gamma, gated ship.",
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -2044,13 +2077,13 @@ def main(argv=None) -> int:
             current = {} if a.branches else read_state(repo).get("release") or {}
             # A release already under way may be on gamma or prod: stopping it could leave prod unchecked.
             under_way = current.get("state") in ("active", "deployed") or current.get("kind") == "undo"
-            spend_gate(repo, a.spend_ok, warn_only=a.dry_run or a.confirm is not None or under_way)
+            spend_gate(repo, a.spend_ok, warn_only=a.dry_run or a.confirm is not None or under_way, names=a.branches)
             return runner.cmd_run(repo, a.branches, a.also, a.confirm, a.dry_run,
                                   allow_unfinished=a.allow_unfinished_rebuild, all_tests=a.all_tests)
         if a.cmd == "waive":
             return _run().cmd_waive(repo, a.check, a.reason)
         if a.cmd == "merge":
-            spend_gate(repo, a.spend_ok)
+            spend_gate(repo, a.spend_ok, names=a.branches)
             return cmd_merge(repo, a.worktree, quiet=a.wait_quiet, wait_max=a.wait_max, branches=a.branches, also=a.also)
         if a.cmd == "undo":
             spend_gate(repo, warn_only=True)

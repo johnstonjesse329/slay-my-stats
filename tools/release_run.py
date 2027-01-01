@@ -25,6 +25,7 @@ and gives the next command. This module never rolls prod back by itself.
 import contextlib
 import filecmp
 import importlib
+import hashlib
 import json
 import os
 import re
@@ -38,7 +39,9 @@ from pathlib import Path
 
 import export_check
 import local_game_data
+import carry
 import number_check
+from export_check import ROW_RE
 import progress
 import release
 import ship
@@ -429,6 +432,16 @@ def game_data_files(src: Path) -> list[Path]:
     return files + (sorted(src.glob(local_game_data.SNAPSHOTS)) or [src / local_game_data.SNAPSHOTS])
 
 
+def data_fingerprint(src: Path) -> str:
+    """A hash of everything copy_game_data copies from `src`, run logs included."""
+    logs = (f for d in local_game_data.RUN_LOG_DIRS for f in (src / d).rglob("*") if f.is_file())
+    total = hashlib.sha256()
+    for f in sorted([*game_data_files(src), *logs]):
+        got = hashlib.sha256(f.read_bytes()).hexdigest() if f.is_file() else "missing"
+        total.update(f"{f.relative_to(src).as_posix()} {got}\n".encode())
+    return total.hexdigest()
+
+
 def copy_game_data(src: Path, wt: Path) -> None:
     """The ignored inputs the tests read, as plain copies; a release worktree has none of its own."""
     files = game_data_files(src)
@@ -447,7 +460,7 @@ def copy_game_data(src: Path, wt: Path) -> None:
             shutil.copyfile(f, to)
 
 
-SHOWN = ("PASSED ON RERUN:", "NO TEST SEES:")   # lines of a green suite a person still has to read
+SHOWN = ("PASSED ON RERUN:", "NO TEST SEES:", "CARRIED:")   # lines of a green suite a person still has to read
 
 
 def tests_verdict(rc: int, text: str) -> str:
@@ -628,6 +641,7 @@ class Run:
         self.main_dir = release.common_dir(repo).parent
         self.py = ship.venv_python()
         self.watching, self.moved, self.suite_base = False, "", ""   # the suite this run waits for
+        self.data, self.kept = "", []
         self.scope, self.data = None, ""
         self.job = progress.OFF
 
@@ -765,6 +779,14 @@ class Run:
         log.parent.mkdir(parents=True, exist_ok=True)
         files = release.changed_files(self.repo, self.origin("BASE"), c["tip"])
         scope = suite_scope(self.repo, self.origin("BASE"), c["tip"], files)
+        if not (self.all_tests or "").strip():   # asked before gamma is deployed, not by the suite running beside it
+            rc, out = self.runner.run([self.py, str(wt / "tools" / "run_tests.py"), "--changed", base, "--size-only"],
+                                      wt, _env(), True)
+            out = out or ""
+            # an older tip's runner knows no --size-only and has no size rule; any other refusal stops here
+            if rc and not re.search(r"unrecognized arguments: .*--size-only", out):
+                raise Stop(FAILED, "the tests for this release cannot start, so gamma is not deployed: "
+                                   + (out[out.index("ERROR:"):] if "ERROR:" in out else out).strip())
         # --base: prod's commit before this release, so the tool tests its changes need are picked. --changed: only
         # what the changes since it need (--release: --base gives a release its place in the queue, --changed does not)
         try:
@@ -776,6 +798,7 @@ class Run:
                     *(["--all", "--reason", full] if full else ["--changed", base])]
             if full:
                 self.say(f"run: FULL SUITE requested: {full}")
+            args += self.carried(c, wt, base, log)
             self.say(f"run: tools/run_tests.py {' '.join(args)} (in the background, "
                      f"it may wait its turn behind other test runs; output in {log})")
             handle = self.runner.start([self.py, str(wt / "tools" / "run_tests.py"), *args], wt,
@@ -787,6 +810,38 @@ class Run:
             self.say(f"run: the full test suite could not start: {e}")
             handle = None
         return handle, log
+
+    def passes_file(self) -> Path:
+        """The last suite's passes, kept across releases: a fix makes a new release id."""
+        return release.common_dir(self.repo) / "suite-passes.json"
+
+    def carried(self, c: dict, wt: Path, base: str, log: Path) -> list[str]:
+        """run_tests.py arguments that skip the files whose pass on an earlier commit still holds (tools/carry.py)."""
+        self.data, self.kept = data_fingerprint(self.main_dir), []
+        old = carry.load(self.passes_file())
+        if self.all_tests or not old.get("passed") or (old.get("base"), old.get("data")) != (base, self.data):
+            return []
+        try:
+            changed = release.glines(self.repo, "diff", "--name-only", "--no-renames", old["tip"], c["tip"])
+            kept, why = carry.keep(wt, old["passed"], changed)
+        except Exception as e:  # noqa: BLE001 - unknown means run them again
+            kept, why = set(), f"the earlier passes could not be judged ({type(e).__name__})"
+        if why:
+            self.say(f"run: no test pass of {old['tip'][:7]} is carried: {why}.")
+        if not kept:
+            return []
+        self.kept = sorted(kept)
+        self.say(f"run: carrying {len(kept)} of {len(old['passed'])} test file passes from {old['tip'][:7]}.")
+        path = log.with_suffix(".carried.json")
+        path.write_text(json.dumps(self.kept), encoding="utf-8")
+        return ["--carried", str(path)]
+
+    def keep_passes(self, c: dict, base: str, text: str) -> None:
+        rows = (ROW_RE.match(x) for x in text.splitlines())
+        passed = {m[1] for m in rows if m and m[4].strip() == "OK"}
+        passed |= {x.split()[3] for x in text.splitlines() if x.startswith("PASSED ON RERUN: ")}
+        write = {"tip": c["tip"], "base": base, "data": self.data, "passed": sorted(passed | set(self.kept))}
+        self.passes_file().write_text(json.dumps(write), encoding="utf-8")
 
     def finish_tests(self, started: tuple | None) -> None:
         if not started:
@@ -814,6 +869,8 @@ class Run:
             self.say(f"run: {detail}")
         partial = re.search(r"^PARTIAL RUN: .*\((\d+ of \d+)\), not the full suite", text, re.MULTILINE)
         said = suite_said({"scope": self.scope})
+        if handle and not (moved or dirty) and self.data and verdict != "unchecked":
+            self.keep_passes(c, self.suite_base, text)
         record(self.repo, c, "tests", verdict, detail, base=self.suite_base, log=str(log),
                notes=[x for x in text.splitlines() if x.startswith(SHOWN)], scope=self.scope, ran=partial[1] if partial and self.scope else None)
         for line in [x for x in text.splitlines() if x.startswith(SHOWN)]:

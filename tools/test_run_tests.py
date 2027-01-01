@@ -914,6 +914,36 @@ def test_a_partial_run_says_so_again_in_the_summary(tree):
     assert rc == 0 and "PARTIAL RUN" in out.split("TOTAL ")[1], out
 
 
+def test_a_big_selection_prints_why_and_starts_nothing(tree):
+    """Planted mistake: every test file changed, with no reason given."""
+    add(tree, "test_0.py", PASS)
+    git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=tree,  # noqa: E731
+                                    check=True, capture_output=True)
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    for i in range(1, 31):
+        add(tree, f"test_{i}.py", PASS)
+    rc, out = run(tree, "--changed", "HEAD")
+    assert rc == 2 and "needs a stated reason" in out and "31 file(s)" not in out and "TOTAL collected" not in out, out
+    rc, out = run(tree, "--changed", "HEAD", "--size-only")   # what release.py asks before it deploys gamma
+    assert rc == 2 and "needs a stated reason" in out, out
+    rc, out = run(tree, "--changed", "HEAD", "--size-only", "--reason", "all new")
+    assert rc == 0 and "BIG SELECTION requested" in out and "TOTAL collected" not in out, out
+
+
+def test_carried_files_are_not_run_and_a_run_of_none_still_totals(tree):
+    add(tree, "test_a.py", PASS)
+    add(tree, "test_b.py", FAIL)
+    keep = tree / "carried.json"
+    keep.write_text(json.dumps(["infra/tests/test_b.py"]), encoding="utf-8")
+    rc, out = run(tree, "--all", "--reason", "t", "--carried", str(keep))
+    assert rc == 0 and "CARRIED: 1 test file(s)" in out and "collected=1 passed=1" in out, out
+    keep.write_text(json.dumps(["infra/tests/test_b.py", "infra/tests/test_a.py"]), encoding="utf-8")
+    rc, out = run(tree, "--all", "--reason", "t", "--carried", str(keep))
+    assert rc == 0 and "TOTAL collected=0" in out, out
+
+
 def test_base_and_changed_cannot_be_combined(tree):
     with pytest.raises(SystemExit):
         rt.main(["--root", str(tree), "--base", "before", "--changed"])

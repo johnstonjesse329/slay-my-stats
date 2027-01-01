@@ -4894,11 +4894,14 @@ function fightReadings(run, nodes, measured, partyDamage = null, partySources = 
     const furCoatAffected = furCoatFight(n, sample, d?.count, furCoat, !lost);
     const how = d && !furCoatAffected && keepWinners(run, d);
     const m = run.mp ? null : sample;
-    const pool = !m ? table : lost ? Math.max(table, m.removed) : m.removed;
+    // A fight whose undone turns can't be settled lacks the figures its versions disagree on.
+    const removed = Number.isFinite(m?.removed) ? m.removed : null;
+    const pool = removed === null ? table : lost ? Math.max(table, removed) : removed;
     const row = { pool, lost, turns: n.turns, many: d?.many, count: d?.count, furCoatAffected };
     if (how) { row.winTurns = how.turns; row.winN = how.n; if (pool) row.ask = pool / how.turns; }
-    if (run.mp ? dealt != null : m || !lost) {
-      row.damageDone = run.mp ? dealt : m ? m.removed : pool;
+    // A row without `removed` leaves the damage done unknown: the table's figure is not what was observed.
+    if (run.mp ? dealt != null : removed !== null || (!lost && !m)) {
+      row.damageDone = run.mp ? dealt : removed ?? pool;
       row.doing = row.damageDone / n.turns;
     }
     const incoming = recordedPartyIncoming(run, n, sample, partySources);
@@ -4906,7 +4909,7 @@ function fightReadings(run, nodes, measured, partyDamage = null, partySources = 
     // The log's damage counts enemy hits, while the run file also records
     // self-inflicted HP loss. A smaller log total cannot replace the run
     // file's damage or supply a block breakdown for that same calculation.
-    const damageLog = lost && m && m.taken < recordedDamage ? null : m;
+    const damageLog = !Number.isFinite(m?.taken) || (lost && m.taken < recordedDamage) ? null : m;
     if (n.turns && (recordedDamage != null || !run.mp)) {
       const taken = recordedDamage ?? 0;
       row.grossTaken = taken;
@@ -4924,7 +4927,7 @@ function fightReadings(run, nodes, measured, partyDamage = null, partySources = 
       if (incoming) {
         row.grossBlocked = incoming.blocked;
         row.grossArrived = row.grossBlocked + row.grossTaken;
-      } else if (damageLog) {
+      } else if (Number.isFinite(damageLog?.arrived) && Number.isFinite(damageLog.enemyTurns)) {
         const blocked = damageLog.arrived * damageLog.enemyTurns - damageLog.taken;
         row.grossBlocked = Math.max(0, blocked);
         row.grossArrived = row.grossBlocked + row.grossTaken;
@@ -4955,7 +4958,12 @@ function keepFightRanges(run, nodes, rows) {
   return { done, taken };
 }
 
-const keepMark = (value, [low, high]) => value < low ? "behind" : value > high ? "ahead" : "meeting";
+// A pace or guard is rounded to 9 decimals before it is compared with a cut: sums of winners' averages
+// differ in the last bit between here and the Python copies, which would put a run exactly on a cut on
+// both sides of it. at_cut in fight_demand.py and the other copies is the same expression.
+const CUT_SCALE = 1e9;
+const atCut = value => Math.floor(value * CUT_SCALE + 0.5) / CUT_SCALE;
+const keepMark = (value, [low, high]) => atCut(value) < low ? "behind" : atCut(value) > high ? "ahead" : "meeting";
 
 // Where the worst and best quarter of winning acts start, on guard and pace, for an act
 // counted from 1, or of winning runs: fight_demand.py's act_cut and cuts_of.
@@ -4980,12 +4988,18 @@ const keepCuts = (winTaken, edges) => {
   return { hype, low };
 };
 // Turns that lift a Mid on damage to Hype: winners' turns over yours past the best quarter.
-const keepFastTurns = (winTurns, edges) => Math.ceil(winTurns / edges[1]) - 1;
+const keepFastTurns = (winTurns, edges) => {
+  let fast = Math.ceil(winTurns / edges[1]) - 1;
+  // As in keepCuts: settled on keepMark's own comparison.
+  while (fast > 0 && keepMark(winTurns / fast, edges) !== "ahead") fast--;
+  while (keepMark(winTurns / (fast + 1), edges) === "ahead") fast++;
+  return fast;
+};
 
 // fight_demand.py's verdict.
 const keepVerdict = (pace, guard, cut) => {
   const held = keepMark(guard, cut.guard);
-  return held === "meeting" && pace > cut.pace[1] && guard >= 1 ? "ahead" : held;
+  return held === "meeting" && atCut(pace) > cut.pace[1] && atCut(guard) >= 1 ? "ahead" : held;
 };
 
 // fight_demand.py's act_readings and lacking: keep them together. Turns and damage taken
@@ -5024,7 +5038,7 @@ function actReadings(run, nodes, measured, partyCosts = null) {
     a.turns += n.turns;
     a.winTurns += how.turns;
     const m = !run.mp && measured && measured[i];
-    if (!m) return;
+    if (!Number.isFinite(m?.removed)) return;
     a.log = a.log || { turns: 0, removed: 0 };
     a.log.turns += n.turns;
     a.log.removed += m.removed;
@@ -5250,11 +5264,33 @@ function partyRatingGridHtml(full, players) {
     `<tbody>${row("Party average", full.acts, full.reading)}${rows.join("")}</tbody></table>`;
 }
 
-// The one line a run with a cut-off log gets, under the first act that lost its per-turn stats.
+// The lines a solo run whose log misses fights gets, each under the first act it applies to.
 const logCutNote = floor => `Mod issue encountered: turn stats stop at floor ${floor}.`;
+const logLateNote = floor => `Mod issue encountered: turn stats start at floor ${floor}.`;
+const LOG_GAP_NOTE = "Mod issue encountered: some floors have no turn stats.";
 // A run the mod never reported on (played before it was installed, or uploaded from the game's history) has
 // neither mods nor a turn log: its first act says so, in the same caption.
 const NO_MOD_DATA_NOTE = "No mod data for this run.";
+
+// The notes about combat floors with no per-turn stats, as { floor, text }; `floor` places the note. A floor has
+// none when it has no row or the site withheld it (logCut), but one left out because its figures can't be proven
+// (logUnsettled) is not missing. A log that starts late says where it starts; one with a gap before stats resume
+// says so; else one that ends early says where it stops.
+function logNotes(run) {
+  if (run.mp) return [];
+  const cut = Number.isInteger(run.logCut?.floor) ? run.logCut.floor : null;
+  const stats = new Set((run.measured || []).map(row => row.floor));
+  if (!stats.size) return cut === null ? [] : [{ floor: cut, text: logCutNote(cut) }];
+  const known = new Set([...stats, ...(run.logUnsettled || [])]);
+  const missing = (run.timeline || []).filter(n => keepFight(n) && n.turns && !known.has(n.floor + 1)).map(n => n.floor + 1);
+  if (cut !== null && !known.has(cut)) missing.push(cut);
+  const first = Math.min(...stats), last = Math.max(...stats);
+  const gaps = missing.filter(f => f > first && f < last), after = missing.filter(f => f > last);
+  const notes = missing.some(f => f < first) ? [{ floor: first, text: logLateNote(first) }] : [];
+  if (gaps.length) notes.push({ floor: Math.min(...gaps), text: LOG_GAP_NOTE });
+  else if (after.length) notes.push({ floor: Math.min(...after), text: logCutNote(Math.min(...after)) });
+  return notes;
+}
 
 function renderKeepActs(run, nodes, measured) {
   const box = document.getElementById("detail-keep-acts");
@@ -5342,12 +5378,13 @@ function renderKeepActs(run, nodes, measured) {
     `<div class="kr-meters">${totals(whole).map(m => `<div class="ka-half ka-main">${m}</div>`).join("")}</div></div>` : "";
   const unratedCards = acts.unrated.map(u => `<div class="keep-act"><h3><span class="ka-title">Act ${u.act}</span></h3>` +
     `<p class="keep-note">Fur Coat: ${u.n} marked ${u.n === 1 ? "fight" : "fights"} left out (enemies started at 1 HP each), too few other fights to rate this act.</p></div>`).join("");
-  // A run whose log was cut off (logCut: the first floor whose per-turn stats were withheld): its acts without
-  // readings show a dash, and the first act the cut touches carries the note. A multiplayer run draws its own halves.
-  const cutFloor = !run.mp && Number.isInteger(run.logCut?.floor) ? run.logCut.floor : null;
-  const cutAct = cutFloor === null ? null : nodes.find(n => n.floor + 1 === cutFloor)?.act ?? acts.find(a => !a.log)?.act ?? null;
-  const noteAct = cutAct === null ? null : acts.find(a => a.act >= cutAct)?.act;
-  const noModAct = cutFloor === null && !(run.mods || []).length && !acts.some(a => a.log) ? acts[0]?.act : null;
+  // A run whose log misses fights (logNotes): its acts without readings show a dash, and each note sits under the
+  // first rated act from its floor on. A multiplayer run draws its own halves.
+  const notes = logNotes(run).map(note => {
+    const act = nodes.find(n => n.floor + 1 === note.floor)?.act ?? acts.find(a => !a.log)?.act ?? null;
+    return { text: note.text, act: act === null ? null : acts.find(a => a.act >= act)?.act };
+  });
+  const noModAct = !notes.length && !(run.mods || []).length && !acts.some(a => a.log) ? acts[0]?.act : null;
   box.innerHTML = wholeCard + acts.map(a => {
     const log = a.log;
     const perTurn = total => (total.value / total.turns).toFixed(1);
@@ -5363,9 +5400,9 @@ function renderKeepActs(run, nodes, measured) {
         perTurnRow(keepIcon("played", KEEP_LINES.played.color), "Cards played", log.played, "") +
         Object.entries(KEEP_RESOURCE_LINES).filter(([key]) => log[key]).map(([key, metric]) =>
           row(keepIcon(metric.icon, metric.color), metric.label, `${(log[key].value / log[key].turns).toFixed(1)}<small>/turn</small>`, {})).join("") + `</div>`
-        : cutFloor !== null ? `<div class="ka-half ka-flow ka-none"><span aria-label="Unavailable" role="img">—</span></div>` : "") +
+        : notes.length ? `<div class="ka-half ka-flow ka-none"><span aria-label="Unavailable" role="img">—</span></div>` : "") +
       `</div>` +
-      (a.act === noteAct ? `<p class="ka-sub ka-cut">${logCutNote(cutFloor)}</p>` : "") +
+      notes.filter(note => note.act === a.act).map(note => `<p class="ka-sub ka-cut">${note.text}</p>`).join("") +
       (a.act === noModAct ? `<p class="ka-sub ka-cut">${NO_MOD_DATA_NOTE}</p>` : "") +
       (a.furCoatOmitted ? `<p class="keep-note">Fur Coat: ${a.furCoatOmitted} marked ${a.furCoatOmitted === 1 ? "fight" : "fights"} (enemies started at 1 HP each) left out of this act's averages and rating; the other ${a.fights} still count.</p>` : "") +
       `</div>`;
