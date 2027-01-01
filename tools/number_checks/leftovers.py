@@ -138,6 +138,9 @@ def rule_upload_copy(run):
         if row.get("kind") == "map":
             found += min(([(f"{at} {k}", a, b) for k, a, b in _map_fields(run, row, e)] for e in same),
                          key=lambda rows: sum(a != b for _, a, b in rows))
+        elif isinstance(row.get("modTaken"), str):  # a room screen the run file overrode: one id, whole
+            sent = any(row["modTaken"] == e.get("taken") for e in entries)
+            found.append((f"{at} modTaken", row["modTaken"], row["modTaken"] if sent else None))
         elif row.get("modTaken"):
             offered = [t for e in entries if isinstance(e.get("taken"), list) for t in e["taken"]]
             found.append((f"{at} modTaken", [t for t in row["modTaken"] if t not in offered], []))

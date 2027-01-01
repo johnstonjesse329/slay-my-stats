@@ -1225,6 +1225,20 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         self.assertEqual(parsed(2, [{}, stats]), ran[:2] + [("E.options.A", None, None, False)])
         self.assertEqual([r[0] for r in parsed(2, [stats, {}])], ["A", "SMITH", "E.options.A"])
 
+    def test_help_room_screen_relic_options_are_matched_to_the_run_files_keys(self):
+        # an event option offering a relic, and a Sea Glass, whose TextKey is a character
+        mushroom = "HUNGRY_FOR_MUSHROOMS.pages.INITIAL.options.FRAGRANT_MUSHROOM.title"
+        stats = {"event_choices": [{"title": {"key": mushroom}}],
+                 "ancient_choice": [{"TextKey": "NECROBINDER", "title": {"key": "SEA_GLASS.NECROBINDER.title"},
+                                     "was_chosen": True}]}
+        entries = [{"kind": "event", "floor": 1, "options": ["BIG_MUSHROOM", "FRAGRANT_MUSHROOM"], "taken": "BIG_MUSHROOM"},
+                   {"kind": "ancient", "floor": 1, "options": ["PRISMATIC_GEM", "SEA_GLASS"], "taken": "PRISMATIC_GEM"}]
+        node = {"map_point_type": "ancient", "rooms": [], "player_stats": [stats]}
+        run = handler.run.parse_run_data(minimal_run(
+            1700000003, map_point_history=[[node]], slay_my_stats_mod={"help": entries}), steam_id=STEAM_ID)
+        self.assertEqual([(e["taken"], e.get("takenFrom")) for e in run["help"]],
+                         [("FRAGRANT_MUSHROOM", "run"), ("SEA_GLASS", "run")])
+
     def test_help_shop_call_is_judged_against_every_purchase(self):
         bot = lambda i: {"kind": "shop_entry", "id": i, "slot": 0, "net": "ab", "ms": 4}
         base = {"kind": "shop", "floor": 3, "asked": False, "options": ["CARD.A", "CARD.B"], "ours": {"pick": 0}}

@@ -465,18 +465,30 @@ def test_rows_a_shorter_log_replaced_are_labelled():
     still_new(run, rule, field, published, expected)
 
 
-@pytest.mark.parametrize("kind,shown,happened", [
-    ("rest", "SMITH", {"rest_site_choices": ["HEAL"]}),
-    ("event", "E.pages.A.options.ONE", {"event_choices": [{"title": {"key": "E.pages.A.options.TWO.title"}}]})])
-def test_a_first_click_the_run_file_contradicts_is_labelled(kind, shown, happened):
-    options = ["SMITH", "HEAL"] if kind == "rest" else ["E.pages.A.options.ONE", "E.pages.A.options.TWO"]
+def _events_happened(*names):
+    return {"event_choices": [{"title": {"key": f"E.pages.A.options.{n}.title"}} for n in names]}
+
+
+EVENT_OPTIONS = [f"E.pages.A.options.{n}" for n in ("ONE", "TWO", "THREE")]
+
+
+@pytest.mark.parametrize("kind,options,shown,happened,excused", [
+    ("rest", ["SMITH", "HEAL", "DIG"], "SMITH", {"rest_site_choices": ["HEAL", "DIG"]}, True),
+    ("event", EVENT_OPTIONS, EVENT_OPTIONS[0], _events_happened("TWO", "THREE"), True),
+    # one other option: the site takes it, so a row still showing the click is stale
+    ("rest", ["SMITH", "HEAL"], "SMITH", {"rest_site_choices": ["HEAL"]}, False),
+    ("event", EVENT_OPTIONS, EVENT_OPTIONS[0], _events_happened("TWO"), False),
+    ("event", ["BIG_MUSHROOM", "FRAGRANT_MUSHROOM"], "BIG_MUSHROOM", _events_happened("FRAGRANT_MUSHROOM"), False),
+    ("ancient", ["PRISMATIC_GEM", "SEA_GLASS"], "PRISMATIC_GEM", {"ancient_choice": [
+        {"TextKey": "NECROBINDER", "title": {"key": "SEA_GLASS.NECROBINDER.title"}, "was_chosen": True}]}, False)])
+def test_a_first_click_the_run_file_contradicts_is_labelled(kind, options, shown, happened, excused):
     source = doc(1)
     source["map_point_history"][0][0]["player_stats"][0].update(happened)
     source["slay_my_stats_mod"]["help"] = [{"kind": kind, "floor": 1, "options": options, "taken": shown}]
     pub = {**solo_page(), "help": [{"kind": kind, "floor": 1, "options": options, "taken": shown}]}
     run, rule, rows = labels("help_taken", pub, source, solo_events())
     (field, published, expected, known), = rows
-    assert known.startswith("the mod keeps the first option")
+    assert known.startswith("the mod keeps the first option") if excused else known is None
     still_new(run, rule, field, published, expected)
 
 
@@ -883,6 +895,28 @@ def test_a_taken_the_run_file_overrode_keeps_the_mods_own_and_is_still_checked()
     assert failures() == []
     assert any(f.endswith("rest modTaken") for f in failures(modTaken="SMITH"))
     assert any(f.endswith("rest taken") for f in failures(taken="HEAL", followedCall=False))
+
+
+@pytest.mark.parametrize("options,taken,happened", [
+    (["DIG", "SMITH"], "HEAL", {"rest_site_choices": ["HEAL"]}),  # another screen's choice on the floor
+])
+def test_a_rest_row_showing_a_choice_it_did_not_offer_fails(options, taken, happened):
+    source = doc(1)
+    source["map_point_history"][0][0]["player_stats"][0].update(happened)
+    row = {"kind": "rest", "floor": 1, "options": options, "taken": taken, "takenFrom": "run", "modTaken": "DIG"}
+    source["slay_my_stats_mod"]["help"] = [{"kind": "rest", "floor": 1, "options": options, "taken": "DIG"}]
+    _, _, rows = labels("help_taken", {**solo_page(), "help": [row]}, source, solo_events())
+    assert [(field, known) for field, _, _, known in rows] == [("help floor 1 rest taken", None)]
+
+
+def test_a_relic_option_the_run_file_shows_is_right():
+    source = doc(1)
+    source["map_point_history"][0][0]["player_stats"][0].update(
+        ancient_choice=[{"TextKey": "NECROBINDER", "title": {"key": "SEA_GLASS.NECROBINDER.title"},
+                         "was_chosen": True}])
+    row = {"kind": "ancient", "floor": 1, "options": ["PRISMATIC_GEM", "SEA_GLASS"], "taken": "SEA_GLASS"}
+    source["slay_my_stats_mod"]["help"] = [dict(row)]
+    assert judge(1, pub={**solo_page(), "help": [row]}, source=source)["help_taken"][1] == []
 
 
 def test_a_shop_visit_is_counted_in_published_rows(monkeypatch):

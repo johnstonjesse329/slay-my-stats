@@ -2555,10 +2555,15 @@ def _help_run_choices(data: dict, local_idx: int) -> dict:
                 return [c for c in _list(ps.get(key)) if isinstance(c, dict)]
             titles = _ids([(c.get("title") or {}).get("key") for c in rows("event_choices")
                            if isinstance(c.get("title"), dict)])
-            out[floor, "ancient"] = set(_ids([c.get("TextKey") for c in rows("ancient_choice") if c.get("was_chosen")]))
+            # the relic, which for a Sea Glass is in the title: its TextKey is a character
+            out[floor, "ancient"] = {_ancient_relic_id(c).removeprefix("RELIC.") for c in rows("ancient_choice")
+                                     if c.get("was_chosen") and isinstance(c.get("TextKey"), str)
+                                     and isinstance(c.get("title") or {}, dict)} - {""}
             out[floor, "rest"] = set(_ids(ps.get("rest_site_choices")))
             if solo:
-                out[floor, "event"] = {k.removesuffix(".title") for k in titles}
+                keys = {k.removesuffix(".title") for k in titles}
+                # an option that offers a relic is logged by the mod as the relic id, the end of the key
+                out[floor, "event"] = keys | {k.rpartition(".options.")[2] for k in keys if ".options." in k}
     return out
 
 
