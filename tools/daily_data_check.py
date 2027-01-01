@@ -890,9 +890,8 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
                 contribs = judged["contribs"]
                 for name, ts in aside:  # set aside: not judged, so not part of the baseline
                     if ts in contribs.get(name, {}):
-                        scoped_check.move(index["agg"], name, ts, contribs[name].pop(ts), -1)
-                    for runs in index["players"].get(name, {}).get("months", {}).values():
-                        runs.pop(ts, None)
+                        scoped_check.move(index["agg"], name, ts, contribs[name].pop(ts), -1, judged["owned"])
+                    scoped_check.forget(index, name, ts)
                 index["seconds"] = baseline["seconds"]
                 # a rule's hash moves only with --all: until then older runs are not checked by it
                 index["hashes"] = baseline["hashes"]

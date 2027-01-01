@@ -1,4 +1,5 @@
 """The scoped daily check: only new, changed or listed runs, on made-up data and a made-up S3 client."""
+import copy
 import gzip
 import json
 import sys
@@ -586,3 +587,44 @@ def test_a_passing_scoped_check_says_which_site_wide_rules_it_did_not_check(tmp_
     line = "site-wide rules not checked: whole_thing"
     assert line in text and result["site_wide"] == [line], text
     assert line in ddc.warning_line(folder(tmp_path))
+
+
+def test_writing_to_a_checks_index_leaves_the_loaded_baseline_as_it_was(tmp_path):
+    before = {**scoped_check.empty_index(), "keys": {"m": "1", "r": "2"}, "pending": {}, "players": {"p": {
+        "slug": "p", "parser": 1, "months": {"m": {1: "a", 2: "b", 3: "c"}}, "raw": {"r": [1, 2]},
+        "accounts": ["9"]}}, "agg": {"site_totals": {"allRuns": 3, "t": {"x": [1, 1]}}, "player_list": {"p": {1: 1}},
+                                     "party_copies": {"g": {("p", 1): 1}}}}
+    stored = copy.deepcopy(before)
+    index, _ = scoped_check.update(before, tmp_path, before["keys"])
+    scoped_check.settle(index, {"p": {1, 2}}, [{"rule": "hp_entering", "run": "p", "ts": 1}], set())
+    scoped_check.forget(index, "p", 2)
+    agg, owned = dict(before["agg"]), {}
+    values = {"site_totals": {"allRuns": 1, "t": {"x": [1, 0]}}, "player_list": 2,
+              "party_copies": [("g", 2)]}
+    scoped_check.move(agg, "p", 2, values, 1, owned)
+    scoped_check.move(agg, "p", 2, values, 1, owned)
+    assert before == stored
+    assert index["players"]["p"]["months"]["m"] == {1: "", 3: "c"} and index["keys"]["m"] == ""
+    assert index["pending"] and agg["site_totals"] == {"allRuns": 5, "t": {"x": [3, 1]}}
+    assert agg["party_copies"]["g"] == {("p", 1): 1, ("p", 2): ("g", 2)}
+
+
+def test_a_scoped_check_copies_no_baseline_whole_and_writes_into_none(tmp_path, monkeypatch):
+    baseline(tmp_path, bucket())
+    loaded, copies, real_load, real_copy = [], [], scoped_check.load_baseline, copy.deepcopy
+
+    def load(where):
+        index = real_load(where)
+        loaded.append((index, real_copy(index)))
+        return index
+
+    def deepcopy(value, *a):
+        if Path(sys._getframe(1).f_code.co_filename).name in ("scoped_check.py", "daily_data_check.py"):
+            copies.append(value)
+        return real_copy(value, *a)
+
+    monkeypatch.setattr(scoped_check, "load_baseline", load)
+    monkeypatch.setattr(copy, "deepcopy", deepcopy)
+    assert run(tmp_path, bucket(second(wrong=True)))[0] == 1
+    ((index, stored),) = loaded
+    assert index == stored and copies == []

@@ -22,7 +22,6 @@ How each rule is run:
 from __future__ import annotations
 
 import ast
-import copy
 import functools
 import gzip
 import hashlib
@@ -151,10 +150,30 @@ def all_runs(info: dict) -> set:
     return {ts for table in (info["months"], info["raw"]) for runs in table.values() for ts in runs}
 
 
+def _mine(before: dict) -> dict:
+    """`before` with a copy of every container a check writes into, so the loaded baseline stays as stored.
+    The {ts: hash} of a month, a raw file's run list and the totals are shared: they are replaced, never
+    written into (forget, _unrecord and _own)."""
+    index = {**before, "accounts": dict(before["accounts"]),
+             "players": {p: {**info, "months": dict(info["months"]), "raw": dict(info["raw"]),
+                             "accounts": list(info["accounts"])} for p, info in before["players"].items()}}
+    if "pending" in before:
+        index["pending"] = dict(before["pending"])
+    return index
+
+
+def forget(index: dict, pkey: str, ts) -> None:
+    """Drops a run from its player's month files."""
+    months = index["players"].get(pkey, {}).get("months", {})
+    for key, runs in months.items():
+        if ts in runs:
+            months[key] = {k: v for k, v in runs.items() if k != ts}
+
+
 def update(before: dict, data: Path, etags: dict, workers: int = 0) -> tuple[dict, dict]:
     """(the index as it would be after this check, {pkey: {ts}} of the runs new or changed since `before`).
     Opens only the files whose ETag moved."""
-    index = copy.deepcopy(before)
+    index = _mine(before)
     changed = sorted(k for k, tag in etags.items() if index["keys"].get(k) != tag)
     gone = sorted(set(index["keys"]) - set(etags))
     affected: dict = {}
@@ -299,11 +318,23 @@ def contributions(index: dict, folder: Path, chosen: dict, rules: set, workers: 
     return dict(zip(keys, found))
 
 
-def _add(into: dict, more: dict, sign: int) -> None:
+def _own(parent: dict, key, owned: dict | None) -> dict:
+    """The dict at parent[key], made if absent, to be written into. With `owned` (the dicts this check already
+    copied, by id) one still shared with the loaded baseline is copied first, once."""
+    child = parent.get(key)
+    if child is None or (owned is not None and id(child) not in owned):
+        child = dict(child or {})
+        if owned is not None:
+            owned[id(child)] = child
+        parent[key] = child
+    return child
+
+
+def _add(into: dict, more: dict, sign: int, owned: dict | None = None) -> None:
     """Adds counts (numbers or lists of them, dicts nested) into `into`, dropping what comes to nothing."""
     for key, value in more.items():
         if isinstance(value, dict):
-            _add(into.setdefault(key, {}), value, sign)
+            _add(_own(into, key, owned), value, sign, owned)
             continue
         if isinstance(value, (list, tuple)):
             have = into.get(key) or [0] * len(value)
@@ -318,24 +349,24 @@ def _add(into: dict, more: dict, sign: int) -> None:
             into[key] = total
 
 
-def move(agg: dict, pkey: str, ts, values: dict, sign: int) -> None:
-    """Adds (sign 1) or takes out (sign -1) what one run contributes."""
+def move(agg: dict, pkey: str, ts, values: dict, sign: int, owned: dict | None = None) -> None:
+    """Adds (sign 1) or takes out (sign -1) what one run contributes. `owned` as in _own."""
     for rule, value in values.items():
         if rule == "player_list":
-            runs = agg.setdefault(rule, {}).setdefault(pkey, {})
+            runs = _own(_own(agg, rule, owned), pkey, owned)
             if sign > 0:
                 runs[ts] = value
             else:
                 runs.pop(ts, None)
         elif rule == "party_copies":
             for item in value:
-                game = agg.setdefault(rule, {}).setdefault(item[0], {})
+                game = _own(_own(agg, rule, owned), item[0], owned)
                 if sign > 0:
                     game[pkey, ts] = item
                 else:
                     game.pop((pkey, ts), None)
         else:  # counts: site_totals, the ADDITIVE rules and "tally"
-            _add(agg.setdefault(rule, {}), value, sign)
+            _add(_own(agg, rule, owned), value, sign, owned)
 
 
 def tallies(keep: dict) -> dict:
@@ -442,13 +473,20 @@ def remember_nameless(failed: dict, players, ran_full: set, checked, bad: list, 
 
 def _unrecord(index: dict, held: set) -> None:
     """Gives the runs a hash and a file ETag that match nothing."""
+    wanted: dict = {}
     for pkey, ts in held:
+        wanted.setdefault(pkey, set()).add(ts)
+    for pkey, runs in wanted.items():
         info = index["players"].get(pkey) or {"months": {}, "raw": {}}
-        months = [key for key, runs in info["months"].items() if ts in runs]
-        for key in months:
-            info["months"][key][ts] = ""
-        for key in months or [key for key, runs in info["raw"].items() if ts in runs]:
-            index["keys"][key] = ""
+        in_months = set()
+        for key, month in info["months"].items():
+            if mine := runs & month.keys():
+                info["months"][key] = {**month, **dict.fromkeys(mine, "")}
+                index["keys"][key] = ""
+                in_months |= mine
+        for key, listed in info["raw"].items():
+            if (runs - in_months) & set(listed):
+                index["keys"][key] = ""
 
 
 def remember(failed: dict, ran: set, checked, bad: list, broken: set, skipped: set) -> dict:
@@ -825,7 +863,7 @@ def judge(folder: Path, work: Path, data: Path, etags: dict, baseline, explicit:
     moved = {k: set(v) for k, v in changed.items()}
     for k, v in chosen.items():
         moved.setdefault(k, set()).update(v)
-    contribs, agg = {}, copy.deepcopy(before["agg"])
+    contribs, agg, owned = {}, dict(before["agg"]), {}
     stored = set()
     if baseline is not None:
         stored = {n for n in (*STORED, *TALLIED) if n in cp.BY_NAME and before["hashes"].get(n) == hashes[n]}
@@ -844,8 +882,8 @@ def judge(folder: Path, work: Path, data: Path, etags: dict, baseline, explicit:
                 value = new.get(pkey, {}).get(ts, {})
                 if "tally" not in value and ts not in chosen.get(pkey, ()) and "tally" in old:
                     value = {**value, "tally": old["tally"]}  # not judged this time: its tally stands
-                move(agg, pkey, ts, old, -1)
-                move(agg, pkey, ts, value, 1)
+                move(agg, pkey, ts, old, -1, owned)
+                move(agg, pkey, ts, value, 1, owned)
                 for part in (old, value):
                     touched.append(part.get("tally", {}))
                 if value or stale:
@@ -867,7 +905,7 @@ def judge(folder: Path, work: Path, data: Path, etags: dict, baseline, explicit:
         files |= {p.relative_to(data).as_posix() for p in data.rglob("*") if p.is_file()}
         runs |= {(k, ts) for k, info in index["players"].items() for ts in all_runs(info)}
     return {"checked": checked, "passed": passed, "found": found, "chosen": chosen, "index": index,
-            "contribs": contribs, "hashes": hashes, "again": again, "unpassed": unpassed,
+            "contribs": contribs, "owned": owned, "hashes": hashes, "again": again, "unpassed": unpassed,
             "kept": failed - again, "stamp": stamp, "read": (len(runs), len(files)),
             "stale_stored": sorted({n for n in (*STORED, *TALLIED) if n in cp.BY_NAME} - stored)}
 
