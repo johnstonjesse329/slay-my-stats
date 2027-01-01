@@ -19,6 +19,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from collections import Counter
 import urllib.parse
@@ -3148,6 +3149,25 @@ class DigestTests(Uploads, unittest.TestCase):
         for form in (text, html):
             self.assertIn("Uploads since the last release: could not check (TimeoutError).", form)
         self.assertIn("Site total:", text)
+
+    def test_a_hung_read_costs_the_line_and_not_the_email(self):
+        import threading
+        self.ingest(body_of(minimal_run(1700000000)))
+        release, get = threading.Event(), self.store.get
+        self.addCleanup(release.set)
+        threads = []
+
+        def hung(key):
+            if key.startswith("users/_uploads/") and threading.current_thread() is not threading.main_thread():
+                release.wait(5)
+            return get(key)
+        self.store.get = hung
+        with patch.object(handler, "RELEASE_PROOF_DEADLINE_S", 0.2):
+            began = time.monotonic()
+            _, text, html = self._proof_mail(lambda: NOW - 3600)
+        self.assertLess(time.monotonic() - began, 4)
+        self.assertIn("could not check (TimeoutError)", text)
+        self.assertIn("could not check (TimeoutError)", html)
 
     def test_the_live_deploy_time_comes_from_build_json(self):
         asked = []

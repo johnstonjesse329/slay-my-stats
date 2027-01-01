@@ -4216,6 +4216,9 @@ def _upload_via(store, upload_id: str, at: float) -> str:
     return "?"
 
 
+RELEASE_PROOF_DEADLINE_S = 30   # the email matters more than this line
+
+
 def _live_deployed() -> float:
     """When the live site was deployed, from its build.json (tools/deploy.py writes it)."""
     req = urllib.request.Request(f"https://{SITE_DOMAIN}/build.json?t={time.time_ns()}",
@@ -4230,7 +4233,7 @@ def release_proof_line(store, now: float) -> tuple[str, bool]:
     try:
         deployed = _live_deployed()
         proof = release_proof.add(release_proof.new_proof(), deployed, release_proof.collect(
-            store, release_proof.since(deployed, now), _unpack))
+            store, release_proof.since(deployed, now), _unpack, deadline_s=RELEASE_PROOF_DEADLINE_S))
         return release_proof.line(proof, deployed, now, _chicago_offset_hours), release_proof.failed(proof)
     except Exception as e:  # noqa: BLE001
         print(json.dumps({"release_proof_failed": type(e).__name__, "detail": str(e)[:200]}))

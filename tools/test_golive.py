@@ -32,6 +32,7 @@ class Fake(golive.Live):
         if self.watch_error:
             raise self.watch_error
         self.watched.append(sha)
+        return "Upload watch started."
 
     def live_commit(self):
         return self.before
@@ -116,6 +117,40 @@ class GoLive(unittest.TestCase):
         self.assertEqual(self.live.main(["undo"]), 0, self.said_all())
         self.assertEqual(self.live.watched[-1], self.live.before)
         self.assertEqual(len(self.live.watched), 2)
+
+    def test_an_automatic_put_back_starts_the_watch_on_what_went_back(self):
+        self.commit("x", {"x.txt": "x"}, "origin/main")
+        self.live.checks = [3, 0]
+        self.assertEqual(self.live.main(["x"]), 1)
+        self.assertEqual(self.live.watched, [sh(self.work, "rev-parse", "origin/main")])
+
+    def test_a_put_back_that_failed_starts_no_watch(self):
+        self.commit("x", {"x.txt": "x"}, "origin/main")
+        self.live.checks = [3, 3]
+        self.assertEqual(self.live.main(["x"]), 1)
+        self.assertEqual(self.live.watched, [])
+
+    def test_an_unfinished_deploy_that_serves_the_new_commit_is_watched(self):
+        self.commit("x", {"x.txt": "x"}, "origin/main")
+
+        def deploy_py(*args):
+            if args == ("--live-check",):
+                return 0
+            self.live.before = args[3]
+            return 1
+        self.live.deploy_py = deploy_py
+        self.assertEqual(self.live.main(["x"]), 1)
+        self.assertEqual(self.live.watched, [sh(self.work, "rev-parse", "origin/main")])
+        self.assertIn("golive: Upload watch started.", self.said)
+
+    def test_the_watch_is_launched_with_the_release_python_and_asks_nothing_of_the_network(self):
+        import upload_watch
+        seen = []
+        self.live.py = "the-venv-python"
+        with mock.patch.object(upload_watch, "start", lambda *a, **k: seen.append((a, k)) or "line"), \
+                mock.patch.object(self.live, "live_commit", side_effect=AssertionError("network")):
+            self.assertEqual(golive.Live.watch_start(self.live, "a" * 40), "line")
+        self.assertEqual(seen[0][1], {"python": "the-venv-python"})
 
     def test_a_raising_watch_changes_nothing(self):
         for i, error in enumerate((RuntimeError("boom"), KeyboardInterrupt())):

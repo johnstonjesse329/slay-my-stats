@@ -67,10 +67,10 @@ class Live:
         import upload_watch
         return upload_watch.status_lines(upload_watch.folder(self.main_dir))
 
-    def watch_start(self, sha: str) -> None:
+    def watch_start(self, sha: str) -> str:
         """tools/upload_watch.py: a process of its own that looks for real uploads of this release."""
         import upload_watch
-        upload_watch.start(sha, upload_watch.folder(self.main_dir))
+        return upload_watch.start(sha, upload_watch.folder(self.main_dir), python=self.py)
 
     # ---- the upload watch: it only reports, so nothing here changes a release or its exit code ----
     def say_watch(self) -> None:
@@ -82,7 +82,7 @@ class Live:
 
     def start_watch(self, sha: str) -> None:
         try:
-            self.watch_start(sha)
+            self.say(f"golive: {self.watch_start(sha)}")
         except (Exception, KeyboardInterrupt) as e:  # noqa: BLE001
             self.say(f"golive: the upload watch did not start ({type(e).__name__}).")
 
@@ -168,9 +168,13 @@ class Live:
             self.say(f"golive: UPLOADS WERE BROKEN with {sha[:7]}. " +
                      (f"{before[:7]} is back and uploads answer." if ok else
                       f"PUTTING {before[:7]} BACK FAILED: uploads may still be broken."))
+            if ok:
+                self.start_watch(self.put_sha)
             return 1
         if rc:
             self.say(f"golive: the deploy did not finish (exit {rc}); uploads answer. Run the same command again.")
+            if self.served_or("") == sha:
+                self.start_watch(sha)
             return 1
         served = self.served_or("")
         if served != sha:

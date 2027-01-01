@@ -1,6 +1,8 @@
 """release_proof.py: what counts as a real mod or website upload since the live release."""
 import json
 import sys
+import threading
+import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -73,11 +75,65 @@ class Proof(unittest.TestCase):
 
     def test_failed_and_nothing_accepted(self):
         self.assertEqual(release_proof.classify({"status": "failed", "error": "no_runs"}), ("failed", "no_runs"))
-        self.assertEqual(release_proof.classify(done(rejected=2)), ("failed", "nothing accepted"))
-        self.assertEqual(release_proof.classify(done(rejected=2, held=1)), ("failed", "nothing accepted"))
+        self.assertEqual(release_proof.classify(done(rejected=2)), ("nothing", None))
+        self.assertEqual(release_proof.classify(done(rejected=2, held=1)), ("proven", None))
+
+    def test_one_or_two_with_nothing_accepted_are_only_counted(self):
         self.add("a", done(rejected=2), "site")
+        self.add("b", done(rejected=1), "site")
+        self.assertIn("website not proven yet (no completed upload seen), 2 uploads with nothing accepted.", self.line())
+        self.assertFalse(release_proof.failed(self.proof()))
+        self.assertEqual(release_proof.findings(self.proof()), [])
+
+    def test_three_with_nothing_accepted_and_none_proven_is_a_failure(self):
+        for i in range(3):
+            self.add(f"n{i}", done(rejected=1), "site")
         self.assertIn("website FAILED (nothing accepted).", self.line())
-        self.assertNotIn("website proven", self.line())
+        self.assertTrue(release_proof.failed(self.proof()))
+        self.assertEqual(release_proof.findings(self.proof()), ["website: nothing accepted"])
+        self.add("good", done(added=1), "site")
+        self.assertIn("website proven (first 2:14 PM), 3 uploads with nothing accepted.", self.line())
+        self.assertFalse(release_proof.failed(self.proof()))
+
+    def test_only_settled_routed_results_are_not_read_again(self):
+        self.add("done", done(added=1))
+        self.store.add("unrouted", DEPLOYED + 60, done(added=1))
+        self.add("pending", {"status": "processing"})
+        items = release_proof.collect(self.store, DEPLOYED, json.loads)
+        self.assertEqual(list(release_proof.settled(items)), ["done"])
+
+    def test_a_note_that_turns_up_moves_the_upload_out_of_unknown(self):
+        self.store.add("a", DEPLOYED + 60, {"status": "failed", "error": "no_runs"})
+        proof = self.proof()
+        self.assertEqual(release_proof.findings(proof), ["route unknown: no_runs"])
+        release_proof.add(proof, DEPLOYED, [("a", DEPLOYED + 60, {"status": "failed", "error": "no_runs"},
+                                             {"via": "mod", "at": DEPLOYED + 1})])
+        self.assertEqual((proof["unknown"], proof["mod"]["failed"]), ({}, {"a": "no_runs"}))
+
+    def test_results_are_read_side_by_side(self):
+        for i in range(release_proof.WORKERS):
+            self.add(f"a{i}", done(added=1))
+        gate, get = threading.Barrier(release_proof.WORKERS, timeout=5), self.store.get
+
+        def gated(key):
+            if key.startswith("users/"):
+                gate.wait()   # breaks unless WORKERS reads are in flight together
+            return get(key)
+        self.store.get = gated
+        self.assertEqual(len(release_proof.collect(self.store, DEPLOYED, json.loads)), release_proof.WORKERS)
+
+    def test_a_scan_past_its_deadline_raises_without_waiting_for_the_read(self):
+        self.add("a", done(added=1))
+        release = threading.Event()
+        self.addCleanup(release.set)
+        for method in ("get", "list_modified"):
+            store = Store()
+            store.objects = self.store.objects
+            setattr(store, method, lambda *a: release.wait(5))
+            began = time.monotonic()
+            with self.assertRaises(TimeoutError, msg=method):
+                release_proof.collect(store, DEPLOYED, json.loads, deadline_s=0.2)
+            self.assertLess(time.monotonic() - began, 2, method)
 
     def test_one_route_proven_the_other_failed(self):
         self.add("a", done(added=1), handed_out=DEPLOYED + 1200, modified=DEPLOYED + 1260)
@@ -130,7 +186,7 @@ class Proof(unittest.TestCase):
 
     def test_a_result_already_seen_is_not_read_again(self):
         self.add("a", done(added=1))
-        seen = {u: m for u, m, _, _ in release_proof.collect(self.store, DEPLOYED, json.loads)}
+        seen = release_proof.settled(release_proof.collect(self.store, DEPLOYED, json.loads))
         self.assertEqual(release_proof.collect(self.store, DEPLOYED, json.loads, seen), [])
 
     def test_the_unchecked_line(self):
