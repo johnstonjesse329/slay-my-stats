@@ -4,6 +4,8 @@ Python records what it downloads from the data buckets. Run it again after s3_le
 
     python tools/install_s3_ledger.py
 """
+import importlib.util
+import os
 import sys
 from pathlib import Path
 
@@ -17,27 +19,43 @@ PTH = "s3_ledger.pth"
 
 def install(site_packages: Path, folder: Path) -> None:
     """The copy, the folder its ledger goes in, then the .pth that loads it."""
-    (site_packages / SOURCE.name).write_bytes(SOURCE.read_bytes())
+    part = site_packages / f"{SOURCE.name}.{os.getpid()}.part"
+    part.write_bytes(SOURCE.read_bytes())
+    os.replace(part, site_packages / SOURCE.name)  # a Python starting now never loads half a file
     (site_packages / "s3_ledger_root.txt").write_text(str(folder), encoding="utf-8")
     (site_packages / PTH).write_text("import s3_ledger\n", encoding="utf-8")
 
 
-def problem(site_packages: Path, since: float) -> str:
-    """Why the daily check fails on downloads, or "". No key or path is named."""
+def _state(site_packages: Path) -> str:
+    """"missing", "differs" or "" for an installed copy that is the repo's."""
     def text(path):
         return path.read_bytes().replace(b"\r\n", b"\n")
 
-    try:
-        if not (site_packages / PTH).is_file() or not (site_packages / "s3_ledger_root.txt").is_file():
-            raise FileNotFoundError
-        same = text(site_packages / SOURCE.name) == text(SOURCE)
-    except FileNotFoundError:
-        return "the download ledger is not installed (python tools/install_s3_ledger.py)"
-    if not same:
-        return "the installed download ledger differs from the repo's (python tools/install_s3_ledger.py)"
-    import s3_ledger
+    if not all((site_packages / name).is_file() for name in (SOURCE.name, PTH, "s3_ledger_root.txt")):
+        return "missing"
+    return "" if text(site_packages / SOURCE.name) == text(SOURCE) else "differs"
+
+
+def ensure(site_packages: Path, folder: Path) -> str:
+    """Install the copy when it is missing or differs. Returns what was done, or "" for nothing."""
+    state = _state(site_packages)
+    if not state:
+        return ""
+    install(site_packages, folder)
+    if _state(site_packages):
+        raise OSError("the installed copy still differs")
+    return ("installed the download ledger (it was missing)" if state == "missing"
+            else "updated the installed download ledger (it differed from the repo's)")
+
+
+def problem(site_packages: Path, since: float) -> str:
+    """Why the daily check fails on downloads, or "". No key or path is named."""
+    # the repo's code: this Python may still hold an older installed copy
+    spec = importlib.util.spec_from_file_location("s3_ledger_repo_check", SOURCE)
+    ledger = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ledger)
     folder = (site_packages / "s3_ledger_root.txt").read_text(encoding="utf-8").strip()
-    found = s3_ledger.repeats(since, Path(folder) / s3_ledger.FILE)
+    found = ledger.repeats(since, Path(folder) / ledger.FILE)
     if not found:
         return ""
     scripts = sorted({s for f in found for s in f["scripts"]})

@@ -42,8 +42,9 @@ In a check of every run the rules share a time budget; one that takes long is na
 An alert is shown when a rule fails for a run that
 is not one of the rule's known mistakes and that tools/daily_data_check_accepted.json does not account for, when a rule checked nothing, was
 skipped, raised or ran out of time, or when the check
-could not finish. The daily, --changed and --all checks also fail when the download ledger
-(tools/s3_ledger.py) is not installed, differs from the repo's, or shows an unchanged object downloaded twice within LEDGER_WINDOW.
+could not finish. The daily, --changed and --all checks install the download ledger (tools/s3_ledger.py)
+when it is missing or differs from the repo's, and fail when that install fails or the ledger shows an
+unchanged object downloaded twice within LEDGER_WINDOW.
 It also fails when the old upload check's test account (TEST_SLUG) is
 in the live data; nothing of that account is excepted here. The same set of failures is shown once. Only the tool's own messages are logged: any
 other exception may name an account, so its type and place only.
@@ -430,10 +431,18 @@ def item(finding: dict) -> tuple:
     return (finding["rule"], finding["run"], finding["ts"] if finding["ts"] is not None else finding["field"])
 
 
-def download_problem(home: Path, at: dt.datetime) -> str:
-    """The download ledger (tools/s3_ledger.py): missing, out of date, or a repeated download."""
+def download_problem(home: Path, at: dt.datetime, say) -> str:
+    """The download ledger (tools/s3_ledger.py): installed here when missing or out of date, then
+    asked for repeated downloads."""
+    site_packages = home / install_s3_ledger.SITE_PACKAGES
     try:
-        return install_s3_ledger.problem(home / install_s3_ledger.SITE_PACKAGES, (at - LEDGER_WINDOW).timestamp())
+        done = install_s3_ledger.ensure(site_packages, cache_home.folder(home))
+    except Exception as e:  # noqa: BLE001 - the message can name a path
+        return f"the download ledger could not be installed ({type(e).__name__})"
+    if done:
+        say(done)
+    try:
+        return install_s3_ledger.problem(site_packages, (at - LEDGER_WINDOW).timestamp())
     except Exception as e:  # noqa: BLE001 - the message can name a path
         return f"the download ledger could not be read ({type(e).__name__})"
 
@@ -986,7 +995,7 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
             if skipped:
                 parts.append("skipped: " + "; ".join(f"{r} ({', '.join(w)})" for r, w in skipped.items()))
             if not aside_result:
-                repeated = download_problem(home, started)
+                repeated = download_problem(home, started, say)
                 if repeated:
                     parts.append(repeated)
             problem = ". ".join(parts)

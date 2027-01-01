@@ -429,13 +429,18 @@ the `<stage>` folder; with `revalidate` it asks S3 about every read, except that
 explicitly (`patch_runs.py`) is still read. A key a sync finds gone from the bucket is removed from the
 blob cache too.
 
-`python tools/install_s3_ledger.py` puts `tools/s3_ledger.py` into `infra\.venv`. Each whole GetObject on
+`python tools/install_s3_ledger.py` puts `tools/s3_ledger.py` into `infra\.venv` (the daily data check
+does this itself when the copy is missing or differs). Each whole GetObject on
 the two data buckets is then recorded (time, script, bucket, key, ETag, LastModified, size; no contents)
 in `smst-s3-cache\s3_downloads.sqlite`. The daily data check fails when two or more downloads made in the
-last two days have the same bucket, key, ETag and LastModified, or when the installed copy is missing or
-differs (run the installer again). Downloads older than that are not counted, and neither are
+last two days have the same bucket, key, ETag and LastModified, or when it cannot install the copy. Downloads older than that are not counted, and neither are
 `analytics/deploy/` markers, `builds/registry.json` or `users/_fight-demand.json.gz`.
 Tests: `infra/tests/test_pc_downloads.py`.
+
+`python tools/adopt_local_copies.py [--dry-run] [--from FOLDER ...]` puts files this PC already has
+into the blob cache without downloading any object: both data buckets are listed, a local file of the
+same size and MD5 is matched by content, and one HEAD supplies headers, metadata and LastModified. It
+prints per bucket what is held, adopted and still to fetch. Tests: `infra/tests/test_adopt_local_copies.py`.
 
 `tools/data_backup.py take prod` snapshots a data bucket (`raw/` listed only) under
 `D:\SlayMyStats\backups`, downloading only what changed since the cache saw it. `verify <snapshot>`

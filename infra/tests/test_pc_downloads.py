@@ -322,22 +322,21 @@ print(json.dumps([r["scripts"] for r in s3_ledger.repeats(0)]))
         self.assertEqual([json.loads(x) for x in out.stdout.split("\n") if x],
                          [[False, True, "abc", 0], [["probe.py"]]])
 
-    def test_the_daily_check_fails_on_a_repeat_a_missing_copy_or_a_different_one(self):
+    def test_ensure_installs_a_missing_or_different_copy_and_problem_reports_a_repeat(self):
         site = self.tmp / "site"
         site.mkdir()
-        self.assertIn("not installed", install_s3_ledger.problem(site, 0))
-        install_s3_ledger.install(site, self.path.parent)
+        self.assertIn("it was missing", install_s3_ledger.ensure(site, self.path.parent))
+        self.assertEqual(install_s3_ledger.ensure(site, self.path.parent), "")
         self.assertEqual(install_s3_ledger.problem(site, 0), "")
         with unittest.mock.patch.object(sys, "argv", ["one.py"]):
             self.get()
             self.get()
-        with unittest.mock.patch.dict(sys.modules, {"s3_ledger": ledger}):
-            found = install_s3_ledger.problem(site, 0)
+        found = install_s3_ledger.problem(site, 0)
         self.assertIn("1 unchanged S3 objects", found)
         self.assertIn("one.py", found)
         self.assertNotIn(RAW, found)
         (site / "s3_ledger.py").write_text("# old\n", encoding="utf-8")
-        self.assertIn("differs", install_s3_ledger.problem(site, 0))
+        self.assertIn("it differed", install_s3_ledger.ensure(site, self.path.parent))
 
 
 if __name__ == "__main__":

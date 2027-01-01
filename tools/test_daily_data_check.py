@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import re
+import shutil
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -341,8 +342,25 @@ def test_a_repeated_download_fails_the_check(tmp_path):
     rc, shown, last, _ = run(tmp_path, bucket())
     assert (rc, last["verdict"]) == (1, "failed") and "downloaded more than once, by one.py" in last["reason"]
     assert len(shown) == 1 and "raw/k" not in shown[0]
-    (site / "s3_ledger.py").unlink()
-    assert "not installed" in run(tmp_path, bucket())[2]["reason"]
+
+
+def test_a_missing_or_different_ledger_is_installed_by_the_check(tmp_path, capsys):
+    site = tmp_path / "home" / install_s3_ledger.SITE_PACKAGES
+    for spoil, said in (((site / "s3_ledger.py").unlink, "installed the download ledger (it was missing)"),
+                        (lambda: (site / "s3_ledger.py").write_text("# old", encoding="utf-8"),
+                         "updated the installed download ledger")):
+        spoil()
+        rc, shown, last, _ = run(tmp_path, bucket())
+        assert (rc, shown, last["verdict"]) == (0, [], "passed") and said in capsys.readouterr().out
+        assert (site / "s3_ledger.py").read_bytes() == install_s3_ledger.SOURCE.read_bytes()
+
+
+def test_a_ledger_that_cannot_be_installed_fails_the_check(tmp_path):
+    shutil.rmtree(tmp_path / "home" / install_s3_ledger.SITE_PACKAGES)
+    rc, shown, last, _ = run(tmp_path, bucket())
+    assert (rc, last["verdict"], last["reason"]) == (
+        1, "failed", "the download ledger could not be installed (FileNotFoundError)")
+    assert len(shown) == 1
 
 
 def test_a_change_during_the_download_is_fetched_again(tmp_path):
