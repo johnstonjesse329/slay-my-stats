@@ -38,6 +38,9 @@ This is its own result, not part of the test suite.
 
 Results go to the repo folder's local_data/daily_data_check/: a log per day (the last 14), last.json and
 input_hashes.json (the ignored files the rules read, so check_published --changed can tell they changed).
+A check from the smst-daily-tests worktree first moves it to the commit that is live on prod (the site's
+build.json) and, if HEAD changed, starts itself again once so the new code runs. If it cannot move, it checks with
+the code it has, says so in the log and shows a popup even on a pass. A check of listed runs moves nothing.
 In a check of every run the rules share a time budget; one that takes long is named as slow without an alert.
 An alert is shown when a rule fails for a run that
 is not one of the rule's known mistakes and that tools/daily_data_check_accepted.json does not account for, when a rule checked nothing, was
@@ -72,6 +75,7 @@ import time
 import traceback
 from collections import Counter
 from pathlib import Path
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -119,6 +123,7 @@ SITE_KEY = re.compile(r"users/(_[^/]*|[^/]+/_(seeds|coop))\.json\.gz")
 PACK_KEYS = ("mod/v1/pack.json.gz", "mod/v1/pack.meta.json.gz")
 LISTED = ("users/", "raw/", "mod/")  # whose change times go in listing.json
 TITLE = "Slay My Stats data check"
+RESTARTED = "SMST_DATA_CHECK_RESTARTED"  # set for the second start: what the first one hands it, as JSON
 EXPIRED_TYPES = {"UnauthorizedSSOTokenError", "SSOTokenLoadError", "TokenRetrievalError"}
 EXPIRED_CODES = {"ExpiredToken", "ExpiredTokenException", "RequestExpired"}
 
@@ -630,6 +635,9 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, popup=default
             popup = lambda title, text: print(text)  # noqa: E731
     folder = None
     try:
+        argv = list(sys.argv[1:] if argv is None else argv)
+        handed = os.environ.pop(RESTARTED, None)  # popped: nothing this check starts is a second start
+        handed = None if handed is None else json.loads(handed)
         args = arguments(argv)
         if args.no_popup:
             popup = lambda title, text: print(text)  # noqa: E731
@@ -649,9 +657,30 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, popup=default
             sleep(POLL_S)
         try:
             holder.write_text("daily" if args.listed is None else "listed", encoding="utf-8")
-            return run(folder, root, client, popup, workers, home,
-                       Path(cache_root or os.environ.get("SMST_S3_CACHE") or cache_home.folder(ROOT)),
-                       sleep, clock, deploy_lock or run_lock.lock_dir(root).parent / DEPLOY_LOCK, db, args)
+            def once(handed):
+                return run(folder, root, client, popup, workers, home,
+                           Path(cache_root or os.environ.get("SMST_S3_CACHE") or cache_home.folder(ROOT)),
+                           sleep, clock, deploy_lock or run_lock.lock_dir(root).parent / DEPLOY_LOCK, db, args,
+                           handed)
+
+            outcome = once(handed)
+            if not isinstance(outcome, Followed):
+                return outcome
+            last = folder / ("last_runs.json" if args.rules else "last.json")
+            before = last.read_bytes() if last.is_file() else None
+            lock.drop()  # the second start takes it
+            try:
+                code = restart(root, argv, outcome)
+            except OSError as e:  # run here, with the code in memory
+                if not lock.try_take():
+                    raise
+                why = [outcome.stuck, f"could not start again: {describe(e)}"]
+                return once({"stuck": "; ".join(filter(None, why)), "told": outcome.told, "code": outcome.code})
+            if code and before == (last.read_bytes() if last.is_file() else None):
+                # it died before it could write or show anything
+                popup(TITLE, f"Daily data check: error\nCommit: {outcome.commit[:7] or 'unknown'}\n"
+                             f"Log: {folder / f'{now():%Y-%m-%d}.log'}")
+            return code
         finally:
             lock.drop()
     except BaseException as e:  # noqa: BLE001 - anything unseen would be silent under pythonw
@@ -693,16 +722,76 @@ def start_for_runs(runs, stage: str = "prod", popen=None, home: Path | None = No
     return True
 
 
-def follow_main(root: Path, home: Path) -> None:
-    """Its own worktree follows main, with current game data; no other task moves it."""
-    if under_pytest():
-        return
+class Followed(NamedTuple):
+    commit: str = ""     # what HEAD is
+    stuck: str = ""      # why it could not move to the live commit, or ""
+    moved: bool = False  # HEAD changed, so the code in memory is not the code on disk
+    told: bool = False   # the popup about an unfinished previous check was shown
+    code: str = ""       # the commit the code in memory was read at, for a restart that cannot be launched
+
+
+def head(root: Path) -> str:
     import daily_tests
-    if not daily_tests.wrong_place(Path(root), home):
-        daily_tests.checkout_main(Path(root))
-        subprocess.run([sys.executable, str(Path(root) / "tools" / "worktree_setup.py")], cwd=root, check=True,
-                       capture_output=True, timeout=daily_tests.SETUP_TIMEOUT_S)
-        daily_tests.refresh_data(Path(root), home)
+    try:
+        r = daily_tests.git(root, "rev-parse", "HEAD")
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def follow_live(root: Path, home: Path) -> Followed:
+    """Moves its own worktree to the commit live on prod, with current game data; no other task moves it.
+    Any other folder is left where it is. Never raises for a failed move: `stuck` says why."""
+    import daily_tests
+    import whats_at
+    root = Path(root)
+    before = head(root)
+    # a test moves temp folders only
+    if daily_tests.wrong_place(root, home) or (
+            under_pytest() and not root.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())):
+        return Followed(before)
+
+    def git(*args, check=True):
+        try:
+            r = daily_tests.git(root, *args)
+        except (OSError, subprocess.TimeoutExpired):
+            raise Failure(f"git {args[0]} did not run")
+        if check and r.returncode:
+            raise Failure(f"git {args[0]} failed")
+        return r
+
+    stuck, at_data = "", False
+    try:
+        try:
+            live = whats_at.read_stamp("prod")["commit"]
+        except whats_at.Unverified as e:  # its text holds the address and the system's words: only these leave it
+            got = re.search(r"answered HTTP \d+|did not answer", str(e))
+            raise Failure("the live site's build stamp could not be read" + (f" (it {got[0]})" if got else ""))
+        if git("status", "--porcelain", "--untracked-files=no").stdout.strip():
+            raise Failure("the worktree has uncommitted tracked changes")
+        if git("symbolic-ref", "-q", "HEAD", check=False).returncode == 0:
+            raise Failure("the worktree has a branch checked out")
+        git("fetch", "origin", "main")  # after reading the stamp, so the live commit is here
+        git("checkout", "--detach", live)
+        at_data = True
+        try:
+            subprocess.run([daily_tests.python_exe(), str(root / "tools" / "worktree_setup.py")], cwd=root, check=True,
+                           capture_output=True, timeout=daily_tests.SETUP_TIMEOUT_S,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            daily_tests.refresh_data(root, home)
+        except Exception:  # noqa: BLE001 - its message can name a path
+            raise Failure("the game data setup or refresh failed")
+    except Exception as e:  # noqa: BLE001 - whatever stops the move, the check still runs
+        stuck = describe(e) + ("" if at_data else "; the game data was not refreshed either")
+    after = head(root)
+    return Followed(after, stuck, after != before)
+
+
+def restart(root: Path, argv: list, followed: Followed) -> int:
+    """The same check again, by the code now on disk. Returns its exit code. The caller holds no lock."""
+    handed = json.dumps({"stuck": followed.stuck, "told": followed.told})
+    return subprocess.run([sys.executable, str(Path(root) / "tools" / "daily_data_check.py"), *argv], cwd=root,
+                          env={**os.environ, RESTARTED: handed}).returncode
 
 
 FIRST_RUN = "no baseline: checking every run this once, and recording the runs that pass"
@@ -797,21 +886,26 @@ def full_baseline(folder: Path, data: Path, checked, keep: dict, rules: set | No
     scoped_check.save_baseline(folder, before, merged)
 
 
-def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, deploy_lock, db, args) -> int:
+def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, deploy_lock, db, args,
+        handed: dict | None = None) -> int | Followed:
+    """The check. Returns its exit code, or a Followed when HEAD moved and it has to be started again."""
     global cp
     started = now()
     listed = args.listed is not None
     aside_result = listed or bool(args.rules)  # a partial check leaves the daily result alone
     log_path = folder / f"{started:%Y-%m-%d}.log"
     last = folder / ("last_runs.json" if aside_result else "last.json")
-    result = {"status": "running", "started": started.isoformat(), "log": str(log_path)}
+    followed = Followed(head(root), (handed or {}).get("stuck", ""))
+    result = {"status": "running", "started": started.isoformat(), "log": str(log_path), "commit": followed.commit}
+    before = last.read_bytes() if last.is_file() else None
     try:
         unfinished = json.loads(last.read_text(encoding="utf-8"))["status"] == "running"
     except (OSError, ValueError, KeyError, TypeError):
         unfinished = False
     if previous := previous_result(last):
         result["previous"] = previous
-    if unfinished and not aside_result:  # we hold the lock, so whatever wrote that died
+    told = unfinished and not aside_result and not (handed or {}).get("told")
+    if told:  # we hold the lock, so whatever wrote that died
         popup(TITLE, f"The previous daily data check did not finish.\nLog: {(previous or {}).get('log', 'none')}")
     scratch = cache_root / "data-check"
     failing, empty, problem, by_rule, note = [], [], "", {}, ""
@@ -840,8 +934,26 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
                 wait_for_others(home, deploy_lock, say, sleep, clock)
 
             wait()
-            if not listed:
-                follow_main(root, home)
+            if not listed and handed is None:  # a second start is already where the first one moved it
+                followed = follow_live(root, home)
+                if followed.moved:
+                    say(f"moved to {followed.commit[:7]}; starting the check again with its code")
+                    if followed.stuck:
+                        say(f"WARNING: THE MOVE DID NOT COMPLETE: {followed.stuck}")
+                    if before is None:
+                        last.unlink(missing_ok=True)
+                    else:
+                        last.write_bytes(before)
+                    return followed._replace(told=bool(told or (handed or {}).get("told")), code=result["commit"])
+                result["commit"] = followed.commit
+            say(f"Commit: {followed.commit[:7] or 'unknown'}")
+            code = (handed or {}).get("code")  # set only when the restart could not be launched
+            if code is not None:
+                say(f"WARNING: {followed.stuck}. THE CHECK'S OWN CODE IS FROM COMMIT {code[:7] or 'unknown'} "
+                    f"WHILE THE FOLDER IS AT {followed.commit[:7] or 'unknown'}.")
+            elif followed.stuck:
+                say(f"WARNING: COULD NOT MOVE TO THE LIVE COMMIT: {followed.stuck}. "
+                    f"RUNNING THE CHECK AT COMMIT {followed.commit[:7] or 'unknown'}.")
             import check_published
             cp = check_published
             entries = load_accepted(ACCEPTED)
@@ -1073,17 +1185,18 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
     prune(folder)
     shown = folder / "runs" if aside_result else folder
     shown.mkdir(exist_ok=True)
-    if verdict == "passed":
+    if verdict == "passed" or followed.stuck:  # a check that could not move is shown every time
         (shown / "shown.json").unlink(missing_ok=True)
+    if verdict == "passed" and not followed.stuck:
         return 0
     body = [f"Daily data check: {verdict}"]
     body += [x for x in (problem, note, *unchecked_lines, *remembered_lines, *site_lines) if x]
     if by_rule:
         body.append("Failing runs: " + ", ".join(f"{r} {n}" for r, n in by_rule.items()))
-    body.append(f"Log: {log_path}")
+    body += [f"Commit: {followed.commit[:7] or 'unknown'}", f"Log: {log_path}"]
     show_once(shown, [verdict, failing, re.sub(r"\d+", "N", problem), skipped, crashed, unchecked_lines],
               "\n".join(body), popup)
-    return 1
+    return 0 if verdict == "passed" else 1
 
 
 def warning_line(folder: Path, at: dt.datetime | None = None) -> str:

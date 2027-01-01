@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   Daily at 05:15 local time, hidden (pythonw from the repo folder's venv), script and working directory in the
-  daily tests worktree (latest origin/main, moved there by that task), "run as soon as possible after a scheduled
+  daily tests worktree (the check itself moves it to the commit live on prod), "run as soon as possible after a scheduled
   start is missed", one instance at a time, 2 hour limit, low priority. Runs as the current user, only while
   logged on and with a network. Creates no worktree. Paths must be absolute. Install only once the check
   passes by hand.

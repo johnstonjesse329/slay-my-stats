@@ -118,7 +118,9 @@ only inside a command line string.
 
 **Daily run.** There is no scheduled full run. `tools/daily_tests.py` can still be run by hand or scheduled with
 `tools/install_daily_tests.ps1` (`-DryRun`, `-Remove`). The daily data check moves its own worktree
-(`E:\GitHub repos\smst-daily-tests`) to `origin/main` before it runs.
+(`E:\GitHub repos\smst-daily-tests`) to the commit live on prod (the site's `build.json`) before it runs, and starts
+itself again once if that changed HEAD. If it cannot move, it checks with the code it has, says so in the log and
+shows a popup even on a pass. A check of listed runs (`--runs`, `--runs-file`) moves nothing.
 
 - **Time limits.** A full run can outlast a ten-minute foreground command, so run it in the background. Each file
   has a cap of 3x its recorded time, at least 240 s and at most 600 s (240 s with no usable time; `--cap N` applies
