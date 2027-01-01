@@ -49,6 +49,32 @@ class DataBucketLifecycle(unittest.TestCase):
         current = [r["Prefix"] for r in self.rules("prod") if "ExpirationInDays" in r]
         self.assertEqual(current, ["users/_uploads/", "analytics/snapshots/rejects/"])
 
+    def test_current_objects_expire_only_under_two_prefixes_in_every_stage(self):
+        import rejects
+        self.assertEqual(rejects.PREFIX, "analytics/snapshots/rejects/")
+        self.assertTrue(rejects.PREFIX.endswith("/"))
+        checked = []
+        for label, template in self.templates.items():
+            # Found by logical ID, not by its rules, so a changed prefix cannot hide the bucket.
+            buckets = [r["Properties"] for k, r in template["Resources"].items()
+                       if r["Type"] == "AWS::S3::Bucket" and k.startswith("DataBucket")]
+            if not buckets:
+                continue
+            self.assertEqual(len(buckets), 1, label)
+            checked.append(label)
+            prefixes = []
+            for rule in buckets[0]["LifecycleConfiguration"]["Rules"]:
+                if "ExpirationInDays" not in rule and "ExpirationDate" not in rule:
+                    continue
+                self.assertTrue(rule.get("Prefix"),
+                                f"{label}: a rule with no Prefix expires every current object: {rule}")
+                for key in ("Filter", "TagFilters", "ObjectSizeGreaterThan", "ObjectSizeLessThan"):
+                    self.assertNotIn(key, rule, f"{label}: unexpected {key} on an expiring rule: {rule}")
+                prefixes.append(rule["Prefix"])
+            self.assertEqual(sorted(prefixes), sorted(["users/_uploads/", rejects.PREFIX]), label)
+        self.assertIn("prod", checked)
+        self.assertIn("gamma", checked)
+
     def test_reject_notes_expire(self):
         import rejects
         by_prefix = {r["Prefix"]: r for r in self.rules("prod")}
