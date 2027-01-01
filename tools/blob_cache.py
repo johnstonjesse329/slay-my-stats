@@ -23,8 +23,9 @@ inside the same second as the cached one, or before a put's row has a LastModifi
 gives as its ETag is served from it, with or without `revalidate`, and with no metadata. Writes stay
 conditional against S3, and a key this process has written is never served from the copy.
 
-Without `synced`, raw/ and telemetry/ keys are read that way from <cache root>/<stage> of the two
-data buckets; other keys are not, since the copy carries no metadata.
+Without `synced` and without `revalidate`, raw/ and telemetry/ keys are read that way from
+<cache root>/<stage> of the two data buckets; other keys are not, since the copy carries no metadata.
+With `revalidate` only a folder that was passed in is read.
 
 `attach(store)` puts this behind a handler.S3Store. Call store.new_scope() before each player's work
 so the listings are fresh. coop/ writes and deletes are conditional (412), and coop/ is listed again
@@ -53,7 +54,7 @@ CACHEABLE = re.compile(r"^(?:(?:raw|telemetry)/[^/]+/[^/]+|coop/[^/]+|users/[^/_
 _LINKS = re.compile(r"^users/[^/_][^/]*/_coop\.json\.gz$")
 _SUMMARY_OR_MONTH = re.compile(r"^users/[^/_][^/]*(?:\.json\.gz|/\d{4}-\d{2}\.json\.gz)$")
 _HEADERS = ("ContentType", "ContentEncoding", "CacheControl", "ContentDisposition", "ContentLanguage")
-_STAGES = {"slay-my-stats-data": "prod", "slay-my-stats-gamma-data": "gamma"}
+STAGES = {"slay-my-stats-data": "prod", "slay-my-stats-gamma-data": "gamma"}
 _WRITE_ONCE = ("raw/", "telemetry/")  # read from the synced copy without being asked
 
 
@@ -196,8 +197,8 @@ class _Reads:
         self.revalidate = revalidate
         self.synced = Path(synced) if synced else None
         self.synced_keys = ("",)  # the key prefixes read from it
-        stage = _STAGES.get(store._bucket)
-        if self.synced is None and stage:
+        stage = STAGES.get(store._bucket)
+        if self.synced is None and stage and not revalidate:
             # a deploy runs from an export, which is told only where the blobs are
             beside = cache.root.parent if cache.root.name == "blobs" else cache_home.folder(_REPO_ROOT)
             self.synced = Path(os.environ.get("SMST_S3_CACHE") or beside) / stage

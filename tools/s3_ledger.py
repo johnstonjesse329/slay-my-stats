@@ -4,8 +4,8 @@ tools/s3_ledger.py - A record of every whole object this PC downloads from the t
 tools/install_s3_ledger.py copies this file into infra/.venv with a .pth, so every tool run by that
 Python loads it. It only records: botocore's requests and responses pass through untouched, and a
 ledger that cannot be written is ignored. A row is the time, the script's file name (no arguments),
-bucket, key, ETag and length, never any contents. repeats() names what was downloaded twice
-unchanged; tools/daily_data_check.py fails on it.
+bucket, key, ETag, LastModified and length, never any contents. repeats() names what was downloaded
+twice unchanged; tools/daily_data_check.py fails on it.
 
 Standard library only and no repo imports: the installed copy must work on its own. Importing it
 does not import botocore; it is hooked when something else first does.
@@ -16,6 +16,13 @@ import sys
 BUCKETS = ("slay-my-stats-data", "slay-my-stats-gamma-data")
 FILE = "s3_downloads.sqlite"
 ROOT_FILE = "s3_ledger_root.txt"  # beside the installed copy: the folder the ledger goes in
+
+# Read whole on purpose each time, so repeats() leaves them out.
+EXEMPT_PREFIX = "analytics/deploy/"  # deploy.py's markers (profile rebuild, art manifest), read by every deploy
+EXEMPT_KEYS = (
+    "builds/registry.json",  # builds.REGISTRY_KEY, the build registry deploy.py reads before writing to it
+    "users/_fight-demand.json.gz",  # refresh_fight_demand.KEY, the one file that tool fetches
+)
 
 
 def ledger_path():
@@ -33,7 +40,7 @@ def _connect(path):
     db = sqlite3.connect(path, timeout=10)
     db.execute("PRAGMA synchronous=OFF")
     db.execute("CREATE TABLE IF NOT EXISTS downloads (at REAL, script TEXT, bucket TEXT, key TEXT, "
-               "etag TEXT, size INTEGER)")
+               "etag TEXT, size INTEGER, modified REAL)")
     return db
 
 
@@ -50,9 +57,10 @@ def _record(params, response):
     db = _connect(path)
     try:
         with db:
-            db.execute("INSERT INTO downloads VALUES (?, ?, ?, ?, ?, ?)",
+            modified = response.get("LastModified")
+            db.execute("INSERT INTO downloads VALUES (?, ?, ?, ?, ?, ?, ?)",
                        (time.time(), script, params["Bucket"], params["Key"], response.get("ETag"),
-                        response.get("ContentLength")))
+                        response.get("ContentLength"), modified.timestamp() if modified else None))
     finally:
         db.close()
 
@@ -108,15 +116,18 @@ def hook():
 
 
 def repeats(since, path=None):
-    """The objects downloaded more than once at the same ETag, the latest time at or after `since`
-    (epoch seconds): [{"bucket", "key", "etag", "times", "scripts"}]."""
+    """The objects downloaded more than once at or after `since` (epoch seconds) with the same bucket,
+    key, ETag and LastModified, EXEMPT_PREFIX and EXEMPT_KEYS left out:
+    [{"bucket", "key", "etag", "times", "scripts"}]. Downloads before `since` are not counted."""
     path = path or ledger_path()
     if path is None or not os.path.isfile(path):
         return []
     db = _connect(str(path))
     try:
         rows = db.execute("SELECT bucket, key, etag, COUNT(*), GROUP_CONCAT(script, char(10)) FROM downloads "
-                          "GROUP BY bucket, key, etag HAVING COUNT(*) > 1 AND MAX(at) >= ?", (since,)).fetchall()
+                          "WHERE at >= ? AND substr(key, 1, ?) != ? AND key NOT IN (%s) "
+                          "GROUP BY bucket, key, etag, modified HAVING COUNT(*) > 1" % ", ".join("?" * len(EXEMPT_KEYS)),
+                          (since, len(EXEMPT_PREFIX), EXEMPT_PREFIX, *EXEMPT_KEYS)).fetchall()
     finally:
         db.close()
     return [{"bucket": b, "key": k, "etag": e, "times": n, "scripts": sorted(set(names.split("\n")))}

@@ -422,15 +422,17 @@ The rebuild tools and data snapshots use a second cache, `tools/blob_cache.py` (
 download and what they write. An object is served from it when a listing shows it unchanged, or a
 GET conditional on its ETag says so (no download).
 
-The two caches read each other: `s3_cache.py` copies an object the blob cache holds at the listed
-version, and a store behind `blob_cache.attach` reads `raw/` and `telemetry/` from the `<stage>` folder.
-Other keys are not read from that folder (it keeps no metadata), so a `users/` file mirrored there is
-downloaded once more by a blob cache tool.
+The two caches share downloads. `s3_cache.py` copies an object the blob cache holds at the listed ETag
+and size, and what it downloads from a data bucket it also keeps in the blob cache, with headers and
+metadata. A store behind `blob_cache.attach` without `revalidate` also reads `raw/` and `telemetry/` from
+the `<stage>` folder; with `revalidate` it asks S3 about every read.
 
 `python tools/install_s3_ledger.py` puts `tools/s3_ledger.py` into `infra\.venv`. Each whole GetObject on
-the two data buckets is then recorded (time, script, bucket, key, ETag, size; no contents) in
-`smst-s3-cache\s3_downloads.sqlite`. The daily data check fails when an unchanged object was downloaded
-twice in the last two days, or the installed copy is missing or differs (run the installer again).
+the two data buckets is then recorded (time, script, bucket, key, ETag, LastModified, size; no contents)
+in `smst-s3-cache\s3_downloads.sqlite`. The daily data check fails when two or more downloads made in the
+last two days have the same bucket, key, ETag and LastModified, or when the installed copy is missing or
+differs (run the installer again). Downloads older than that are not counted, and neither are
+`analytics/deploy/` markers, `builds/registry.json` or `users/_fight-demand.json.gz`.
 Tests: `infra/tests/test_pc_downloads.py`.
 
 `tools/data_backup.py take prod` snapshots a data bucket (`raw/` listed only) under

@@ -335,8 +335,8 @@ def test_a_repeated_download_fails_the_check(tmp_path):
     import s3_ledger
     db = s3_ledger._connect(str(tmp_path / "ledger" / s3_ledger.FILE))
     with db:
-        db.executemany("INSERT INTO downloads VALUES (?, ?, ?, ?, ?, ?)",
-                       [(time.time(), "one.py", ddc.BUCKET, "raw/k", "e", 1)] * 2)
+        db.executemany("INSERT INTO downloads VALUES (?, ?, ?, ?, ?, ?, ?)",
+                       [(time.time(), "one.py", ddc.BUCKET, "raw/k", "e", 1, 1.0)] * 2)
     db.close()
     rc, shown, last, _ = run(tmp_path, bucket())
     assert (rc, last["verdict"]) == (1, "failed") and "downloaded more than once, by one.py" in last["reason"]

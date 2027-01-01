@@ -43,7 +43,7 @@ An alert is shown when a rule fails for a run that
 is not one of the rule's known mistakes and that tools/daily_data_check_accepted.json does not account for, when a rule checked nothing, was
 skipped, raised or ran out of time, or when the check
 could not finish. The daily, --changed and --all checks also fail when the download ledger
-(tools/s3_ledger.py) is not installed, differs from the repo's, or shows an unchanged object downloaded twice.
+(tools/s3_ledger.py) is not installed, differs from the repo's, or shows an unchanged object downloaded twice within LEDGER_WINDOW.
 It also fails when the old upload check's test account (TEST_SLUG) is
 in the live data; nothing of that account is excepted here. The same set of failures is shown once. Only the tool's own messages are logged: any
 other exception may name an account, so its type and place only.
@@ -213,11 +213,12 @@ class Counted:
         return Noting()
 
     def get_object(self, **kw):
-        data = self._client.get_object(**kw)["Body"].read()
+        obj = self._client.get_object(**kw)
+        data = obj["Body"].read()
         with self._lock:
             self.objects += 1
             self.bytes += len(data)
-        return {"Body": io.BytesIO(data)}
+        return {**obj, "Body": io.BytesIO(data)}  # the caches keep the headers and metadata too
 
 
 def under_pytest() -> bool:

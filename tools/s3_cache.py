@@ -85,7 +85,7 @@ class ObjectCache:
         self._s3 = s3
         base = root if root is not None else os.environ.get("SMST_S3_CACHE") or DEFAULT_ROOT
         self.root = Path(base)
-        # tools/blob_cache.py's folder: what it holds is copied from there instead of downloaded
+        # tools/blob_cache.py's folder: what it holds is copied from there, what is downloaded is kept there
         self.blobs = blob_cache.BlobCache(os.environ.get(blob_cache.ENV_ROOT)
                                           or (Path(root) / "blobs" if root is not None else None))
         self.stage_dir = self.root / stage
@@ -151,7 +151,12 @@ class ObjectCache:
         return out
 
     def _download(self, key: str) -> bytes:
-        return self._client().get_object(Bucket=self.bucket, Key=key)["Body"].read()
+        obj = self._client().get_object(Bucket=self.bucket, Key=key)
+        body = obj["Body"].read()
+        # a data bucket's object goes into the blob cache too, so its readers do not download it again
+        if self.bucket in blob_cache.STAGES and "ETag" in obj and obj.get("ContentLength") == len(body):
+            self.blobs.save(self.bucket, key, body, obj)
+        return body
 
     def _held(self, key: str, etag: str, size: int):
         """The blob cache's bytes of the listed version, hash-verified, or None."""

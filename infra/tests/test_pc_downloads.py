@@ -10,16 +10,23 @@ import tempfile
 import time
 import unittest
 import unittest.mock
+from datetime import datetime, timezone
 from pathlib import Path
 
 from test_blob_cache import FakeS3  # noqa: E402  (sets sys.path)
 
 import blob_cache  # noqa: E402
+import builds  # noqa: E402
 import cache_home  # noqa: E402
 import find_unknown_ids  # noqa: E402
+import daily_data_check as ddc  # noqa: E402
+import data_backup  # noqa: E402
+import deploy  # noqa: E402
 import handler  # noqa: E402
 import install_s3_ledger  # noqa: E402
+import refresh_fight_demand  # noqa: E402
 import s3_cache  # noqa: E402
+from test_data_backup import HeaderS3  # noqa: E402
 
 TOOLS = Path(__file__).resolve().parents[2] / "tools"
 BUCKET = "slay-my-stats-data"
@@ -82,10 +89,10 @@ class CrossReadTests(Base):
             cache.sync(prefix)
         return cache
 
-    def store(self):
+    def store(self, revalidate=True):
         live = handler.S3Store.__new__(handler.S3Store)
         live._s3, live._bucket = self.s3, BUCKET
-        return blob_cache.attach(live, blob_cache.BlobCache(self.tmp / "blobs"), revalidate=True)
+        return blob_cache.attach(live, blob_cache.BlobCache(self.tmp / "blobs"), revalidate=revalidate)
 
     def test_mirror_then_store_downloads_nothing(self):
         self.mirror()
@@ -107,9 +114,50 @@ class CrossReadTests(Base):
         self.s3.set(RAW, b"raw-two")
         self.assertEqual(self.mirror().read(RAW), b"raw-two")
 
+    def copy_by_hand(self, key, body):
+        """A file in the mirror folder that the blob cache knows nothing of."""
+        path = self.tmp / "prod" / key
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body)
+
     def test_other_keys_keep_their_metadata(self):
-        self.mirror(prefixes=("users/",))
-        self.assertEqual(self.store().get(USER)[3], {"k": "v"})
+        self.copy_by_hand(USER, b"user-one")
+        self.assertEqual(self.store(revalidate=False).get(USER)[3], {"k": "v"})
+
+    def test_the_mirror_serves_a_store_that_may_use_listings(self):
+        self.copy_by_hand(RAW, b"raw-one")
+        self.assertEqual(self.store(revalidate=False).get(RAW)[0], b"raw-one")
+        self.assertEqual(self.s3.gets, 0)
+
+    def test_a_revalidating_store_asks_s3(self):
+        self.copy_by_hand(LOG, b"log-one")
+        store = self.store()
+        self.assertEqual(store.get(LOG)[0], b"log-one")
+        self.s3.set(LOG, b"log-two", {"n": "2"})
+        got = store.get(LOG)
+        self.assertEqual((got[0], got[3]), (b"log-two", {"n": "2"}))
+
+
+class MirrorFillsTheBlobCacheTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.s3 = HeaderS3()
+        self.s3.put(USER, b"month", {"write-id": "1"}, ContentType="application/json", CacheControl="no-cache")
+        self.s3.put(LOG, b"log-one")
+
+    def test_the_daily_checks_download_serves_blob_readers_and_backups(self):
+        cache = s3_cache.ObjectCache(BUCKET, "prod", prefixes=("users/", "telemetry/"), root=self.tmp,
+                                     s3=ddc.Counted(self.s3))
+        cache.sync("users/"), cache.sync("telemetry/")
+        self.assertEqual(self.s3.gets, 2)
+        blobs = blob_cache.BlobCache(self.tmp / "blobs")
+        live = handler.S3Store.__new__(handler.S3Store)
+        live._s3, live._bucket = self.s3, BUCKET
+        got = blob_cache.attach(live, blobs).get(USER)
+        self.assertEqual((got[0], got[3]), (b"month", {"write-id": "1"}))
+        self.assertEqual(blobs.row(BUCKET, USER)[4], {"ContentType": "application/json", "CacheControl": "no-cache"})
+        data_backup.take("prod", self.tmp / "snapshot", s3=self.s3, cache=blobs)
+        self.assertEqual(self.s3.gets, 2)
 
 
 class ToolTests(Base):
@@ -175,6 +223,36 @@ class LedgerTests(Base):
         self.assertEqual(ledger.repeats(start), [{"bucket": BUCKET, "key": RAW, "etag": '"e"', "times": 2,
                                                   "scripts": ["one.py", "two.py"]}])
         self.assertEqual(ledger.repeats(time.time() + 60), [])
+
+    def put_row(self, at, key=RAW, modified=1.0):
+        db = ledger._connect(str(self.path))
+        with db:
+            db.execute("INSERT INTO downloads VALUES (?, ?, ?, ?, ?, ?, ?)",
+                       (at, "deploy.py", BUCKET, key, '"e"', 3, modified))
+        db.close()
+
+    def test_only_downloads_since_then_are_counted(self):
+        self.put_row(100.0)
+        self.put_row(1000.0)
+        self.assertEqual(ledger.repeats(500), [])
+        self.put_row(1001.0)
+        self.assertEqual([r["times"] for r in ledger.repeats(500)], [2])
+
+    def test_a_new_last_modified_is_a_changed_object(self):
+        self.client.response["LastModified"] = datetime.fromtimestamp(1, timezone.utc)
+        self.get()
+        self.client.response["LastModified"] = datetime.fromtimestamp(2, timezone.utc)
+        self.get()
+        self.assertEqual(ledger.repeats(0), [])
+        self.get()
+        self.assertEqual([r["times"] for r in ledger.repeats(0)], [2])
+
+    def test_markers_read_by_every_deploy_pass(self):
+        keys = (deploy.PROFILE_REBUILD_KEY, deploy.ART_MANIFEST_KEY, builds.REGISTRY_KEY, refresh_fight_demand.KEY)
+        for key in keys:
+            self.put_row(1000.0, key)
+            self.put_row(1001.0, key)
+        self.assertEqual(ledger.repeats(0), [])
 
     def test_ranges_other_buckets_tests_and_lambda_are_not_recorded(self):
         for _ in range(2):
