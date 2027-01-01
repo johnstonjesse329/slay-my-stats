@@ -601,7 +601,8 @@ with `--bucket slay-my-stats-data` (needs AWS credentials). Each has `--dry-run`
   generated into or handed to another seat, each card once); a turn is the number the `turn0` events carry. Old
   logs have none of these keys. A full rebuild (`tools/rebuild.py`) re-reads each raw upload's own log. Copies of one
   run are combined as uploads combine them (below). Where the latest copy's log is shorter than an earlier one's and
-  that earlier copy is the same play, the latest copy is first read from the stored log, which is the fullest. Runs
+  that earlier copy is the same play, the latest copy is first read from the stored log, which is the fullest, and then
+  does not count as a shorter log. Runs
   with no raw copy need `--measured --all` to pick them up from the stored telemetry.
 - A run sent again (`handler.combine`, used by uploads and rebuilds) takes the newer copy, except that a poorer copy
   removes nothing. An older snapshot of the run changes nothing. Where both copies played the same floors the same

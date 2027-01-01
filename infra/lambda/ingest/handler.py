@@ -540,6 +540,10 @@ class Spool:
         """{ts: events of the latest copy} for runs where an earlier copy's log had more."""
         return {ts: last for ts, (last, most) in self._events.items() if last < most}
 
+    def most_events(self, ts: int) -> int:
+        """The most log events any copy of the run has."""
+        return self._events.get(ts, (0, 0))[1]
+
     def health_of(self, ts: int, events: int, otherwise: dict | None) -> dict | None:
         """The logHealth sent with the copy whose log has `events` events, `otherwise` if no copy does."""
         return self._health.get(ts, {}).get(events, otherwise)
@@ -735,10 +739,11 @@ def missing_floors(cleaned: dict, r: dict, rows: list) -> tuple[list, list]:
     return sorted(lost - gone), sorted(lost & gone)
 
 
-def _use_stored_log(store, steam_id: str, r: dict, events: int, health_of) -> None:
+def _use_stored_log(store, steam_id: str, r: dict, events: int, health_of) -> int | None:
     """Give a run whose raw copy has only `events` log events the figures of its stored log, when that
     log is fuller. It is read with health_of(its events), the logHealth of the copy it came from, which
-    stays on the run so a later re-read agrees. The log is only read."""
+    stays on the run so a later re-read agrees. The log is only read. Returns the stored log's events when
+    its figures went on the run, else None."""
     got = store.get(telemetry_key(steam_id, r["ts"]))
     if got is None:
         return
@@ -774,6 +779,7 @@ def _use_stored_log(store, steam_id: str, r: dict, events: int, health_of) -> No
         r.pop(name, None)
         if value:
             r[name] = value
+    return count
 
 
 def _run_badges(data: dict, steam_id: str) -> list | None:
@@ -3094,23 +3100,27 @@ def _rebuild_profile_once(store, steam_id: str, now: float | None = None, dry_ru
         offgame = spool.offgame()
 
         def month_runs(m, old):
-            """The month's raw copies, the latest copy of a short one reading the stored log."""
+            """(The month's raw copies, the latest copy of a short one reading the stored log; the positions
+            of those whose stored log has as many events as any raw copy of the run)."""
             runs = spool.runs(m)
             published = {r["ts"]: r.get("logHealth") for r in old}  # for a log no raw copy matches
             copies = {}  # ts -> its positions in runs
             for i, r in enumerate(runs):
                 copies.setdefault(r["ts"], []).append(i)
+            fullest = set()
             for ts, at in copies.items():
                 if ts in short and spool.latest_is_fullest_play(ts, [runs[i] for i in at]):
-                    _use_stored_log(store, steam_id, runs[at[-1]], short[ts],
-                                    lambda n: spool.health_of(ts, n, published.get(ts)))
-            return runs
+                    count = _use_stored_log(store, steam_id, runs[at[-1]], short[ts],
+                                            lambda n: spool.health_of(ts, n, published.get(ts)))
+                    if count is not None and count >= spool.most_events(ts):
+                        fullest.add(at[-1])
+            return runs, fullest
 
         def rebuilt(m, old):
             """A month's records: the published ones that stay, with the raw copies combined as uploads are."""
-            runs = month_runs(m, old)
+            runs, fullest = month_runs(m, old)
             return merge_runs([r for r in old if r["ts"] in keep or r["ts"] in no_raw], runs,
-                              spool.poorer(runs, {}))[0]
+                              spool.poorer(runs, {}) - fullest)[0]
 
         def every_month(etags=None):
             fresh = set(fresh_months)

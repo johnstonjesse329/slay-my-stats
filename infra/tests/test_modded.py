@@ -337,17 +337,23 @@ class Upload(Tables, Uploads, unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(self.send(run_, mod=mod, now=NOW + 600 * at)["held"], 1)
                 self.assertEqual((self.stored(), self.counted()), ([], 0))
-        handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 6000, lookup_name=named("Mr. Bean!"))
-        self.assertEqual((self.stored(), self.counted()), ([], 0))
+                handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 600 * at + 300,
+                                        lookup_name=named("Mr. Bean!"))
+                self.assertEqual((self.stored(), self.counted()), ([], 0))
         # a run published before the check knew better is left exactly as it was by a held copy
+        fight = (("fight0", {"enc": "ENCOUNTER.REAL", "hp": 80}), ("turn0", {}),
+                 ("hp", {"c": "enemy", "enemy": True, "d": -30}),
+                 ("hit", {"by": "P", "t": "enemy", "enemy": True, "unb": 30}), ("fight1", {}))
+        fought = {"v": 3, "log": [{"q": q, "f": 0, "t": 1, "k": k, "a": a} for q, (k, a) in enumerate(fight, 1)]}
         with mock.patch.object(modded, "run_ids", return_value=EXTRA | {"POTION.MADE_UP"}):
-            self.send(bad | {"telemetry": log(3)}, mod=True, now=NOW + 7000)
+            self.send(bad | {"telemetry": fought}, mod=True, now=NOW + 7000)
         before = self.stored()
         self.assertEqual(len(before), 1)
+        self.assertTrue(before[0].get("measured") and before[0].get("records"))
         self.assertEqual(self.send(bad, now=NOW + 7600)["held"], 1)
         self.assertEqual(self.stored(), before)
         handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 9000, lookup_name=named("Mr. Bean!"))
-        self.assertEqual(self.times(), [T])
+        self.assertEqual(self.stored(), before)
 
     def test_a_player_left_with_no_runs_leaves_the_list(self):
         none = handler.run_totals([])

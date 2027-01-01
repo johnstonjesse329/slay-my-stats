@@ -10,9 +10,21 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(REPO), str(REPO / "infra" / "lambda" / "ingest"), str(REPO / "tools"),
                 str(REPO / "tools" / "power_curve"), str(REPO / "infra" / "tests")]
 
+import fixture_ids  # noqa: E402
 import handler  # noqa: E402
 import run  # noqa: E402
 from test_ingest import NOW, STEAM_ID, MemStore, Uploads, body_of, minimal_run  # noqa: E402
+
+_IDS = fixture_ids.table("ENCOUNTER.TOAD")  # made-up ID of these fixtures
+
+
+def setUpModule():
+    _IDS.start()
+
+
+def tearDownModule():
+    _IDS.stop()
+
 
 PAL_ID = "76561198000000002"
 TS = 1700000001
