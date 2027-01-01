@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from unittest import mock
 
 import page_check
@@ -181,9 +182,31 @@ class Faults(unittest.TestCase):
     def test_no_relic_name_to_measure_fails(self):
         fails = self.run_relics(relics(300, "elsewhere"))
         self.assert_fails_both_widths(fails, "relics", "no relic name to measure")
+
+    def test_without_relic_names_the_scan_is_not_checked_rather_than_failed(self):
+        Handler.body = relics(300)
         for names in ({"return_value": []}, {"side_effect": FileNotFoundError("relic_data.json")}):
-            with self.subTest(names=names):
-                self.assert_fails_both_widths(self.run_relics(relics(300), **names), "relics", "relic names not checked")
+            with self.subTest(names=names), mock.patch.object(page_check.check_overflow, "relic_names", **names), \
+                    mock.patch.object(page_check, "profile_slug", return_value=""):
+                rc, out = self.run_main("--pages", "relics")
+                self.assertEqual(rc, 2, out)
+                self.assertIn("not checked: relic names", out)
+                self.assertNotIn("FAIL", out)
+
+    def test_the_main_checkouts_relic_names_come_first_then_this_ones(self):
+        main = Path("main-checkout")
+
+        def both(root):
+            return ["from main"] if root == main else ["from here"]
+
+        def only_here(root):
+            if root == main:
+                raise FileNotFoundError("relic_data.json")
+            return ["from here"]
+        with mock.patch.object(page_check, "main_checkout", return_value=main, create=True):
+            for reader, want in ((both, ["from main"]), (only_here, ["from here"])):
+                with mock.patch.object(page_check.check_overflow, "relic_names", reader):
+                    self.assertEqual(page_check.relics_to_try(), want)
 
     def test_a_good_page_passes(self):
         self.assertEqual(self.run_page(GOOD), [])

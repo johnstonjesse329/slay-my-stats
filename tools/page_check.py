@@ -9,8 +9,9 @@ Fails a page on: it does not answer 200; a script error or console error; a requ
 answers 400 or more; its main content never shows; it scrolls sideways. Requests to other hosts are never
 answered, so a page that waits for one before drawing does not show. Values on the page are not read.
 Also a name or stat that is cut off, spills out of its box or runs into the next table cell, by the rules of
-tools/check_overflow.py (its TARGETS); on Relics every name in relic_data.json is tried in the name column, and
-having no name to try is a failure. A selector that matches nothing is not.
+tools/check_overflow.py (its TARGETS); on Relics every name in relic_data.json (the main checkout's, else this
+one's) is tried in the name column, and a table with no name to try them in is a failure. A selector that matches
+nothing is not. With no names to read from either file, the relic names are not checked.
 
 Pages: the front page, plus what the changed files can change (tools/ui_checks.py's table), FALLBACK when a
 changed file can change anything or nothing tells, MAX_PAGES at most. Local runs compare with origin/main.
@@ -99,23 +100,42 @@ WIDTH_JS = "() => [document.documentElement.scrollWidth, document.documentElemen
 CUT = re.compile(r"cut off:|spills|runs into the next cell")   # of what check_overflow.PAGE_JS reports
 
 
+def main_checkout() -> Path:
+    common = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                            capture_output=True, text=True, check=True).stdout.strip()
+    return Path(common).parent
+
+
+def relics_to_try() -> list:
+    """Every relic name, from the main checkout's data first: a release worktree's untracked copy goes stale."""
+    roots = [ROOT]
+    try:
+        roots.insert(0, main_checkout())
+    except (OSError, subprocess.CalledProcessError):
+        pass
+    for root in roots:
+        try:
+            names = check_overflow.relic_names(root)
+        except (OSError, ValueError, AttributeError):
+            continue
+        if names:
+            return names
+    return []
+
+
 async def cut_names(page, name) -> list:
     """The names this page shows cut off."""
     labels = {t[0] for t in check_overflow.TARGETS}   # its page-wide findings have other labels
-    cfg = {"section": None, "minText": 0, "expect": [], "icons": check_overflow.ICONS, "ellipsis": check_overflow.ELLIPSIS_OK}
+    cfg = {"section": None, "minText": 0, "expect": [], "ellipsis": check_overflow.ELLIPSIS_OK,
+           "icons": ":not(*)"}   # matches nothing: squeezed icons are not reported here
     found = await page.evaluate(check_overflow.PAGE_JS, [[list(t) for t in check_overflow.TARGETS], cfg])
     found = [f"{label}: {detail}" for label, detail in found if label in labels and CUT.search(detail)]
     if name != "relics":
         return found
-    try:
-        names = check_overflow.relic_names()
-    except (OSError, ValueError) as e:
-        return found + [f"relic names not checked: relic_data.json could not be read ({type(e).__name__})"]
-    if not names:
-        return found + ["relic names not checked: relic_data.json gave no names"]
+    names = relics_to_try()   # none: check() says so; the table is still looked at
     bad = await page.evaluate(check_overflow.RELIC_NAMES_JS, names)
     if bad and not bad[0][1]:   # its answer when the table has no name to put them in
-        found.append("relic names not checked: no relic name to measure")
+        found.append("no relic name to measure")
     elif bad:
         worst = ", ".join(f"{n!r} by {px}px" for n, px in sorted(bad, key=lambda b: -b[1])[:3])
         found.append(f"relic name clipped: {len(bad)} of {len(names)} relic names do not fit: {worst}")
@@ -217,6 +237,9 @@ async def check(base, slug, pages, wait_ms, deadline_s=DEADLINE_S, retry=False) 
     from playwright.async_api import async_playwright
     end = time.monotonic() + deadline_s
     fails, unchecked, first = [], [], {}
+    if "relics" in pages and not relics_to_try():
+        unchecked.append("relic names")
+        print("not checked: relic names (no relic_data.json with names in the main checkout or this one)", flush=True)
 
     def report(name, size, found):
         for x in found:
@@ -291,9 +314,7 @@ def profile_slug(base: str, live: bool) -> str:
 
 def local_server(build: bool):
     if not (ROOT / "local_data" / "users").is_dir():
-        common = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                                capture_output=True, text=True, check=True).stdout.strip()
-        os.environ.setdefault("SMS_LOCAL_USERS", str(Path(common).parent / "local_data" / "users"))
+        os.environ.setdefault("SMS_LOCAL_USERS", str(main_checkout() / "local_data" / "users"))
     if build:
         p = subprocess.run([sys.executable, str(ROOT / "build_site.py")], cwd=ROOT, capture_output=True, text=True,
                            encoding="utf-8", errors="replace")

@@ -356,8 +356,8 @@ RELIC_NAMES_JS = r"""
 PHONE_WIDTHS = ((320, 700), (844, 390))
 
 
-def relic_names():
-    data = json.loads((ROOT / "relic_data.json").read_text(encoding="utf-8"))
+def relic_names(root=ROOT):
+    data = json.loads((root / "relic_data.json").read_text(encoding="utf-8"))
     return sorted({v["title"] for v in data.values() if v.get("title")})
 
 
