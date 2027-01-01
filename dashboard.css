@@ -4049,6 +4049,9 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 .ram-act, .ram-run { background: var(--inset); border-radius: var(--r-inset); padding: 8px 14px; }
 .ram-run { order: -1; display: inline-flex; align-items: center; gap: 0.35rem; font-size: var(--fs-fig); }
 .ram-run .keep-bars { height: 18px; }
+/* A badge with a rating card to scroll to is a button; one without stays a plain chip. */
+:where(button.ram-act, button.ram-run) { border: 0; font: inherit; color: inherit; cursor: pointer; }
+button.ram-act:hover, button.ram-run:hover { background: var(--raise); }
 .ram-word { font-weight: 700; }
 .ram-word.behind { color: var(--loss-text); }
 .ram-word.meeting { color: var(--gold); }
