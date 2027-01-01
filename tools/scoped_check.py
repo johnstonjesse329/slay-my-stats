@@ -302,16 +302,17 @@ def place_scoped(index: dict, data: Path, folder: Path, chosen: dict, link) -> N
 
 # -- what one run adds --------------------------------------------------------
 
-def _contribute(folder: Path, slug, accounts: list, wanted: set, rules: set) -> dict:
+def _contribute(*args) -> dict:
+    import check_published as cp
+    with cp.once_per_copy():
+        return _contributions_of(*args)
+
+
+def _contributions_of(folder: Path, slug, accounts: list, wanted: set, rules: set) -> dict:
     """{ts: {rule: value}} of one player's published runs, by the rules' own partial functions."""
     import check_published as cp
     from number_checks.base import Player
 
-    with cp.once_per_copy():
-        return _contributions_of(cp, Player, folder, slug, accounts, wanted, rules)
-
-
-def _contributions_of(cp, Player, folder: Path, slug, accounts: list, wanted: set, rules: set) -> dict:
     pubs = dict(cp.published_runs(folder, slug)) if slug else {}
     copies, account_of = {}, {}
     for account in sorted(accounts):
