@@ -56,6 +56,9 @@ writes the clean marker when no profile is left. undo after that marks it owed a
 --journal puts back every profile's parser and "built" stamp and the known-ID table that stamp moved,
 each only where it still holds what stamp wrote.
 
+The nightly job's files are not patched. verify fails when one still lists a removed run, and apply and
+verify name each one built before the apply as stale until that job runs.
+
 Exit 0: done or clean. 1: refused, stopped or differences found. 2: could not run.
 """
 from __future__ import annotations
@@ -89,6 +92,9 @@ BUCKET_DATA = ("users/", "raw/", "ids/", "coop/", "telemetry/")
 # Written by the nightly job and by upload results that expire; the patch writes none of them.
 NOT_OURS = ("users/_uploads/", "users/_fight-demand.json.gz", "users/_showcase.json.gz",
             "users/_op-runs.json.gz", "users/_hall.json.gz", "users/_versions.json.gz")
+# What the nightly job builds from the runs; after a patch each is old until that job runs again.
+NIGHTLY = ("users/_showcase.json.gz", "users/_op-runs.json.gz", "users/_hall.json.gz",
+           "users/_fight-demand.json.gz", "mod/v1/pack.json.gz")
 
 
 class Stop(Exception):
@@ -1044,6 +1050,37 @@ def verify(store, manifest, stamped=False, seen=None) -> list[str]:
     return out
 
 
+def _names(doc, runs) -> bool:
+    """Whether any row anywhere in `doc` is one of `runs`, {(slug, ts)}."""
+    if isinstance(doc, dict):
+        return (doc.get("slug"), doc.get("ts")) in runs or any(_names(v, runs) for v in doc.values())
+    return isinstance(doc, list) and any(_names(v, runs) for v in doc)
+
+
+def nightly(store, manifest) -> tuple[list[str], list[str]]:
+    """(files still listing a removed run, files built before the apply). The apply's time is when the
+    patched month files were last written; a later write only makes a file count as old for longer."""
+    ops = manifest["ops"]
+    if not ops:
+        return [], []
+    _scope(store)
+    times = lambda key: dict(store.list_modified(key)).get(key)
+    applied = [times(handler.month_key(s, m)) or times(handler.blob_key(s)) for s, m in _by_month(ops)]
+    applied = float("inf") if None in applied else max(applied)
+    removed = {(o["slug"], o["ts"]) for o in ops if o["new"] is None}
+    listed, old = [], []
+    for key in NIGHTLY:
+        got = store.get(key)
+        if got is None:
+            continue
+        doc = handler._unpack(got[0])
+        if _names(doc, removed):
+            listed.append(f"stale: {key} still lists a removed run")
+        elif not (doc.get("built") or times(key)) > applied:
+            old.append(f"stale until the nightly job runs: {key}")
+    return listed, old
+
+
 def _marker_gate(store, manifest, known: str) -> tuple | None:
     """(S3 client, marker ETag, inputs to write, or None when already written) for stamp's write of the
     deploy's rebuild marker (tools/deploy.py); None without a bucket or a parser change. Refuses unless
@@ -1231,6 +1268,8 @@ def main(argv=None) -> int:
             if args.command == "apply":
                 apply(store, manifest, args.journal)
                 print("applied; run verify")
+                for line in sum(nightly(store, manifest), []):
+                    print(line)
             elif args.command == "stamp":
                 moved, left, marked = stamp(store, manifest, args.journal)
                 print(f"stamped {moved}, left for a rebuild {left}; known-ID table recorded; "
@@ -1243,7 +1282,11 @@ def main(argv=None) -> int:
                 return 1 if left else 0
             else:
                 found = verify(store, manifest)
+                listed, old = nightly(store, manifest)
+                found += listed
                 print(compare_runs.redacted("\n".join(found)) or "verified")
+                for line in old:
+                    print(line)
                 return 1 if found else 0
     except Stop as e:
         print(compare_runs.redacted(str(e)))

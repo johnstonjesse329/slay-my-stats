@@ -530,6 +530,46 @@ class PatchRuns(unittest.TestCase):
         self.assertEqual(patch_runs.verify(self.store, manifest),
                          [f"not as planned: {handler.STATS_KEY}", f"stale: {handler.STATS_KEY}"])
 
+    @parked
+    def test_the_nightly_files_are_reported_until_rebuilt(self):
+        real = handler.unknown_ids  # the filter holds B, so a removal is what the code rebuilds
+        self.start(patch.object(handler, "unknown_ids", lambda record, *a, **k:
+                                {"CARD.PLANTED"} if record["start_time"] == B else real(record, *a, **k)))
+        self.start(patch.object(patch_runs.compare_runs, "missing_inputs", return_value=[]))
+        manifest = self.manifest([{"slug": self.slug, "ts": A, "set": {"planted": 1}},
+                                  {"slug": self.slug, "ts": B, "remove": True}])
+        path = self.folder / "m.json"
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+
+        def put(key, doc):
+            got = self.store.get(key)
+            self.store.put(key, handler._pack(doc), {}, got[2] if got else None)
+
+        def run(command, *extra):
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                code = patch_runs.main([command, "--data", str(self.folder / "data"), "--manifest", str(path), *extra])
+            return code, out.getvalue()
+
+        for key in patch_runs.NIGHTLY:
+            put(key, {"built": 1})
+        code, out = run("apply", "--stage", "test", "--journal", str(self.journal))
+        self.assertEqual(code, 0)
+        for key in patch_runs.NIGHTLY:
+            self.assertIn(f"stale until the nightly job runs: {key}", out)
+        code, out = run("verify")
+        self.assertEqual(code, 0)
+        for key in patch_runs.NIGHTLY:
+            self.assertIn(f"stale until the nightly job runs: {key}", out)
+        for key in patch_runs.NIGHTLY:  # rebuilt after the apply
+            put(key, {"built": 4_000_000_000})
+        self.assertEqual(run("verify"), (0, "verified\n"))
+        hall = "users/_hall.json.gz"  # a removed run still listed fails, however new the file is
+        put(hall, {"built": 4_000_000_000, "feats": {"x": [{"slug": self.slug, "ts": B}]}})
+        code, out = run("verify")
+        self.assertEqual(code, 1)
+        self.assertIn(f"stale: {hall} still lists a removed run", out)
+
     def test_the_command_line_plans_applies_and_verifies(self):
         data, ops, manifest = str(self.folder / "data"), self.folder / "ops.json", str(self.folder / "m.json")
         ops.write_text(json.dumps(self.items()))
