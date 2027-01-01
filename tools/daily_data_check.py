@@ -86,6 +86,7 @@ import install_s3_ledger  # noqa: E402
 import run_lock  # noqa: E402
 import not_judged  # noqa: E402
 import scoped_check  # noqa: E402
+import step_meter  # noqa: E402
 from daily_tests import default_popup, previous_result, write_json  # noqa: E402
 
 cp = None  # check_published, imported only once the daily tests and any deploy are done with the worktree
@@ -515,7 +516,8 @@ def fetch_data(s3, cache_root, work, name, started, say, wait, timings=None, **s
         data = work / f"{name}-{n}"
         s3.deploy_seen = False
         began = time.monotonic()
-        aside = download(s3, cache_root, data, started, **source)
+        with step_meter.step(say, "download"):
+            aside = download(s3, cache_root, data, started, **source)
         if timings is not None:
             timings["download"] += time.monotonic() - began
         s3.look()
@@ -548,7 +550,8 @@ def check(s3, db, work: Path, cache_root: Path, started: dt.datetime, say, worke
     def judge(data, names):
         nonlocal left
         began = time.monotonic()
-        result = cp.check(data, None, names, None, workers, max(left, 0), None, keep)
+        with step_meter.step(say, "rules"):
+            result = cp.check(data, None, names, None, workers, max(left, 0), None, keep)
         left -= time.monotonic() - began
         return result
 
@@ -831,8 +834,9 @@ def scoped(s3, db, work: Path, cache_root: Path, started: dt.datetime, say, work
         if "votes" in cp.BY_NAME and args.listed is None:
             write_votes(db, data, say)
         etags = json.loads((data / "etags.json").read_text(encoding="utf-8"))
-        result = scoped_check.judge(folder, work / f"judged-{attempt}", data, etags, baseline, args.listed,
-                                    workers, link, say, daily, deadline)
+        with step_meter.step(say, "rules"):
+            result = scoped_check.judge(folder, work / f"judged-{attempt}", data, etags, baseline, args.listed,
+                                        workers, link, say, daily, deadline)
         if attempt == TOTALS_RETRIES or not aside or not any(
                 f["rule"] in scoped_check.STORED for f in cp.failures(result["found"])):
             return result, aside
@@ -1172,9 +1176,10 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
                     (baseline or {}).get("judged", {}), ran, checked, scoped_check.rule_hashes(ran),
                     scoped_check.data_stamp(full), started.date().isoformat())
             if mode == "all" and (passing or not rules):
-                full_baseline(folder, sorted(work.glob("first-*"))[-1], checked, keep, rules, workers, bad, broken,
-                              failed_rules, judged_on, failed_stored,
-                              failed_nameless, failed_empty, shares)
+                with step_meter.step(say, "baseline"):
+                    full_baseline(folder, sorted(work.glob("first-*"))[-1], checked, keep, rules, workers, bad, broken,
+                                  failed_rules, judged_on, failed_stored,
+                                  failed_nameless, failed_empty, shares)
                 say("baseline stored" if rules is None else "baseline moved for these rules")
             elif mode == "all" and baseline is not None:  # --rules that did not pass moves nothing else
                 baseline.update(failed_rules=failed_rules, judged=judged_on, failed_stored=failed_stored,
@@ -1211,7 +1216,8 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
                                             for k, v in looked.items()}, bad, broken)
                 # a total this check could not compare stays to be compared
                 index["recheck_totals"] |= bool(judged["stale_stored"])
-                scoped_check.save_baseline(folder, index, contribs)
+                with step_meter.step(say, "baseline"):
+                    scoped_check.save_baseline(folder, index, contribs)
                 say("baseline stored")
         except BaseException as e:  # noqa: BLE001 - SystemExit too: check_published raises it
             problem = f"could not finish: {describe(e)}"
