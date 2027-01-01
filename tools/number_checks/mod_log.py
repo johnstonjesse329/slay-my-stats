@@ -436,15 +436,15 @@ def entry_trim(run, fight, floor, seat, at):
     return None
 
 
-def breakdown_short(run, fight, floor, taken, shown=()):
+def breakdown_short(run, fight, floor, taken, cut=0):
     """Whether a solo row's arrived-and-blocked breakdown, built on `taken`, misses damage the run file counts
     for the floor: the game adds self-inflicted HP loss to damage_taken and leaves overkill out. Damage every
     receipt of the log adds up to is not a miss; nor is the HP a self-inflicted killing blow removed, HP lost
     before the fight or HP drops logged after it, but anything left over is.
-    `shown` holds the floor's figure as the log's HP changes account for it (lost around the fight)."""
+    `cut` is the HP taken as the room opened; it and the HP the fight opened short of are the same loss, counted once."""
     stats = run.nodes[floor - 1].get("player_stats") or []
     want = stats[run.seat].get("damage_taken") if run.seat < len(stats) else None
-    if type(want) is not int or type(taken) is not int or want in shown:
+    if type(want) is not int or type(taken) is not int:
         return False
     own = sum(whole(e["a"].get("unb")) for e in fight.events
               if e.get("k") == "recv" and e["a"].get("t") == "P" and e["a"].get("by") == "P")
@@ -468,8 +468,8 @@ def breakdown_short(run, fight, floor, taken, shown=()):
     if base <= 0 or want in (received, received - overkill):
         return False
     entering, opened = _file_hp_entering(run, floor), _fight_hp_entering(fight, run.seat)
-    if entering is not None and type(opened) is int:  # HP lost on the floor before the fight began
-        base -= max(entering - opened, 0)
+    # HP lost on the floor before the fight began
+    base -= max(cut, entering - opened if entering is not None and type(opened) is int else 0)
     # HP drops logged after the fight closed
     base += sum(min(whole(e["a"].get("d")), 0) for e in fight.after
                 if e.get("k") == "hp" and e["a"].get("c") == "P")
@@ -493,7 +493,7 @@ def rule_taken(run):
             unjudged.append("the log names no seats")
             continue
         stats = run.nodes[floor - 1].get("player_stats") or []
-        seen, around = None, set()
+        seen, opening = None, 0
         for seat in range(size):
             at = seat if size > 1 else run.seat
             want = stats[at].get("damage_taken") if at < len(stats) else None
@@ -511,6 +511,7 @@ def rule_taken(run):
                     break
             before = entry_trim(run, fight, floor, seat, at) or before
             lost = s["lost"][seat] + before
+            opening = before
             after, seen = 0, {s["lost"][seat], lost, lost - s["final"].get(seat, 0),
                               s["lost"][seat] - s["final"].get(seat, 0)}
             for e in fight.after:
@@ -521,8 +522,6 @@ def rule_taken(run):
             if want and not any(e.get("k") == "hp" for e in fight.events):
                 unjudged.append("the fight's log holds no HP events")
                 continue
-            # Floor figures the HP changes place around the fight; these can excuse the breakdown below.
-            around = seen - {s["lost"][run.seat]} if size == 1 else set()
             # Some logs hold no HP change of the player at all, yet open and close on the HP.
             if size == 1 and fight.closed and not any(
                     e.get("k") == "hp" and e["a"].get("c") == "P" for e in fight.events):
@@ -547,9 +546,9 @@ def rule_taken(run):
             bad += differs(f"measured floor {floor} taken", row.get("taken"), sum(s["taken"]))
         if not partial or "enemyTurns" in row:
             bad += differs(f"measured floor {floor} enemyTurns", row.get("enemyTurns"), turns)
-        # Not the fight's own loss, and not the HP it opened and closed on: a total says nothing about the
-        # hits the breakdown is built from.
-        short = size == 1 and breakdown_short(run, fight, floor, row.get("taken"), around)
+        # Only the HP lost outside the fight comes off the gap: a floor total the HP changes add up to says nothing
+        # about the hits the breakdown is built from.
+        short = size == 1 and breakdown_short(run, fight, floor, row.get("taken"), opening)
         if short and "arrived" not in row:
             pass
         elif short and row.get("taken") == sum(s["taken"]):  # a wrong `taken` is reported as that instead

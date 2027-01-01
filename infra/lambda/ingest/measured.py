@@ -652,12 +652,12 @@ def withheld_fights(raw_events, fights, log_health, last_is_final):
     return out
 
 
-def damage_short(fight, events, node, before=()):
+def damage_short(fight, events, node, before=(), cap=None):
     """Whether the log misses damage the run file counts for this floor, so what arrived and was blocked
     would come out too low. The game adds every HP the player loses to the floor's damage_taken, self-inflicted
     included and overkill left out (CreatureCmd.Damage: DamageTaken += UnblockedDamage). Damage that the log does
     hold, or that was lost outside the fight, is not a miss. `before` is what was logged since the last fight ended,
-    ahead of this one's fight0."""
+    ahead of this one's fight0; `cap` is the max HP the floor was entered with."""
     want = node.get("dmg")
     if want is None:
         return False
@@ -669,8 +669,10 @@ def damage_short(fight, events, node, before=()):
     if want in (received, received - fight["overkill"]):  # every receipt, some outside the fight's turns
         return False
     # HP lost on the floor before the fight began
+    entry = 0
     if fight["hp0"] is not None and node.get("hpBefore") is not None:
-        base -= max(node["hpBefore"] - fight["hp0"], 0)
+        entry = max(node["hpBefore"] - fight["hp0"], 0)
+        base -= entry
     # HP drops logged after the fight closed
     closed = next((i for i, (k, _) in enumerate(args) if k == "fight1"), len(args))
     base += sum(min(a.get("d") or 0, 0) for k, a in args[closed:] if k == "hp" and a.get("c") == "P")
@@ -686,13 +688,16 @@ def damage_short(fight, events, node, before=()):
             if blow.get("by") == "P" and not answered:
                 base -= blow.get("unb") or 0
             blow = None
-    # A loss as the room opens (Terminal's max HP cut) is logged ahead of fight0, under the floor before, and a
-    # heal beside it hides it from the HP: the last HP change there excuses a gap of exactly its size.
+    # A max HP cut as the room opens (Terminal) is logged ahead of fight0, under the floor before, and a heal beside
+    # it can hide it from the HP. The last HP change there counts when it is such a cut: it leaves the player exactly
+    # that far under the max HP the floor was entered with, and it is not the HP the floor before ended on (that
+    # was the room before). What the HP already showed is not excused twice.
     opening = next((e for e in reversed(before)
                     if e.get("k") == "hp" and (e.get("a") or {}).get("c") == "P"), None)
-    if base > 0 and opening and events[0].get("f", 0) - opening.get("f", 0) in (0, 1) \
-            and (opening["a"].get("d") or 0) == -base:
-        return False
+    if base > 0 and opening and cap is not None and events[0].get("f", 0) - opening.get("f", 0) in (0, 1):
+        cut, hp = -(opening["a"].get("d") or 0), opening["a"].get("hp")
+        if hp == cap - cut and hp != node.get("hpBefore") and base == cut - entry:
+            return False
     return base > 0
 
 
@@ -776,6 +781,7 @@ def measured(log, timeline, *, run=None, build=None, log_health=None, cut=None, 
     for f, previous in zip(derived["fights"], [head, *logged]):
         end = next((i + 1 for i, e in enumerate(previous) if e.get("k") == "fight1"), 0)
         earlier[id(f)] = previous[end:]
+    caps = {n["floor"] + 1: n.get("maxHp") for n in timeline or []}  # by the floor entered next
     aligned = align(dt.eligible_fights(derived["fights"]), timeline or [])
     combats = [n["floor"] for n in timeline or [] if n.get("turns") or str(n.get("enc") or "").startswith("ENCOUNTER.")]
     final = dt.eligible_fights(derived["fights"])[-1:]
@@ -819,8 +825,8 @@ def measured(log, timeline, *, run=None, build=None, log_health=None, cut=None, 
             before = logged[0] + [e for f in logged[1][:i] for e in f]
             same, read = agreed_numbers(projected, before, versions, costs, build=build, junk=junk,
                                                 seat=(run or {}).get("partySlot"))
-            if "arrived" in same and any(damage_short(one, version, node, earlier[id(fight)])
-                                          for one, version in read):
+            if "arrived" in same and any(damage_short(one, version, node, earlier[id(fight)],
+                                                      caps.get(node["floor"])) for one, version in read):
                 same.pop("arrived")
             if not same:
                 if unsettled_floors is not None:
@@ -833,7 +839,8 @@ def measured(log, timeline, *, run=None, build=None, log_health=None, cut=None, 
                     for k, v in floor_numbers(fight, costs).items()})
         row.update(fight.get("partyNumbers", {}))
         row.update(fight.get("resources", {}))
-        if not (run or {}).get("mp") and damage_short(fight, segments[id(fight)], node, earlier[id(fight)]):
+        if not (run or {}).get("mp") and damage_short(
+                fight, segments[id(fight)], node, earlier[id(fight)], caps.get(node["floor"])):
             row.pop("arrived")
         rows.append(row if table else _strip_unknown(row))
     return rows

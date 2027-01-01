@@ -1293,7 +1293,10 @@ class DerivationVersionGuard(unittest.TestCase):
     # measured(withheld_floors=) only reports which floors were withheld: no row, record or cut reads differently.
     # Parser 40 (unsettled fights, "arrived" over a log that misses damage) rebuilds from raw uploads every upload with a
     # fight log (scope "line_contains telemetry", the only uploads with rows), so the version stays 5.
-    PINNED_AT = (5, "09074f09692f68ced4623ad0c14fdcfdc0962d3985f69ed443b00747978a322c")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
+    # The max HP cut ahead of a fight excusing a gap (measured.damage_short) shows "arrived" differently in 6 of 1834
+    # stored runs with logs against b7718eb, all covered by parser 40's rebuild, so the version stays 5. Counted with:
+    # python tools/arrived_diff.py D:/SlayMyStats/patch-v2/live-data b7718eb
+    PINNED_AT = (5, "58789b00a57872c0e0c08573555edff319a6143f74511c24da9e8855d8351914")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
 
     def digest(self):
         import hashlib

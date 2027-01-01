@@ -578,7 +578,7 @@ def test_a_breakdown_published_over_a_log_that_misses_damage_fails():
 
 
 def test_what_was_lost_outside_the_fight_excuses_only_that_much():
-    def short(taken, before=0, closed=True, after=(), blow=False, file_damage=0, row=None):
+    def short(taken, before=0, closed=True, after=(), blow=False, file_damage=0, row=None, cut=0):
         events = [("fight0", {"enc": ENC, "hp": 50}),
                   ("snap", {"creatures": [{"you": True, "hp": 50}]}),
                   ("recv", {"by": "Nibbit", "t": "P", "unb": taken, "blk": 0})]
@@ -591,10 +591,13 @@ def test_what_was_lost_outside_the_fight_excuses_only_that_much():
         source["map_point_history"][0].insert(0, {"player_stats": [{"current_hp": 50 + before, "max_hp": 80}]})
         source["map_point_history"][0][1]["player_stats"][0]["damage_taken"] = file_damage
         run = cp.Run(solo_page(), source, 0, cp.facts_of(events, 0, source, source), None, raw_log=events)
-        return mod_log.breakdown_short(run, fight, 2, row or taken)
+        return mod_log.breakdown_short(run, fight, 2, row or taken, cut)
 
     assert not short(6, before=5, closed=False, file_damage=11)
     assert short(6, before=1, file_damage=16)
+    # the cut as the room opened and the HP the fight opened short of are one loss
+    assert not short(6, cut=5, file_damage=11)
+    assert short(6, before=5, cut=5, file_damage=16)
     assert not short(6, after=[("hp", {"c": "P", "d": -4, "hp": 40})], file_damage=10)
     assert not short(6, closed=False, blow=True, file_damage=10)
     assert short(6, closed=False, blow=True, file_damage=19)
@@ -602,6 +605,20 @@ def test_what_was_lost_outside_the_fight_excuses_only_that_much():
     again = [("hit", {"by": "Nibbit", "t": "P", "unb": 5, "ovk": 8}), ("die", {"c": "P"})]
     assert not short(6, closed=False, after=again, blow=True, file_damage=15, row=19)
     assert short(6, closed=False, after=again, blow=True, file_damage=17, row=19)
+
+
+def test_the_hp_taken_as_the_room_opened_excuses_only_itself():
+    events = [(e["f"], e["k"], e["a"]) for e in solo_events()]
+    del events[next(i for i, (_, k, a) in enumerate(events) if k == "hit" and a.get("t") == "P")]  # the log misses a hit, though its HP changes still add up
+    events.insert(0, (0, "hp", {"c": "P", "d": -1, "hp": 65}))
+    events = numbered(events)
+    source = doc(1)
+    stats = source["map_point_history"][0][0]["player_stats"][0]
+    stats.update(damage_taken=stats["damage_taken"] + 1, max_hp_lost=1)
+    page = solo_page()
+    page["measured"][0].update(taken=0, arrived=0.0, incomingBySlot=[{"taken": 0, "blocked": 0}])
+    run = cp.Run(page, source, 0, cp.facts_of(events, 0, source, source), None, raw_log=events)
+    assert any("misses damage" in field for field, _, _ in mod_log.rule_taken(run)[1])
 
 
 def test_a_floor_listed_as_unsettled_must_be_one_the_log_cannot_settle():
