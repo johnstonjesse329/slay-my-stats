@@ -7,8 +7,9 @@
 
 The daily check (no arguments) judges the runs that are new, changed or still failing by the rules that judge
 one run, runs every site-wide rule over every run, and compares every stored total, each time. It checks every
-run by every rule instead, saying why, when there is no baseline or when any rule's hash moved (its code, or
-an input or game data file it reads).
+run by every rule only when there is no baseline. A rule whose hash moved (the code it runs, or an input or game
+data file it reads) is run over every run, and its stored figures are worked out again; it takes the new hash once
+it has given an answer.
 
 --changed and --runs are the scoped checks for after a patch (tools/scoped_check.py): the files of other runs are
 not opened, and a site-wide rule that cannot be scoped is named as not run; each of their reports names the
@@ -799,20 +800,24 @@ FIRST_RUN = "no baseline: checking every run this once, and recording the runs t
 
 def why_full(baseline) -> str:
     """Why the daily check has to check every run, or "" when it need not."""
-    if baseline is None:
-        return FIRST_RUN
-    moved = sorted(n for n, h in scoped_check.rule_hashes(cp.BY_NAME).items() if baseline["hashes"].get(n) != h)
+    return FIRST_RUN if baseline is None else ""
+
+
+def why_again(baseline) -> str:
+    """Which rules the daily check runs over every run because their hash moved, or ""."""
+    moved = sorted(scoped_check.moved_rules(baseline, scoped_check.rule_hashes(cp.BY_NAME)))
     if not moved:
         return ""
     named = "; ".join(f"{n} ({scoped_check.why_stale(n, baseline)})" for n in moved[:5])
     more = f" and {len(moved) - 5} more" if len(moved) > 5 else ""
-    return f"checking every run: rules changed since the last full check: {named}{more}"
+    return f"checking these rules over every run, as they changed: {named}{more}"
 
 
 def scoped(s3, db, work: Path, cache_root: Path, started: dt.datetime, say, workers: int, wait, sleep,
            folder: Path, baseline, args, daily: bool = False) -> tuple:
     """(judge's result, the runs set aside). Totals that fail with runs set aside are judged again."""
     source = {}
+    deadline = time.monotonic() + BUDGET_S  # for what is run over every run because its code moved
     if args.stage != "prod":
         import deploy
         source = {"bucket": deploy.DATA_BUCKETS[args.stage], "stage": args.stage}
@@ -822,7 +827,7 @@ def scoped(s3, db, work: Path, cache_root: Path, started: dt.datetime, say, work
             write_votes(db, data, say)
         etags = json.loads((data / "etags.json").read_text(encoding="utf-8"))
         result = scoped_check.judge(folder, work / f"judged-{attempt}", data, etags, baseline, args.listed,
-                                    workers, link, say, daily)
+                                    workers, link, say, daily, deadline)
         if attempt == TOTALS_RETRIES or not aside or not any(
                 f["rule"] in scoped_check.STORED for f in cp.failures(result["found"])):
             return result, aside
@@ -972,8 +977,13 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
                 mode = "all"
                 say(why)
                 scoped_check.open_rule_cache(folder, read=False)
+            rerun = why_again(baseline) if mode == "daily" else ""
+            if rerun:
+                say(rerun)
+            for line in scoped_check.unsure_lines():
+                say(line)
             free = free_commit_gb()
-            workers, wanted = fit_workers(workers, mode == "all", free), workers
+            workers, wanted = fit_workers(workers, mode == "all" or bool(rerun), free), workers
             if free is not None:
                 say(f"{free:.1f} GB of memory free, {workers} of {wanted} workers")
             shutil.rmtree(scratch, ignore_errors=True)  # a run that died left its folder
@@ -1029,6 +1039,15 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
             # a per-run or build-wide rule a full check found checking nothing: the daily check does not look
             # again, so it stays failing until a full check clears it
             failed_empty = dict((judged["index"] if judged else baseline or {}).get("failed_empty", {}))
+            # the rules run again because they changed, that gave an answer: only these take the new hash
+            rejudged: set = set()
+            if judged:
+                lost = {k[1] for k in checked if isinstance(k, tuple) and k[0] in (cp.SKIPPED, cp.CRASHED,
+                                                                                  cp.UNFINISHED)}
+                rejudged = judged["changed_rules"] - lost - set(judged["unpassed"]) - set(empty)
+                if judged["changed_rules"] & set(scoped_check.TALLIED) - rejudged:
+                    rejudged -= set(scoped_check.TALLIED)
+                failed_empty = {n: d for n, d in failed_empty.items() if n not in rejudged}
             if judged:
                 empty = sorted({*empty, *(n for n in failed_empty if n in cp.BY_NAME)})
             else:
@@ -1149,15 +1168,24 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
                         scoped_check.move(index["agg"], name, ts, contribs[name].pop(ts), -1, judged["owned"])
                     scoped_check.forget(index, name, ts)
                 index["seconds"] = baseline["seconds"]
-                # a rule's hash moves only with --all: until then older runs are not checked by it
-                index["hashes"] = baseline["hashes"]
+                # a rule's hash moves only once it has judged every run. A rejected one must match no code, not even
+                # the old: runs recorded now lack its figures, so reverting the change must still rebuild it
+                index["hashes"] = {**baseline["hashes"], **dict.fromkeys(judged["changed_rules"] - rejudged, "rejected"),
+                                   **{n: judged["hashes"][n] for n in rejudged}}
+                index["sources"] = {**baseline.get("sources", {}), **scoped_check.rule_sources(rejudged)}
+                index["failed_empty"] = failed_empty
                 index["failed_rules"] = failed_rules
                 index["failed_stored"] = failed_stored
                 index["failed_nameless"] = failed_nameless
                 index["judged"] = scoped_check.judged_as(index.get("judged", {}), judged["again"], checked,
                                                          judged["hashes"], judged["stamp"], started.date().isoformat())
+                # a player's failure from a rule run over every run holds all their runs, as in a full check
+                looked = {k: set(v) for k, v in judged["chosen"].items()}
+                for f in bad:
+                    if f["ts"] is None and f["rule"] in judged["changed_rules"] and f["run"] in index["players"]:
+                        looked[f["run"]] = scoped_check.all_runs(index["players"][f["run"]])
                 scoped_check.settle(index, {k: {ts for ts in v if (k, ts) not in aside}
-                                            for k, v in judged["chosen"].items()}, bad, broken)
+                                            for k, v in looked.items()}, bad, broken)
                 # a total this check could not compare stays to be compared
                 index["recheck_totals"] |= bool(judged["stale_stored"])
                 scoped_check.save_baseline(folder, index, contribs)

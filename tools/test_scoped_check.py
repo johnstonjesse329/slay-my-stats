@@ -601,7 +601,7 @@ def test_the_daily_check_without_a_baseline_checks_every_run(tmp_path):
     assert (rc, result["mode"]) == (0, "all") and ddc.FIRST_RUN in text and "baseline stored" in text, text
 
 
-def test_the_daily_check_checks_every_run_when_a_rule_hash_moved(tmp_path, monkeypatch):
+def test_the_daily_check_runs_a_moved_rule_over_every_run(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / "made_up.json").write_text("1", encoding="utf-8")
@@ -612,9 +612,10 @@ def test_the_daily_check_checks_every_run_when_a_rule_hash_moved(tmp_path, monke
     baseline(tmp_path, bucket())
     (repo / "made_up.json").write_text("22", encoding="utf-8")
     rc, result, _, text, opened = run(tmp_path, bucket(), bare=True)
-    assert (rc, result["mode"]) == (0, "all") and opened, text
-    assert "rules changed since the last full check: hp_entering (input file changed: made_up.json)" in text, text
-    assert run(tmp_path, bucket(), bare=True)[1]["mode"] == "daily"
+    assert (rc, result["mode"]) == (0, "daily") and opened, text
+    assert "checking these rules over every run, as they changed: hp_entering (input file changed: made_up.json)" \
+        in text, text
+    assert "checking these rules" not in run(tmp_path, bucket(), bare=True)[3]  # its new hash was stored
 
 
 @pytest.mark.parametrize("free, says", [(4.6, "3 of 6 workers"), (3.6, "1 of 6 workers"), (64.0, "6 of 6 workers")])
@@ -798,15 +799,15 @@ def test_a_kept_rule_hash_saves_the_code_walk_and_moves_with_the_code(tmp_path, 
 
     try:
         first, walked = check()
-        assert walked == 1
+        assert walked == 2  # the rule's own code and the shared harness
         assert check() == (first, 0)
-        assert check(read=False) == (first, 1)  # a full check works it out again
+        assert check(read=False) == (first, 2)  # a full check works it out again
         helper.write_text("LIMIT = 22\n", encoding="utf-8")  # code the rule uses, in another file
         second_hash, walked = check()
-        assert second_hash != first and walked == 1
+        assert second_hash != first and walked == 2
         (tmp_path / "data.json").write_text("22", encoding="utf-8")
         third_hash, walked = check()
-        assert third_hash != second_hash and walked == 1
+        assert third_hash != second_hash and walked == 2
     finally:
         scoped_check._parts_file = None
 
@@ -848,3 +849,210 @@ def test_a_rule_that_checked_too_little_in_a_full_check_stays_failing(tmp_path, 
     least(0)
     assert run(tmp_path, bucket(), "--all")[0] == 0
     assert run(tmp_path, bucket(), bare=True)[0] == 0
+
+
+# -- a change rechecks only what it affects -----------------------------------
+
+REAL_RULES = list(cp.RULES)  # before the fixture narrows them
+
+
+def lax_rule(run):
+    """hp_entering before a fix: it finds nothing."""
+    return 1, []
+
+
+def broken_rule(run):
+    raise RuntimeError("made up")
+
+
+def with_fn(monkeypatch, name, fn):
+    rule = replace(cp.BY_NAME[name], fn=fn)
+    monkeypatch.setattr(cp, "RULES", [rule if r.name == name else r for r in cp.RULES])
+    monkeypatch.setitem(cp.BY_NAME, name, rule)
+
+
+def stored(tmp_path):
+    return scoped_check.load_baseline(folder(tmp_path))
+
+
+def test_a_changed_rule_catches_an_old_wrong_number_as_a_full_check_does(tmp_path, monkeypatch):
+    objects = bucket(second(), old={**made.page(), "timeline": second(wrong=True)["timeline"]})
+    real = cp.BY_NAME["hp_entering"].fn
+    with_fn(monkeypatch, "hp_entering", lax_rule)
+    baseline(tmp_path, objects)
+    old_hash = stored(tmp_path)["hashes"]["hp_entering"]
+    with_fn(monkeypatch, "hp_entering", real)
+    rc, result, _, text, opened = run(tmp_path, objects, bare=True)
+    assert (rc, result["mode"], result["failures_by_rule"]) == (1, "daily", {"hp_entering": 1}), text
+    assert opened and "checking these rules over every run, as they changed: hp_entering (" in text, text
+    (again,) = [x for x in text.splitlines() if x.startswith("running ")]
+    assert "hp_entering" in again and "deck" not in again and "identity" not in again, again
+    assert stored(tmp_path)["hashes"]["hp_entering"] != old_hash
+    rc, result, _, text, _ = run(tmp_path, objects, bare=True)  # the failing run is remembered
+    assert (rc, result["failures_by_rule"]) == (1, {"hp_entering": 1}) and "judged 1 runs" in text, text
+    assert run(tmp_path, objects, "--all")[1]["failures_by_rule"] == result["failures_by_rule"]
+
+
+def test_a_changed_rule_that_crashes_stays_moved(tmp_path, monkeypatch):
+    real = cp.BY_NAME["hp_entering"].fn
+    baseline(tmp_path, bucket())
+    with_fn(monkeypatch, "hp_entering", broken_rule)
+    for _ in range(2):  # rerun each time until it answers
+        rc, _, _, text, _ = run(tmp_path, bucket(), bare=True)
+        assert rc == 1 and "checking these rules over every run" in text, text
+        assert stored(tmp_path)["hashes"]["hp_entering"] == "rejected"
+    with_fn(monkeypatch, "hp_entering", real)
+    assert run(tmp_path, bucket(), bare=True)[0] == 0
+
+
+def test_a_moved_stored_rule_has_its_figures_rebuilt_over_every_run(tmp_path):
+    baseline(tmp_path, bucket(second()))
+    good = stored(tmp_path)
+    bad = {**good, "hashes": {**good["hashes"], "site_totals": "old"}, "agg": {**good["agg"], "site_totals": {}}}
+    scoped_check.save_baseline(folder(tmp_path), bad, {})
+    rc, _, _, text, _ = run(tmp_path, bucket(second()), bare=True)
+    assert rc == 0 and "checking these rules over every run, as they changed: site_totals" in text, text
+    assert stored(tmp_path)["agg"]["site_totals"] == good["agg"]["site_totals"]
+    assert stored(tmp_path)["hashes"]["site_totals"] == good["hashes"]["site_totals"]
+
+
+def made_repo(tmp_path, monkeypatch, files):
+    """A made-up repo whose rules are the functions of rules.py, listing every file of parser/."""
+    import importlib.util
+    monkeypatch.setattr(scoped_check, "ROOT", tmp_path)
+    (tmp_path / "parser").mkdir()
+    for name, text in files.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("made_up_rules", tmp_path / "rules.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    def hashes():
+        scoped_check._module.cache_clear()
+        scoped_check._refs.cache_clear()
+        scoped_check._parts.clear()
+        return {n: scoped_check.rule_hash(cp.Rule(n, "x", "y", getattr(module, n), needs=("parser/*.py",)))
+                for n in ("first", "second")}
+
+    def moved(name, text):
+        before = hashes()
+        (tmp_path / name).write_text(text, encoding="utf-8")
+        return {n for n, h in hashes().items() if before[n] != h}
+
+    return moved
+
+
+PARSED = {"rules.py": "def first(run):\n    from parser.one import helper\n    return helper()\n\n"
+                      "def second(run):\n    return 'parser/script.py'\n",
+          "parser/one.py": "def helper():\n    return 1\n\ndef unused():\n    return 1\n",
+          "parser/script.py": "print(1)\n",
+          "parser/wording.py": "TEXT = 'a'\n"}
+
+
+def test_a_helper_of_one_rule_moves_that_rule_only(tmp_path, monkeypatch):
+    moved = made_repo(tmp_path, monkeypatch, PARSED)
+    # the helper is imported inside the function, the script is used by its path
+    assert moved("parser/one.py", PARSED["parser/one.py"].replace("return 1", "return 2", 1)) == {"first"}
+    assert moved("parser/script.py", "print(2)\n") == {"second"}
+
+
+def test_wording_no_rule_runs_moves_nothing(tmp_path, monkeypatch):
+    moved = made_repo(tmp_path, monkeypatch, PARSED)
+    assert moved("parser/wording.py", "TEXT = 'b'\n") == set()
+
+
+def test_what_the_real_rules_count(monkeypatch):
+    from number_checks import registry
+    monkeypatch.setattr(cp, "RULES", REAL_RULES)
+    monkeypatch.setattr(cp, "BY_NAME", {r.name: r for r in REAL_RULES})
+    stamp, counted = scoped_check._code_stamp(), {}
+    for rule in REAL_RULES:
+        _, inputs, _, code, _ = scoped_check._rule_parts(rule, stamp)
+        counted[rule.name] = set(inputs) | {Path(f).relative_to(scoped_check.ROOT).as_posix() for f in code
+                                            if Path(f).is_relative_to(scoped_check.ROOT)}
+    ingest = "infra/lambda/ingest/"
+    for name in ("digest_html", "rejects", "known_mods"):
+        assert not [r for r, files in counted.items() if f"{ingest}{name}.py" in files], name
+    assert registry.needs_of(REAL_RULES[0])  # what check_published --changed goes by is not narrowed
+    for rule, file in (("debuff_list", ingest + "measured.py"), ("page_partners", "build_site.py"),
+                       ("gold_balance", "tools/number_checks/balance_exceptions.json"),
+                       ("hp_balance", "tools/number_checks/balance_exceptions.json"),
+                       ("page_run", "run.py"), ("deck", "run.py")):
+        assert file in counted[rule], (rule, file)
+
+
+def moved_tally(tmp_path, monkeypatch):
+    """A baseline holding a made-up tally under an old hash of shop_replay."""
+    monkeypatch.setattr(scoped_check, "TALLIED", ("hp_entering",))
+    monkeypatch.setattr(scoped_check, "tallies", lambda keep: {})
+    baseline(tmp_path, bucket())
+    good = stored(tmp_path)
+    runs = scoped_check.load_contrib(folder(tmp_path), made.SLUG)
+    runs = {ts: {**v, "tally": {("made", "up"): 1}} for ts, v in runs.items()}
+    good.update(hashes={**good["hashes"], "hp_entering": "old"}, agg={**good["agg"], "tally": {("made", "up"): 1}})
+    scoped_check.save_baseline(folder(tmp_path), good, {made.SLUG: runs})
+    return runs
+
+
+def few(run):
+    return 0, []
+
+
+@pytest.mark.parametrize("how", ["crash", "under_least", "timeout"])
+def test_a_rejected_rerun_keeps_the_stored_figures_and_hash(tmp_path, monkeypatch, how):
+    runs = moved_tally(tmp_path, monkeypatch)
+    if how == "timeout":
+        monkeypatch.setattr(ddc, "BUDGET_S", 0)
+    else:
+        with_fn(monkeypatch, "hp_entering", broken_rule if how == "crash" else few)
+    assert run(tmp_path, bucket(), bare=True)[0] == 1
+    after = stored(tmp_path)
+    assert after["hashes"]["hp_entering"] == "rejected" and after["agg"]["tally"] == {("made", "up"): 1}
+    assert scoped_check.load_contrib(folder(tmp_path), made.SLUG) == runs
+
+
+def test_a_run_added_while_a_rerun_was_rejected_is_counted_after_a_revert(tmp_path, monkeypatch):
+    def tallying(run):
+        run.tally["made up"] += 1
+        return 1, []
+
+    monkeypatch.setattr(scoped_check, "TALLIED", ("hp_entering",))
+    with_fn(monkeypatch, "hp_entering", tallying)
+    baseline(tmp_path, bucket())
+    with_fn(monkeypatch, "hp_entering", few)
+    assert run(tmp_path, bucket(second()), bare=True)[0] == 1
+    with_fn(monkeypatch, "hp_entering", tallying)
+    assert run(tmp_path, bucket(second()), bare=True)[0] == 0
+    install_ledger(tmp_path / "full")
+    assert run(tmp_path / "full", bucket(second()), "--all")[0] == 0
+    daily, full = stored(tmp_path), stored(tmp_path / "full")
+    assert daily["agg"]["tally"] == full["agg"]["tally"]
+    assert (scoped_check.load_contrib(folder(tmp_path), made.SLUG)
+            == scoped_check.load_contrib(folder(tmp_path / "full"), made.SLUG))
+
+
+def test_every_binding_of_a_name_and_every_setting_moves_the_hash(tmp_path, monkeypatch):
+    source = ("FAST = True\nif FAST:\n    def helper():\n        return 1\n"
+              "else:\n    def helper():\n        return 2\n\ndef rule(run):\n    return helper()\n")
+
+    def code(text):
+        (tmp_path / "branches.py").write_text(text, encoding="utf-8")
+        scoped_check._module.cache_clear()
+        scoped_check._refs.cache_clear()
+        return sorted(scoped_check.closure(tmp_path / "branches.py", ["rule"]).values())
+
+    first = code(source)
+    assert code(source.replace("return 1", "return 3")) != first
+    assert code(source.replace("if FAST:", "if not FAST:")) != first
+    rule = cp.BY_NAME["hp_entering"]
+    changes = ({"least": 5}, {"log": True}, {"relies": ("deck",)}, {"compared": (("a", "b", 1),)})
+    assert len({scoped_check._settings(replace(rule, **c)) for c in ({}, *changes)}) == 5
+    assert scoped_check.rule_hash(rule) != scoped_check.rule_hash(replace(rule, least=5))
+
+
+def test_a_child_python_counts_what_it_imports(tmp_path, monkeypatch):
+    moved = made_repo(tmp_path, monkeypatch, {
+        **PARSED, "parser/child.py": "X = 1\n", "rules.py":
+        "import subprocess\nimport sys\n\ndef first(run):\n    code = 'import parser.child'\n"
+        "    return subprocess.run([sys.executable, '-c', code])\n\ndef second(run):\n    return 1\n"})
+    assert moved("parser/child.py", "X = 2\n") == {"first"}
