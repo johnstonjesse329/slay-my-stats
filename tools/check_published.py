@@ -1194,6 +1194,48 @@ class Run:
         self.timeline = pub.get("timeline") or []
         self.fight_nodes = [i for i, n in enumerate(self.nodes) if n.get("map_point_type") in ("elite", "boss")]
 
+    def same_play_copies(self):
+        """The copies of this run the site's kept record can draw on, in upload order (handler.combine): an
+        older snapshot of what is kept changes nothing, whenever it came, and a copy that played another way
+        starts over."""
+        result = lambda doc: (bool(doc.get("win")), bool(doc.get("was_abandoned")))
+        out, kept = [], None
+        for doc in self.copies:
+            if doc != self.doc and why_unpublishable(doc):
+                continue
+            if kept is not None:
+                old, new = floors_played(kept), floors_played(doc)
+                shared = min(len(old), len(new))
+                if old[:shared] != new[:shared] or len(old) == len(new) and result(kept) != result(doc):
+                    out = []
+                elif len(new) < len(old):
+                    continue
+            out.append(doc)
+            kept = doc
+        return out if self.doc in out else [self.doc]
+
+    def carried(self, name, ids):
+        """{entry id: the entries} of one of the mod's lists over same_play_copies, as the site keeps them
+        (handler._union): for each id, the copy with the most published rows, the later upload on a tie."""
+        out = {}
+        for doc in self.same_play_copies():
+            for key, entries in _grouped(doc, name, ids).items():
+                if _published_rows(name, entries) >= _published_rows(name, out.get(key, ())):
+                    out[key] = entries
+        return out
+
+    def help_every(self, every):
+        """The page's helpEvery, where `every(doc)` is one copy's own: a copy without it keeps the earlier
+        one's only when it also takes help rows from it (handler.combine)."""
+        out, shown = {}, False
+        for doc in self.same_play_copies():
+            ours = _grouped(doc, "help", ("kind", "floor"))
+            taken = [k for k, v in out.items()
+                     if _published_rows("help", v) > _published_rows("help", ours.get(k, ()))]
+            shown = bool(every(doc) or taken and shown)
+            out = {**out, **ours, **{k: out[k] for k in taken}}
+        return shown
+
     def peak_unjudged(self):
         """Why this run's damageInTurn and overkillTotal cannot be judged by their parser 36 meaning, or None."""
         needed = int(os.environ.get("CHECK_PEAK_PARSER") or PEAK_PARSER)
@@ -2629,6 +2671,23 @@ def rule_damage_leader(run):
     return 1, [] if published == expected else [(f"badges {DAMAGE_LEADER}", published, expected)]
 
 
+def _grouped(doc, name, ids):
+    out = defaultdict(list)
+    for e in _mod_list(doc, name):
+        out[tuple(e.get(k) for k in ids)].append(e)
+    return out
+
+
+def _published_rows(name, entries):
+    """How many rows the site makes of one id's logged entries: a shop visit is one row per screen asked on
+    that offered a card, at least one (run._merge_shop_repeats); the rest are counted as logged."""
+    if not entries or name != "help" or entries[0].get("kind") != "shop":
+        return len(entries)
+    offers = lambda e: any(re.fullmatch(r"CARD\.[A-Z0-9_]{1,60}", str(o.get("id") if isinstance(o, dict) else o))
+                           for o in (e.get("options") if isinstance(e.get("options"), list) else []))
+    return max(1, sum(e.get("asked") is not False and offers(e) for e in entries))
+
+
 def _mod_list(doc, key):
     mod = doc.get("slay_my_stats_mod")
     listed = mod.get(key) if isinstance(mod, dict) else None
@@ -2661,19 +2720,11 @@ def _finished_fight(log):
 
 def rule_copies_kept(run):
     """A poorer copy of a run removed nothing: what a copy with the same floors gives is on the page."""
-    mine = floors_played(run.doc)  # judged on every run: one owed nothing passes
-    result = lambda doc: (bool(doc.get("win")), bool(doc.get("was_abandoned")))
-    # a snapshot sent after the published copy changed nothing, so it owes the page nothing
-    at = run.copies.index(run.doc) if run.doc in run.copies else len(run.copies)
-    late = [d for d in run.copies[at + 1:] if stops_short(d, run.doc)]
-
-    def same(doc):
-        floors = floors_played(doc)
-        return (not why_unpublishable(doc) and doc not in late and floors == mine[:len(floors)]
-                and (len(floors) < len(mine) or result(doc) == result(run.doc)))
+    copies = run.same_play_copies()  # judged on every run: one owed nothing passes
+    same = lambda doc: doc in copies and not why_unpublishable(doc)
     bad = [(field, "none", "a copy of this run lists them")
            for field, gives in (("help", _gives_help), ("maps", _gives_map))
-           if not run.pub.get(field) and any(gives(d) and same(d) for d in run.copies)]
+           if not run.pub.get(field) and any(gives(d) for d in copies if same(d))]
     if not any(run.pub.get(k) for k in ("measured", "records", "logCut", "logUnsettled")) \
             and any(same(doc) and _finished_fight(packed.unpack()) for doc, packed in run.uploaded):
         bad.append(("measured, records, logCut", "none", "a log of this run has a finished fight"))

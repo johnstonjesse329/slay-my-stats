@@ -9,10 +9,9 @@ tools/patch_runs.py -- change listed stored run records in place, without a rebu
     python tools/patch_runs.py stamp  --data F --stage S --manifest m.json --journal DIR
     python tools/patch_runs.py undo   --data F --stage S --manifest m.json --journal DIR
 
-This version corrects stored runs for a parser change, from a tools/compare_runs.py --out list only. Removals,
-"set"/"unset" run lists and telemetry/ writes are refused, by plan and by apply, undo, verify and stamp on a
-manifest (_version_one). The code for them stays, switched off by FULL_VERSION, which only the tests turn on; what
-is said of them below applies to that code.
+Corrects stored runs for a parser change from a tools/compare_runs.py --out list, and removes runs or sets
+fields from a reviewed list, writing telemetry/ where needed. FULL_VERSION = False refuses all but the
+compare list (_version_one).
 
 F is a folder copy of the data store; --bucket NAME instead of --data works on S3 (reads go through
 tools/blob_cache.py; apply, stamp and undo then also need --confirm-write). An object the synced copy of the
@@ -23,6 +22,10 @@ tools/compare_runs.py; then --compare is not needed. The full version also takes
 [fields to drop], and then --compare gives the comparison. The tool never picks runs. A listed record the raw
 uploads alone do not give (figures a later copy wiped) is accepted when the replay that also reads that run's
 stored log gives it.
+
+{"slug", "ts", "exclude": "<reason>"} in the list accounts for a run the comparison lists as different but that
+must not change: plan records and prints the reason, apply leaves the record alone, and verify fails unless it
+is as plan saw it. It needs --compare.
 
 plan writes only the manifest. It takes "no other run differs" from the comparison, and refuses when the
 code or game data differs from what was compared, a compared upload is gone, or a stored record changed
@@ -53,6 +56,9 @@ writes the clean marker when no profile is left. undo after that marks it owed a
 --journal puts back every profile's parser and "built" stamp and the known-ID table that stamp moved,
 each only where it still holds what stamp wrote.
 
+The nightly job's files are not patched. apply and verify fail when one still lists a removed run, and
+name each one built before the apply as stale until that job runs.
+
 Exit 0: done or clean. 1: refused, stopped or differences found. 2: could not run.
 """
 from __future__ import annotations
@@ -79,13 +85,16 @@ import rebuild_scope  # noqa: E402
 import shared_dir_store  # noqa: E402
 import worktree_setup  # noqa: E402
 
-FULL_VERSION = False  # test-only switch; see _version_one
+FULL_VERSION = True  # False refuses everything but a compare list; see _version_one
 TRIES = 5
 TOTALS = (handler.STATS_KEY, handler.ACTS_KEY)
 BUCKET_DATA = ("users/", "raw/", "ids/", "coop/", "telemetry/")
 # Written by the nightly job and by upload results that expire; the patch writes none of them.
 NOT_OURS = ("users/_uploads/", "users/_fight-demand.json.gz", "users/_showcase.json.gz",
             "users/_op-runs.json.gz", "users/_hall.json.gz", "users/_versions.json.gz")
+# What the nightly job builds from the runs; after a patch each is old until that job runs again.
+NIGHTLY = ("users/_showcase.json.gz", "users/_op-runs.json.gz", "users/_hall.json.gz",
+           "users/_fight-demand.json.gz", "mod/v1/pack.json.gz")
 
 
 class Stop(Exception):
@@ -665,6 +674,20 @@ def _target(item: dict, live) -> dict | None:
 def plan(store, items: list, stage: str, old_parser: int, baseline: dict, compare: dict, old_check=None) -> dict:
     """The manifest for `items`; writes nothing. old_check(store, steam_id, slug) -> differences under the
     old parser, for a player with uploads the baseline lacks; without it they are refused."""
+    excluded, listed = [], []
+    for i in items:
+        (excluded if "exclude" in i else listed).append(i)
+    differing = {(d["slug"], d["ts"]) for d in (compare.get("differences", ()) if isinstance(compare, dict) else ())
+                 if "exclude" not in d}
+    for i in excluded:
+        name = f"{i['slug']} {i['ts']}"
+        if not isinstance(i["exclude"], str) or not i["exclude"].strip():
+            raise Stop(f"{name}: an exclusion needs a reason")
+        if {"set", "unset", "remove", "change"} & i.keys():
+            raise Stop(f"{name}: an excluded run cannot also be changed")
+        if (i["slug"], i["ts"]) not in differing:
+            raise Stop(f"{name}: excluded but not a difference in the comparison")
+    items, every = listed, items
     from_compare = all("change" in i for i in items)
     _version_one(items, from_compare)
     if not isinstance(compare, dict) or "covered" not in compare:
@@ -675,9 +698,10 @@ def plan(store, items: list, stage: str, old_parser: int, baseline: dict, compar
         raise Stop("the comparison did not rebuild every player")
     players = {slug: sid for sid, slug in rebuild_profiles._players(store).items()}
     wanted = {(i["slug"], i["ts"]): i for i in items}
-    if not wanted or len(wanted) != len(items):
+    skip = {(i["slug"], i["ts"]) for i in excluded}
+    if not every or len(wanted.keys() | skip) != len(every):
         raise Stop("the list is empty or names a run twice")
-    unknown = sorted({s for s, _ in wanted} - players.keys())
+    unknown = sorted({s for s, _ in wanted.keys() | skip} - players.keys())
     if unknown:
         raise Stop(f"no such player: {', '.join(unknown)}")
     gone = sorted(compare["covered"].keys() - players.keys())
@@ -708,8 +732,9 @@ def plan(store, items: list, stage: str, old_parser: int, baseline: dict, compar
         if len(problems) > before:
             continue
         mine = {ts for s, ts in wanted if s == slug}
+        left_out = {ts for s, ts in skip if s == slug}
         for d in compare["differences"]:
-            if d["slug"] == slug and d["ts"] not in mine and d["ts"] not in fresh:
+            if d["slug"] == slug and d["ts"] not in mine | left_out and d["ts"] not in fresh:
                 problems.append(f"{slug} {d['ts']}: differs but is not listed")
         missing = sum(h not in known for h in here)
         unbaselined += missing
@@ -736,7 +761,7 @@ def plan(store, items: list, stage: str, old_parser: int, baseline: dict, compar
                 source.put(key, handler._pack(log), {}, source.etag(key))  # the replays read it, as after apply
         _, new, filtered = recompute(source, steam_id, slug, [here[h] for h in chosen], ids=ids)
         for d in compare_runs.differences(slug, old, new):
-            if d["ts"] in fresh and d["ts"] not in mine:
+            if d["ts"] in fresh and d["ts"] not in mine | left_out:
                 problems.append(f"{slug} {d['ts']}: differs but is not listed")
         if not mine:
             continue
@@ -804,7 +829,7 @@ def plan(store, items: list, stage: str, old_parser: int, baseline: dict, compar
     index = {p["slug"]: _digest(p) for p in (_doc(after, handler.INDEX_KEY) or {}).get("players", [])}
     manifest = {"from_compare": from_compare, "code": compare["code"], "destination": getattr(store, "_bucket", None), "built": built,
                 "updated": updated, "records": records_now, "index": index, "stored_log": stored_log, "stage": stage, "old_parser": old_parser, "parser": handler.run.PARSER_VERSION,
-                "unbaselined": unbaselined, "ops": ops, "replay": replay, "parsers": parsers,
+                "unbaselined": unbaselined, "ops": ops, "excluded": excluded, "replay": replay, "parsers": parsers,
                 "objects": objects, "after": written, "summaries": summaries,
                 "totals": {"stored": _counts(store), "after": _counts(after)}}
     manifest = json.loads(json.dumps(manifest))  # digest what a reader of the file gets
@@ -826,7 +851,8 @@ def summary_lines(store, manifest) -> list[str]:
             f"{size / 1e6:.2f} MB, uploads replayed {sum(map(len, manifest['replay'].values()))}, "
             f"uploads outside the baseline {manifest['unbaselined']}",
             f"derived files changed: {len(manifest['after'].keys() - keys)}",
-            f"totals stored {manifest['totals']['stored']}", f"totals after  {manifest['totals']['after']}"]
+            f"totals stored {manifest['totals']['stored']}", f"totals after  {manifest['totals']['after']}",
+            *(compare_runs.redacted(f"excluded {e['slug']} {e['ts']}: {e['exclude']}") for e in manifest["excluded"])]
 
 
 def _parsed(store, keys, steam_id) -> tuple[dict, set]:
@@ -931,6 +957,11 @@ def verify(store, manifest, stamped=False, seen=None) -> list[str]:
         seen.update({slug: store.etag(handler.blob_key(slug)) for slug in rebuild_profiles._players(store).values()})
     out = [f"{o['slug']} {o['ts']}: not patched" for o in ops
            if record_hash(_live(_month_runs(store, o["slug"], handler.month_of(o["ts"])), o)) != o["new_hash"]]
+    for e in manifest.get("excluded", ()):
+        runs = _month_runs(store, e["slug"], handler.month_of(e["ts"]))
+        have = sorted(record_hash(r) for r in runs if r["ts"] == e["ts"])
+        if have != manifest["records"].get(e["slug"], {}).get(str(e["ts"]), []):
+            out.append(f"{e['slug']} {e['ts']}: the excluded record changed since plan")
     sids = {slug: sid for sid, slug in rebuild_profiles._players(store).items()}
     out += [f"{o['slug']} {o['ts']}: the log is not restored" for o in ops if "log" in o
             and _events(_doc(store, handler.telemetry_key(sids[o["slug"]], o["ts"]))) < _events(o["log"])]
@@ -1017,6 +1048,37 @@ def verify(store, manifest, stamped=False, seen=None) -> list[str]:
     out += [f"stale: {k}" for k in keys if k in TOTALS
             and not (touched and _untied(_doc(store, k)) == _untied(_doc(counted, k)))]
     return out
+
+
+def _names(doc, runs) -> bool:
+    """Whether any row anywhere in `doc` is one of `runs`, {(slug, ts)}."""
+    if isinstance(doc, dict):
+        return (doc.get("slug"), doc.get("ts")) in runs or any(_names(v, runs) for v in doc.values())
+    return isinstance(doc, list) and any(_names(v, runs) for v in doc)
+
+
+def nightly(store, manifest) -> tuple[list[str], list[str]]:
+    """(files still listing a removed run, files built before the apply). The apply's time is when the
+    patched month files were last written; a later write only makes a file count as old for longer."""
+    ops = manifest["ops"]
+    if not ops:
+        return [], []
+    _scope(store)
+    times = lambda key: dict(store.list_modified(key)).get(key)
+    applied = [times(handler.month_key(s, m)) or times(handler.blob_key(s)) for s, m in _by_month(ops)]
+    applied = float("inf") if None in applied else max(applied)
+    removed = {(o["slug"], o["ts"]) for o in ops if o["new"] is None}
+    listed, old = [], []
+    for key in NIGHTLY:
+        got = store.get(key)
+        if got is None:
+            continue
+        doc = handler._unpack(got[0])
+        if _names(doc, removed):
+            listed.append(f"stale: {key} still lists a removed run")
+        elif not (doc.get("built") or times(key)) > applied:
+            old.append(f"stale until the nightly job runs: {key}")
+    return listed, old
 
 
 def _marker_gate(store, manifest, known: str) -> tuple | None:
@@ -1206,6 +1268,10 @@ def main(argv=None) -> int:
             if args.command == "apply":
                 apply(store, manifest, args.journal)
                 print("applied; run verify")
+                listed, old = nightly(store, manifest)
+                for line in listed + old:
+                    print(line)
+                return 1 if listed else 0
             elif args.command == "stamp":
                 moved, left, marked = stamp(store, manifest, args.journal)
                 print(f"stamped {moved}, left for a rebuild {left}; known-ID table recorded; "
@@ -1218,7 +1284,11 @@ def main(argv=None) -> int:
                 return 1 if left else 0
             else:
                 found = verify(store, manifest)
+                listed, old = nightly(store, manifest)
+                found += listed
                 print(compare_runs.redacted("\n".join(found)) or "verified")
+                for line in old:
+                    print(line)
                 return 1 if found else 0
     except Stop as e:
         print(compare_runs.redacted(str(e)))

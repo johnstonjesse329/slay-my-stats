@@ -192,7 +192,7 @@ def test_a_right_page_passes_every_rule(party):
     results = judge(party)
     assert {name: (bad, unjudged) for name, (_, bad, unjudged) in results.items() if bad or unjudged} == {}
     nothing = {name for name, (n, _, _) in results.items() if not n}
-    assert nothing == ({"log_support"} if party == 1 else set())
+    assert nothing == {"log_unsettled"} | ({"log_support"} if party == 1 else set())
 
 
 ROW, REC = ("measured", 0), ("records",)
@@ -465,18 +465,30 @@ def test_rows_a_shorter_log_replaced_are_labelled():
     still_new(run, rule, field, published, expected)
 
 
-@pytest.mark.parametrize("kind,shown,happened", [
-    ("rest", "SMITH", {"rest_site_choices": ["HEAL"]}),
-    ("event", "E.pages.A.options.ONE", {"event_choices": [{"title": {"key": "E.pages.A.options.TWO.title"}}]})])
-def test_a_first_click_the_run_file_contradicts_is_labelled(kind, shown, happened):
-    options = ["SMITH", "HEAL"] if kind == "rest" else ["E.pages.A.options.ONE", "E.pages.A.options.TWO"]
+def _events_happened(*names):
+    return {"event_choices": [{"title": {"key": f"E.pages.A.options.{n}.title"}} for n in names]}
+
+
+EVENT_OPTIONS = [f"E.pages.A.options.{n}" for n in ("ONE", "TWO", "THREE")]
+
+
+@pytest.mark.parametrize("kind,options,shown,happened,excused", [
+    ("rest", ["SMITH", "HEAL", "DIG"], "SMITH", {"rest_site_choices": ["HEAL", "DIG"]}, True),
+    ("event", EVENT_OPTIONS, EVENT_OPTIONS[0], _events_happened("TWO", "THREE"), True),
+    # one other option: the site takes it, so a row still showing the click is stale
+    ("rest", ["SMITH", "HEAL"], "SMITH", {"rest_site_choices": ["HEAL"]}, False),
+    ("event", EVENT_OPTIONS, EVENT_OPTIONS[0], _events_happened("TWO"), False),
+    ("event", ["BIG_MUSHROOM", "FRAGRANT_MUSHROOM"], "BIG_MUSHROOM", _events_happened("FRAGRANT_MUSHROOM"), False),
+    ("ancient", ["PRISMATIC_GEM", "SEA_GLASS"], "PRISMATIC_GEM", {"ancient_choice": [
+        {"TextKey": "NECROBINDER", "title": {"key": "SEA_GLASS.NECROBINDER.title"}, "was_chosen": True}]}, False)])
+def test_a_first_click_the_run_file_contradicts_is_labelled(kind, options, shown, happened, excused):
     source = doc(1)
     source["map_point_history"][0][0]["player_stats"][0].update(happened)
     source["slay_my_stats_mod"]["help"] = [{"kind": kind, "floor": 1, "options": options, "taken": shown}]
     pub = {**solo_page(), "help": [{"kind": kind, "floor": 1, "options": options, "taken": shown}]}
     run, rule, rows = labels("help_taken", pub, source, solo_events())
     (field, published, expected, known), = rows
-    assert known.startswith("the mod keeps the first option")
+    assert known.startswith("the mod keeps the first option") if excused else known is None
     still_new(run, rule, field, published, expected)
 
 
@@ -548,6 +560,19 @@ def test_a_log_with_no_hp_change_of_the_player_is_judged_by_the_hp_it_opens_and_
         assert any("HP lost" in field for field, _, _ in mod_log.rule_taken(run)[1]) is failed
 
 
+def test_the_hp_a_fight_opens_and_closes_on_does_not_vouch_for_the_breakdown():
+    events = [(e["f"], e["k"], e["a"]) for e in solo_events() if not (e["k"] == "hp" and e["a"]["c"] == "P")
+              and not (e["k"] == "recv" and e["a"].get("t") == "P")]
+    events[0] = (0, "fight0", {"enc": ENC, "hp": 66})
+    events[-1] = (0, "fight1", {"hp": 41})
+    events = numbered(events)
+    source = doc(1)
+    source["map_point_history"][0][0]["player_stats"][0]["damage_taken"] = 25
+    page = solo_page()
+    run = cp.Run(page, source, 0, cp.facts_of(events, 0, source, source), None, raw_log=events)
+    assert any("misses damage" in field for field, _, _ in mod_log.rule_taken(run)[1])
+
+
 def test_a_breakdown_published_over_a_log_that_misses_damage_fails():
     events = numbered([(e["f"], e["k"], e["a"]) for e in solo_events()])
     source = doc(1)
@@ -565,7 +590,7 @@ def test_a_breakdown_published_over_a_log_that_misses_damage_fails():
 
 
 def test_what_was_lost_outside_the_fight_excuses_only_that_much():
-    def short(taken, before=0, closed=True, after=(), blow=False, file_damage=0):
+    def short(taken, before=0, closed=True, after=(), blow=False, file_damage=0, row=None, cut=0):
         events = [("fight0", {"enc": ENC, "hp": 50}),
                   ("snap", {"creatures": [{"you": True, "hp": 50}]}),
                   ("recv", {"by": "Nibbit", "t": "P", "unb": taken, "blk": 0})]
@@ -578,13 +603,55 @@ def test_what_was_lost_outside_the_fight_excuses_only_that_much():
         source["map_point_history"][0].insert(0, {"player_stats": [{"current_hp": 50 + before, "max_hp": 80}]})
         source["map_point_history"][0][1]["player_stats"][0]["damage_taken"] = file_damage
         run = cp.Run(solo_page(), source, 0, cp.facts_of(events, 0, source, source), None, raw_log=events)
-        return mod_log.breakdown_short(run, fight, 2, taken)
+        return mod_log.breakdown_short(run, fight, 2, row or taken, cut)
 
     assert not short(6, before=5, closed=False, file_damage=11)
     assert short(6, before=1, file_damage=16)
+    # the cut as the room opened and the HP the fight opened short of are one loss
+    assert not short(6, cut=5, file_damage=11)
+    assert short(6, before=5, cut=5, file_damage=16)
     assert not short(6, after=[("hp", {"c": "P", "d": -4, "hp": 40})], file_damage=10)
     assert not short(6, closed=False, blow=True, file_damage=10)
     assert short(6, closed=False, blow=True, file_damage=19)
+    # a second death's overkill counts too, or it would cover for damage the log lacks
+    again = [("hit", {"by": "Nibbit", "t": "P", "unb": 5, "ovk": 8}), ("die", {"c": "P"})]
+    assert not short(6, closed=False, after=again, blow=True, file_damage=15, row=19)
+    assert short(6, closed=False, after=again, blow=True, file_damage=17, row=19)
+
+
+def test_the_hp_taken_as_the_room_opened_excuses_only_itself():
+    events = [(e["f"], e["k"], e["a"]) for e in solo_events()]
+    del events[next(i for i, (_, k, a) in enumerate(events) if k == "hit" and a.get("t") == "P")]  # the log misses a hit, though its HP changes still add up
+    events.insert(0, (0, "hp", {"c": "P", "d": -1, "hp": 65}))
+    events = numbered(events)
+    source = doc(1)
+    stats = source["map_point_history"][0][0]["player_stats"][0]
+    stats.update(damage_taken=stats["damage_taken"] + 1, max_hp_lost=1)
+    page = solo_page()
+    page["measured"][0].update(taken=0, arrived=0.0, incomingBySlot=[{"taken": 0, "blocked": 0}])
+    run = cp.Run(page, source, 0, cp.facts_of(events, 0, source, source), None, raw_log=events)
+    assert any("misses damage" in field for field, _, _ in mod_log.rule_taken(run)[1])
+
+
+def test_a_floor_listed_as_unsettled_must_be_one_the_log_cannot_settle():
+    source = doc(1)
+    source["map_point_history"][0][0]["rooms"][0]["turns_taken"] = 2
+
+    def bad(events, floor=1, row=False):
+        page = {**solo_page(), "logUnsettled": [floor]}
+        if not row:
+            page["measured"] = []
+        events = numbered(events)
+        run = cp.Run(page, source, 0, cp.facts_of(events, 0, source, source), None, raw_log=events)
+        return [expected for _, _, expected in mod_log.rule_unsettled(run)[1]]
+
+    clean = [(e["f"], e["k"], e["a"]) for e in solo_events()]
+    clean[-1] = (0, "fight1", {"round": 2})
+    assert bad(clean) == ["the log settles this fight"]
+    assert bad(clean, row=True) == ["has a measured row"]
+    assert bad(clean, floor=9) == ["not a fight floor"]
+    assert bad(clean[:-1]) == []  # cut off
+    assert bad(clean + clean) == []  # logged twice, met once
 
 
 def test_a_power_played_again_without_returning_to_hand_was_taken_back():
@@ -792,3 +859,74 @@ def test_a_stolen_card_given_back_is_not_a_pick(party):
 def test_a_card_gained_and_not_removed_is_still_a_pick():
     bad = judge(1, source=given_back(1, removed=False))["help_taken"][1]
     assert any(field.endswith("taken (missing)") for field, _, _ in bad)
+
+
+@pytest.mark.parametrize("party", [1, 2])
+def test_help_an_earlier_upload_of_the_same_floors_holds_is_right(party, monkeypatch):
+    monkeypatch.setattr(cp, "why_unpublishable", lambda d: None)  # the made-up run is under 3 floors
+    full = doc(party)
+    later = copy.deepcopy(full)
+    del later["slay_my_stats_mod"]["help"]
+    events = MADE[party][0]()
+
+    def help_failures(copies, page):
+        run = cp.Run(page, later, 0, cp.facts_of(events, 0, later, later), None, raw_log=events)
+        run.copies = [*copies, later]
+        return [field for field, _, _ in mod_log.rule_help(run)[1] if field.startswith("help")]
+
+    assert help_failures([full], MADE[party][1]()) == []
+    assert help_failures([], MADE[party][1]())  # no upload holds the screens
+    wrong = MADE[party][1]()
+    wrong["help"][0]["options"] = [{"id": "CARD.NOT_OFFERED"}]
+    assert help_failures([full], wrong)
+
+
+def test_a_taken_the_run_file_overrode_keeps_the_mods_own_and_is_still_checked():
+    source = doc(1)
+    source["slay_my_stats_mod"]["help"][1]["taken"] = "HEAL"  # clicked, but the run file shows SMITH
+    events, make_page = MADE[1]
+
+    def failures(**row):
+        page = make_page()
+        page["help"] = [page["help"][0], {**page["help"][1], "taken": "SMITH", "takenFrom": "run",
+                                          "modTaken": "HEAL", "followedCall": True, **row}]
+        return [field for field, _, _ in judge(1, pub=page, source=source)["help_taken"][1]]
+
+    assert failures() == []
+    assert any(f.endswith("rest modTaken") for f in failures(modTaken="SMITH"))
+    assert any(f.endswith("rest taken") for f in failures(taken="HEAL", followedCall=False))
+
+
+@pytest.mark.parametrize("options,taken,happened", [
+    (["DIG", "SMITH"], "HEAL", {"rest_site_choices": ["HEAL"]}),  # another screen's choice on the floor
+])
+def test_a_rest_row_showing_a_choice_it_did_not_offer_fails(options, taken, happened):
+    source = doc(1)
+    source["map_point_history"][0][0]["player_stats"][0].update(happened)
+    row = {"kind": "rest", "floor": 1, "options": options, "taken": taken, "takenFrom": "run", "modTaken": "DIG"}
+    source["slay_my_stats_mod"]["help"] = [{"kind": "rest", "floor": 1, "options": options, "taken": "DIG"}]
+    _, _, rows = labels("help_taken", {**solo_page(), "help": [row]}, source, solo_events())
+    assert [(field, known) for field, _, _, known in rows] == [("help floor 1 rest taken", None)]
+
+
+def test_a_relic_option_the_run_file_shows_is_right():
+    source = doc(1)
+    source["map_point_history"][0][0]["player_stats"][0].update(
+        ancient_choice=[{"TextKey": "NECROBINDER", "title": {"key": "SEA_GLASS.NECROBINDER.title"},
+                         "was_chosen": True}])
+    row = {"kind": "ancient", "floor": 1, "options": ["PRISMATIC_GEM", "SEA_GLASS"], "taken": "SEA_GLASS"}
+    source["slay_my_stats_mod"]["help"] = [dict(row)]
+    assert judge(1, pub={**solo_page(), "help": [row]}, source=source)["help_taken"][1] == []
+
+
+def test_a_shop_visit_is_counted_in_published_rows(monkeypatch):
+    monkeypatch.setattr(cp, "why_unpublishable", lambda d: None)
+    shop = lambda mark, **more: {"kind": "shop", "floor": 3, "options": [{"id": "CARD.A", "mark": mark}], **more}
+    docs = [{"slay_my_stats_mod": {"help": entries}} for entries in
+            ([shop("green"), shop("green", asked=False)], [shop("red")])]
+    run = object.__new__(cp.Run)
+    run.__dict__.update(doc=docs[1], copies=docs)
+    assert run.carried("help", ("kind", "floor"))[("shop", 3)] == [shop("red")]  # a tie: the later upload
+    docs[0]["slay_my_stats_mod"]["help"][1]["asked"] = True  # two rows beat one
+    assert len(run.carried("help", ("kind", "floor"))[("shop", 3)]) == 2
+

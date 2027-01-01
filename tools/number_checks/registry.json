@@ -183,6 +183,7 @@
   "run:logCut.floor": {"rules": ["run_marks"]},
   "run:logHealth.{events,fightsEnded,fightsStarted,lastFloor,truncated,v}": {"rules": ["upload_copy"]},
   "run:logHealth.ignoredPreview.*": {"rules": ["upload_copy"]},
+  "run:logUnsettled[]": {"rules": ["log_unsettled"]},
   "run:multiplayerIdsShared": {"rules": ["upload_copy"]},
   "run:mods[].gameplay": {"rules": ["run_marks"]},
   "profile:months.*[]": {"rules": ["player_files"]},

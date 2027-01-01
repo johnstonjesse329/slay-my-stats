@@ -275,6 +275,43 @@ class Published(unittest.TestCase):
         self.assertFalse(short(10, fight(hit, recv, *blow, closed=False)))
         self.assertTrue(short(19, fight(hit, recv, *blow, closed=False)), "the blow and 9 missing")
 
+    def test_a_loss_logged_ahead_of_the_fight_is_not_missing_even_when_a_heal_hides_it(self):
+        events = [("hp", {"c": "P", "d": 5, "hp": 63}), ("hp", {"c": "P", "d": -1, "hp": 62}),
+                  ("fight0", {"enc": "ENCOUNTER.TOAD", "hp": 62}), ("action0", {}), turn(),
+                  ("hit", {"by": "toad", "t": "P", "unb": 7, "blk": 0}),
+                  ("recv", {"by": "toad", "t": "P", "unb": 7, "blk": 0}), ("fight1", {})]
+        events = [{"q": q, "f": int(q > 1), "t": 1, "k": k, "a": a} for q, (k, a) in enumerate(events)]
+        node = {"floor": 1, "turns": 1, "enc": "ENCOUNTER.TOAD", "dmg": 8, "hpBefore": 58}
+
+        def arrived(events, cap=63, **change):
+            (got,) = measured.measured({"v": 3, "log": events}, [{"floor": 0, "maxHp": cap}, {**node, **change}],
+                                       build="v0.114.0")
+            return "arrived" in got
+
+        self.assertTrue(arrived(events))
+        self.assertFalse(arrived(events, dmg=9))
+        # the HP the fight opened short of is that same cut: 1 HP does not excuse a gap of 2
+        self.assertTrue(arrived(events, hpBefore=63))
+        self.assertFalse(arrived(events, hpBefore=63, dmg=9))
+        # not a max HP cut on this floor: it leaves another HP, or the floor before ended on it
+        self.assertFalse(arrived(events, cap=70))
+        self.assertFalse(arrived(events, hpBefore=62))
+        # a fight before with no fight1 is not in the public log, so its own loss excuses nothing
+        before = [{"q": -1, "f": 0, "t": 1, "k": "fight0", "a": {"enc": "ENCOUNTER.NIBBIT"}}]
+        self.assertFalse(arrived(before + events))
+
+    def test_a_self_inflicted_death_before_a_revive_is_not_missing_damage(self):
+        events = [("fight0", {"enc": "ENCOUNTER.TOAD", "hp": 4}), ("action0", {}), turn(),
+                  ("hit", {"by": "P", "t": "P", "unb": 4, "blk": 0, "ovk": 2}), ("die", {"c": "P"}),
+                  ("hit", {"by": "toad", "t": "P", "unb": 6, "blk": 0, "ovk": 0}),
+                  ("recv", {"by": "toad", "t": "P", "unb": 6, "blk": 0})]
+        events = [{"q": q, "f": 0, "t": 1, "k": k, "a": a} for q, (k, a) in enumerate(events)]
+        node = {"floor": 1, "turns": 1, "enc": "ENCOUNTER.TOAD", "dmg": 10}
+        (got,) = measured.measured({"v": 3, "log": events}, [node], build="v0.114.0")
+        self.assertIn("arrived", got)
+        (got,) = measured.measured({"v": 3, "log": events}, [{**node, "dmg": 11}], build="v0.114.0")
+        self.assertNotIn("arrived", got)
+
     def test_an_ambiguous_fight_is_checked_for_damage_in_every_version(self):
         events = log(turn(), hit_toad(8), pay(1, 2))
         lost = ("recv", {"by": "toad", "t": "P", "unb": 4, "blk": 0})
