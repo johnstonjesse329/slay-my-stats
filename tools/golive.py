@@ -19,7 +19,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
-UPLOADS_BROKEN = 3   # deploy.py --live-check
+PAGE_BROKEN = 4   # deploy.py --live-check: 0 fine, 4 a page; anything else counts as uploads broken
 
 
 class Stop(Exception):
@@ -96,34 +96,38 @@ class Live:
     def put_back(self, before: str) -> bool:
         """Deploy `before`'s files again, as a new commit on main so the next release does not bring the change back.
         True when live then answers uploads."""
-        git(self.repo, "fetch", "-q", "origin")
         sha = before
         try:
             self.prepare()
             sha = git(self.wt, "commit-tree", f"{before}^{{tree}}", "-p", "origin/main", "-m",
                       f"Undo: back to {before[:7]}")
             self.push(sha)
-            shipped = ["--shipped"]
         except Stop as e:
             self.say(f"golive: main was not updated ({e}); deploying {before[:7]} anyway.")
-            sha, shipped = before, []
-        rc = self.deploy_py("--stage", "prod", "--ref", sha, "--rollback", *shipped)
-        return self.check() != UPLOADS_BROKEN and rc == 0
+            sha = before
+        rc = self.deploy_py("--stage", "prod", "--ref", sha, "--rollback")
+        return self.check() in (0, PAGE_BROKEN) and rc == 0
 
     def release(self, branches: list) -> int:
         sha = self.step("merge", lambda: self.merge(branches))
         if sha == git(self.repo, "rev-parse", "origin/main"):
             self.say("golive: nothing new on those branches; deploying main again.")
+        last = json.loads(self.record.read_text(encoding="utf-8")) if self.record.is_file() else {}
         try:
             before = self.live_commit()
         except Exception as e:  # noqa: BLE001
-            before = git(self.repo, "rev-parse", "origin/main")
-            self.say(f"golive: live's version could not be read ({e}); undo would go to main {before[:7]}.")
-        self.record.write_text(json.dumps({"before": before, "tip": sha, "branches": branches}), encoding="utf-8")
+            before = last.get("tip") or git(self.repo, "rev-parse", "origin/main")
+            self.say(f"golive: live's version could not be read ({e}); undo would go to {before[:7]}.")
+        if last and (sha == last["tip"] or before == sha):   # the same release again: keep what was before it
+            before = last["before"]
         self.step("push", lambda: self.push(sha))
-        rc = self.step("build and deploy", lambda: self.deploy_py("--stage", "prod", "--ref", sha, "--shipped"))
+        # recorded only once pushed, so a refused push leaves the last release's undo
+        self.record.write_text(json.dumps({"before": before, "tip": sha, "branches": branches}), encoding="utf-8")
+        # --allow-unfinished-rebuild: a rebuild an earlier deploy left half done is finished, not refused
+        rc = self.step("build and deploy", lambda: self.deploy_py(
+            "--stage", "prod", "--ref", sha, "--shipped", "--allow-unfinished-rebuild"))
         checked = self.step("live check", self.check)
-        if checked == UPLOADS_BROKEN:
+        if checked not in (0, PAGE_BROKEN):
             ok = self.step("put back", lambda: self.put_back(before))
             self.say(f"golive: UPLOADS WERE BROKEN with {sha[:7]}. " +
                      (f"{before[:7]} is back and uploads answer." if ok else
@@ -131,6 +135,13 @@ class Live:
             return 1
         if rc:
             self.say(f"golive: the deploy did not finish (exit {rc}); uploads answer. Run the same command again.")
+            return 1
+        try:
+            served = self.live_commit()
+        except Exception:  # noqa: BLE001
+            served = ""
+        if served != sha:
+            self.say(f"golive: live serves {served[:7] or 'an unreadable version'}, not {sha[:7]}. Run it again.")
             return 1
         self.say(f"golive: LIVE {sha[:7]} ({', '.join(branches) or 'main'}). Before it: {before[:7]}.")
         if checked:

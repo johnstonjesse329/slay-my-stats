@@ -29,6 +29,8 @@ class Fake(golive.Live):
         if args == ("--live-check",):
             return self.checks.pop(0) if self.checks else 0
         self.calls.append(args)
+        if not self.deploy_rc:
+            self.before = args[3]   # live now serves it
         return self.deploy_rc
 
 
@@ -72,7 +74,8 @@ class GoLive(unittest.TestCase):
         self.assertEqual(self.live.main(["x", "y"]), 0, self.said_all())
         self.assertEqual(self.main_files(), ["a.txt", "x.txt", "y.txt"])
         tip = sh(self.work, "rev-parse", "origin/main")
-        self.assertEqual(self.live.calls, [("--stage", "prod", "--ref", tip, "--shipped")])
+        self.assertEqual(self.live.calls, [("--stage", "prod", "--ref", tip, "--shipped",
+                                            "--allow-unfinished-rebuild")])
 
     def test_a_conflict_ships_nothing(self):
         self.commit("x", {"a.txt": "x"}, "origin/main")
@@ -89,7 +92,16 @@ class GoLive(unittest.TestCase):
         self.assertEqual(self.live.main(["undo"]), 0, self.said_all())
         self.assertEqual(self.main_files(), ["a.txt"])
         tip = sh(self.work, "rev-parse", "origin/main")
-        self.assertEqual(self.live.calls[-1], ("--stage", "prod", "--ref", tip, "--rollback", "--shipped"))
+        self.assertEqual(self.live.calls[-1], ("--stage", "prod", "--ref", tip, "--rollback"))
+
+    def test_running_a_release_again_keeps_what_was_before_it(self):
+        self.commit("x", {"x.txt": "x"}, "origin/main")
+        before = self.live.before
+        self.live.main(["x"])
+        self.assertEqual(self.live.main(["x"]), 0, self.said_all())
+        self.assertEqual(self.live.main(["undo"]), 0, self.said_all())
+        self.assertIn(f"{before[:7]} is back", self.said_all())
+        self.assertEqual(self.main_files(), ["a.txt"])
 
     def test_broken_uploads_go_back_by_themselves(self):
         self.commit("x", {"x.txt": "x"}, "origin/main")
@@ -107,7 +119,7 @@ class GoLive(unittest.TestCase):
 
     def test_a_broken_page_only_reports(self):
         self.commit("x", {"x.txt": "x"}, "origin/main")
-        self.live.checks = [1]
+        self.live.checks = [golive.PAGE_BROKEN]
         self.assertEqual(self.live.main(["x"]), 0)
         self.assertEqual(len(self.live.calls), 1)
         self.assertIn("PAGE CHECK FAILED", self.said_all())

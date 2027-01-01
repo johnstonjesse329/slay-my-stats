@@ -2934,7 +2934,8 @@ def smoke_test_site() -> None:
     print((r.stdout or "").strip())
 
 
-UPLOADS_BROKEN = 3   # tools/release_run.py reads it
+PAGE_BROKEN = 4   # tools/golive.py reads it
+UPLOADS_BROKEN = 3
 
 
 def upload_slot_refuses(url: str) -> None:
@@ -2953,15 +2954,15 @@ def upload_slot_refuses(url: str) -> None:
 
 
 def live_check(tries: int = 3, wait: float = 20.0) -> int:
-    """After live: uploads (the mod's function and the website's slot route), then pages. Exit 0, UPLOADS_BROKEN,
-    or 1 for a page. A failure is asked again before it counts."""
+    """After live: uploads (the mod's function and the website's slot route start), then pages. Exit 0,
+    UPLOADS_BROKEN, or PAGE_BROKEN. A failure is asked again before it counts."""
     import time
 
     def uploads():
         smoke_test_ingest(ingest_function_url())
         upload_slot_refuses(f"https://{DOMAIN_NAME}/auth/upload")
 
-    for check, code in ((uploads, UPLOADS_BROKEN), (smoke_test_site, 1)):
+    for check, code in ((uploads, UPLOADS_BROKEN), (smoke_test_site, PAGE_BROKEN)):
         for attempt in range(1, tries + 1):
             try:
                 check()
@@ -2971,7 +2972,7 @@ def live_check(tries: int = 3, wait: float = 20.0) -> int:
                 if attempt == tries:
                     return code
                 time.sleep(wait)
-    print("Live check: uploads answer and pages load.")
+    print("Live check: the upload functions answer and pages load.")
     return 0
 
 
@@ -3102,7 +3103,8 @@ def main() -> int:
                     run_lanes(lanes)
                     record_validated(stage, commit)
                 else:
-                    require_feedback_table(commit)
+                    if "--rollback" not in sys.argv:   # putting an older commit back must not be refused
+                        require_feedback_table(commit)
                     rebuild_inputs = validate_site(stage, commit, validated=shipped and is_validated(stage, commit),
                                                    inputs=inputs)
                     rollback = "--rollback" in sys.argv
