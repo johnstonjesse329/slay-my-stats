@@ -89,7 +89,10 @@ def wanted(key: str) -> bool:
 
 def download(data: Path, root: Path, client=None, cache_root: Path | None = None, db=None) -> None:
     """The live site's stored data into `data`, as plain copies (the rebuild writes over them), with the listing.json
-    release_data_check.py --data reads and the vote counts (votes.json) its live rules compare."""
+    release_data_check.py --data reads and the vote counts (votes.json) its live rules compare.
+
+    users/, mod/, ids/ and raw/ come through the nightly check's download: uploads that arrived while it ran are
+    named in aside.json and left out of raw/. Their files go to late/, which a rebuild takes back (judge)."""
     import daily_data_check as ddc
     import deploy
     import s3_cache
@@ -99,14 +102,20 @@ def download(data: Path, root: Path, client=None, cache_root: Path | None = None
     s3 = ddc.Counted(client or ddc.connect())
     cache = s3_cache.ObjectCache(deploy.DATA_BUCKETS["prod"], "prod", prefixes=PREFIXES, root=cache_root,
                                  s3=s3, workers=ddc.FETCHERS)
-    for prefix in PREFIXES:
-        for key, path in ddc.settled(s3, cache, prefix, wanted).items():
-            target = data.joinpath(*key.split("/"))
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(path, target)
+    import check_published
+    ddc.cp = check_published
+
+    def copy(source: Path, target: Path) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+
     data.mkdir(parents=True, exist_ok=True)
-    (data / "listing.json").write_text(json.dumps(
-        {k: at for k, at in s3.modified.items() if k.startswith(ddc.LISTED) and wanted(k)}), encoding="utf-8")
+    ddc.download(s3, cache_root, data, ddc.now(), bucket=cache.bucket, stage="prod", want=wanted, place=copy)
+    for prefix in ("telemetry/", "analytics/deploy/"):   # what only the rebuild reads
+        for key, path in ddc.settled(s3, cache, prefix).items():
+            copy(path, data.joinpath(*key.split("/")))
+    for key in json.loads((data / "aside.json").read_text(encoding="utf-8")):
+        copy(cache.stage_dir / key, data / "late" / key)
     if db is None and client is None:
         db = ddc.connect_votes()
     if db is not None:
@@ -129,7 +138,8 @@ def marker_of(data: Path) -> dict | None:
 
 
 def steps(data: Path, workers: int, budget: float, previous: dict | None, inputs: dict) -> list[tuple]:
-    """The passes deploy.py's rebuild would run for this marker, in its order, then the published-number rules."""
+    """The passes deploy.py's rebuild would run for this marker, in its order, then the published-number rules.
+    After any pass the nightly-built files are older than the copy, so the rules that judge them are told."""
     at = ("--data-dir", str(data))
     out = []
     if previous != inputs:
@@ -141,8 +151,9 @@ def steps(data: Path, workers: int, budget: float, previous: dict | None, inputs
         if "derivation" in changed:
             out.append(("rebuild_profiles.py", "--measured", "--all", *at, "--workers", str(workers)))
         out.append(("rebuild_stats.py", *at))
-    return out + [("release_data_check.py", "--all", "--live", "--data", str(data), "--workers", str(workers),
-                   "--budget", str(budget))]
+    rebuilt = ("--rebuilt",) if out else ()
+    return out + [("release_data_check.py", "--all", "--live", *rebuilt, "--data", str(data), "--workers",
+                   str(workers), "--budget", str(budget))]
 
 
 def main(argv=None, root: Path = ROOT, run=subprocess.call, inputs=rebuild_inputs, fetch=download) -> int:
@@ -183,7 +194,11 @@ def main(argv=None, root: Path = ROOT, run=subprocess.call, inputs=rebuild_input
 
 def judge(data: Path, args, root: Path, run, now: dict) -> tuple[str, str]:
     verdict, detail = "passed", "every step exited 0"
-    for name, *rest in steps(data, args.workers, args.budget, marker_of(data), now):
+    todo = steps(data, args.workers, args.budget, marker_of(data), now)
+    late = data / "late"
+    if len(todo) > 1 and late.is_dir():   # a rebuild must see every upload, or it would drop a published run
+        shutil.copytree(late, data, dirs_exist_ok=True)
+    for name, *rest in todo:
         print(f"number check: {name} {' '.join(rest)}", flush=True)
         rc = run([sys.executable, str(root / "tools" / name), *rest], cwd=root)
         if rc:

@@ -276,22 +276,27 @@ class ResolveEnvTest(FeedbackBatchTest):
 
     def test_prod_apply_writes_env_prod_as_admin(self):
         self.approve()
-        batch.resolve(True, env="prod")
+        batch.resolve(True, (), "prod")
         self.change.assert_called_once()
         args = self.change.call_args.args
         self.assertEqual(args[1:5], (batch.TABLE, "prod", "note-1", "76561198000000001"))
         self.assertIn("FB-2 skipped", self.out.getvalue())
 
-    def test_prod_is_the_default_and_skips_gamma(self):
+    def test_resolve_has_no_default_env(self):
+        result = subprocess.run([sys.executable, str(Path(batch.__file__)), "resolve"], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--env", result.stderr)
+
+    def test_prod_skips_gamma_notes(self):
         self.approve()
-        batch.resolve(True)
+        batch.resolve(True, (), "prod")
         self.assertEqual(self.change.call_args.args[2:4], ("prod", "note-1"))
         self.assertEqual(self.change.call_count, 1)
         self.assertIn("FB-2 skipped", self.out.getvalue())
 
     def test_old_gamma_notes_still_close_when_named(self):
         self.approve()
-        batch.resolve(True, env="gamma")
+        batch.resolve(True, (), "gamma")
         self.assertEqual(self.change.call_args.args[2:4], ("gamma", GAMMA_ID))
         self.assertEqual(self.change.call_count, 1)
         self.assertIn("FB-1 skipped", self.out.getvalue())
@@ -307,7 +312,7 @@ class ResolveEnvTest(FeedbackBatchTest):
 
     def test_dry_run_prints_full_note_and_writes_nothing(self):
         self.approve()
-        batch.resolve(False, env="prod")
+        batch.resolve(False, (), "prod")
         self.change.assert_not_called()
         out = self.out.getvalue()
         self.assertIn(self.NOTE, out)
@@ -318,13 +323,13 @@ class ResolveEnvTest(FeedbackBatchTest):
         self.approve()
         batch.resolve(False, ["FB-1"], env="prod")
         self.assertIn("rerun with --env prod --id FB-1 --apply", self.out.getvalue())
-        batch.resolve(False)
+        batch.resolve(False, (), "prod")
         self.assertIn("rerun with --env prod --apply", self.out.getvalue())
 
     def test_steam_id_never_printed(self):
         self.approve()
-        batch.resolve(True, env="prod")
-        batch.resolve(False, env="prod")
+        batch.resolve(True, (), "prod")
+        batch.resolve(False, (), "prod")
         self.assertNotIn("76561198000000001", self.out.getvalue())
 
     def test_resolve_rejects_env_both(self):

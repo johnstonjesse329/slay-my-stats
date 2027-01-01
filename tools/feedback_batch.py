@@ -10,8 +10,8 @@
     python tools/feedback_batch.py report            # the batch as markdown, grouped by theme
     python tools/feedback_batch.py evidence          # the tl;dr table with screenshots (REPORT.md)
     python tools/feedback_batch.py review            # per-page checklist: where to look, how to answer
-    python tools/feedback_batch.py resolve           # dry run: what approved entries would close
-    python tools/feedback_batch.py resolve --apply   # write the resolutions to the feedback table
+    python tools/feedback_batch.py resolve --env prod           # dry run: what approved entries would close
+    python tools/feedback_batch.py resolve --env prod --apply   # write the resolutions to the feedback table
     python tools/feedback_batch.py resolve --env gamma [--apply] # old gamma notes (dry run prints each full close note)
     python tools/feedback_batch.py link              # dry run: the mainline commit each approved note shipped in
     python tools/feedback_batch.py link --apply      # record those commits (resolve then files them as resolved_in)
@@ -28,10 +28,10 @@
     python tools/feedback_batch.py follow-backfill --env prod [--apply]       # counts first, then write
     (reply/hide/ask/clear-reports and production resolve act as ownerSteamId from cdk.context.json, or --as <steam id>; --env is always required)
 
-Needs AWS credentials for intake and resolution. Pull and resolve default to production;
+Needs AWS credentials for intake and resolution. Pull defaults to production and resolve needs --env;
 the feedback table still holds the old gamma notes, reached with --env gamma. Pull keeps triage
 fields when rerun and records each note's source. Check a fix on a local preview
-(python build_site.py, then python tools/serve_site.py). Resolve a production note only once the
+(python tools/preview.py --port 8095). Resolve a production note only once the
 fix is live and the close note is approved; nothing is written without --apply. Backlog works on
 both, like the inbox's Backlog button, since it ships nothing.
 
@@ -320,8 +320,8 @@ def _commit_exists(sha):
                           capture_output=True).returncode == 0
 
 
-def resolve(apply, tags=(), env=ENV, admin=None):
-    """Close approved/declined/duplicate entries of one env (production unless named). Nothing is written
+def resolve(apply, tags, env, admin=None):
+    """Close approved/declined/duplicate entries of one env, which must be named. Nothing is written
     without apply, and a production note is closed only once its fix is live. Prod closes act as the admin (--as, else ownerSteamId), the same as reply."""
     batch, closed = _load(), 0
     actor = _admin_id(admin) if apply and env == "prod" else None
@@ -609,7 +609,7 @@ def review():
     entries = _load()["entries"]
     print("# Review checklist")
     print()
-    print(f"Start the preview first: `python tools/serve_site.py --port 8095` ({PREVIEW}).")
+    print(f"Start the preview first: `python tools/preview.py --port 8095` ({PREVIEW}).")
     print("Answer per item with `ok`, `change: <what>` or `decline`. Items you skip stay unapproved.")
     placed = set()
     for title, hash_, key, todo in PAGES:
@@ -672,7 +672,7 @@ if __name__ == "__main__":
     elif cmd == "resolve":
         parser = argparse.ArgumentParser(prog="feedback_batch.py resolve")
         parser.add_argument("--id", action="append", default=[], help="Limit resolution to this FB-n. Repeat as needed.")
-        parser.add_argument("--env", choices=(ENV, OLD_ENV), default=ENV, help="Which notes to close (default prod).")
+        parser.add_argument("--env", choices=(ENV, OLD_ENV), required=True, help="Which notes to close.")
         parser.add_argument("--as", dest="admin", help="Acting Steam id for prod (default: ownerSteamId in cdk.context.json).")
         parser.add_argument("--apply", action="store_true")
         options = parser.parse_args(sys.argv[2:])

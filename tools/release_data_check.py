@@ -10,6 +10,8 @@ Findings about the upload check's test account (TEST_SLUG) are left out, and eac
 runs the account has. --data takes gamma's data unless --live is given. --live (tools/number_check.py) says the
 --data folder is a copy of the live site's data and judges it as the nightly check does: its accepted list
 (tools/daily_data_check_accepted.json), every rule, no account left out, no gamma exception and each rule's full `least`.
+Runs aside.json names (uploaded during the download) are left out of the findings, as the nightly does. --rebuilt
+(with --live) says the copy was rebuilt after the nightly built its files, so the rules in NIGHTLY_BUILT are not run.
 tools/release_data_check_accepted.json holds gamma's own
 test data: {"rule", "version", "field", "reason"}, never runs or players.
 
@@ -59,6 +61,8 @@ NOT_ON_GAMMA = {
     "mod_pack": "gamma has no nightly refresh, so its mod pack is older than its rebuilt data: most figures cannot "
                 "be judged and the rule always looks thin",
 }
+# With --rebuilt: these judge files only the nightly builds, which are then older than the data.
+NIGHTLY_BUILT = ("fight_lines", "hall", "mod_pack", "op_runs", "showcase")
 # A written exception for gamma only (this tool reads nothing else; the nightly check of prod does not use it).
 # Each entry goes once its test data is deleted from gamma.
 EXCEPTIONS = [{"player": "jessejustfixit", "expected": "uploader not in the run",
@@ -180,6 +184,21 @@ def judge_unjudged(found: list, checked: Counter, entries: list) -> Counter:
     return over
 
 
+def set_aside(data: Path) -> set:
+    """{(slug, start_time)} of the runs aside.json names: uploaded while the copy was being downloaded."""
+    import check_published as cp
+    try:
+        held = json.loads((data / "aside.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return set()
+    out = set()
+    for key, starts in held.items():
+        idf = data / "ids" / f"{key.split('/')[1]}.json.gz"
+        slug = cp.read_gz(idf).get("slug") if idf.is_file() else None
+        out |= {(slug or "no-profile", ts) for ts in starts}
+    return out
+
+
 def excepted(f: dict):
     """The written exception a finding falls under, or None: everything an entry names must match."""
     return next((e for e in EXCEPTIONS if str(f["run"]).split(".")[0] == e["player"]
@@ -200,6 +219,7 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, served=served
     ap.add_argument("--expect-commit", help="required unless --data is given")
     ap.add_argument("--data", type=Path, help="judge this downloaded data folder instead of gamma's bucket")
     ap.add_argument("--live", action="store_true", help="the --data folder holds live data: use the live rules")
+    ap.add_argument("--rebuilt", action="store_true", help="the --live copy was rebuilt: skip the nightly files' rules")
     ap.add_argument("--workers", type=int, required=True)
     ap.add_argument("--budget", type=float, required=True)
     args = ap.parse_args(argv)
@@ -207,7 +227,12 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, served=served
         ap.error("--expect-commit is required")
     if args.live and not args.data:
         ap.error("--live needs --data")
+    if args.rebuilt and not args.live:
+        ap.error("--rebuilt needs --live")
     not_here = {} if args.live else NOT_ON_GAMMA
+    if args.rebuilt:
+        not_here = dict.fromkeys(NIGHTLY_BUILT, "the copy was rebuilt after the nightly built this file; "
+                                                "the daily check judges it on the live site")
     began = time.monotonic()
     ran, runs, by_rule, timings, note, unproved = 0, 0, {}, Counter(), "", None
     try:
@@ -220,7 +245,7 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, served=served
         if unknown or not asked:
             raise ddc.Failure(f"no such rule: {', '.join(sorted(unknown)) or 'none was named'}")
         for name in sorted(asked & set(not_here)):
-            print(f"not run on gamma, {name}: {not_here[name]}")
+            print(f"not run{'' if args.live else ' on gamma'}, {name}: {not_here[name]}")
         names = cp.with_relied(asked - set(not_here), cp.RULES) - set(not_here)
         ran = len(names)
         entries = ddc.load_accepted(ddc.ACCEPTED if args.live else ACCEPTED)
@@ -268,7 +293,16 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, served=served
                 shutil.rmtree(scratch, ignore_errors=True)
                 lock.drop()
 
-        kept = found if args.live else [f for f in found if not of_upload_tester(f)]
+        if args.live:
+            aside = set_aside(args.data)
+            kept = [f for f in found if (f["run"], f["ts"]) not in aside]
+            if args.rebuilt:   # player_files also compares the nightly's OP tiles
+                kept = [f for f in kept
+                        if not (f["rule"] == "player_files" and str(f["field"]).startswith("_op-runs "))]
+            if aside:
+                print(f"set aside {len(aside)} runs uploaded during the download")
+        else:
+            kept = [f for f in found if not of_upload_tester(f)]
         if not args.live:
             print(f"written exception, gamma only, account {ddc.TEST_SLUG}: made-up uploads of the upload check: "
                   f"{test_runs} runs left out of the number checks")

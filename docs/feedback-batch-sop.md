@@ -106,12 +106,11 @@ defer that shared commit and continue with unrelated fixes. Send
 behavioral changes made during integration to the verifier. Keep each topic
 commit reachable from the integrated commit so it can be verified before cleanup.
 
-Check the integrated commit on a local preview: run `python build_site.py`, then
-`python tools/serve_site.py --port 8095`, from the integration worktree. Record the
+Check the integrated commit on a local preview: run `python tools/preview.py --port 8095`
+from the integration worktree. Record the
 commit as `preview_commit` and the page address as `preview_url`.
 
-Releasing to the live site is a separate owner-authorized workflow (see "Releases"
-in [development.md](development.md#releases)).
+Releasing to the live site is a separate owner-authorized workflow, through `tools/golive.py`.
 
 Give the owner one checklist covering the scope. For fixes include `FB-n`,
 source, local preview URL and what to inspect. For deferred reports list the
@@ -121,7 +120,7 @@ Follow the junction and branch cleanup procedure (`tools/worktree_remove.py`, dr
 ## Process owner decisions
 
 - On `ok FB-n`, record the owner decision with the reviewed preview commit. Production notes close with
-  `resolve --id FB-42` (dry run first, then `--apply`) only after the fix is live and the maintainer has
+  `resolve --env prod --id FB-42` (dry run first, then `--apply`) only after the fix is live and the maintainer has
   approved the close note. Record `status: approved` and the close note first. Owner-approved duplicate or
   decline dispositions can use the corresponding status. A duplicate link must refer to a note of the same env.
   Old Gamma notes close the same way with `--env gamma`.

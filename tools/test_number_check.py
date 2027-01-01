@@ -1,4 +1,6 @@
 """tools/number_check.py: it judges a rebuilt copy, records the verdict, and never leaves a pass it did not earn."""
+import argparse
+import gzip
 import io
 import json
 import subprocess
@@ -7,6 +9,7 @@ import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -47,7 +50,38 @@ class Download(unittest.TestCase):
             self.assertFalse((data / "users" / "_uploads").exists())
             self.assertTrue((data / "analytics" / "deploy" / "profile-rebuild.json").is_file())
             listing = json.loads((data / "listing.json").read_text(encoding="utf-8"))
-            self.assertEqual(sorted(listing), ["mod/v1/pack.json.gz", "raw/1/u.ndjson.gz", "users/a.json.gz"])
+            self.assertEqual([k for k in sorted(listing) if "_uploads" not in k],
+                             ["mod/v1/pack.json.gz", "raw/1/u.ndjson.gz", "users/a.json.gz"])
+
+    def test_an_upload_that_arrived_during_the_download_is_set_aside_until_a_rebuild(self):
+        late = "raw/1/20990101T000000Z-u.ndjson.gz"
+
+        class Late(FakeS3):
+            KEYS = (*FakeS3.KEYS, late)
+
+            def get_paginator(self, name):
+                class Pages:
+                    def paginate(self, Bucket, Prefix):
+                        yield {"Contents": [{"Key": k, "ETag": "e", "Size": 1, "LastModified": datetime(2026, 1, 1)}
+                                            for k in Late.KEYS if k.startswith(Prefix)]}
+                return Pages()
+
+            def get_object(self, Bucket, Key):
+                return {"Body": io.BytesIO(gzip.compress(b'{"start_time": 7}') if Key == late else b"x")}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp) / "data"
+            number_check.download(data, Path(tmp), client=Late(), cache_root=Path(tmp) / "cache")
+            self.assertEqual(json.loads((data / "aside.json").read_text(encoding="utf-8")), {late: [7]})
+            self.assertFalse((data / late).exists())
+            self.assertTrue((data / "late" / late).is_file())
+            args = argparse.Namespace(workers=1, budget=1)
+            now = {"stats_layout": [1]}
+            with mock.patch.object(number_check, "marker_of", return_value=now):
+                number_check.judge(data, args, Path(tmp), lambda cmd, cwd: 0, now)
+                self.assertFalse((data / late).exists())
+                number_check.judge(data, args, Path(tmp), lambda cmd, cwd: 0, {"stats_layout": [2]})
+                self.assertTrue((data / late).is_file())
 
 
     def test_the_live_bucket_and_the_prod_cache_are_read_never_gammas(self):
@@ -58,7 +92,12 @@ class Download(unittest.TestCase):
             self.assertEqual([p.name for p in (Path(tmp) / "cache").iterdir()], ["prod"])
 
     def test_the_rules_are_the_live_ones(self):
-        self.assertIn("--live", number_check.steps(Path("d"), 1, 1, None, INPUTS)[-1])
+        rebuilt = number_check.steps(Path("d"), 1, 1, None, INPUTS)[-1]
+        same = number_check.steps(Path("d"), 1, 1, INPUTS, INPUTS)[-1]
+        self.assertIn("--live", rebuilt)
+        self.assertIn("--live", same)
+        self.assertIn("--rebuilt", rebuilt)
+        self.assertNotIn("--rebuilt", same)
 
 
 class NumberCheck(unittest.TestCase):

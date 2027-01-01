@@ -160,7 +160,7 @@ infra/.venv/Scripts/python.exe tools/feedback_batch.py hide    --env prod  --rep
 infra/.venv/Scripts/python.exe tools/feedback_batch.py ask     --env prod  --id FB-12 --text "Which run?" --apply # ask the author; tags Needs info (--off clears)
 infra/.venv/Scripts/python.exe tools/feedback_batch.py reports --env prod                                        # notes with reported replies
 infra/.venv/Scripts/python.exe tools/feedback_batch.py clear-reports --env prod  --reply "<reply id>" --apply    # keep the reply, drop its reports
-infra/.venv/Scripts/python.exe tools/feedback_batch.py follow-backfill --env prod  --apply                       # once per environment after deploy
+infra/.venv/Scripts/python.exe tools/feedback_batch.py follow-backfill --env prod --apply                        # once per environment after deploy
 ```
 
 `follow-backfill` makes each existing author and +1'er follow their notes, so Unread works on old ones.

@@ -265,17 +265,19 @@ def synced(cache, prefix: str) -> dict:
 
 
 def download(s3, cache_root: Path, data: Path, started: dt.datetime, bucket: str = BUCKET,
-             stage: str = "prod") -> set:
+             stage: str = "prod", want=published, place=None) -> set:
     """users/, mod/, ids/ and then raw/ into `data`, with listing.json. Returns {(slug, start_time)} of the
-    runs set aside."""
+    runs set aside. `want` picks the users/ and mod/ keys; `place` puts a cached file into `data` (a hard link
+    unless given: a caller that writes over `data` must copy)."""
+    place = place or link
     import s3_cache
     cache = s3_cache.ObjectCache(bucket, stage, prefixes=("raw/", "users/", "mod/", "ids/"), root=cache_root,
                                  s3=s3, workers=FETCHERS)
     s3.modified.clear()
     # users/ and mod/ before raw/, so the page is never newer than the uploads
-    for key, path in {**settled(s3, cache, "users/", published), **settled(s3, cache, "mod/", published),
+    for key, path in {**settled(s3, cache, "users/", want), **settled(s3, cache, "mod/", want),
                       **synced(cache, "ids/")}.items():
-        link(path, data.joinpath(*key.split("/")))
+        place(path, data.joinpath(*key.split("/")))
     cutoff = started.astimezone(dt.timezone.utc) - MARGIN
     aside, held = set(), {}
     for key, path in synced(cache, "raw/").items():
@@ -288,7 +290,7 @@ def download(s3, cache_root: Path, data: Path, started: dt.datetime, bucket: str
             aside |= {(slug or "no-profile", ts) for ts in runs}
             held[key] = [ts for ts in runs if ts is not None]
         else:
-            link(path, data / "raw" / account / name)
+            place(path, data / "raw" / account / name)
     data.mkdir(parents=True, exist_ok=True)
     (data / "listing.json").write_text(
         json.dumps({k: at for k, at in s3.modified.items() if k.startswith(LISTED)}), encoding="utf-8")

@@ -341,6 +341,48 @@ def test_live_data_is_judged_with_the_live_rules(tmp_path, capsys, monkeypatch):
         t.main(["--rules", "gold_gained", "--live", "--expect-commit", SHA, "--workers", "0", "--budget", "1"])
 
 
+def write_data(tmp_path, objects):
+    folder = tmp_path / "data"
+    for key, body in objects.items():
+        path = folder.joinpath(*key.split("/"))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body)
+    return folder
+
+
+def live(folder, monkeypatch, tmp_path, rules, *more):
+    accepted = tmp_path / "live.json"
+    accepted.write_text('{"accepted": []}', encoding="utf-8")
+    monkeypatch.setattr(ddc, "ACCEPTED", accepted)
+    return t.main(["--rules", rules, "--live", *more, "--data", str(folder), "--workers", "0", "--budget", "600"])
+
+
+def test_an_old_pack_that_disagrees_after_a_rebuild_does_not_fail(tmp_path, capsys, monkeypatch):
+    rule = replace(cp.BY_NAME["mod_pack"], fn=None, partial=None, least=0, log=False,
+                   finish=lambda data, partials: (1, [("lanes.solo.chars", 7, 8)], []))
+    monkeypatch.setattr(cp, "RULES", [rule if r.name == rule.name else r for r in cp.RULES])
+    monkeypatch.setattr(cp, "BY_NAME", {**cp.BY_NAME, rule.name: rule})
+    folder = write_data(tmp_path, gold())
+    rc = live(folder, monkeypatch, tmp_path, "gold_gained,mod_pack")
+    assert (rc, t.failed_rules(capsys.readouterr().out)) == (t.FAILED, ["mod_pack"])
+    rc = live(folder, monkeypatch, tmp_path, "gold_gained,mod_pack", "--rebuilt")
+    out = capsys.readouterr().out
+    assert rc == t.PASSED and "not run, mod_pack: " in out and "daily check" in out, out
+
+
+def test_a_run_uploaded_during_the_download_is_left_out_of_the_findings(tmp_path, capsys, monkeypatch):
+    found = {"rule": "gold_gained", "run": made.SLUG, "ts": 7, "version": "all", "field": "goldGained",
+             "published": 1, "expected": 2, "exception": None, "unjudged": None, "known": None}
+    monkeypatch.setattr(cp, "check", lambda *a, **k: (Counter(gold_gained=9), Counter(), [dict(found)]))
+    folder = write_data(tmp_path, gold())
+    assert live(folder, monkeypatch, tmp_path, "gold_gained") == t.FAILED
+    (folder / "aside.json").write_text(json.dumps({f"raw/{made.ACCOUNT}/late.ndjson.gz": [7]}), encoding="utf-8")
+    (folder / "ids").mkdir(exist_ok=True)
+    (folder / "ids" / f"{made.ACCOUNT}.json.gz").write_bytes(daily.packed({"slug": made.SLUG}))
+    capsys.readouterr()
+    assert live(folder, monkeypatch, tmp_path, "gold_gained") == t.PASSED, capsys.readouterr().out
+
+
 class Bucket:
     def __init__(self, refuse=""):
         self.refuse, self.keys = refuse, []
