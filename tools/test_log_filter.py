@@ -11,7 +11,7 @@ TOOLS = Path(__file__).resolve().parent
 
 def fight(q, f, enc="E.A", attempt=None, end=True):
     a = {"enc": enc, **({"attempt": attempt} if attempt else {})}
-    out = [{"q": q, "k": "fight0", "f": f, "a": a}, {"q": q + 1, "k": "blk", "f": f, "a": {"n": 5}}]
+    out = [{"q": q, "k": "fight0", "f": f, "a": a}, {"q": q + 1, "k": "turn0", "f": f, "a": {"turn": 1}}]
     return out + ([{"q": q + 2, "k": "fight1", "f": f}] if end else [])
 
 
@@ -32,6 +32,12 @@ def test_restarted_and_replayed_attempts_are_dropped():
     assert [e["f"] for e in kept_events(restart + fight(10, 1, attempt=2))] == [0, 0, 0]
     late = {"q": 13, "k": "hp", "f": 0}
     assert qs(restart + fight(10, 1, attempt=2) + [late]) == [10, 11, 12]
+
+
+def test_a_late_event_of_a_finished_fight_is_not_counted_in_the_next():
+    late = {"q": 12, "k": "hit", "f": 0}
+    assert qs(fight(0, 0) + fight(10, 1, "E.B") + [late]) == [0, 1, 2, 10, 11, 12]
+    assert late not in kept_events(fight(0, 0) + fight(10, 1, "E.B") + [late])
 
 
 def test_the_mods_own_holes():
@@ -71,3 +77,23 @@ def test_a_finished_fight_with_no_row_fails():
     assert cp.rule_fight_missing(run())[1]
     for shown in ({"measured": [{"floor": 1}]}, {"logUnsettled": [1]}):
         assert cp.rule_fight_missing(run(**shown)) == (1, [])
+
+
+def test_a_finished_fight_is_matched_to_its_own_floor_and_needs_a_turn():
+    import types
+    import check_published as cp
+    log = fight(0, 0, end=True) + fight(10, 1)
+    nodes = [{"rooms": [{"model_id": "ENCOUNTER.A"}]}] * 2
+    for e in log:
+        if e["k"] == "fight0":
+            e["a"]["enc"] = "ENCOUNTER.A"
+
+    def bad(events, **pub):
+        return cp.rule_fight_missing(types.SimpleNamespace(
+            events=kept_events(events), raw_log=events, log=None, doc={}, pub=pub, nodes=nodes))[1]
+
+    no_turns = [e for e in log if not (e["k"] == "turn0" and e["f"] == 1)]
+    assert not bad(no_turns, measured=[{"floor": 1}])
+    assert bad(no_turns, measured=[{"floor": 2}])
+    assert bad(log, measured=[{"floor": 1}])
+    assert not bad(log, measured=[{"floor": 1}, {"floor": 2}])

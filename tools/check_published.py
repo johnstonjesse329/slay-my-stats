@@ -2634,19 +2634,25 @@ def rule_log_coverage(run):
 
 
 def rule_fight_missing(run):
-    """A finished fight in the log, on a floor the run file has, is a row on the page or has a stated
-    reason: the floor is listed unsettled, or the mod says the fight's log has holes."""
+    """A finished fight with a turn in the log, on a floor the run file has, is a row on that floor or has a
+    stated reason: the floor is listed unsettled, or the mod says the fight's log has holes. The floor is the
+    fight's own when the log holds as many fights of the encounter as the run file has floors of it; otherwise
+    only the number of rows can be compared."""
     if run.events is None:
         raise NotJudged("no event log to compare with")
     page = mod_log.page_run(run)  # the log the page was read from
     mod = run.doc.get("slay_my_stats_mod")
     holes = unreliable(page.raw_log, mod.get("logHealth") if isinstance(mod, dict) else None)
-    finished, start = defaultdict(list), None  # encounter: whether each finished fight has holes
+    met, start, turns = defaultdict(list), None, False  # encounter: per fight, [finished, owes a row]
     for e in page.events:
         if e.get("k") == "fight0":
-            start = e
+            start, turns = e, False
+            mine = [False, False]
+            met[(e.get("a") or {}).get("enc")].append(mine)
+        elif e.get("k") == "turn0":
+            turns = True
         elif e.get("k") == "fight1" and start is not None:
-            finished[(start.get("a") or {}).get("enc")].append(start.get("q") in holes)
+            mine[:] = True, turns and start.get("q") not in holes  # no turn played: the site has no row
             start = None
     floors = defaultdict(list)
     for n in range(1, len(run.nodes) + 1):
@@ -2654,16 +2660,20 @@ def rule_fight_missing(run):
     rows = {row.get("floor") for row in run.pub.get("measured") or []}
     reasons = rows | set(run.pub.get("logUnsettled") or [])
     bad, checked = [], 0
-    for enc, fights in finished.items():
+    for enc, fights in met.items():
         on = floors.get(enc) if enc is not None else None
-        if not on:
+        if not on or not any(done for done, _ in fights):
             continue
         checked += 1
-        owed = min(len(on), fights.count(False))
-        have = [n for n in on if n in reasons]
-        if len(have) < owed:
-            missing = ", ".join(str(n) for n in on if n not in reasons)
-            bad.append((f"measured floor {missing} {enc}", "no row and no reason",
+        owed = sum(owes for _, owes in fights)
+        if len(fights) == len(on):
+            missing = [n for n, (_, owes) in zip(on, fights) if owes and n not in reasons]
+        elif sum(n in reasons for n in on) < min(len(on), owed):
+            missing = [n for n in on if n not in reasons]
+        else:
+            missing = []
+        if missing:
+            bad.append((f"measured floor {', '.join(map(str, missing))} {enc}", "no row and no reason",
                         f"{owed} finished fight(s) in the log"))
     return int(checked > 0), bad
 

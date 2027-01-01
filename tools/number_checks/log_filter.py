@@ -8,6 +8,8 @@ it was restarted or replayed:
 - a `restart` event names its tag and attempt number;
 - the next `fight0` is the same encounter with the attempt number after its own;
 - it has no `fight1` and a later fight was started (no run moves on from an unfinished fight).
+An event tagged for another fight than the one it sits in was written late: its fight was already over
+(or dropped), so it happened in neither this fight nor on this floor, and is left out.
 Every other event is kept. `restart` is a marker, not something that happened in a fight."""
 
 
@@ -62,7 +64,6 @@ def kept_events(events):
     events = _ordered(events)
     dropped, counted = _dropped(events)
     out, fights = _split(events)
-    gone = {fights[i][0].get("f") for i in dropped} - {None}
     shift = 0
     for i, fight in enumerate(fights):
         if i in dropped:
@@ -70,8 +71,8 @@ def kept_events(events):
             continue
         tag = fight[0].get("f")
         for e in fight:
-            if e is not fight[0] and e.get("f") != tag and e.get("f") in gone:
-                continue  # written late by an attempt that was dropped
+            if e is not fight[0] and type(tag) is int and type(e.get("f")) is int and e["f"] != tag:
+                continue  # written late by another fight
             out.append({**e, "f": e["f"] - shift} if shift and type(e.get("f")) is int else e)
     return [e for e in out if e.get("k") != "restart"]
 
