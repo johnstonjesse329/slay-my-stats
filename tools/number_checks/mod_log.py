@@ -1677,6 +1677,11 @@ def rule_help(run):
             continue
         own = {k: v for k, v in row.items() if k not in DERIVED}
         entry = min(same, key=lambda e: sum(not _kept(v, e.get(k)) for k, v in own.items()))
+        # A room screen whose "taken" the run file overrode keeps the mod's own, which must be as sent.
+        if kind in ("ancient", "rest", "event") and "modTaken" in row:
+            n += 1
+            if row["modTaken"] not in [e.get("taken") for e in same]:
+                bad.append((f"{at} modTaken", row["modTaken"], entry.get("taken")))
         for k, v in own.items():
             n += 1
             if not _kept(v, entry.get(k)):

@@ -2537,7 +2537,50 @@ def _help_every(data: dict) -> bool:
         for e in entries[:MAX_HELP])
 
 
-def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None = None) -> list[dict]:
+def _help_run_choices(data: dict, local_idx: int) -> dict:
+    """{(floor, kind): what the run file shows the local player chose} for the "ancient", "rest" and "event" screens,
+    as bare ids by the mod's floor numbering. The game writes these for each player from what ran: the ancient
+    option chosen when the event ends (AncientEventModel.UpdateRunHistory), a rest site option only when it succeeded
+    (RestSiteSynchronizer), an event option as it runs (EventSynchronizer); a reload restores the history of the save.
+    A multiplayer event gets no key: a shared one records the party's vote, and the run file does not say which are
+    shared."""
+    out, floor = {}, 0
+    solo = len(_list(data.get("players"))) <= 1
+    for act in data.get("map_point_history", []):
+        for node in act if isinstance(act, list) else []:
+            floor += 1
+            ps = player_stats_at(node, local_idx)
+
+            def rows(key):
+                return [c for c in _list(ps.get(key)) if isinstance(c, dict)]
+            titles = _ids([(c.get("title") or {}).get("key") for c in rows("event_choices")
+                           if isinstance(c.get("title"), dict)])
+            out[floor, "ancient"] = set(_ids([c.get("TextKey") for c in rows("ancient_choice") if c.get("was_chosen")]))
+            out[floor, "rest"] = set(_ids(ps.get("rest_site_choices")))
+            if solo:
+                out[floor, "event"] = {k.removesuffix(".title") for k in titles}
+    return out
+
+
+def _help_run_taken(entry: dict, chosen: dict) -> None:
+    """The mod keeps the first option clicked on a room screen, even one that then did not happen (a follow-up screen
+    cancelled, or the game left and reloaded). Where the run file lacks that option and shows exactly one other option
+    of the same screen, that one is "taken" ("takenFrom" "run") and the mod's stays as "modTaken"."""
+    taken, options = entry.get("taken"), entry.get("options")
+    ran = chosen.get((entry["floor"], entry["kind"]))
+    if not ran or not isinstance(taken, str) or not isinstance(options, list):
+        return
+    ids = [i for i in (o.get("id") if isinstance(o, dict) else o for o in options) if isinstance(i, str)]
+
+    def happened(i):
+        return i in ran or i.removeprefix("RELIC.") in ran
+    other = [i for i in ids if happened(i)]
+    if taken in ids and not happened(taken) and len(other) == 1:
+        entry["modTaken"], entry["taken"], entry["takenFrom"] = taken, other[0], "run"
+
+
+def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None = None,
+               local_idx: int = 0) -> list[dict]:
     """
     Each card, shop, grid and map screen the mod logged a suggestion call for,
     from "slay_my_stats_mod"."help" (max MAX_HELP entries), as the mod sends it.
@@ -2599,7 +2642,8 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
                    "taken" is used where the run file cannot say (a grid: a
                    removal, upgrade or transform; a map whose path is missing)
                    and kept as "modTaken" whenever it was sent.
-      "takenFrom"  "run" or "mod"
+      "takenFrom"  "run" or "mod". An "ancient", "rest" or "event" entry has
+                   it only where the run file overrode the mod's "taken" (_help_run_taken)
       "tookMarks"  the mark of each thing taken ("green", "yellow", "red",
                    "none" for an unmarked one, "skip" for a skip), no repeats
       "tookRed"    something we said not to was taken (map: a red-warned elite
@@ -2630,6 +2674,7 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
         return []
     offered_at, picked_at, rewarded_at = _help_run_picks(cards_offered or {})
     paths = {m["act"]: m["path"] for m in (maps or []) if isinstance(m, dict) and m.get("path")}
+    chosen = _help_run_choices(data, local_idx)
     out = []
     visits = {}  # shop rows of a visit with several entries: how to read and judge them (_merge_shop_repeats)
     run_picks = {floor: set(picked_at.get(floor, [])) for floor in offered_at}
@@ -2700,6 +2745,7 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
         if kind not in ("card", "shop", "grid"):
             # any other kind ("ancient" is the Neow / Ancient relic screen): kept whole, nothing read into it
             _help_extras(e, entry, {"kind", "floor", "rules", "build", "commit"})
+            _help_run_taken(entry, chosen)
             done = _help_followed_call(entry)
             if done is not None:
                 entry["followedCall"] = done
@@ -3077,7 +3123,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
     installed_version = _installed_game_version(data)
     modifiers = _run_modifiers(data)
     maps = _act_maps(data)
-    help_used = _help_used(data, cards_offered, maps)
+    help_used = _help_used(data, cards_offered, maps, local_idx)
     bot_health = _bot_health(data)
     log_health = _log_health(data)
     for problem in help_violations(help_used):

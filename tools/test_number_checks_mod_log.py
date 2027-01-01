@@ -869,6 +869,22 @@ def test_help_an_earlier_upload_of_the_same_floors_holds_is_right(party, monkeyp
     assert help_failures([full], wrong)
 
 
+def test_a_taken_the_run_file_overrode_keeps_the_mods_own_and_is_still_checked():
+    source = doc(1)
+    source["slay_my_stats_mod"]["help"][1]["taken"] = "HEAL"  # clicked, but the run file shows SMITH
+    events, make_page = MADE[1]
+
+    def failures(**row):
+        page = make_page()
+        page["help"] = [page["help"][0], {**page["help"][1], "taken": "SMITH", "takenFrom": "run",
+                                          "modTaken": "HEAL", "followedCall": True, **row}]
+        return [field for field, _, _ in judge(1, pub=page, source=source)["help_taken"][1]]
+
+    assert failures() == []
+    assert any(f.endswith("rest modTaken") for f in failures(modTaken="SMITH"))
+    assert any(f.endswith("rest taken") for f in failures(taken="HEAL", followedCall=False))
+
+
 def test_a_shop_visit_is_counted_in_published_rows(monkeypatch):
     monkeypatch.setattr(cp, "why_unpublishable", lambda d: None)
     shop = lambda mark, **more: {"kind": "shop", "floor": 3, "options": [{"id": "CARD.A", "mark": mark}], **more}
