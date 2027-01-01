@@ -5,6 +5,7 @@ import contextlib
 import io
 import sys
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
@@ -32,6 +33,7 @@ class Out(io.StringIO):
 
 class Handler(BaseHTTPRequestHandler):
     body = GOOD
+    stalls = 0   # this many requests for a page are held past the check's wait
 
     def log_message(self, *args):
         pass
@@ -41,6 +43,9 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             return
         page = self.path in ("/", "/about", "/feedback")
+        if page and Handler.stalls:
+            Handler.stalls -= 1
+            time.sleep(4)
         status = (500 if type(self).body is None else 200) if page else 404 if self.path == "/gone.js" else 204
         self.send_response(status)
         self.send_header("Content-Type", "text/html")
@@ -67,6 +72,26 @@ class Faults(unittest.TestCase):
         out = Out()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(Out()):
             return page_check.main(["--base", self.base, *argv]), out.getvalue()
+
+    def test_a_stalled_page_is_tried_once_more_only_when_asked(self):
+        Handler.body = GOOD
+        for retry, count in ((False, 1), (True, 0)):
+            Handler.stalls = 1
+            with contextlib.redirect_stdout(io.StringIO()):
+                fails, late = asyncio.run(page_check.check(self.base, "", ["about"], 2000, retry=retry))
+            self.assertEqual((len(fails), late), (count, []), fails)
+
+    def test_a_retry_cut_by_the_deadline_keeps_the_first_failure(self):
+        tries = []
+
+        async def stall_then_hang(browser, base, slug, name, size, wait_ms):
+            tries.append(size)
+            if tries.count(size) == 1:
+                return ["main content never showed"]
+            await asyncio.sleep(60)
+        with mock.patch.object(page_check, "check_one", stall_then_hang), contextlib.redirect_stdout(io.StringIO()):
+            fails, late = asyncio.run(page_check.check(self.base, "", ["about"], 2000, 3, retry=True))
+        self.assertEqual((len(fails), late), (2, []), fails)
 
     def test_a_held_deferred_script_does_not_fail_a_page_that_shows(self):
         self.assertEqual(self.run_page('<script defer src="http://localhost:1/x.js"></script>' + GOOD), [])

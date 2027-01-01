@@ -14,6 +14,7 @@ changed file can change anything or nothing tells, MAX_PAGES at most. Local runs
 
 --live with --range first waits (VERSION_WAIT_S at most) until the front page carries this checkout's site code
 (build_site.site_code()). The browser checks then get DEADLINE_S; a page not finished by then is not checked.
+On --live a page that stalls (STALLS) is tried once more and the second result counts.
 
 It does not catch: wrong numbers or text, anything that only looks wrong, pages or tabs outside the list,
 tabs, filters, pop-ups and taps, other widths, WebKit or Firefox, signed-in views, uploads; an upload script that
@@ -47,6 +48,7 @@ SIZES = {"phone": dict(viewport={"width": 390, "height": 844}, device_scale_fact
 MAX_PAGES = 6
 DEADLINE_S = 40
 VERSION_WAIT_S = 30
+STALLS = ("did not load", "main content never showed")
 FALLBACK = ("home", "overview", "solo-run", "cards")
 # Hand-written pages and their scripts, which ui_checks' table leaves out.
 OWN_FILES = {"site/upload.js": ("upload",), "site/upload.css": ("upload",), "site/feedback.js": ("feedback",),
@@ -180,26 +182,36 @@ async def check_one(browser, base, slug, name, size, wait_ms) -> list:
         await ctx.close()
 
 
-async def check(base, slug, pages, wait_ms, deadline_s=DEADLINE_S) -> tuple:
+async def check(base, slug, pages, wait_ms, deadline_s=DEADLINE_S, retry=False) -> tuple:
     """(FAIL lines, "size page" not finished in time). Each is printed as soon as it is known."""
     from playwright.async_api import async_playwright
     end = time.monotonic() + deadline_s
-    fails, unchecked = [], []
+    fails, unchecked, first = [], [], {}
+
+    def report(name, size, found):
+        for x in found:
+            fails.append(f"FAIL {size} {name}: {x}")
+            print(fails[-1], flush=True)
     async with async_playwright() as p:
         browser = await p.chromium.launch()
         gate = asyncio.Semaphore(4)
 
         async def one(name, size):
             async with gate:
-                for x in await check_one(browser, base, slug, name, size, wait_ms):
-                    fails.append(f"FAIL {size} {name}: {x}")
-                    print(fails[-1], flush=True)
+                found = await check_one(browser, base, slug, name, size, wait_ms)
+                if retry and any(x.startswith(STALLS) for x in found):
+                    first[f"{size} {name}"] = (name, size, found)   # stands if the deadline cuts the second try
+                    found = await check_one(browser, base, slug, name, size, wait_ms)
+                report(name, size, found)
         try:
             tasks = {asyncio.create_task(one(n, s)): f"{s} {n}" for n in pages for s in SIZES}
             done, late = await asyncio.wait(tasks, timeout=max(0, end - time.monotonic())) if tasks else ((), ())
             for t, what in tasks.items():
                 if t in late:
                     t.cancel()
+                    if what in first:
+                        report(*first[what])
+                        continue
                     unchecked.append(what)
                     print(f"not checked: {what} (over the {deadline_s} s deadline)", flush=True)
             await asyncio.gather(*late, return_exceptions=True)
@@ -303,7 +315,7 @@ def main(argv=None) -> int:
                 pages = [p for p in pages if p not in PROFILE]
                 print(f"not checked: {', '.join(skipped)} (the player index could not be read: "
                       f"{type(e).__name__}: {str(e)[:200]})", flush=True)
-        fails, late = asyncio.run(check(base, slug, pages, 20000 if args.live else 10000))
+        fails, late = asyncio.run(check(base, slug, pages, 20000 if args.live else 10000, retry=args.live))
     except (Exception, SystemExit) as e:  # noqa: BLE001 -- preview_server exits; no verdict is not a pass
         print(f"page check could not run: {type(e).__name__}: {str(e)[:600]}")
         return 2
