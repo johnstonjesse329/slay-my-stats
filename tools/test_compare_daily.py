@@ -1,4 +1,5 @@
 """compare_daily.py on the made-up data of test_daily_data_check."""
+import gzip
 import json
 
 import pytest
@@ -6,6 +7,7 @@ import pytest
 import check_published as cp
 import compare_daily
 import scoped_check
+from number_checks.registry import all_rules
 import test_daily_data_check as base
 from test_check_published import made_up_key  # noqa: F401  (autouse)
 from test_daily_data_check import quiet  # noqa: F401  (autouse)
@@ -31,6 +33,25 @@ def test_same_findings_pass(snapshot, capsys):
     out = capsys.readouterr().out
     assert code == 0, out
     assert "SAME" in out
+
+
+def test_a_player_with_uploads_and_no_published_month_is_counted_by_both(snapshot, capsys, monkeypatch):
+    rule = next(r for r in all_rules() if r.name == "player_list")
+    monkeypatch.setattr(cp, "RULES", [*cp.RULES, rule])
+    monkeypatch.setitem(cp.BY_NAME, rule.name, rule)
+    data = snapshot / "data"
+    account = "9009"
+    doc = base.made.run_file()
+    doc["map_point_history"] = [doc["map_point_history"][0][:2]]  # under 3 floors: never published
+    for key, body in ((f"ids/{account}.json.gz", json.dumps({"slug": "nomonth"})),
+                      (f"raw/{account}/20200101T000000Z-a.ndjson.gz", json.dumps(doc)),
+                      ("users/_index.json.gz", json.dumps({"players": []}))):
+        path = data.joinpath(*key.split("/"))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(gzip.compress(body.encode(), mtime=0))
+    code = compare_daily.compare(snapshot, workers=0)
+    out = capsys.readouterr().out
+    assert code == 0, out
 
 
 def test_a_skipped_site_rule_fails(snapshot, capsys, monkeypatch):

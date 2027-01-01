@@ -838,6 +838,13 @@ def _totals_findings(data: Path, agg: dict) -> tuple[list, int]:
     return found + notes, n
 
 
+def _listed(index: dict, info: dict) -> bool:
+    """Whether a full check reads this player, as check_published.players does: an upload folder that names the
+    profile, or a users/<slug>/ folder. A published month is not needed."""
+    folder = f"users/{info['slug']}/"
+    return bool(info["raw"]) or any(k.startswith(folder) for k in index["keys"])
+
+
 def _stored_findings(data, index, agg, rules, checked, passed, found) -> None:
     """The STORED rules over the stored counts. Reads the published site files, and no run's files."""
     import check_published as cp
@@ -856,7 +863,7 @@ def _stored_findings(data, index, agg, rules, checked, passed, found) -> None:
             runs = agg.get(name, {})
             partials = {info["slug"]: {k: [x for ts in sorted(runs.get(p, {})) for x in runs[p][ts][k]]
                                        for k in ("rows", "gone")}
-                        for p, info in index["players"].items() if info["slug"] and (info["months"] or runs.get(p))}
+                        for p, info in index["players"].items() if info["slug"] and _listed(index, info)}
         else:
             partials = {}
             for game in sorted(agg.get(name, {}), key=repr):
