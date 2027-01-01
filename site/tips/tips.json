@@ -152,6 +152,61 @@
    "date": "2026-03-13",
    "gameBuild": "v0.99.0",
    "publicBuild": "v0.98.3"
+  },
+  "iIKh7Cah3ow": {
+   "date": "2026-12-11",
+   "gameBuild": "v0.115.0",
+   "publicBuild": "v0.111.1"
+  },
+  "a28kfVwGOfg": {
+   "date": "2026-12-21",
+   "gameBuild": "v0.115.0",
+   "publicBuild": "v0.111.1"
+  },
+  "hpJbVpzQJFY": {
+   "date": "2026-12-21",
+   "gameBuild": "v0.115.0",
+   "publicBuild": "v0.111.1"
+  },
+  "cZgz9cvNavs": {
+   "date": "2026-12-30",
+   "gameBuild": "v0.115.0",
+   "publicBuild": "v0.111.1"
+  },
+  "dJ-w6oFtffk": {
+   "date": "2026-12-16",
+   "gameBuild": "v0.115.0",
+   "publicBuild": "v0.111.1"
+  },
+  "Q_wVMf096cg": {
+   "date": "2026-12-15",
+   "gameBuild": "v0.115.0",
+   "publicBuild": "v0.111.1"
+  },
+  "dJQD0c5oUfc": {
+   "date": "2026-12-11",
+   "gameBuild": "v0.115.0",
+   "publicBuild": "v0.111.1"
+  },
+  "wkl5wFc21ug": {
+   "date": "2026-12-08",
+   "gameBuild": "v0.114.0",
+   "publicBuild": "v0.111.1"
+  },
+  "mUx6Y4B8Te8": {
+   "date": "2026-12-09",
+   "gameBuild": "v0.114.0",
+   "publicBuild": "v0.111.1"
+  },
+  "tvVPDOVeOys": {
+   "date": "2026-12-14",
+   "gameBuild": "v0.115.0",
+   "publicBuild": "v0.111.1"
+  },
+  "1Rtke3AwCdY": {
+   "date": "2026-12-08",
+   "gameBuild": "v0.114.0",
+   "publicBuild": "v0.111.1"
   }
  },
  "tips": [
@@ -3172,6 +3227,171 @@
    "creator": "Frost Prime",
    "video": "5eq9E2eQfeA",
    "t": 6269
+  },
+  {
+   "id": "iIKh7Cah3ow-34-0",
+   "text": "With Simpleton, play your cheap cards yourself and leave the expensive one for it to play for free; note that it treats X-cost cards as the most expensive in your hand, however much energy you have left.",
+   "topic": "combat",
+   "character": "Fool",
+   "act": "any",
+   "creator": "Riptide Lab",
+   "video": "iIKh7Cah3ow",
+   "t": 34,
+   "reviewedBuild": "v0.115.0"
+  },
+  {
+   "id": "iIKh7Cah3ow-135-0",
+   "text": "Simpleton is bad into all the Act 3 bosses because it plays cards you don't want played: Skills against Test Subject, extra cards against Aeonglass and Bound cards against the Queen.",
+   "topic": "card-picks",
+   "character": "Fool",
+   "act": "3",
+   "creator": "Riptide Lab",
+   "video": "iIKh7Cah3ow",
+   "t": 135,
+   "reviewedBuild": "v0.115.0"
+  },
+  {
+   "id": "a28kfVwGOfg-10498-0",
+   "text": "Don't pick Fool cards for their melody; judge the card itself, and count the melody only when something in your deck works with it.",
+   "topic": "card-picks",
+   "character": "Fool",
+   "act": "any",
+   "creator": "Riptide Lab",
+   "video": "a28kfVwGOfg",
+   "t": 10498,
+   "reviewedBuild": "v0.115.0"
+  },
+  {
+   "id": "hpJbVpzQJFY-2331-0",
+   "text": "Ki Verse's replay stays until you play a Wah or Cho card, even across turns, so you can set it up early and use it later.",
+   "topic": "combat",
+   "character": "Fool",
+   "act": "any",
+   "creator": "Riptide Lab",
+   "video": "hpJbVpzQJFY",
+   "t": 2331,
+   "reviewedBuild": "v0.115.0"
+  },
+  {
+   "id": "cZgz9cvNavs-340-0",
+   "text": "In Dread Mode, when Aeonglass is about to add Withers to your draw pile, drink a draw potion first so you reshuffle and the Withers spread through a larger pile; on a later Wither turn, not drawing extra cards also keeps them out of your hand.",
+   "topic": "combat",
+   "character": "any",
+   "act": "3",
+   "creator": "Riptide Lab",
+   "video": "cZgz9cvNavs",
+   "t": 340,
+   "reviewedBuild": "v0.115.0"
+  },
+  {
+   "id": "cZgz9cvNavs-102-0",
+   "text": "Under the Crab's Dominion, enemies have Plating, and the Thieving Hopper only loses a Flutter stack on unblocked attack damage, so your first hits may not count toward stunning it before it escapes with your card.",
+   "topic": "combat",
+   "character": "any",
+   "act": "2",
+   "creator": "Riptide Lab",
+   "video": "cZgz9cvNavs",
+   "t": 102,
+   "reviewedBuild": "v0.115.0"
+  },
+  {
+   "id": "dJ-w6oFtffk-20-0",
+   "text": "In Dread Mode the Sandworm starts 3 steps away instead of 4, so with a big deck and no card draw you can be eaten before you draw enough Frantic Escapes, with nothing you can do; card draw shrinks the effective deck size and lowers the risk.",
+   "topic": "deckbuilding",
+   "character": "any",
+   "act": "2",
+   "creator": "Riptide Lab",
+   "video": "dJ-w6oFtffk",
+   "t": 20,
+   "reviewedBuild": "v0.115.0"
+  },
+  {
+   "id": "dJ-w6oFtffk-199-0",
+   "text": "Against the Sandworm, Defect can get more out of Frantic Escapes: pull one back with Hologram, play it twice with Echo Form, or shuffle them back into the draw pile with Reboot.",
+   "topic": "combat",
+   "character": "Defect",
+   "act": "2",
+   "creator": "Riptide Lab",
+   "video": "dJ-w6oFtffk",
+   "t": 199,
+   "reviewedBuild": "v0.115.0"
+  },
+  {
+   "id": "Q_wVMf096cg-2536-0",
+   "text": "Don't play Meteor Strike just because you can: the Plasma it channels pushes out your orbs, which can be worth more than the hit, especially when your hand can't use the extra energy.",
+   "topic": "combat",
+   "character": "Defect",
+   "act": "any",
+   "creator": "Riptide Lab",
+   "video": "Q_wVMf096cg",
+   "t": 2536,
+   "reviewedBuild": "v0.115.0"
+  },
+  {
+   "id": "dJQD0c5oUfc-1117-0",
+   "text": "Upgrade Tesla Coil early if it is a damage source for you: upgraded, it triggers your Lightning twice, roughly doubling what it does.",
+   "topic": "rest-sites",
+   "character": "Defect",
+   "act": "any",
+   "creator": "NaveGreed",
+   "video": "dJQD0c5oUfc",
+   "t": 1117,
+   "reviewedBuild": "v0.115.0"
+  },
+  {
+   "id": "dJQD0c5oUfc-2129-0",
+   "text": "In a combo deck you want every draw to be part of a combo, so spend removals on cards that are not, even decent ones.",
+   "topic": "shops",
+   "character": "any",
+   "act": "any",
+   "creator": "NaveGreed",
+   "video": "dJQD0c5oUfc",
+   "t": 2129,
+   "reviewedBuild": "v0.115.0"
+  },
+  {
+   "id": "wkl5wFc21ug-1817-0",
+   "text": "When choosing between going for the kill and blocking, count the draw pile: work out how many block cards versus damage cards you would need to draw for each line, and take the likelier one.",
+   "topic": "combat",
+   "character": "any",
+   "act": "any",
+   "creator": "NaveGreed",
+   "video": "wkl5wFc21ug",
+   "t": 1817,
+   "reviewedBuild": "v0.115.0"
+  },
+  {
+   "id": "mUx6Y4B8Te8-938-0",
+   "text": "In Act 3, poison is easier to play than Shivs, because Noxious Fumes keeps working while you spend your energy on blocking.",
+   "topic": "character-plan",
+   "character": "Silent",
+   "act": "3",
+   "creator": "NaveGreed",
+   "video": "mUx6Y4B8Te8",
+   "t": 938,
+   "reviewedBuild": "v0.115.0"
+  },
+  {
+   "id": "tvVPDOVeOys-1641-0",
+   "text": "Fiddle is very strong in a deck that has no draw cards and plays heavily out of the discard pile, since the extra cards each turn cost you nothing there.",
+   "topic": "relics-potions",
+   "character": "Defect",
+   "act": "any",
+   "creator": "NaveGreed",
+   "video": "tvVPDOVeOys",
+   "t": 1641,
+   "reviewedBuild": "v0.115.0"
+  },
+  {
+   "id": "1Rtke3AwCdY-385-0",
+   "text": "Don't trust card win-rate tables at face value: if mostly skilled players pick an option, its win rate looks higher than the option deserves.",
+   "topic": "card-picks",
+   "character": "any",
+   "act": "any",
+   "creator": "Riptide Lab",
+   "video": "1Rtke3AwCdY",
+   "t": 385,
+   "reviewedBuild": "v0.115.0"
   }
  ]
 }

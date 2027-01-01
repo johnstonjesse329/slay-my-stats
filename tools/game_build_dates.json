@@ -1,10 +1,10 @@
 {
- "_note": "Source: SteamDB patch notes for app 2868840 (https://steamdb.info/app/2868840/patchnotes/?all), copied 2026-12-16. 'public' false = beta branch only. Rows with version null still count as builds.",
+ "_note": "Source: SteamDB patch notes for app 2868840 (https://steamdb.info/app/2868840/patchnotes/?all), copied 2026-12-16. v0.115.0 named 2027-01-01 from the installed game's release_info.json (2026-12-10T22:46Z). 'public' false = beta branch only. Rows with version null still count as builds.",
  "builds": [
   {
    "buildId": 27301894,
    "date": "2026-12-11T00:54Z",
-   "version": null,
+   "version": "v0.115.0",
    "public": false
   },
   {
