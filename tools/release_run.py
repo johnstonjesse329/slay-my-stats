@@ -393,7 +393,9 @@ def published_needed(repo, c: dict, wt: Path, patch_owed: bool = False) -> tuple
     prod = ship.read_rebuild_marker("prod")
     if prod is None:   # missing and unreadable look the same, and neither means "no rebuild"
         raise Stop(UNCHECKED, "whether this release rebuilds runs is unknown: prod's rebuild marker cannot be read.")
-    patched = patch_owed or prod.get("patch_owed") == inputs   # deployed without a rebuild
+    import deploy
+    # deployed without a rebuild
+    patched = prod.get("patch_owed") == inputs or (patch_owed and deploy.parser_moved(prod, inputs))
     if not patched and (prod.get("rolled_back") or prod != inputs):
         return "all", []
     base = release.rev(repo, f"origin/{release.settings(repo)['BASE']}")

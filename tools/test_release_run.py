@@ -1551,7 +1551,6 @@ class Published(World):
 
     def test_a_rolled_back_prod_marker_is_a_rebuild(self):
         self.markers["prod"] = {"parser_version": 1, "rolled_back": True}
-        self.allow = "test"
         self.add()
         self.assertEqual(self.go("a"), 3, self.out())
         self.assertEqual(self.fake.published_args[0][0], "--all")

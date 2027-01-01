@@ -1367,22 +1367,33 @@ class PatchGate(unittest.TestCase):
         return [Path(c.args[0][1]).name + " " + c.args[0][2] for c in deploy.run.call_args_list]
 
     def test_a_release_that_would_rebuild_stops_before_writing(self):
-        for marker in (self.old, None, {**self.old, "rolled_back": True}):
-            with self.subTest(marker=marker):
+        store = self.store(self.old)
+        with self.assertRaises(deploy.DeployError) as stopped:
+            self.release(self.new)
+        self.assertIn(deploy.PATCH_OWED, str(stopped.exception))
+        self.assertIn(deploy.ALLOW_REBUILD, str(stopped.exception))
+        self.assertEqual(store.writes, 0)
+        deploy.run.assert_not_called()
+
+    def test_every_other_reason_to_rebuild_needs_no_flag(self):
+        for marker, inputs in ((None, self.new), ({**self.old, "rolled_back": True}, self.new),
+                               (self.new, self.old), (self.old, {**self.old, "derivation": 4}),
+                               (self.old, {**self.old, "stats_layout": "2"}),
+                               (self.old, {**self.old, "known_ids_sha256": "n"}),
+                               ({**self.old, "patch_owed": self.new}, self.old)):
+            with self.subTest(marker=marker, inputs=inputs):
                 store = self.store(marker)
-                with self.assertRaises(deploy.DeployError) as stopped:
-                    self.release(self.new)
-                self.assertIn(deploy.PATCH_OWED, str(stopped.exception))
-                self.assertIn(deploy.ALLOW_REBUILD, str(stopped.exception))
-                self.assertEqual(store.writes, 0)
-                deploy.run.assert_not_called()
+                deploy.run.reset_mock()
+                self.release(inputs)
+                self.assertTrue(self.scripts())
+                self.assertEqual(store.marker, inputs)
 
     def test_patch_owed_skips_and_records_then_only_that_code_ships(self):
         store = self.store(self.old)
         self.release(self.new, patch_owed=True)
         self.assertEqual(store.marker, {**self.old, "patch_owed": self.new})
         self.release(self.new)   # same parser code, no flag
-        for inputs, kw in ((self.other, {}), (self.other, {"patch_owed": True}), (self.old, {})):
+        for inputs, kw in ((self.other, {}), (self.other, {"patch_owed": True})):
             with self.subTest(inputs=inputs, kw=kw), self.assertRaises(deploy.DeployError):
                 self.release(inputs, **kw)
         deploy.run.assert_not_called()

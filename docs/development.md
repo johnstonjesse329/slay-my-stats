@@ -997,17 +997,18 @@ python. Use the release's own folder and the current tools. You don't need a wor
 - All the file, art, game-data and build checks run before anything live changes, so such a refusal leaves the
   stage as it was.
 - Browser and intent checks don't run on a rollback.
-- No release starts a rebuild on its own. When the parser, stats layout, log reading or known IDs differ from
-  the stage's rebuild marker, `release.py run`, `ship.py` and `deploy.py` stop before anything is pushed or
-  switched. Pass one of these to `release.py run` (again with `--continue`), `tools/ship.py` or `tools/deploy.py`
+- A newer parser never rebuilds stored runs on its own. When a release's parser version is higher than the one
+  in the stage's rebuild marker, `release.py run`, `ship.py` and `deploy.py` stop before anything is pushed or
+  switched. Undo, rollback, an unfinished rebuild and every other reason to rebuild need no flag. Pass one of these to `release.py run` (again with `--continue`), `tools/ship.py` or `tools/deploy.py`
   (`release.py undo` takes them too and adds them to the commands it prints):
   - `--patch-owed`: deploy the code, skip the rebuild and recount, and record `patch_owed` in that stage's
     marker. Writing the clean marker clears it: an allowed rebuild does, and so does `tools/patch_runs.py stamp
     --bucket` once the owed code is deployed (`undo` marks it owed again). Until then the same parser code
-    ships without a flag, and other parser code (the old code included) stops. It is refused when the stats
-    layout or log reading changed too.
+    ships without a flag, and a newer parser than the marker's other than the owed one stops.
+    Shipping the old code again rebuilds every profile. It is refused when the stats layout or log reading
+    changed too.
   - `--allow-rebuild "<reason>"`: rebuild. The reason is logged in `local_data/deploy-logs/rebuild-ok.log`.
-  A `--rollback` needs neither. An unfinished rebuild keeps its own flag (below), and `--patch-owed` cannot
+  An unfinished rebuild keeps its own flag (below), and `--patch-owed` cannot
   skip it.
 - A forward deploy (including one that ships a revert) marks the stage's rebuild marker unfinished before it
   switches anything, whenever the parser, known IDs, log reading or stats layout differ from the last finished

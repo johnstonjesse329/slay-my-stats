@@ -264,6 +264,7 @@ ALLOWED = {
     "test_build_card_versions.py": "test", "test_deploy_lock.py": "test", "test_game_builds.py": "test", "test_refresh_game_data.py": "test",
     "test_preview.py": "test",
     "test_synergy.py": "test",
+    "test_patch_runs.py": "test: made-up game data files in a temp folder",
     "test_derive_shop_prices.py": "test",
     "test_derive_relic_prices.py": "test: checks relic_prices.json against the current relics' rarity",
     "test_release_run.py": "test",
