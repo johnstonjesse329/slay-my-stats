@@ -154,7 +154,8 @@ PAGE_JS = r"""
       const inScroller = (() => { for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) if (/auto|scroll/.test(getComputedStyle(p).overflowX)) return true; return false; })();
       if (!inScroller && (r.right > vw + 1 || r.left < -1)) probs.push(`outside the window: [${f(r.left)}..${f(r.right)}] in ${vw}`);
       if (el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1 && !el.matches(cfg.ellipsis)) probs.push(`cut off: scrollWidth ${el.scrollWidth} > clientWidth ${el.clientWidth}`);
-      const box = cont && el.parentElement ? el.parentElement.closest(cont) : null;
+      let box = cont && el.parentElement ? el.parentElement.closest(cont) : null;
+      while (box && getComputedStyle(box).display === "contents") box = box.parentElement;   // it has no box of its own
       if (box) {
         const b = box.getBoundingClientRect();
         // On a phone a long name in the pick tables runs into the room left of the Offered figures.

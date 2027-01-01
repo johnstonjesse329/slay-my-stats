@@ -8,6 +8,9 @@ Light page check for releases: the few pages a change touches, at one phone and 
 Fails a page on: it does not answer 200; a script error or console error; a request to the site that fails or
 answers 400 or more; its main content never shows; it scrolls sideways. Requests to other hosts are never
 answered, so a page that waits for one before drawing does not show. Values on the page are not read.
+Also a name or stat that is cut off, spills out of its box or runs into the next table cell, by the rules of
+tools/check_overflow.py (its TARGETS); on Relics every name in relic_data.json is tried in the name column, and
+having no name to try is a failure. A selector that matches nothing is not.
 
 Pages: the front page, plus what the changed files can change (tools/ui_checks.py's table), FALLBACK when a
 changed file can change anything or nothing tells, MAX_PAGES at most. Local runs compare with origin/main.
@@ -16,7 +19,8 @@ changed file can change anything or nothing tells, MAX_PAGES at most. Local runs
 (build_site.site_code()). The browser checks then get DEADLINE_S; a page not finished by then is not checked.
 On --live a page that stalls (STALLS) is tried once more and the second result counts.
 
-It does not catch: wrong numbers or text, anything that only looks wrong, pages or tabs outside the list,
+It does not catch: wrong numbers or text, anything else that only looks wrong, cut-off text outside TARGETS,
+elements left outside the window without sideways scroll, squeezed icons, pages or tabs outside the list,
 tabs, filters, pop-ups and taps, other widths, WebKit or Firefox, signed-in views, uploads; an upload script that
 never runs (signed out it draws nothing on the Upload page); the feedback notes (signed out there is only the
 sign-in button, and the local preview has no feedback service, so only that the board was built); an old version
@@ -40,6 +44,7 @@ from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ui_checks                                                   # noqa: E402
+import check_overflow                                              # noqa: E402  the rules for cut-off names
 from preview_server import ROOT, OVERFLOW_PROFILE, start_server, stop_server   # noqa: E402
 
 LIVE = "https://slay-my-stats.com"
@@ -91,6 +96,30 @@ PICK_JS = """multi => {
   return runs.length ? Math.max(...runs.map(r => r.ts)) : null;
 }"""
 WIDTH_JS = "() => [document.documentElement.scrollWidth, document.documentElement.clientWidth]"
+CUT = re.compile(r"cut off:|spills|runs into the next cell")   # of what check_overflow.PAGE_JS reports
+
+
+async def cut_names(page, name) -> list:
+    """The names this page shows cut off."""
+    labels = {t[0] for t in check_overflow.TARGETS}   # its page-wide findings have other labels
+    cfg = {"section": None, "minText": 0, "expect": [], "icons": check_overflow.ICONS, "ellipsis": check_overflow.ELLIPSIS_OK}
+    found = await page.evaluate(check_overflow.PAGE_JS, [[list(t) for t in check_overflow.TARGETS], cfg])
+    found = [f"{label}: {detail}" for label, detail in found if label in labels and CUT.search(detail)]
+    if name != "relics":
+        return found
+    try:
+        names = check_overflow.relic_names()
+    except (OSError, ValueError) as e:
+        return found + [f"relic names not checked: relic_data.json could not be read ({type(e).__name__})"]
+    if not names:
+        return found + ["relic names not checked: relic_data.json gave no names"]
+    bad = await page.evaluate(check_overflow.RELIC_NAMES_JS, names)
+    if bad and not bad[0][1]:   # its answer when the table has no name to put them in
+        found.append("relic names not checked: no relic name to measure")
+    elif bad:
+        worst = ", ".join(f"{n!r} by {px}px" for n, px in sorted(bad, key=lambda b: -b[1])[:3])
+        found.append(f"relic name clipped: {len(bad)} of {len(names)} relic names do not fit: {worst}")
+    return found
 
 
 def pages_for(changed, limit=MAX_PAGES) -> list:
@@ -174,6 +203,7 @@ async def check_one(browser, base, slug, name, size, wait_ms) -> list:
             wide, room = await page.evaluate(WIDTH_JS)
             if wide > room + 1:
                 problems.append(f"scrolls sideways: {wide} wide in {room}")
+            problems += await cut_names(page, name)
         except Exception as e:  # noqa: BLE001
             text = str(e).splitlines()[0][:160]
             problems.append("main content never showed" if "wait_for_function" in text else f"did not load: {text}")

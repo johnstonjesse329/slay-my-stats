@@ -495,8 +495,9 @@ conflict, a refused push, or a build or AWS failure. `undo` puts back what was l
 back is a new commit on `main` with the old files, so a branch taken out this way needs that commit reverted to go in
 again. The run is detached from the shell: if the command is killed, run it again to follow it.
 
-After going live, golive runs `tools/page_check.py` on the touched pages. It only reports. Run
-`python tools/page_check.py` before a release to check the local build.
+After going live, golive runs `tools/page_check.py` on the touched pages. It only reports (pages that
+break, scroll sideways or cut off a name). Run `python tools/page_check.py` before a release to check
+the local build.
 
 ### Deploying
 
