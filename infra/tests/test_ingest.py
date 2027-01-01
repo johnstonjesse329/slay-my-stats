@@ -3318,6 +3318,18 @@ class DigestDiagnostics(HoldTests):
         self.assertIsNone(known_mods.source("CARD.-X", None, self.SNAPSHOT))
         self.assertEqual(known_mods.source("CARD.ACME-X", None, self.SNAPSHOT), "ACME")
 
+    def test_an_event_in_the_games_run_ids_is_listed(self):
+        data = self.run_with(1700000001, build_id="v0.99.1", **self.MODDED)
+        with patch.object(handler.modded, "run_ids", return_value=frozenset({"EVENT.NEWTHING"})):
+            self.assertIsNone(known_mods.source("EVENT.NEWTHING", data, self.SNAPSHOT))
+
+    def test_a_run_with_no_build_number_is_listed(self):
+        data = self.run_with(1700000001, build_id="v0.99.1", **self.MODDED)
+        for build in (None, "", "beta"):
+            self.assertIsNone(known_mods.source("RELIC.NEWTHING", {**data, "build_id": build}, self.SNAPSHOT))
+        del data["build_id"]
+        self.assertIsNone(known_mods.source("RELIC.NEWTHING", data, self.SNAPSHOT))
+
     def test_other_mods_are_named_last(self):
         self.assertEqual(known_mods.digest_line(["other mods", "zed", "ACME"], 2),
                          "From modded runs: 2 run(s) held (ACME, zed, other mods).")

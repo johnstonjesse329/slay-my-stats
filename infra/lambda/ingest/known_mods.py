@@ -45,6 +45,9 @@ def source(held_id: str, data, known: frozenset) -> str | None:
     if named:
         return named
     if (not isinstance(data, dict)
+            # Events are only known from event_catalog.json, which can lag a new build's snapshot.
+            or (held_id.startswith("EVENT.") and held_id in (modded.run_ids() or ()))
+            or not game_builds._key(data.get("build_id"))
             or game_builds.has_no_snapshot(data.get("build_id"), known)
             or not _shows_a_mod(data)):
         return None
