@@ -143,8 +143,6 @@ class Plan:
     redeploy: bool = False
     rollback: bool = False
     allow_unfinished: bool = False   # deploy onto a stage whose last rebuild did not finish
-    patch_owed: bool = False         # deploy without the rebuild, recording that a patch is owed
-    allow_rebuild: str = ""          # why this deploy may rebuild stored runs
 
     @property
     def sha7(self) -> str:
@@ -164,7 +162,6 @@ class Plan:
             cmd.append("--rollback")
         if self.allow_unfinished:
             cmd.append(ALLOW_UNFINISHED)
-        cmd += rebuild_flags(self.patch_owed, self.allow_rebuild)
         return cmd if self.redeploy else [*cmd, "--shipped"]
 
     def command(self) -> list[str]:
@@ -405,38 +402,6 @@ def read_rebuild_marker(stage: str, env=None, strict: bool = False) -> dict | No
 # it refuses for want of it: release.py run reads that.
 ALLOW_UNFINISHED = "--allow-unfinished-rebuild"
 UNFINISHED_REFUSED = 4
-# deploy.PATCH_OWED and deploy.ALLOW_REBUILD, and the exit code when a deploy would rebuild without either.
-PATCH_OWED, ALLOW_REBUILD = "--patch-owed", "--allow-rebuild"
-REBUILD_REFUSED = 5
-
-
-def rebuild_flags(patch_owed: bool, allow_rebuild: str) -> list[str]:
-    return ([PATCH_OWED] if patch_owed else []) + ([ALLOW_REBUILD, allow_rebuild] if allow_rebuild else [])
-
-
-def checkout_inputs(repo: Path) -> dict:
-    """deploy.profile_rebuild_inputs() of the checkout at `repo`."""
-    for p in (REPO / "tools", REPO / "infra" / "lambda" / "ingest", REPO):  # the handler imports run.py at the root
-        if str(p) not in sys.path:
-            sys.path.insert(0, str(p))
-    import deploy
-    old_src = deploy.SRC
-    deploy.SRC = Path(repo)
-    try:
-        return deploy.profile_rebuild_inputs()
-    finally:
-        deploy.SRC = old_src
-
-
-def rebuild_refusal(stage: str, repo: Path, marker, patch_owed: bool, allow_rebuild: str) -> str:
-    """deploy.rebuild_refusal for this checkout, asked before anything is pushed. "" also when the checkout's
-    inputs cannot be read: deploy.py asks again before it switches anything."""
-    try:
-        inputs = checkout_inputs(repo)
-        import deploy
-    except Exception:  # noqa: BLE001
-        return ""
-    return deploy.rebuild_refusal(stage, marker, inputs, patch_owed, allow_rebuild)
 
 
 def rebuild_preview(stage: str, repo: Path, read_marker=None, scopes=None, rollback: bool = False) -> str:
@@ -459,14 +424,16 @@ def rebuild_preview(stage: str, repo: Path, read_marker=None, scopes=None, rollb
             warn = f"  UNFINISHED REBUILD: {deploy.unfinished_notice(stage, marker)}\n"
         import rebuild_scope
         scopes = rebuild_scope.PARSER_SCOPES if scopes is None else scopes
-        inputs = checkout_inputs(repo)
+        old_src = deploy.SRC
+        deploy.SRC = Path(repo)
+        try:
+            inputs = deploy.profile_rebuild_inputs()
+        finally:
+            deploy.SRC = old_src
     except Exception as e:  # noqa: BLE001
         return f"{warn}  rebuild: unknown (inputs unreadable: {type(e).__name__}: {str(e)[:120]})"
     if not isinstance(marker, dict):
         return "  rebuild: unknown (marker unreadable)"
-    if "patch_owed" in marker:
-        same = "this code" if marker["patch_owed"] == inputs else "other code"
-        return f"{warn}  PATCH OWED on {stage} for {same}"
     owed = "; log re-read owed" if marker.get("derivation") == 0 else ""
     if marker.get("rolled_back"):
         return f"{warn}  rebuild: all ({marker.get('reason') or 'first deploy after a rollback'}{owed})"
@@ -562,8 +529,7 @@ def run_intent_check(stage: str, plan: Plan, repo: Path, out, log: Path, cmd=Non
 
 def run_ship(stage: str, confirm: str | None = None, *, redeploy: str | None = None, rollback: bool = False, repo: Path = REPO, dry_run: bool = False,
              allow_rewrite: bool = False, data_dir: Path | None = None, heartbeat: float = HEARTBEAT_S, out=None, env=None, build_cmd=None, deploy_cmd=None,
-             clock=time.monotonic, tick: float = 0.05, read_marker=None, intent_cmd=None, allow_unfinished: bool = False,
-             patch_owed: bool = False, allow_rebuild: str = "") -> int:
+             clock=time.monotonic, tick: float = 0.05, read_marker=None, intent_cmd=None, allow_unfinished: bool = False) -> int:
     out = sys.stdout if out is None else out
     g = Git(repo)
     try:
@@ -572,7 +538,6 @@ def run_ship(stage: str, confirm: str | None = None, *, redeploy: str | None = N
         print(f"ship: refused. {e}", file=out)
         return 1
     plan.allow_unfinished = allow_unfinished
-    plan.patch_owed, plan.allow_rebuild = patch_owed, allow_rebuild.strip()
     print(plan.text(), file=out)
     # Read once, apart from the preview (which stops early on unreadable inputs): both judge the same marker.
     # One that can't be read refuses like an unfinished one, as it may be one.
@@ -590,12 +555,6 @@ def run_ship(stage: str, confirm: str | None = None, *, redeploy: str | None = N
               f"Pass {ALLOW_UNFINISHED} to accept the rebuild.{'' if dry_run else ' Nothing was pushed.'}", file=out)
         if not dry_run:
             return UNFINISHED_REFUSED
-    why = "" if plan.rollback or unread else rebuild_refusal(stage, repo, marker, patch_owed, plan.allow_rebuild)
-    if why:
-        print(f"ship: {'WOULD REFUSE' if dry_run else 'refused'}: {why}{'' if dry_run else ' Nothing was pushed.'}",
-              file=out)
-        if not dry_run:
-            return REBUILD_REFUSED
     if dry_run:
         if not plan.redeploy:
             release_gate(stage, plan, plan.sha7, repo, env, out, dry_run=True)
@@ -604,9 +563,7 @@ def run_ship(stage: str, confirm: str | None = None, *, redeploy: str | None = N
         if not confirm:
             print(f"ship: prod needs the owner's approval of {plan.sha7}. Once approved, run:\n"
                   f"  python tools/ship.py prod --confirm-prod {plan.sha7}"
-                  + (f" {ALLOW_UNFINISHED}" if allow_unfinished else "")
-                  + "".join(" " + subprocess.list2cmdline([x]) for x in rebuild_flags(patch_owed, plan.allow_rebuild)),
-                  file=out)
+                  + (f" {ALLOW_UNFINISHED}" if allow_unfinished else ""), file=out)
             return 2
         if confirm != plan.sha7:
             print(f"ship: refused. --confirm-prod {confirm} does not match the planned commit {plan.sha7} "
@@ -765,10 +722,6 @@ def main(argv=None) -> int:
     ap.add_argument("--dry-run", action="store_true", help="print the plan and stop")
     ap.add_argument(ALLOW_UNFINISHED, action="store_true",
                     help="deploy although the stage's last rebuild did not finish: this deploy runs it again")
-    how = ap.add_mutually_exclusive_group()
-    how.add_argument(PATCH_OWED, action="store_true",
-                     help="deploy the code without the rebuild and recount, and record that a patch is owed")
-    how.add_argument(ALLOW_REBUILD, default="", metavar="REASON", help="let this deploy rebuild stored runs (logged)")
     a = ap.parse_args(argv)
     if a.install_guard:
         print(install_guard())
@@ -787,8 +740,7 @@ def main(argv=None) -> int:
     if default_aws_profile(os.environ):
         print(f"ship: AWS_PROFILE not set; using {DEPLOY_PROFILE}.")
     return run_ship(a.stage, a.confirm_prod, redeploy=a.redeploy, rollback=a.rollback, dry_run=a.dry_run,
-                    allow_rewrite=a.allow_rewrite, allow_unfinished=a.allow_unfinished_rebuild,
-                    patch_owed=a.patch_owed, allow_rebuild=a.allow_rebuild)
+                    allow_rewrite=a.allow_rewrite, allow_unfinished=a.allow_unfinished_rebuild)
 
 
 if __name__ == "__main__":

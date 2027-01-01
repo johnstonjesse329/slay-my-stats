@@ -81,8 +81,8 @@ deploy before the site goes up, which is how a bundle that crashes on import (a 
 upload from the mod) gets caught on gamma rather than found in the mod's log.
 
 After smoke checks, a changed parser version, log reading (DERIVATION_VERSION) or known-ID list triggers a profile and stats rebuild.
-A newer parser never rebuilds silently: such a deploy is refused unless --patch-owed (skip it, record that a patch is owed)
-or --allow-rebuild "<reason>" is given (rebuild_refusal).
+A newer parser alone (log reading and stats layout unchanged) rebuilds nothing: the marker records that a patch
+is owed (patch_only), unless --allow-rebuild "<reason>" is given.
 Each stage records the inputs of its last successful rebuild in its own data bucket. A failure
 warns and leaves the previous marker in place so the next deploy retries.
 With --rollback (tools/ship.py passes it for an older commit) stored runs are never rebuilt. Before anything is
@@ -1433,42 +1433,18 @@ def write_rebuild_marker(s3, bucket: str, value: dict, etag: str | None) -> str 
 ALLOW_UNFINISHED = "--allow-unfinished-rebuild"
 
 
-# A newer parser never rebuilds silently: such a release needs one of these (ship.py and release.py pass them on).
-PATCH_OWED = "--patch-owed"        # deploy the code, skip rebuild and recount, record in the marker that a patch is owed
-ALLOW_REBUILD = "--allow-rebuild"  # followed by the reason, which is logged
+# A newer parser alone records that a patch is owed instead of rebuilding, unless this flag and a reason are given.
+ALLOW_REBUILD = "--allow-rebuild"
 
 
-def parser_moved(marker, inputs: dict) -> bool:
-    """The one case the gate is about: a clean marker, and code with a newer parser than the live data's. A
-    rollback, an undo (older parser), an unfinished rebuild and every other reason to rebuild are not it."""
+def patch_only(marker, inputs: dict) -> bool:
+    """A clean (or patch_owed) marker, a newer parser, and the same log reading and stats layout: what
+    tools/patch_runs.py can bring up to date without a rebuild."""
     if not isinstance(marker, dict) or marker.get("rolled_back") or marker.get("reason") == UNFINISHED:
         return False
     live, new = marker.get("parser_version"), inputs.get("parser_version")
-    return type(live) is int and type(new) is int and new > live
-
-
-def rebuild_refusal(stage: str, marker, inputs: dict, patch_owed: bool = False, allow_rebuild: str = "") -> str:
-    """Why a forward deploy of `inputs` onto a stage with this rebuild marker must not start, or "". An
-    unfinished rebuild has its own flag (ALLOW_UNFINISHED), which its caller checks."""
-    if marker == inputs:
-        return ""
-    if patch_owed and isinstance(marker, dict) and marker.get("reason") == UNFINISHED:
-        return f"{stage} has an unfinished rebuild, which {PATCH_OWED} cannot skip: finish it first."
-    if allow_rebuild or not parser_moved(marker, inputs):
-        return ""
-    owed = marker.get("patch_owed")
-    if owed:
-        if owed == inputs:
-            return ""   # the code the patch is owed for: deployed again, still without a rebuild
-        return (f"{stage} is owed a patch for other parser code. Patch it first (tools/patch_runs.py stamp), or "
-                f'pass {ALLOW_REBUILD} "<reason>" to rebuild its stored runs.')
-    if patch_owed:
-        if any(marker.get(k) != inputs.get(k) for k in ("derivation", "stats_layout")):
-            return (f"{PATCH_OWED} is for a parser change only: {stage}'s log reading or stats layout differs, "
-                    f'which a patch cannot clear. Pass {ALLOW_REBUILD} "<reason>".')
-        return ""
-    return (f"this deploy would rebuild {stage}'s stored runs. Pass {PATCH_OWED} (deploy the code, skip the rebuild "
-            f'and recount, record that a patch is owed) or {ALLOW_REBUILD} "<reason>" (rebuild; logged).')
+    return (type(live) is int and type(new) is int and new > live
+            and all(marker.get(k) == inputs.get(k) for k in ("derivation", "stats_layout")))
 
 
 def rebuild_reason(argv: list) -> str:
@@ -1477,9 +1453,7 @@ def rebuild_reason(argv: list) -> str:
         return ""
     i = argv.index(ALLOW_REBUILD)
     value = argv[i + 1].strip() if i + 1 < len(argv) else ""
-    if not value or value.startswith("--"):
-        raise DeployError(f'{ALLOW_REBUILD} needs a reason: {ALLOW_REBUILD} "<reason>"')
-    return value
+    return "no reason given" if not value or value.startswith("--") else value
 
 
 def log_allowed_rebuild(stage: str, reason: str) -> None:
@@ -1513,7 +1487,7 @@ def unfinished_notice(stage: str, marker: dict) -> str:
 
 
 def mark_unfinished(stage: str, inputs: dict | None = None, allow_unfinished: bool = False,
-                    patch_owed: bool = False, allow_rebuild: str = "") -> tuple[dict | None, str | None]:
+                    allow_rebuild: str = "") -> tuple[dict | None, str | None]:
     """Before a forward deploy switches anything: when `inputs` differ from the stage's rebuild marker, write
     a marker saying what is owed until a rebuild finishes, so that a release taken back after a rebuild that
     stopped half way (or before it ran) is rebuilt. Uploads already carry the new numbers once the code is
@@ -1524,8 +1498,8 @@ def mark_unfinished(stage: str, inputs: dict | None = None, allow_unfinished: bo
     rebuild_held_runs.
     A marker that can't be read or written refuses the deploy, and so does one already marked unfinished
     unless `allow_unfinished`.
-    A newer parser never rebuilds silently (rebuild_refusal): the deploy is refused unless `allow_rebuild` or
-    `patch_owed`, which records {"patch_owed": inputs} in the marker instead, so rebuild_held_runs skips."""
+    When only the parser is newer (patch_only) and `allow_rebuild` is empty, the marker gets
+    {"patch_owed": inputs} instead, so rebuild_held_runs skips the rebuild and recount."""
     import boto3
     from botocore.exceptions import BotoCoreError, ClientError
 
@@ -1542,16 +1516,11 @@ def mark_unfinished(stage: str, inputs: dict | None = None, allow_unfinished: bo
             if old.get("reason") == UNFINISHED and not allow_unfinished:
                 raise DeployError(f"deploy refused, nothing was switched: {unfinished_notice(stage, old)} "
                                   f"Pass {ALLOW_UNFINISHED} to accept it.")
-            why = rebuild_refusal(stage, previous, inputs, patch_owed, allow_rebuild)
-            if why:
-                raise DeployError(f"deploy refused, nothing was switched: {why}")
-            if not allow_rebuild and parser_moved(previous, inputs):   # --patch-owed, or the owed code again
+            if not allow_rebuild and patch_only(previous, inputs):
                 mark = {**old, "patch_owed": inputs}
                 if mark != previous:
                     etag = write_rebuild_marker(s3, bucket, mark, etag)
                 return previous, etag, mark
-            if patch_owed:
-                print(f"Runs: {PATCH_OWED} ignored: {stage} is not taking a newer parser onto a clean marker.")
             if allow_rebuild:
                 log_allowed_rebuild(stage, allow_rebuild)
             previous = settle_patch_owed(previous, inputs)
@@ -1615,8 +1584,8 @@ def rebuild_held_runs(stage: str, inputs: dict | None = None, marked: tuple | No
             gate.note("patch owed" if owed_here else
                       "rebuild needed: " + changed if previous != inputs else "inputs match the last rebuild")
         if owed_here:
-            print(f"Runs: a patch is owed for {stage}: rebuild and recount skipped. tools/patch_runs.py stamp "
-                  "records it done.")
+            print(f"Runs: PATCH OWED on {stage}: newer parser, rebuild and recount skipped "
+                  "(tools/patch_runs.py stamp records it done).")
             TIMINGS.skipped("rebuild_profiles", "patch owed")
             TIMINGS.skipped("rebuild_stats", "patch owed")
             return
@@ -3171,7 +3140,7 @@ def main() -> int:
                     flagged = rollback and mark_rollback(stage, rebuild_inputs)
                     marked = None if rollback else mark_unfinished(
                         stage, rebuild_inputs, ALLOW_UNFINISHED in sys.argv,
-                        PATCH_OWED in sys.argv, rebuild_reason(sys.argv))
+                        rebuild_reason(sys.argv))
                     clear_stage_ok(stage)   # after the gates that write nothing: a refusal keeps the old pass
                     deploy_infra()
                     with TIMINGS.step("ingest smoke"):

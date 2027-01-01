@@ -1342,7 +1342,7 @@ class RollbackInputs(unittest.TestCase):
 
 
 class PatchGate(unittest.TestCase):
-    """A release never starts a rebuild silently."""
+    """A newer parser alone never stops a release and never rebuilds silently."""
     def setUp(self):
         self.old = {"parser_version": 6, "stats_layout": "1", "derivation": 3, "known_ids_sha256": "k"}
         self.new = {**self.old, "parser_version": 7}
@@ -1366,21 +1366,21 @@ class PatchGate(unittest.TestCase):
     def scripts(self):
         return [Path(c.args[0][1]).name + " " + c.args[0][2] for c in deploy.run.call_args_list]
 
-    def test_a_release_that_would_rebuild_stops_before_writing(self):
+    def test_a_newer_parser_records_a_patch_owed_and_rebuilds_nothing(self):
         store = self.store(self.old)
-        with self.assertRaises(deploy.DeployError) as stopped:
+        with mock.patch("builtins.print") as said:
             self.release(self.new)
-        self.assertIn(deploy.PATCH_OWED, str(stopped.exception))
-        self.assertIn(deploy.ALLOW_REBUILD, str(stopped.exception))
-        self.assertEqual(store.writes, 0)
+        self.assertEqual(sum("PATCH OWED" in str(c) for c in said.call_args_list), 1)
+        self.assertEqual(store.marker, {**self.old, "patch_owed": self.new})
         deploy.run.assert_not_called()
 
-    def test_every_other_reason_to_rebuild_needs_no_flag(self):
+    def test_every_other_reason_to_rebuild_still_rebuilds(self):
         for marker, inputs in ((None, self.new), ({**self.old, "rolled_back": True}, self.new),
                                (self.new, self.old), (self.old, {**self.old, "derivation": 4}),
-                               (self.old, {**self.old, "stats_layout": "2"}),
+                               (self.old, {**self.new, "derivation": 4}), (self.old, {**self.new, "stats_layout": "2"}),
                                (self.old, {**self.old, "known_ids_sha256": "n"}),
-                               ({**self.old, "patch_owed": self.new}, self.old)):
+                               ({**self.old, "patch_owed": self.new}, self.old),
+                               ({**self.old, "patch_owed": self.new}, {**self.new, "derivation": 4})):
             with self.subTest(marker=marker, inputs=inputs):
                 store = self.store(marker)
                 deploy.run.reset_mock()
@@ -1388,18 +1388,13 @@ class PatchGate(unittest.TestCase):
                 self.assertTrue(self.scripts())
                 self.assertEqual(store.marker, inputs)
 
-    def test_patch_owed_skips_and_records_then_only_that_code_ships(self):
+    def test_a_patch_owed_stage_takes_the_same_or_newer_parser_without_a_rebuild(self):
         store = self.store(self.old)
-        self.release(self.new, patch_owed=True)
-        self.assertEqual(store.marker, {**self.old, "patch_owed": self.new})
-        self.release(self.new)   # same parser code, no flag
-        for inputs, kw in ((self.other, {}), (self.other, {"patch_owed": True})):
-            with self.subTest(inputs=inputs, kw=kw), self.assertRaises(deploy.DeployError):
-                self.release(inputs, **kw)
-        deploy.run.assert_not_called()
-        self.assertEqual(store.marker, {**self.old, "patch_owed": self.new})
-        store.body = json.dumps(self.new).encode()   # what patch_runs stamp writes clears it
-        self.release(self.new)
+        for inputs in (self.new, self.new, self.other):
+            self.release(inputs)
+            self.assertEqual(store.marker, {**self.old, "patch_owed": inputs})
+        store.body = json.dumps(self.other).encode()   # what patch_runs stamp writes clears it
+        self.release(self.other)
         deploy.run.assert_not_called()
 
     def test_an_allowed_rebuild_runs_and_is_logged(self):
@@ -1418,19 +1413,11 @@ class PatchGate(unittest.TestCase):
                                           "rebuild_stats.py --bucket"])
         self.assertEqual(store.marker, self.old)
 
-    def test_patch_owed_is_refused_when_more_than_the_parser_changed(self):
-        for change in ({"derivation": 4}, {"stats_layout": "2"}):
-            with self.subTest(change=change):
-                store = self.store(self.old)
-                with self.assertRaisesRegex(deploy.DeployError, "parser change only"):
-                    self.release({**self.new, **change}, patch_owed=True)
-                self.assertEqual(store.writes, 0)
-
-    def test_patch_owed_cannot_skip_an_unfinished_rebuild(self):
+    def test_an_unfinished_rebuild_is_never_recorded_as_patch_owed(self):
         store = self.store({**self.old, "rolled_back": True, "reason": deploy.UNFINISHED})
-        with self.assertRaises(deploy.DeployError):
-            self.release(self.new, patch_owed=True, allow_unfinished=True)
-        self.assertEqual(store.writes, 0)
+        self.release(self.new, allow_unfinished=True)
+        self.assertTrue(self.scripts())
+        self.assertEqual(store.marker, self.new)
 
     def test_a_rollback_to_the_owed_code_recounts_nothing(self):
         store = self.store({**self.old, "patch_owed": self.new})
@@ -1439,11 +1426,11 @@ class PatchGate(unittest.TestCase):
             self.assertEqual(store.writes, 0)
             self.assertTrue(deploy.mark_rollback("gamma", self.old))
 
-    def test_allow_rebuild_needs_a_reason(self):
+    def test_allow_rebuild_reads_its_reason_and_never_refuses(self):
         self.assertEqual(deploy.rebuild_reason(["deploy.py", deploy.ALLOW_REBUILD, "why"]), "why")
+        self.assertEqual(deploy.rebuild_reason(["deploy.py"]), "")
         for argv in ([deploy.ALLOW_REBUILD], [deploy.ALLOW_REBUILD, "--shipped"], [deploy.ALLOW_REBUILD, " "]):
-            with self.assertRaises(deploy.DeployError):
-                deploy.rebuild_reason(argv)
+            self.assertEqual(deploy.rebuild_reason(argv), "no reason given")
 
 
 class FakeMarkerStore:

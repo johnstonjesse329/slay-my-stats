@@ -314,12 +314,9 @@ class World(Env):
         self.branch(name, files or {f"{name}.txt": name})
         self.ready(name)
 
-    allow = ""   # the --allow-rebuild reason go() passes; set by tests whose release rebuilds
-
     def go(self, *names, confirm=None, **kw):
         self.say.seek(0)
         self.say.truncate()
-        kw.setdefault("allow_rebuild", self.allow)
         return release_run.cmd_run(self.work, names, confirm=confirm, say=self.sayfn, runner=self.fake,
                                    sleep=self.slept.append, **kw)
 
@@ -333,33 +330,6 @@ class World(Env):
 
 HAPPY = ["merge", "intent local", "tests start", "ship gamma", "tests wait"]
 AFTER = ["before", "ship prod", "compare"]
-
-
-class PatchGate(World):
-    def test_a_release_that_would_rebuild_stops_before_anything_ships(self):
-        self.add()
-        self.inputs = {"parser_version": 2}
-        self.assertEqual(self.go("a"), 1, self.out())
-        self.assertEqual(self.fake.calls, ["merge"], self.out())
-        last = self.out().splitlines()[-1]
-        self.assertIn("--patch-owed", last)
-        self.assertIn("--allow-rebuild", last)
-
-    def test_patch_owed_reaches_ship_and_needs_no_rebuilt_gamma(self):
-        self.add()
-        self.inputs = {"parser_version": 2}
-        seen, real = [], self.fake.ship
-        self.fake.ship = lambda args: seen.append(list(args)) or real(args)
-        self.assertEqual(self.go("a", patch_owed=True), 3, self.out())
-        self.assertIn("--patch-owed", seen[0])
-        self.assertNotIn("nightly files", self.fake.calls)
-
-    def test_a_refusal_from_ship_names_both_ways_on(self):
-        self.add()
-        self.fake.fail["ship gamma"] = release_run.ship.REBUILD_REFUSED
-        self.assertEqual(self.go("a"), 1, self.out())
-        self.assertIn("would rebuild stored runs", self.out())
-        self.assertIn("--patch-owed", self.out().splitlines()[-1])
 
 
 class TooManyTests(World):
@@ -1467,7 +1437,6 @@ class Published(World):
     def rebuilding(self):
         """A release whose parser moved: prod's marker differs, gamma's deploy wrote the new one."""
         self.inputs = self.markers["gamma"] = {"parser_version": 2}
-        self.allow = "test"
 
     def page(self):
         self.add({"js/aggregation.js": "// x\n"})
@@ -1649,7 +1618,7 @@ class Published(World):
         self.assertEqual(self.go(), 3, self.out())
 
     def test_a_failed_gamma_rebuild_is_unchecked(self):
-        self.inputs, self.allow = {"parser_version": 2}, "test"   # gamma's marker is still the old one
+        self.inputs = {"parser_version": 2}   # gamma's marker is still the old one
         self.add()
         self.assertEqual(self.go("a"), 2, self.out())
         self.assertIn("Deploy gamma again", self.out())
