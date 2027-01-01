@@ -4,6 +4,7 @@ The C# is read here with its own fixed patterns, apart from the tools that made 
 statement the patterns cannot read is unjudged with a reason, never a pass. The data judged is each set
 (the top-level files, the newest game_builds/ snapshot) made from the same game version as the source.
 """
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -13,6 +14,8 @@ from pck_root import find_pck_root
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = None  # the extraction folder; None looks it up
+# The hash of every game_builds snapshot as last verified, written by tools/record_game_builds.py.
+VERIFIED = "tools/game_builds_verified.json"
 
 _NUMBER = re.compile(r"(-?\d+(?:\.\d+)?)[mf]?$")
 _DERIVED = re.compile(r"Emphasis\d+$")  # a relic text's printed copy of one of its numbers
@@ -596,7 +599,40 @@ def _data_sets():
     return sets
 
 
+def snapshot_hash(path):
+    """A hash of what a snapshot says, whatever its line endings or layout."""
+    return hashlib.sha256(json.dumps(_load(path), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _snapshots(tally, source_checked):
+    """Every game_builds snapshot against its verified hash. `source_checked` names the one the game source is
+    compared with instead."""
+    record = ROOT / VERIFIED
+    verified = _load(record) if record.is_file() else {}
+    for path in sorted((ROOT / "game_builds").glob("v*.json"), key=_version_key):
+        if path.name == source_checked:
+            continue
+        now, then = snapshot_hash(path), verified.get(path.stem)
+        tally.check(f"game_builds/{path.name} is not the snapshot last verified (if the change is right, check its "
+                    f"values, then run: python tools/record_game_builds.py {path.stem})",
+                    now[:12], then[:12] if then else "a verified hash, none is recorded")
+
+
 def game_values(data, partials):
+    """The snapshot hashes, then the values against the game source. A changed snapshot fails even where the
+    source cannot be read."""
+    tally = Tally()
+    result = _against_source(tally)
+    newest = sorted((ROOT / "game_builds").glob("v*.json"), key=_version_key)[-1:]
+    compared = newest[0].name if newest and not isinstance(result, Skipped) and newest[0].stem == result else None
+    _snapshots(tally, compared)
+    if isinstance(result, Skipped) and not tally.bad:
+        return result
+    return tally.n, tally.bad, tally.unjudged()
+
+
+def _against_source(tally):
+    """The source's game version, or why the values could not be compared with it."""
     pck = Path(SOURCE) if SOURCE else find_pck_root()
     if not (pck / "src" / "Core" / "Models" / "Cards").is_dir():
         return Skipped("the decompiled game source folder is not on this machine")
@@ -607,7 +643,7 @@ def game_values(data, partials):
     if not any(held == version for _, held, _ in sets):
         held = ", ".join(sorted({str(s[1]) for s in sets})) or "of no known version"
         return Skipped(f"the source is {version} and the data is {held}")
-    tally, game = Tally(), Game(pck)
+    game = Game(pck)
     for label, held, load in sets:
         if held == version:
             _data_set(tally, game, label, load())
@@ -618,7 +654,7 @@ def game_values(data, partials):
             rules(tally, game, _load(ROOT / name))
         else:
             tally.skip("the price file is not there", name)
-    return tally.n, tally.bad, tally.unjudged()
+    return version
 
 
 def debuff_list(data, partials):
@@ -634,7 +670,7 @@ _NEEDS = (*DATA_FILES, "shop_prices.json", "relic_prices.json", "data_provenance
           # the tools that make those files, and what they import
           "tools/*.py", "tools/number_checks/*.py", "tools/power_curve/*.py",
           "infra/lambda/ingest/*.py", "run.py",
-          "build_site.py", "relic_rolls.py", "shop_prices_seed.py", "shop_balance.py")
+          "build_site.py", "relic_rolls.py", VERIFIED, "shop_prices_seed.py", "shop_balance.py")
 
 RULES = [Rule(
     "game_values", "card, relic and potion hovers", "the decompiled game source", finish=game_values,
