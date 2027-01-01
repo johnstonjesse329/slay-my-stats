@@ -1824,7 +1824,9 @@ RULES = [
          "the run file's turns_taken and the log's turn0 events", rule_fight_turns, log=True,
          needs=_NEEDS + _MEASURED),
     Rule("log_damage", "measured[].removed, overkillDealt, overkillBest", "log hit and hp events", rule_damage,
-         log=True, least=1060, needs=_NEEDS + _MEASURED),
+         # 103 items belonged to modded runs no longer published (1,140 to 1,037, same check
+         # judging the copy before and after their removal).
+         log=True, least=957, needs=_NEEDS + _MEASURED),
     Rule("log_plays", "measured[].draw, played, spent, listPrice, junk, stars, playBySlot, resourceTurns",
          "log draw, play, payment and turn events; card data", rule_plays, log=True,
          least=1540, needs=_NEEDS + _MEASURED + ("game_builds/**",), faults=PLAY_FAULTS),
