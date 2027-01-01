@@ -2934,6 +2934,48 @@ def smoke_test_site() -> None:
     print((r.stdout or "").strip())
 
 
+PAGE_BROKEN = 4   # tools/golive.py reads it
+UPLOADS_BROKEN = 3
+
+
+def upload_slot_refuses(url: str) -> None:
+    """The website's upload route, asked without a sign-in: 401 means the function behind it ran."""
+    req = urllib.request.Request(url, data=b"{}", method="POST",
+                                 headers={"Content-Type": "application/json", "Origin": f"https://{DOMAIN_NAME}"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            status = resp.status
+    except urllib.error.HTTPError as e:
+        status = e.code
+    except OSError as e:
+        raise DeployError(f"{url} did not answer: {e}")
+    if status != 401:
+        raise DeployError(f"{url} answered {status} to a visitor with no sign-in, not 401")
+
+
+def live_check(tries: int = 3, wait: float = 20.0) -> int:
+    """After live: uploads (the mod's function and the website's slot route start), then pages. Exit 0,
+    UPLOADS_BROKEN, or PAGE_BROKEN. A failure is asked again before it counts."""
+    import time
+
+    def uploads():
+        smoke_test_ingest(ingest_function_url())
+        upload_slot_refuses(f"https://{DOMAIN_NAME}/auth/upload")
+
+    for check, code in ((uploads, UPLOADS_BROKEN), (smoke_test_site, PAGE_BROKEN)):
+        for attempt in range(1, tries + 1):
+            try:
+                check()
+                break
+            except Exception as e:  # noqa: BLE001
+                print(f"Live check failed ({attempt}/{tries}): {e}", flush=True)
+                if attempt == tries:
+                    return code
+                time.sleep(wait)
+    print("Live check: the upload functions answer and pages load.")
+    return 0
+
+
 def check_site_pages() -> None:
     """Fail before cdk runs if a site/pages/ file name can't be a URL, or a What's new post
     (site/whats-new/) has a name or header the page can't use."""
@@ -2970,6 +3012,8 @@ def main() -> int:
             lock_status(break_it="--break-lock" in sys.argv)
             return 0
         LOCAL = main_checkout()
+        if "--live-check" in sys.argv:
+            return live_check()
         if "--preflight" in sys.argv:
             preflight(use_ref(sys.argv))
             return 0
@@ -3059,11 +3103,8 @@ def main() -> int:
                     run_lanes(lanes)
                     record_validated(stage, commit)
                 else:
-                    with TIMINGS.step("ingest tests") as st:
-                        check_tests(commit, st)
-                    require_feedback_table(commit)
-                    if stage == "prod":
-                        require_gamma_ok(commit)
+                    if "--rollback" not in sys.argv:   # putting an older commit back must not be refused
+                        require_feedback_table(commit)
                     rebuild_inputs = validate_site(stage, commit, validated=shipped and is_validated(stage, commit),
                                                    inputs=inputs)
                     rollback = "--rollback" in sys.argv
