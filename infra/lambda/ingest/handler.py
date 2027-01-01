@@ -135,6 +135,7 @@ import known_mods
 import measured
 import modded
 import records as run_records
+import release_proof
 import rejects
 import snapshots
 import speed
@@ -4215,6 +4216,30 @@ def _upload_via(store, upload_id: str, at: float) -> str:
     return "?"
 
 
+RELEASE_PROOF_DEADLINE_S = 30   # the email matters more than this line
+
+
+def _live_deployed() -> float:
+    """When the live site was deployed, from its build.json (tools/deploy.py writes it)."""
+    req = urllib.request.Request(f"https://{SITE_DOMAIN}/build.json?t={time.time_ns()}",
+                                 headers={"User-Agent": "slay-my-stats-digest/1", "Cache-Control": "no-cache"})
+    with urllib.request.urlopen(req, timeout=5) as r:
+        return release_proof.parse_deployed(json.loads(r.read())["deployed"])
+
+
+def release_proof_line(store, now: float) -> tuple[str, bool]:
+    """The digest's line on uploads since the live release (release_proof.py) and whether it needs
+    attention. Never raises: a failed check says so in the line."""
+    try:
+        deployed = _live_deployed()
+        proof = release_proof.add(release_proof.new_proof(), deployed, release_proof.collect(
+            store, release_proof.since(deployed, now), _unpack, deadline_s=RELEASE_PROOF_DEADLINE_S))
+        return release_proof.line(proof, deployed, now, _chicago_offset_hours), release_proof.failed(proof)
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"release_proof_failed": type(e).__name__, "detail": str(e)[:200]}))
+        return release_proof.unchecked_line(type(e).__name__), True
+
+
 def build_digest(store, now: float, tally: dict | None = None,
                  data: dict | None = None) -> tuple[str, str]:
     """The subject and plain-text body of the email covering the day before `now`:
@@ -4844,6 +4869,8 @@ def digest_handler(event, context):
         body += "".join(f"\n\n{headline}\n{'-' * len(headline)}\n{text}" for headline, text in sections)
     if snap_text:
         body += f"\n\n{snap_text[0]}\n{'-' * len(snap_text[0])}\n{snap_text[1]}"
+    proof_line, proof_warn = release_proof_line(store, now)
+    body = f"{proof_line}\n\n{body}"
     alerts = []
     try:
         alert = snapshots.alert_line(snap)
@@ -4870,7 +4897,8 @@ def digest_handler(event, context):
     print(json.dumps({"digest": subject}))
     try:
         html = digest_html.render(uploads, sites, tuple(counted) if counted else None, SITE_DOMAIN, snap,
-                                 alerts=[cutoffs] if cutoffs else None, health=health_data, workshop=ws)
+                                 alerts=[cutoffs] if cutoffs else None, health=health_data, workshop=ws,
+                                 proof=(proof_line, proof_warn))
     except Exception as e:  # noqa: BLE001
         print(json.dumps({"digest_html_failed": type(e).__name__, "detail": str(e)[:200]}))
         html = None

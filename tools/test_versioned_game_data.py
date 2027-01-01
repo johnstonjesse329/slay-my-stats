@@ -237,6 +237,8 @@ ALLOWED = {
     "number_checks/site_files.py": "lists them as the modded_content rule's inputs; ids only, from every version",
     "build_measured_cards.py": "Lambda bundle input: the current data, not per run",
     "deploy.py": "checks the top level equals the newest stable snapshot",
+    "page_check.py": "check_overflow's relic name check on the live page, not per run",
+    "test_page_check.py": "plants a missing relic_data.json for that check",
     "check_overflow.py": "UI check of relic names over the current site build data, not per run",
     "derive_shop_prices.py": "discount percentages from the current relics",
     "diff_game_data.py": "diff of two game-data versions",

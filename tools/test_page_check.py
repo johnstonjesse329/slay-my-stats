@@ -8,11 +8,23 @@ import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from unittest import mock
 
 import page_check
 
 GOOD = '<div class="about-sec">about</div>'
+NAMES = ["Anchor", "Lead Paperweight"]
+
+
+def name_box(css):
+    return GOOD + f'<div class="roster-card" style="width:300px"><div class="rs-name" style="{css}">Lead Paperweight</div></div>'
+
+
+def relics(width, body_id="relics-tbody"):
+    return ('<div id="page-relics" data-ready>The relics table of this player'
+            f'<table style="table-layout:fixed;width:{width}px"><tbody id="{body_id}">'
+            '<tr><td><span class="relics-name" style="display:flex;white-space:nowrap">Anchor</span></td></tr></tbody></table></div>')
 # planted fault -> (body, the words it must fail with)
 FAULTS = {
     "the page answers 500": (None, "request answered 500"),
@@ -42,7 +54,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/drop":
             self.close_connection = True
             return
-        page = self.path in ("/", "/about", "/feedback")
+        page = self.path in ("/", "/about", "/feedback") or self.path.startswith("/u/")
         if page and Handler.stalls:
             Handler.stalls -= 1
             time.sleep(4)
@@ -136,6 +148,65 @@ class Faults(unittest.TestCase):
             self.assertEqual(rc, 2, out)
             self.assertIn("not checked: cards", out)
             self.assertIn("page check: about at", out)
+
+    def assert_fails_both_widths(self, fails, page, words):
+        for size in page_check.SIZES:
+            self.assertTrue(any(f.startswith(f"FAIL {size} {page}:") and words in f for f in fails), fails)
+
+    def run_relics(self, body, **names):
+        with mock.patch.object(page_check.check_overflow if hasattr(page_check, "check_overflow") else page_check,
+                               "relic_names", create=True, **(names or {"return_value": NAMES})):
+            return self.run_page(body, "relics")
+
+    def test_a_cut_off_name_fails(self):
+        fails = self.run_page(name_box("width:40px;overflow:hidden;white-space:nowrap"))
+        self.assert_fails_both_widths(fails, "about", "cut off")
+
+    def test_a_name_that_fits_or_a_page_without_targets_passes(self):
+        self.assertEqual(self.run_page(name_box("white-space:nowrap")), [])
+
+    def test_a_cell_without_a_box_of_its_own_is_measured_by_what_holds_it(self):
+        def cell(width):
+            return GOOD + (f'<table class="showcase-runs"><tr style="display:block;width:{width}px">'
+                           '<td style="display:contents"><a class="site-row-name" style="display:block;width:200px">'
+                           'Lead Paperweight</a></td></tr></table>')
+        self.assertEqual(self.run_page(cell(300)), [])
+        self.assert_fails_both_widths(self.run_page(cell(100)), "about", "spills out of tr")
+
+    def test_a_relic_name_column_too_narrow_for_a_name_fails(self):
+        self.assert_fails_both_widths(self.run_relics(relics(80)), "relics", "'Lead Paperweight' by")
+
+    def test_a_relic_name_column_wide_enough_passes(self):
+        self.assertEqual(self.run_relics(relics(300)), [])
+
+    def test_no_relic_name_to_measure_fails(self):
+        fails = self.run_relics(relics(300, "elsewhere"))
+        self.assert_fails_both_widths(fails, "relics", "no relic name to measure")
+
+    def test_without_relic_names_the_scan_is_not_checked_rather_than_failed(self):
+        Handler.body = relics(300)
+        for names in ({"return_value": []}, {"side_effect": FileNotFoundError("relic_data.json")}):
+            with self.subTest(names=names), mock.patch.object(page_check.check_overflow, "relic_names", **names), \
+                    mock.patch.object(page_check, "profile_slug", return_value=""):
+                rc, out = self.run_main("--pages", "relics")
+                self.assertEqual(rc, 2, out)
+                self.assertIn("not checked: relic names", out)
+                self.assertNotIn("FAIL", out)
+
+    def test_the_main_checkouts_relic_names_come_first_then_this_ones(self):
+        main = Path("main-checkout")
+
+        def both(root):
+            return ["from main"] if root == main else ["from here"]
+
+        def only_here(root):
+            if root == main:
+                raise FileNotFoundError("relic_data.json")
+            return ["from here"]
+        with mock.patch.object(page_check, "main_checkout", return_value=main, create=True):
+            for reader, want in ((both, ["from main"]), (only_here, ["from here"])):
+                with mock.patch.object(page_check.check_overflow, "relic_names", reader):
+                    self.assertEqual(page_check.relics_to_try(), want)
 
     def test_a_good_page_passes(self):
         self.assertEqual(self.run_page(GOOD), [])

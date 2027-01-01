@@ -19,6 +19,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from collections import Counter
 import urllib.parse
@@ -3104,6 +3105,81 @@ class DigestTests(Uploads, unittest.TestCase):
         self.assertIn("Failed uploads: 1 (process_failed)", body)
         self.assertIn("Site total: 2 runs, 1 players.", body)
 
+    def _proof_mail(self, live):
+        sent = []
+        with patch.object(handler, "_get_store", return_value=self.store), \
+                patch.object(handler.time, "time", return_value=NOW + 3600), \
+                patch.object(handler, "record_adoption"), \
+                patch.object(handler, "feedback_sections", return_value=[]), \
+                patch.object(handler, "_send_digest", lambda s, t, h: sent.append((s, t, h))), \
+                patch.object(handler, "workshop_report",
+                             return_value={"items": [], "failed": [], "found": {}, "state": None}), \
+                patch.object(handler.spirenet, "rows", return_value=[]), \
+                patch.object(handler, "_live_deployed", live), \
+                patch.dict(os.environ, {}, clear=False), contextlib.redirect_stdout(io.StringIO()):
+            os.environ.pop("ACCESS_LOG_BUCKET", None)
+            os.environ.pop("ADOPTION_TABLE", None)
+            handler.digest_handler({}, None)
+        [mail] = sent
+        return mail
+
+    def test_the_uploads_since_the_release_line_reaches_both_forms(self):
+        self.ingest(body_of(minimal_run(1700000000)))
+        [key] = self.store.list("users/_uploads/")
+        upload_id = key.rsplit("/", 1)[-1].split(".", 1)[0]
+        month = datetime.fromtimestamp(NOW, timezone.utc).strftime("%Y-%m")
+        self.store.put(f"analytics/{month}/{upload_id}.json.gz",
+                       handler._pack({"via": "mod", "at": int(NOW)}), {}, None)
+        # a release older than the digest's own 24 hours: the line still reads back to it
+        self.store.clock = NOW - 2 * 86400
+        self.store.put(handler.result_key("f" * 16), handler._pack({"status": "failed", "error": "no_runs"}), {}, None)
+        subject, text, html = self._proof_mail(lambda: NOW - 3 * 86400)
+        for form in (text, html):
+            self.assertIn("Uploads since the last release (", form)
+            self.assertIn("mod proven (first ", form)
+            self.assertIn("website not proven yet (no completed upload seen)", form)
+            self.assertIn("1 upload with no route recorded (failed: no_runs)", form)
+        self.assertNotIn("release", subject)
+        self.assertIn(f'<span style="color:{digest_html.WARN}">Uploads since the last release (', html)
+
+    def test_a_release_check_that_fails_says_so_and_the_digest_still_goes(self):
+        def live():
+            raise TimeoutError()
+        _, text, html = self._proof_mail(live)
+        for form in (text, html):
+            self.assertIn("Uploads since the last release: could not check (TimeoutError).", form)
+        self.assertIn("Site total:", text)
+
+    def test_a_hung_read_costs_the_line_and_not_the_email(self):
+        import threading
+        self.ingest(body_of(minimal_run(1700000000)))
+        release, get = threading.Event(), self.store.get
+        self.addCleanup(release.set)
+        threads = []
+
+        def hung(key):
+            if key.startswith("users/_uploads/") and threading.current_thread() is not threading.main_thread():
+                release.wait(5)
+            return get(key)
+        self.store.get = hung
+        with patch.object(handler, "RELEASE_PROOF_DEADLINE_S", 0.2):
+            began = time.monotonic()
+            _, text, html = self._proof_mail(lambda: NOW - 3600)
+        self.assertLess(time.monotonic() - began, 4)
+        self.assertIn("could not check (TimeoutError)", text)
+        self.assertIn("could not check (TimeoutError)", html)
+
+    def test_the_live_deploy_time_comes_from_build_json(self):
+        asked = []
+
+        def urlopen(req, timeout):
+            asked.append((req.full_url.split("?")[0], timeout))
+            return contextlib.closing(io.BytesIO(b'{"deployed": "2027-01-01T20:12:00Z"}'))
+        with patch.object(handler.urllib.request, "urlopen", urlopen):
+            self.assertEqual(handler._live_deployed(),
+                             datetime(2027, 1, 1, 20, 12, tzinfo=timezone.utc).timestamp())
+        self.assertEqual(asked, [(f"https://{handler.SITE_DOMAIN}/build.json", 5)])
+
     def _digest_with_builds(self, version, *builds, snapshots=None):
         self.ingest(body_of(*(minimal_run(1700000000 + i * 100, build_id=b) for i, b in enumerate(builds))))
         with patch.object(handler, "game_version", return_value=version), \
@@ -3783,7 +3859,8 @@ class CutoffsDigestTests(Uploads, unittest.TestCase):
                    patch.object(handler, "feedback_sections", return_value=[]),
                    patch.object(handler, "_send_digest", lambda s, t, h: sent.append((s, t, h))),
                    patch.object(handler, "workshop_report", return_value={"items": [], "failed": [], "found": {}, "state": None}),  # no calls to Steam
-                   patch.object(handler.spirenet, "rows", return_value=[])]  # none to GitHub
+                   patch.object(handler.spirenet, "rows", return_value=[]),  # none to GitHub
+                   patch.object(handler, "_live_deployed", side_effect=OSError)]  # nor the live site
         if check:
             patches.append(patch.object(handler, "cutoffs_alert", side_effect=check))
         if snapshot_fails:

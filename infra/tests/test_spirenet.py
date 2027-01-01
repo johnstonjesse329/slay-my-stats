@@ -108,6 +108,7 @@ class Digest(unittest.TestCase):
                              return_value={"items": [], "failed": [], "found": {}, "state": None}), \
                 patch.object(handler, "_send_digest", lambda s, t, h: sent.append((s, t, h))), \
                 patch.object(spirenet.urllib.request, "urlopen", urlopen), \
+                patch.object(handler, "_live_deployed", side_effect=OSError), \
                 patch.dict(os.environ, {}, clear=False), contextlib.redirect_stdout(io.StringIO()):
             for k in ("ACCESS_LOG_BUCKET", "ADOPTION_TABLE", "HEALTH_LOG_GROUPS",
                       "KILL_SWITCH_BUDGET_NAME", "HEALTH_PICKS_FRESHNESS"):

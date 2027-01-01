@@ -299,11 +299,12 @@ def _badge_check() -> str:
 
 def render(up: dict, feedback: list[dict], views: tuple | None, domain: str,
            snapshots: dict | None = None, alerts: list[str] | None = None,
-           health: dict | None = None, workshop: dict | None = None) -> str:
+           health: dict | None = None, workshop: dict | None = None,
+           proof: tuple[str, bool] | None = None) -> str:
     """The whole email. `up` is build_digest's data, `feedback` each site's report_data,
     `views` (today, earlier[, page speed figures]) as views_section counted them, or None when that failed,
     `snapshots` snapshots.report_data's counts (or None), `health` health.summary's rows (or None), `workshop` handler.workshop_report's
-    data (or None), `alerts` further owner-only lines (each in the
+    data (or None), `proof` handler.release_proof_line's (line, needs attention) (or None), `alerts` further owner-only lines (each in the
     same banner as the snapshot one). snapshots.alert_line's line, when there is one, is a
     banner above the tiles."""
     day = datetime.strptime(up["day"], "%Y-%m-%d").replace(tzinfo=timezone.utc)
@@ -328,10 +329,12 @@ def render(up: dict, feedback: list[dict], views: tuple | None, domain: str,
                             f'font-size:13px;margin-top:16px">{escape(line)}</div>')
                      for line in ([alert] if alert else []) + list(alerts or []))
     news, quiet = _workshop_parts(workshop)
+    uploads_line = "" if not proof else _block(
+        f'<div style="font-size:13px;padding-top:12px">{(_warn if proof[1] else str)(escape(proof[0]))}</div>')
     body = (banner + f'<tr><td style="padding:20px 24px 10px"><div style="font-size:12px;color:{MUTED}">'
             f'<a href="https://{domain}/" style="color:{MUTED};text-decoration:none">{escape(domain)}</a>'
             f' · {escape(when)}</div><div style="font-size:22px;font-weight:600;margin-top:4px">'
-            f'{escape(title)}</div></td></tr>' + _block(_tiles(tiles)) + news
+            f'{escape(title)}</div></td></tr>' + _block(_tiles(tiles)) + uploads_line + news
             + _uploads(up, domain) + (_snapshots(snapshots, domain) if snapshots else "")
             + (_health(health) if health else "") + quiet
             + _feedback(feedback)
