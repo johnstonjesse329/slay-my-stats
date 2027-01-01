@@ -726,3 +726,20 @@ def test_the_upload_testers_findings_are_not_excepted_in_the_live_data(tmp_path)
     objects[f"ids/{made.ACCOUNT}.json.gz"] = packed({"slug": "uploadchecktest"})
     rc, _, last, _ = run(tmp_path, objects)
     assert (rc, last["verdict"], last["failures_by_rule"].get("hp_entering")) == (1, "failed", 1)
+
+
+@pytest.mark.parametrize("holder, rc_wanted", [("listed", 0), ("daily", 1)])
+def test_a_scheduled_check_waits_for_a_listed_one_only(tmp_path, holder, rc_wanted):
+    folder = tmp_path / "home" / "local_data" / "daily_data_check"
+    folder.mkdir(parents=True)
+    other = run_lock._Lock(folder / "check.lock")
+    assert other.try_take()
+    (folder / "check.holder").write_text(holder, encoding="utf-8")
+    left = [other]
+    clock = Clock(on_sleep=lambda: left and left.pop().drop())
+    try:
+        assert run(tmp_path, bucket(), clock=clock)[0] == rc_wanted
+    finally:
+        if left:
+            other.drop()
+    assert (folder / "check.holder").read_text(encoding="utf-8") == ("daily" if rc_wanted == 0 else holder)

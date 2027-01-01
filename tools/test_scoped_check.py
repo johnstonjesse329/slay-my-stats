@@ -231,6 +231,7 @@ def test_a_mistake_in_a_listed_run_fails_and_leaves_the_daily_result_alone(tmp_p
     assert (rc, result["failures_by_rule"], opened) == (1, {"hp_entering": 1}, []), text
     assert (folder(tmp_path) / "last.json").read_text(encoding="utf-8") == daily
     assert "as listed" in text
+    assert (folder(tmp_path) / "check.holder").read_text(encoding="utf-8") == "listed"
 
 
 def test_the_totals_are_checked_by_difference(tmp_path):
@@ -375,3 +376,9 @@ def test_a_failing_run_whose_files_are_deleted_still_fails_until_resolved(tmp_pa
         assert rc == 1 and result["failures_by_rule"] == {"hp_entering": 1}, text
     assert run(tmp_path, bucket(second()))[0] == 0  # back and right
     assert run(tmp_path, bucket())[1]["failures_by_rule"] == {}
+
+
+def test_a_check_that_cannot_be_imported_does_not_fail_the_patch(monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "daily_data_check", None)
+    patch_runs._check_changed(type("Args", (), {"bucket": "x", "stage": "prod"}), {"ops": []})
+    assert "NOT started" in capsys.readouterr().err

@@ -1136,8 +1136,12 @@ def stamp(store, manifest, journal=None) -> tuple[int, int, bool]:
 def _check_changed(args, manifest) -> None:
     """Starts the data check of the runs a bucket write touched; it is not waited for and never raises."""
     if args.bucket:
-        import daily_data_check
-        daily_data_check.start_for_runs([(o["slug"], o["ts"]) for o in manifest["ops"]], args.stage)
+        try:
+            import daily_data_check
+            daily_data_check.start_for_runs([(o["slug"], o["ts"]) for o in manifest["ops"]], args.stage)
+        except Exception as e:  # noqa: BLE001 - a patch that worked must not fail here
+            print(f"WARNING: the check of the changed runs was NOT started ({type(e).__name__}). "
+                  "Run it: python tools/daily_data_check.py --runs SLUG:TS", file=sys.stderr, flush=True)
 
 
 def synced_folder(bucket: str) -> Path | None:

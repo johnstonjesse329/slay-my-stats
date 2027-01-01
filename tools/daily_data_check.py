@@ -548,12 +548,16 @@ def main(argv: list | None = None, root: Path = ROOT, client=None, popup=default
         folder.mkdir(parents=True, exist_ok=True)
         lock = run_lock._Lock(folder / "check.lock")
         began = clock()
+        holder = folder / "check.holder"  # what kind of check took the lock last
         while not lock.try_take():
-            if args.listed is None or clock() - began >= WAIT_S:  # a listed check waits its turn
+            # a listed check waits its turn, and the others wait out a listed one
+            waits = args.listed is not None or (holder.is_file() and holder.read_text(encoding="utf-8") == "listed")
+            if not waits or clock() - began >= WAIT_S:
                 print("A daily data check is already running; nothing done.")
                 return 1
             sleep(POLL_S)
         try:
+            holder.write_text("daily" if args.listed is None else "listed", encoding="utf-8")
             return run(folder, root, client, popup, workers, home,
                        Path(cache_root or os.environ.get("SMST_S3_CACHE") or ROOT.parent / "smst-s3-cache"),
                        sleep, clock, deploy_lock or run_lock.lock_dir(root).parent / DEPLOY_LOCK, db, args)
