@@ -564,7 +564,14 @@ failing before, and print the rest as still failing. Event checks (the others) r
 the new window as NEW. A check that had a verdict before and now SKIPs or crashes, or a missing or unusable
 before report, is COULD NOT CHECK. Exit 0 nothing new, 1 something NEW, 2 could not check and nothing NEW.
 
-### Releases
+### Shipping
+
+`python tools/golive.py <branch>...` merges the pushed branches onto `main`, deploys that commit live, checks that
+uploads answer and pages load, and puts the previous version back if uploads are broken. `python tools/golive.py undo`
+puts back what was live before the last release. There is no test site, queue or approval. The older release flow
+described below (`release.py`, `ship.py`, gamma) is no longer used and is being removed.
+
+## Releases
 
 Feature work ends with `python tools/release.py ready <branch> --summary "..."` (the branch is pushed and cut from
 `origin/main`); it never touches gamma or prod. One shipper, the project coordinator, runs

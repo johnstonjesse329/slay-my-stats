@@ -1,0 +1,118 @@
+"""tools/golive.py on real git repos, with deploy.py and the live site faked."""
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import golive
+
+ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
+       "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+
+def sh(repo, *args):
+    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+
+class Fake(golive.Live):
+    def __init__(self, repo, said):
+        super().__init__(repo, said.append)
+        self.calls, self.checks, self.deploy_rc = [], [], 0
+
+    def live_commit(self):
+        return self.before
+
+    def deploy_py(self, *args):
+        if args == ("--live-check",):
+            return self.checks.pop(0) if self.checks else 0
+        self.calls.append(args)
+        return self.deploy_rc
+
+
+class GoLive(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        p = mock.patch.dict(os.environ, ENV)
+        p.start()
+        self.addCleanup(p.stop)
+        root = Path(tmp.name)
+        self.origin, self.work = root / "origin.git", root / "work"
+        sh(root, "init", "-q", "--bare", "-b", "main", str(self.origin))
+        sh(root, "clone", "-q", str(self.origin), str(self.work))
+        self.commit("main", {"a.txt": "1"})
+        self.said = []
+        self.live = Fake(self.work, self.said)
+        self.live.before = sh(self.work, "rev-parse", "origin/main")
+
+    def commit(self, branch, files, frm=None):
+        if frm:
+            sh(self.work, "checkout", "-q", "-B", branch, frm)
+        else:
+            sh(self.work, "checkout", "-q", "-B", branch)
+        for name, text in files.items():
+            (self.work / name).write_text(text)
+        sh(self.work, "add", "-A")
+        sh(self.work, "commit", "-qm", "c")
+        sh(self.work, "push", "-q", "origin", branch)
+
+    def main_files(self):
+        sh(self.work, "fetch", "-q", "origin")
+        return sh(self.work, "ls-tree", "--name-only", "origin/main").split()
+
+    def said_all(self):
+        return "\n".join(self.said)
+
+    def test_branches_are_merged_pushed_and_deployed_live(self):
+        self.commit("x", {"x.txt": "x"}, "origin/main")
+        self.commit("y", {"y.txt": "y"}, "origin/main")
+        self.assertEqual(self.live.main(["x", "y"]), 0, self.said_all())
+        self.assertEqual(self.main_files(), ["a.txt", "x.txt", "y.txt"])
+        tip = sh(self.work, "rev-parse", "origin/main")
+        self.assertEqual(self.live.calls, [("--stage", "prod", "--ref", tip, "--shipped")])
+
+    def test_a_conflict_ships_nothing(self):
+        self.commit("x", {"a.txt": "x"}, "origin/main")
+        self.commit("y", {"a.txt": "y"}, "origin/main")
+        before = self.live.before
+        self.assertEqual(self.live.main(["x", "y"]), 1)
+        sh(self.work, "fetch", "-q", "origin")
+        self.assertEqual(sh(self.work, "rev-parse", "origin/main"), before)
+        self.assertEqual(self.live.calls, [])
+
+    def test_undo_puts_the_old_files_back_on_main_and_live(self):
+        self.commit("x", {"x.txt": "x"}, "origin/main")
+        self.live.main(["x"])
+        self.assertEqual(self.live.main(["undo"]), 0, self.said_all())
+        self.assertEqual(self.main_files(), ["a.txt"])
+        tip = sh(self.work, "rev-parse", "origin/main")
+        self.assertEqual(self.live.calls[-1], ("--stage", "prod", "--ref", tip, "--rollback", "--shipped"))
+
+    def test_broken_uploads_go_back_by_themselves(self):
+        self.commit("x", {"x.txt": "x"}, "origin/main")
+        self.live.checks = [golive.UPLOADS_BROKEN, 0]
+        self.assertEqual(self.live.main(["x"]), 1)
+        self.assertEqual(self.main_files(), ["a.txt"])
+        self.assertIn("--rollback", self.live.calls[-1])
+        self.assertIn("is back and uploads answer", self.said_all())
+
+    def test_a_put_back_that_leaves_uploads_broken_is_said(self):
+        self.commit("x", {"x.txt": "x"}, "origin/main")
+        self.live.checks = [golive.UPLOADS_BROKEN, golive.UPLOADS_BROKEN]
+        self.assertEqual(self.live.main(["x"]), 1)
+        self.assertIn("BACK FAILED", self.said_all())
+
+    def test_a_broken_page_only_reports(self):
+        self.commit("x", {"x.txt": "x"}, "origin/main")
+        self.live.checks = [1]
+        self.assertEqual(self.live.main(["x"]), 0)
+        self.assertEqual(len(self.live.calls), 1)
+        self.assertIn("PAGE CHECK FAILED", self.said_all())
+        self.assertEqual(self.main_files(), ["a.txt", "x.txt"])
+
+
+if __name__ == "__main__":
+    unittest.main()
