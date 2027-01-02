@@ -48,7 +48,7 @@ def states(d, sid):
     player = d["players"][idx]
     hist = pc.run.extract_deck_history(d, player, idx)
     cards = [(c["id"], a, pc.INF) for c, a in zip([c for c in player["deck"] if c.get("id")], hist["deckAdded"])]
-    cards += [tuple(x) for x in hist["cardsLost"]]
+    cards += [tuple(x[:3]) for x in hist["cardsLost"]]
     cards.sort(key=lambda c: c[1])
     relics = [(r["id"], a, pc.INF) for r, a in zip([r for r in player["relics"] if r.get("id")], hist["relicsAdded"])]
     relics += [tuple(x) for x in hist["relicsLost"]]

@@ -173,15 +173,17 @@ class PageRun(unittest.TestCase):
         rows = self.faulted(doc, pub)
         self.assertEqual([why for field, why in rows.items() if figure in field], [None], rows)
 
-    def test_a_lost_mad_science_without_its_type_is_a_known_mistake(self):
+    def test_a_mad_science_published_without_its_roll_fails_unlabelled(self):
         doc, pub = made()
         rolled = {"id": "CARD.MAD_SCIENCE", "floor_added_to_deck": 1,
                   "props": {"ints": [{"name": "TinkerTimeType", "value": 3}, {"name": "TinkerTimeRider", "value": 8}]}}
         doc["map_point_history"][0][2]["player_stats"][0]["cards_removed"] = [rolled]
         floor(pub, 2)["cardsRemoved"] = ["CARD.MAD_SCIENCE"]
-        pub["cardsLost"] = [["CARD.MAD_SCIENCE", 1, 3]]
-        self.check_fault(doc, pub, page_run.TYPE_LOST, "held by floor, type",
-                         lambda p: p["cardsLost"][0].__setitem__(2, 4))
+        roll = {"TinkerTimeType": 3, "TinkerTimeRider": 8}
+        pub["cardsLost"] = [["CARD.MAD_SCIENCE", 1, 3, roll]]
+        self.assertEqual({k: v for k, v in self.faulted(doc, pub).items() if "type" in k}, {})
+        pub["cardsLost"] = [["CARD.MAD_SCIENCE", 1, 3]]  # the planted mistake: the roll dropped
+        self.assertEqual([why for field, why in self.faulted(doc, pub).items() if "held by floor, type" in field], [None])
 
     def test_an_event_room_with_no_id_is_a_known_mistake(self):
         doc, pub = made()

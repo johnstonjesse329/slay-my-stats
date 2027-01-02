@@ -514,7 +514,7 @@ def mark_removed(cards_lost, timeline):
         for cid in t.get("cardsRemoved") or []:
             rem[(_item(cid), t["floor"] + 1)] += 1
     flags = []
-    for cid, _added, lost in cards_lost:
+    for cid, _added, lost, *_ in cards_lost:
         ok = rem[(cid, lost)] > 0
         if ok:
             rem[(cid, lost)] -= 1

@@ -594,6 +594,10 @@ def saved_props(card):
             for p in group if isinstance(p, dict) and "name" in p}
 
 
+def saved_roll(card):
+    return {k: v for k, v in saved_props(card).items() if k in ("TinkerTimeType", "TinkerTimeRider")}
+
+
 def history(run, seat, pub, prefix, c):
     player = (run.doc.get("players") or [])[seat]
     for field, source, final, what in (("deckAdded", "deck", "finalDeck", "card"),
@@ -613,7 +617,8 @@ def history(run, seat, pub, prefix, c):
             continue
         for relic in picks(s, "relic_choices", True):
             picked[relic] = n
-        cards += [[x["id"], x.get("floor_added_to_deck", 1), n] for x in lost_cards(s) if x.get("id")]
+        cards += [[x["id"], x.get("floor_added_to_deck", 1), n] + ([roll] if (roll := saved_roll(x)) else [])
+                  for x in lost_cards(s) if x.get("id")]
         # The file names a removed relic only: it dates from its last pick, a starting one from floor 1.
         relics += [[relic, picked.pop(relic, 1), n] for relic in s.get("relics_removed") or [] if relic]
     c.bag(prefix + "cardsLost", pub.get("cardsLost"), cards)
@@ -997,7 +1002,8 @@ def rule_party_seats(run):
         if any(s is None for s in seat_stats(run, slot)):
             c.eq(prefix + "finalDeck", seat.get("finalDeck"), None)
             continue
-        deck = [{"id": x["id"], "upgrade": x.get("current_upgrade_level", 0)}
+        deck = [{"id": x["id"], "upgrade": x.get("current_upgrade_level", 0),
+                 **({"props": roll} if (roll := saved_roll(x)) else {})}
                 for x in player.get("deck") or [] if x.get("id")]
         c.eq(prefix + "finalDeck", seat.get("finalDeck"), deck)
         c.eq(prefix + "finalRelics", seat.get("finalRelics"), [{"id": x} for x in ids(player.get("relics"))])

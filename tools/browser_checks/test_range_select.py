@@ -39,7 +39,7 @@ def expected(run):
                  if FROM <= added <= TO}
     # A card or relic that came in and later went out isn't in the final list, but it still
     # came in.
-    cards_in |= {cid for cid, added, _ in run.get("cardsLost") or [] if FROM <= added <= TO}
+    cards_in |= {cid for cid, added, *_ in run.get("cardsLost") or [] if FROM <= added <= TO}
     relics_in |= {rid for rid, added, _ in run.get("relicsLost") or [] if FROM <= added <= TO}
     return {
         "floors": len(nodes),

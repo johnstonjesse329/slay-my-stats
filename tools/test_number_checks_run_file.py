@@ -5,6 +5,7 @@ from dataclasses import replace
 import pytest
 
 import check_published as cp
+import run as parser
 from number_checks import base, registry, run_file as rf
 
 RULES = {r.name: r for r in rf.RULES}
@@ -788,3 +789,35 @@ def test_a_shorter_upload_sent_after_a_fuller_one_lends_nothing(monkeypatch):
     run.copies = [short, copy.deepcopy(bare), run.doc]  # sent first, the site keeps its maps
     assert short in run.same_play_copies()
 
+
+
+def test_the_parser_keeps_mad_sciences_roll_and_a_dropped_one_fails():
+    roll = {"TinkerTimeType": 3, "TinkerTimeRider": 8}
+    mad = card("CARD.MAD_SCIENCE", props={"ints": [{"name": k, "value": v} for k, v in roll.items()]})
+    doc = game(2)
+    for stats in doc["map_point_history"][0][4]["player_stats"]:
+        stats["cards_removed"] = [copy.deepcopy(mad)]
+    for person in doc["players"]:
+        person["deck"].append(copy.deepcopy(mad))
+    mine, theirs = (parser.extract_deck_history(doc, doc["players"][n], n) for n in (0, 1))
+    assert ["CARD.MAD_SCIENCE", 1, 5, roll] in mine["cardsLost"]
+    assert sorted(map(len, mine["cardsLost"])) == [3, 3, 4]  # no other card gets a fourth item
+    seat = parser.party_seats(doc, doc["players"], 0)[1]
+    assert seat["finalDeck"][-1] == {"id": "CARD.MAD_SCIENCE", "upgrade": 0, "props": roll}
+    assert [x for x in seat["finalDeck"] if "props" in x] == seat["finalDeck"][-1:]
+    pub = party_published()
+    pub.update(cardsLost=mine["cardsLost"], deckAdded=mine["deckAdded"])
+    pub["finalDeck"].append({"id": "CARD.MAD_SCIENCE", "upgrade": 0, "props": roll})
+    for timeline_rows in (pub["timeline"], pub["partySeats"][1]["timeline"]):
+        timeline_rows[4]["cardsRemoved"] = ["CARD.MAD_SCIENCE"]
+    pub["partySeats"][1].update(cardsLost=theirs["cardsLost"], deckAdded=theirs["deckAdded"],
+                                finalDeck=seat["finalDeck"])
+    assert judge("deck_history", pub, doc) == ([], [])
+    assert judge("party_seats", pub, doc) == ([], [])
+    for seat_pub, rule in ((pub, "deck_history"), (pub["partySeats"][1], "party_seats")):
+        kept = seat_pub["cardsLost"]
+        seat_pub["cardsLost"] = [x[:3] for x in kept]  # the planted mistake: the roll dropped
+        assert judge(rule, pub, doc)[0], rule
+        seat_pub["cardsLost"] = kept
+    del pub["partySeats"][1]["finalDeck"][-1]["props"]
+    assert judge("party_seats", pub, doc)[0]
