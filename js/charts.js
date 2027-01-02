@@ -1034,6 +1034,16 @@ const restActCharts = {
 // that act's boss having made that choice that many times in the act, and
 // how many of them defeated the boss. A run past an act's boss has nodes in
 // a later act; the last act's boss is defeated only by winning.
+// Whether the boss on a lost run's last floor had already fallen: the reward the game only hands out after a
+// won fight is there, and the player is alive or abandoned the run (abandoning sets HP to 0). The 12 gold Maw
+// Bank pays on entering a room is not a reward. The final boss gives no reward, so it is never counted here.
+function bossBeatenOnLastFloor(run) {
+  const n = run.timeline?.at(-1);
+  if (n?.type !== "boss" || !(n.hpAfter > 0 || run.end?.abandoned)) return false;
+  const mawGold = n.goldGained === 12 && run.finalRelics?.some(r => r.id === "RELIC.MAW_BANK");
+  return !!(n.cardsRewarded?.length || n.cardsSkipped?.length || (n.goldGained > 0 && !mawGold));
+}
+
 function aggregateRestActs(filteredRuns) {
   const bucket = {};
   REST_CHOICES.forEach(ch => {
@@ -1047,7 +1057,7 @@ function aggregateRestActs(filteredRuns) {
     const bossActs = new Set(timeline.filter(n => n.type === "boss").map(n => n.act));
     REST_ACTS.forEach(act => {
       if (!bossActs.has(act)) return;
-      const defeated = run.won || act < lastAct;
+      const defeated = run.won || act < lastAct || bossBeatenOnLastFloor(run);
       const chosen = (run.restChoices || {})[act] || {};
       REST_CHOICES.forEach(ch => {
         const b = (bucket[ch][act][chosen[ch] || 0] ??= { runs: 0, beat: 0 });
