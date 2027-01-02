@@ -54,7 +54,7 @@ def copy(at, text=TEXT, weekday=2):
 
 
 class ReadDigestTests(unittest.TestCase):
-    def run_main(self, s3, *argv, last=None):
+    def run_main(self, s3, *argv, last=None, now=NOW):
         with tempfile.TemporaryDirectory() as home:
             if last:
                 folder = Path(home, "local_data", "daily_data_check")
@@ -62,7 +62,7 @@ class ReadDigestTests(unittest.TestCase):
                 (folder / "last.json").write_text(json.dumps(last), encoding="utf-8")
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                code = read_digest.main(list(argv), read_digest.make_store(s3), NOW, Path(home))
+                code = read_digest.main(list(argv), read_digest.make_store(s3), now, Path(home))
         self.assertEqual(s3.writes, [])
         return code, out.getvalue()
 
@@ -105,6 +105,35 @@ class ReadDigestTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertTrue(out.startswith("UNREADABLE:"), out)
             self.assertNotIn("MISSING", out)
+
+    def test_all_goes_by_date_across_the_week_boundary(self):
+        monday = NOW - 2 * 86400  # slot 0; Sunday is slot 6, last Tuesday slot 1
+        s3 = FakeS3({**copy(monday, TEXT + "\nmon", 0), **copy(monday - 6 * 86400, TEXT + "\ntue", 1),
+                     **copy(monday - 86400, TEXT + "\nsun", 6)})
+        code, out = self.run_main(s3, "--all", now=monday + 3600)
+        self.assertEqual(code, 0)
+        self.assertTrue(out.startswith("OK: today's digest (2026-12-14)"), out)
+        heads = [line for line in out.splitlines() if line.startswith("===")]
+        self.assertEqual(heads, ["=== today's (dated 2026-12-14) ===", "=== NOT today's (dated 2026-12-13) ===",
+                                 "=== NOT today's (dated 2026-12-08) ==="])
+        self.assertLess(out.index("\nmon"), out.index("\nsun"))
+        self.assertLess(out.index("\nsun"), out.index("\ntue"))
+
+    def test_all_with_today_missing(self):
+        code, out = self.run_main(FakeS3(copy(NOW - 86400, weekday=1)), "--all")
+        self.assertEqual(code, 1)
+        self.assertTrue(out.startswith("MISSING:"), out)
+        self.assertIn("=== NOT today's (dated 2026-12-15) ===", out)
+        self.assertIn(TEXT, out)
+
+    def test_all_names_a_corrupt_slot_and_prints_the_others(self):
+        s3 = FakeS3({**copy(NOW), **copy(NOW - 2 * 86400, weekday=0),
+                     f"{health.DIGEST_SENT_PREFIX}1.json.gz": b"junk"})
+        code, out = self.run_main(s3, "--all")
+        self.assertEqual(code, 0)
+        self.assertIn(f"could not read {health.DIGEST_SENT_PREFIX}1.json.gz", out)
+        self.assertIn("(dated 2026-12-16)", out)
+        self.assertIn("(dated 2026-12-14)", out)
 
     def test_rebuild_is_labelled_and_has_no_site_total(self):
         s3 = FakeS3({health.DIGEST_KEY: handler._pack({"at": int(NOW)})})

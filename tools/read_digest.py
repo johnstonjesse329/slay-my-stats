@@ -1,6 +1,6 @@
 """Print the morning digest email that was sent today, from its private copy in S3.
 
-    python tools/read_digest.py [--latest] [--rebuild]
+    python tools/read_digest.py [--latest] [--all] [--rebuild]
 
 The digest Lambda keeps one copy per America/Chicago weekday under analytics/health/digest-sent/
 (handler._keep_digest_copy). Read only: profile AWS_PROFILE, default sms-claude.
@@ -13,6 +13,9 @@ The first line is the status:
     INCOMPLETE  today's text has no "Site total:" line or no Health heading, each on lines of its own
     UNREADABLE  AWS or a copy could not be read, so nothing can be said about today's
 The last lines are the number check's last result (tools/daily_data_check.py). Exit code 0 only for OK.
+
+--all prints every copy held, newest first, for reading trends. The status line and exit code are
+still about today's.
 
 --rebuild also builds the uploads part of the digest again from the stored upload results. That is not
 what was sent, and it leaves out the site total, which is only known live.
@@ -103,7 +106,12 @@ def read_copies(store) -> tuple[list[dict], list[str]]:
     return copies, errors
 
 
-def report(store, now: float, latest: bool = False) -> tuple[str, list[str]]:
+def email_lines(copy: dict) -> list[str]:
+    return [f"Accepted by {copy['transport'].upper()}: {chicago(copy['at']):%Y-%m-%d %H:%M %Z}",
+            f"Subject: {copy['subject']}", ""]
+
+
+def report(store, now: float, latest: bool = False, every: bool = False) -> tuple[str, list[str]]:
     """(status, the lines to print, status line first)."""
     copies, errors = read_copies(store)
     today = chicago(now).date()
@@ -124,9 +132,13 @@ def report(store, now: float, latest: bool = False) -> tuple[str, list[str]]:
         lines = [f"{status}: no copy dated {today}; {held}"]
     lines += [f"could not read {e}" for e in errors]
     shown = todays or (newest if latest else None)
-    if shown:
-        lines += ["", f"Accepted by {shown['transport'].upper()}: {chicago(shown['at']):%Y-%m-%d %H:%M %Z}",
-                  f"Subject: {shown['subject']}", ""]
+    if every:
+        for copy in sorted(copies, key=lambda d: d["at"], reverse=True):
+            day = chicago(copy["at"]).date()
+            label = "today's" if day == today else "NOT today's"
+            lines += ["", f"=== {label} (dated {day}) ===", *email_lines(copy), copy["text"]]
+    elif shown:
+        lines += ["", *email_lines(shown)]
         if not todays:
             lines.append(f"=== NOT today's (dated {chicago(shown['at']).date()}) ===")
         lines.append(shown["text"])
@@ -169,6 +181,7 @@ def number_check(home: Path, now: float) -> list[str]:
 def main(argv: list | None = None, store=None, now: float | None = None, home: Path | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--latest", action="store_true", help="when today's copy is missing, print the newest held")
+    parser.add_argument("--all", action="store_true", help="print every copy held, newest first")
     parser.add_argument("--rebuild", action="store_true", help="also print the uploads part built again")
     args = parser.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
@@ -176,7 +189,7 @@ def main(argv: list | None = None, store=None, now: float | None = None, home: P
     now = dt.datetime.now(dt.timezone.utc).timestamp() if now is None else now
     try:
         store = store or make_store()
-        status, lines = report(store, now, args.latest)
+        status, lines = report(store, now, args.latest, args.all)
     except Exception as e:  # noqa: BLE001
         status, lines = "UNREADABLE", [f"UNREADABLE: {type(e).__name__}: {str(e)[:200]}"]
     print("\n".join(lines))
