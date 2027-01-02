@@ -542,11 +542,14 @@ function partnersFightOutcomes(m) {
   const lastKeyOf = p => { const t = partnersTimeline(p.run); return t.length ? partnersNodeKey(t.reduce((a, x) => partnersNodeOrder(x) > partnersNodeOrder(a) ? x : a)) : null; };
   const endKeys = new Set(m.players.filter(p => p.run.end && typeof p.run.end === "object").map(lastKeyOf).filter(Boolean));
   nodes.forEach(n => {
-    const isFight = [...n.types].some(t => PARTNERS_COMBAT_TYPES.has(t)) || n.fights.size > 0;
+    // A "?" room that turned out to be a fight keeps the map type "unknown" and has no `fight`: its encounter says so.
+    const isFight = [...n.types].some(t => PARTNERS_COMBAT_TYPES.has(t)) || n.fights.size > 0 ||
+      [...n.encs].some(e => e.startsWith("ENCOUNTER."));
     if (!isFight) return;
     if (n.types.size > 1 || n.encs.size > 1 || n.fights.size > 1) { conflict = true; return; }  // the encounter itself is in dispute
-    const type = [...n.types][0] || "monster";
     const enc = [...n.fights][0] || [...n.encs][0] || null;
+    let type = [...n.types][0] || "monster";
+    if (type === "unknown") type = /_ELITE$/.test(enc || "") ? "elite" : "monster";
     const ids = [...n.encs, ...n.fights];
     const passed = won || partnersNodeOrder(n) < last;
     const terminal = partnersNodeOrder(n) === last;
