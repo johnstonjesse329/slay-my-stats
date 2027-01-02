@@ -39,6 +39,7 @@ DAY_S = 24 * 3600
 HEALTH_PREFIX = "analytics/health/"
 REBUILD_KEY = HEALTH_PREFIX + "rebuild-latest.json.gz"
 DIGEST_KEY = HEALTH_PREFIX + "digest-last.json.gz"
+DIGEST_SENT_PREFIX = HEALTH_PREFIX + "digest-sent/"  # the sent emails, one per weekday (tools/read_digest.py)
 PICKS_KEY = "mod/v1/picks.json.gz"
 
 CHECK = "check this"

@@ -3299,6 +3299,92 @@ class DigestTests(Uploads, unittest.TestCase):
         self.assertEqual(subject, "Slay My Stats: no uploads yesterday")
 
 
+class DigestCopyTests(Uploads, unittest.TestCase):
+    """The private copy of the morning email (tools/read_digest.py reads it)."""
+
+    AT = datetime(2026, 12, 16, 14, 0, tzinfo=timezone.utc).timestamp()  # Wednesday 8 AM Chicago
+
+    def run_digest(self, event=None, *, env=None, ses=None, store=None, at=AT):
+        store = store or self.store
+        store.clock = at
+        client = MagicMock()
+        if ses:
+            client.send_email.side_effect = ses
+        out = io.StringIO()
+        env = {"DIGEST_FROM": "digest@slay.test", "DIGEST_TO": "me@slay.test",
+               "ALERT_TOPIC_ARN": "arn:x", **(env or {})}
+        with patch.object(handler, "_get_store", return_value=store), \
+                patch.object(handler.time, "time", return_value=at), \
+                patch.object(handler, "record_adoption"), \
+                patch.object(handler, "feedback_sections", return_value=[]), \
+                patch.object(handler, "workshop_report",
+                             return_value={"items": [], "failed": [], "found": {}, "state": None}), \
+                patch.object(handler.spirenet, "rows", return_value=[]), \
+                patch.object(handler, "_live_deployed", side_effect=OSError), \
+                patch("boto3.client", return_value=client), \
+                patch.dict(os.environ, env), contextlib.redirect_stdout(out):
+            os.environ.pop("ACCESS_LOG_BUCKET", None)
+            os.environ.pop("ADOPTION_TABLE", None)
+            handler.digest_handler(event or {}, None)
+        return client, out.getvalue()
+
+    def copies(self):
+        return self.store.list(health.DIGEST_SENT_PREFIX)
+
+    def test_ses_keeps_exactly_what_was_sent(self):
+        client, out = self.run_digest()
+        sent = client.send_email.call_args.kwargs["Content"]["Simple"]
+        [key] = self.copies()
+        self.assertEqual(key, "analytics/health/digest-sent/2.json.gz")
+        self.assertTrue(key.startswith("analytics/health/"))
+        self.assertEqual(self.store.json(key), {
+            "schema": 1, "at": int(self.AT), "transport": "ses", "subject": sent["Subject"]["Data"],
+            "text": sent["Body"]["Text"]["Data"], "html": sent["Body"]["Html"]["Data"]})
+        self.assertIn('{"digest_copy": ', out)
+
+    def test_the_weekday_is_chicagos_and_the_next_week_overwrites(self):
+        late = datetime(2026, 12, 17, 3, 0, tzinfo=timezone.utc).timestamp()  # still Wednesday there
+        self.run_digest(at=late)
+        self.run_digest(at=late + 7 * 86400)
+        [key] = self.copies()
+        self.assertTrue(key.endswith("/2.json.gz"))
+        self.assertEqual(self.store.json(key)["at"], int(late + 7 * 86400))
+
+    def test_the_sns_fallback_keeps_the_cut_subject_and_no_html(self):
+        with patch.object(handler, "build_digest", return_value=("s" * 250, "body")):
+            client, _ = self.run_digest(ses=RuntimeError("sandbox"))
+        doc = self.store.json(self.copies()[0])
+        published = client.publish.call_args.kwargs
+        self.assertEqual((doc["transport"], doc["subject"], doc["text"], doc["html"]),
+                         ("sns", published["Subject"], published["Message"], None))
+        self.assertEqual(len(doc["subject"]), 99)
+
+    def test_nothing_sent_keeps_nothing(self):
+        self.run_digest(env={"DIGEST_FROM": "", "ALERT_TOPIC_ARN": ""})
+        self.assertEqual(self.copies(), [])
+
+    def test_a_failing_or_refused_write_leaves_one_email(self):
+        for error in (RuntimeError("denied"), handler.StoreConflict()):
+            class Broken(MemStore):
+                def put(self, key, data, metadata, if_match):
+                    if key.startswith(health.DIGEST_SENT_PREFIX):
+                        raise error
+                    super().put(key, data, metadata, if_match)
+            store = Broken()
+            client, out = self.run_digest(store=store)
+            self.assertEqual(client.send_email.call_count, 1)
+            client.publish.assert_not_called()
+            self.assertIn('{"digest_copy_failed": ', out)
+            self.assertNotIn('{"digest_copy": ', out)
+            self.assertIn(health.DIGEST_KEY, store.objects)
+
+    def test_the_dry_run_and_the_backfill_write_no_copy(self):
+        for event in ({"workshopDryRun": True}, {"adoptionBackfill": 2}):
+            client, _ = self.run_digest(event)
+            client.send_email.assert_not_called()
+            self.assertEqual(self.store.objects, {}, event)
+
+
 class DigestDiagnostics(HoldTests):
     """The digest names known mods in one line, lists every other held ID and says why runs were rejected.
     None of it may change which runs are held or rejected."""

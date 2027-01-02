@@ -126,6 +126,7 @@ from collections import Counter
 from datetime import date, datetime, time as clock_time, timedelta, timezone
 from itertools import islice
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 # Bundled next to this file in the Lambda asset (see the stack's bundling);
 # on the dev server the repo root is on sys.path instead.
@@ -2928,15 +2929,17 @@ def _keep_telemetry(store, key: str, log: dict) -> int:
     raise IngestError(503, "busy", "Your profile is busy. Try again shortly.")
 
 
-def _put_over(store, key: str, data: bytes) -> None:
-    """Write whether or not the key exists (S3 event deliveries can repeat)."""
+def _put_over(store, key: str, data: bytes) -> bool:
+    """Write whether or not the key exists (S3 event deliveries can repeat).
+    False when it gave up on conflicts and nothing was written."""
     etag = None  # first try as a new key; only a conflict needs the current ETag, and a HEAD gives it
     for _ in range(INDEX_RETRIES + 1):  # the create attempt doesn't use up a retry
         try:
             store.put(key, data, {}, etag)
-            return
+            return True
         except StoreConflict:
             etag = store.etag(key)
+    return False
 
 
 def process_upload(key: str, store, now: float | None = None, lookup_name=None) -> dict | None:
@@ -4902,16 +4905,36 @@ def digest_handler(event, context):
     except Exception as e:  # noqa: BLE001
         print(json.dumps({"digest_html_failed": type(e).__name__, "detail": str(e)[:200]}))
         html = None
-    if _send_digest(subject, body, html) and ws:
+    sent = _send_digest(subject, body, html)
+    if sent and ws:
         _save_workshop(store, ws)
     _record_digest_run(store, now)
+    if sent:
+        _keep_digest_copy(store, now, sent, body, html)
 
 
-def _send_digest(subject: str, text: str, html: str | None) -> bool:
+def _keep_digest_copy(store, now: float, sent: tuple[str, str], text: str, html: str | None) -> None:
+    """A private copy of the email just sent, one per America/Chicago weekday, for
+    tools/read_digest.py. Best effort: the email has already gone."""
+    try:
+        transport, subject = sent
+        weekday = datetime.fromtimestamp(now, ZoneInfo("America/Chicago")).weekday()
+        key = f"{health.DIGEST_SENT_PREFIX}{weekday}.json.gz"
+        doc = {"schema": 1, "at": int(now), "transport": transport, "subject": subject, "text": text,
+               "html": html if transport == "ses" else None}
+        if _put_over(store, key, _pack(doc)):
+            print(json.dumps({"digest_copy": key}))
+        else:
+            print(json.dumps({"digest_copy_failed": "StoreConflict", "detail": key}))
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"digest_copy_failed": type(e).__name__, "detail": str(e)[:200]}))
+
+
+def _send_digest(subject: str, text: str, html: str | None) -> tuple[str, str] | None:
     """The morning email goes through SES, so it can carry the HTML tables with the plain
     text beside them. SNS email is text only, so it stays the fallback: on the dev server
     (no DIGEST_FROM), when the HTML couldn't be built, or when SES refuses.
-    Returns whether the email was handed to either one."""
+    Returns ("ses" or "sns", the subject as sent), or None when it was handed to neither."""
     sender, to = os.environ.get("DIGEST_FROM"), os.environ.get("DIGEST_TO")
     if sender and to and html:
         try:
@@ -4921,8 +4944,9 @@ def _send_digest(subject: str, text: str, html: str | None) -> bool:
                 Content={"Simple": {"Subject": {"Data": subject[:200], "Charset": "UTF-8"},
                                     "Body": {"Text": {"Data": text, "Charset": "UTF-8"},
                                              "Html": {"Data": html, "Charset": "UTF-8"}}}})
-            return True
+            return "ses", subject[:200]
         except Exception as e:  # noqa: BLE001
             print(json.dumps({"digest_ses_failed": type(e).__name__, "detail": str(e)[:200]}))
     _alert(subject, text)
-    return bool(os.environ.get("ALERT_TOPIC_ARN"))  # _alert sends nothing without a topic
+    # _alert sends nothing without a topic, and cuts the subject to 99
+    return ("sns", subject[:99]) if os.environ.get("ALERT_TOPIC_ARN") else None

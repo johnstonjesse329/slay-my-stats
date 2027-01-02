@@ -87,6 +87,8 @@ def reads(folder):
 
 # (file under tools/, top-level function or class, kind): why it may stay.
 ALLOWED = {
+    ("read_digest.py", "make_store", "S3Store"):
+        "at most seven small email copies; --rebuild reads one day of upload results, as the digest does",
     ("upload_watch.py", "_watch_prod", "S3Store"):
         "upload results since the live deploy and their notes, each result read once per watch",
     ("adopt_local_copies.py", "listing", "list_objects"):
