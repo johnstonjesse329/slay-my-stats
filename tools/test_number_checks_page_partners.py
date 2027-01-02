@@ -127,26 +127,18 @@ class PagePartners(unittest.TestCase):
         with mock.patch.object(page, "node_ask", lambda request: replies[request["owner"]]):
             return [field for field, _, _ in partners.finish(self.data, self.partials)[1]]
 
-    def test_only_the_unknown_room_fight_differs(self):
-        """The page leaves out a fight in a ? room; everything else agrees."""
-        self.assertTrue(self.clean[1])
-        self.assertEqual([f for f, _, _ in self.clean[1] if "ENCOUNTER.Q" not in f], [])
+    def test_made_up_players_pass(self):
+        """A fight in a ? room is counted like any other."""
+        self.assertGreater(self.clean[0], 100)
+        self.assertEqual(self.clean[1], [])
+        self.assertIn("ENCOUNTER.Q", [x["enc"] for x in self.replies["a"]["teams"]["b"]["lethal"]])
 
-    def test_the_unknown_room_fight_is_a_known_mistake(self):
-        why, test = partners.RULES[0].faults[0]
-        self.assertTrue(all(test(None, f, a, b) for f, a, b in self.clean[1]), self.clean[1])
+    def test_leaving_the_unknown_room_fight_out_fails(self):
+        def drop(r):
+            rows = r["teams"]["b"]["lethal"]
+            rows[:] = [x for x in rows if x["enc"] != "ENCOUNTER.Q"]
 
-        def more(r):
-            next(x for x in r["teams"]["b"]["lethal"] if x["enc"] == "ENCOUNTER.E").update(fought=9)
-
-        new = [f for f in self.failures(more) if "ENCOUNTER.E fought" in f]
-        self.assertTrue(new and not any(test(None, f, 9, 2) for f in new), new)
-
-        def also(r):
-            r["teams"]["b"]["lethal"].append({"enc": "ENCOUNTER.Q", "fought": 9, "ended": 0, "unknown": 0})
-
-        new = [f for f in self.failures(also) if "with b: fight ENCOUNTER.Q fought" in f]
-        self.assertTrue(new and not any(test(None, f, 9, 2) for f in new), new)
+        self.assertTrue(any("with b: fight ENCOUNTER.Q fought" in f for f in self.failures(drop)))
 
     def test_a_shop_buy_is_not_an_offered_and_picked_card(self):
         doc, pub = made(next(iter(GAMES)), "a")
@@ -165,6 +157,9 @@ class PagePartners(unittest.TestCase):
         def ab(r):
             return r["teams"]["b"]
 
+        def lethal_e(r):
+            return next(x for x in ab(r)["lethal"] if x["enc"] == "ENCOUNTER.E")
+
         def record(key):
             return lambda r: next(x for x in ab(r)["records"] if x["key"] == key)["cells"][0].update(n=999)
 
@@ -178,8 +173,8 @@ class PagePartners(unittest.TestCase):
             "elites killed": lambda r: ab(r).update(elites=7),
             "final boss ENCOUNTER.B fought": lambda r: ab(r)["bosses"]["rows"][0].update(fought=9),
             "final boss ENCOUNTER.B won": lambda r: ab(r)["bosses"]["rows"][0].update(won=2),
-            "fight ENCOUNTER.E fought": lambda r: ab(r)["lethal"][0].update(fought=9),
-            "fight ENCOUNTER.E ended": lambda r: ab(r)["lethal"][0].update(ended=1),
+            "fight ENCOUNTER.E fought": lambda r: lethal_e(r).update(fought=9),
+            "fight ENCOUNTER.E ended": lambda r: lethal_e(r).update(ended=1),
             "wins and losses": lambda r: ab(r)["lineups"][0].update(wins=4),
             "ascensions ": lambda r: ab(r)["lineups"][0]["asc"].update(min=0),
             "multiplayer cards shown": lambda r: ab(r)["favorites"][0].clear(),
@@ -199,7 +194,7 @@ class PagePartners(unittest.TestCase):
             plants["synergies"] = lambda r: ab(r)["synergies"][0][0].update(wins=9)
         for figure, change in plants.items():
             with self.subTest(figure=figure):
-                new = [f for f in self.failures(change) if "ENCOUNTER.Q" not in f]
+                new = self.failures(change)
                 self.assertTrue(any(figure.strip() in f for f in new), new)
 
 

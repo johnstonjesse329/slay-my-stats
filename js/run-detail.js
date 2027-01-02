@@ -3405,8 +3405,7 @@ const DECK_GROUPS = {
   type: {
     order: ["Attack", "Power", "Skill", "Curse", "Other"],
     color: { Attack: "#d25030", Power: "#8459c3", Skill: "#40a35c", Curse: "#b83b76", Other: "#a76a33" },
-    // cardTypeOf reads a rolled Mad Science's type from its props, which only
-    // the final deck carries; one lost along the way stays Other.
+    // cardTypeOf reads a rolled Mad Science's type from its props.
     of: card => {
       if (isCurse(cardInfo(card.id))) return "Curse";
       const type = cardTypeOf(card);
@@ -3460,7 +3459,7 @@ let detailRelicChart = null;
 // ones (never removed) plus the ones lost along the way.
 function heldItems(finalItems, added, lost) {
   return finalItems.map((x, i) => ({ id: x.id, props: x.props, added: added[i], removed: Infinity }))
-    .concat(lost.map(([id, a, r]) => ({ id, added: a, removed: r })));
+    .concat(lost.map(([id, a, r, props]) => ({ id, props, added: a, removed: r })));
 }
 
 // Each character's starting deck as [id, copies], from the game's

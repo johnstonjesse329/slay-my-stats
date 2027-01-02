@@ -1058,6 +1058,18 @@ const restActCharts = {
 // that act's boss having made that choice that many times in the act, and
 // how many of them defeated the boss. A run past an act's boss has nodes in
 // a later act; the last act's boss is defeated only by winning.
+// Whether the boss on a lost run's last floor had already fallen. Either the floor holds what only a won boss
+// fight gives (a card reward row, or the boss gold: 100, 75 with Poverty, more with Bowler Hat), with the
+// player alive or the run abandoned; or the run was abandoned from the main menu off the save the game makes
+// after a win, which has the turn count but no HP yet. Less gold than that is Maw Bank or Hand of Greed.
+function bossBeatenOnLastFloor(run) {
+  const n = run.timeline?.at(-1);
+  if (n?.type !== "boss") return false;
+  if (run.end?.abandoned && n.maxHp === 0 && n.turns > 0) return true;
+  if (!(n.hpAfter > 0 || run.end?.abandoned)) return false;
+  return !!(n.cardsRewarded?.length || n.cardsSkipped?.length || n.goldGained >= 75);
+}
+
 function aggregateRestActs(filteredRuns) {
   const bucket = {};
   REST_CHOICES.forEach(ch => {
@@ -1071,7 +1083,7 @@ function aggregateRestActs(filteredRuns) {
     const bossActs = new Set(timeline.filter(n => n.type === "boss").map(n => n.act));
     REST_ACTS.forEach(act => {
       if (!bossActs.has(act)) return;
-      const defeated = run.won || act < lastAct;
+      const defeated = run.won || act < lastAct || bossBeatenOnLastFloor(run);
       const chosen = (run.restChoices || {})[act] || {};
       REST_CHOICES.forEach(ch => {
         const b = (bucket[ch][act][chosen[ch] || 0] ??= { runs: 0, beat: 0 });

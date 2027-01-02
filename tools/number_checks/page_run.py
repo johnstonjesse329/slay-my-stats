@@ -43,12 +43,9 @@ RULES_BEHIND = ("rule_floor_figures", "rule_floor_items", "rule_fight_rows", "ru
                 "rule_deck_history", "rule_party_seats")
 
 # Marks a failing row as a traced site mistake: the page shows exactly what that mistake gives.
-TYPE_LOST = " [Mad Science's rolled type not published]"
 NO_EVENT_ID = " [event room with no id not counted]"
 NO_FIGHT_ID = " [fight with no encounter id not drawn]"
 MARKED = {
-    TYPE_LOST: "deck by type shows Mad Science as Other: its rolled type is not published for teammates' decks "
-               "or for cards that left a deck",
     NO_EVENT_ID: "the run page's Events count leaves out an event room the run file gives no event id",
     NO_FIGHT_ID: "no damage per turn point for a fight the run file gives no encounter id",
 }
@@ -207,7 +204,7 @@ def pub_view(pub, build=None):
     for final, added, lost in zip(finals, (pub.get("deckAdded"), pub.get("relicsAdded")),
                                   (pub.get("cardsLost"), pub.get("relicsLost"))):
         items.append([(x.get("id"), x.get("props"), a, 10 ** 6) for x, a in zip(final, added or [])]
-                     + [(i, None, a, r) for i, a, r in lost or []])
+                     + [(i, roll[0] if roll else None, a, r) for i, a, r, *roll in lost or []])
     return {"floors": floors, "cannot": {}, "game": game(snapshot_of(build or pub.get("build"))),
             "elites": sum(f.get("type") == "elite" and bool(f.get("won")) for f in pub.get("fights") or []),
             "deck": items[0], "relics": items[1], "finals": [[x.get("id") for x in f] for f in finals]}
@@ -365,14 +362,6 @@ def history(view):
     }
 
 
-def types_as_published(view, teammate):
-    """Cards by type per floor as they come out when Mad Science's roll is missing where the site drops it:
-    a teammate's whole deck, and anyone's cards that left the deck."""
-    deck = [(i, None if i == "CARD.MAD_SCIENCE" and (teammate or lost < 10 ** 6) else props, added, lost)
-            for i, props, added, lost in view["deck"]]
-    return by_floor(deck, deck_type, len(view["floors"]), view["game"])
-
-
 def events_with_id(view):
     """The Events count when only rooms that name their event are counted."""
     return sum(f["type"] == "unknown" and not f["monsters"] and f["room"] == "event"
@@ -432,7 +421,7 @@ class Player:
             mark = fault[0] if fault and got == fault[1]() else ""
             self.t.bad.append((f"{self.player.slug}: {ts} {what}{mark}", got, want))
 
-    def history(self, ts, who, view, published, got, teammate=False):
+    def history(self, ts, who, view, published, got):
         want = history(view)
         cache = []
 
@@ -442,8 +431,7 @@ class Player:
             return cache[0]
 
         for key, figure in (("rarity", "deck history"), ("type", "deck history"), ("relic", "relic history")):
-            fault = (TYPE_LOST, lambda: types_as_published(view, teammate)) if key == "type" else None
-            self.judge(ts, f"{who}held by floor, {key}", figure, got[key], want[key], lambda: pub()[key], fault)
+            self.judge(ts, f"{who}held by floor, {key}", figure, got[key], want[key], lambda: pub()[key])
         for side, figure in ((0, "deck history"), (1, "relic history")):
             self.judge(ts, f"{who}floor changes, {('cards', 'relics')[side]}", figure, got["moves"][side],
                        want["moves"][side], lambda: pub()["moves"][side])
@@ -521,7 +509,7 @@ def run_partial(player):
             run = player.runs.get(ts)
             p.history(ts, f"seat {slot} ",
                       file_view(player.docs[ts], slot, floors, run and run.shop_splits(slot)),
-                      lambda: pub_view(seat_pub, pub.get("build")), seat_got, teammate=True)
+                      lambda: pub_view(seat_pub, pub.get("build")), seat_got)
     averages(p, views, runs, reply["average"])
     return p.t.value()
 

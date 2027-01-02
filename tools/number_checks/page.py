@@ -283,7 +283,7 @@ def facts(doc, seat, pub=None):
                 "dmg": num(s.get("damage_taken")), "healed": num(s.get("hp_healed")),
                 "gold": num(s.get("gold_gained")),
                 "potions_held": sum(potions.values()),
-                "rewarded": bool(choices) or num(s.get("gold_gained")) > 0,
+                "rewarded": bool(choices) or num(s.get("gold_gained")) > 0, "card_rows": bool(choices),
                 "came_through": num(s.get("current_hp")) > 0 or any(choices) or bool(rows),
                 "alive_any": any(num(x.get("current_hp")) > 0 for x in stats if isinstance(x, dict)),
             })
@@ -451,13 +451,30 @@ def bucket(runs):
     return out
 
 
+BOSS_GOLD = 75  # the smallest gold a won boss gives (EncounterModel.MinGoldReward: 100, 75 with Poverty)
+UNSETTLED = ("lost run abandoned on a boss floor with no gold and no card reward: its run file cannot say "
+             "whether the boss fell")
+
+
 def boss_defeated(run, act):
-    """Whether the act's boss fell: a later act or a won run says so, and on the run's last floor
-    the reward the game only hands out after a won fight."""
+    """Whether the act's boss fell: True, False, or None where the run file cannot settle it."""
     last = run["nodes"][-1]
     if run["won"] or act < last["act"]:
         return True
-    return last["type"] == "boss" and last["hp"] > 0 and last["rewarded"]
+    if last["type"] != "boss":
+        return False
+    rewarded = last["card_rows"] or last["gold"] >= BOSS_GOLD
+    if rewarded and (last["hp"] > 0 or run["abandoned"]):
+        return True
+    if not run["abandoned"]:
+        return False
+    if not last["max_hp"]:
+        # Abandoned from the main menu: the save was made on entering the room (no turns) or after the
+        # win (turns). HP is only written when the room is left or the run ends in game.
+        return last["first_turns"] > 0
+    # Abandoned in game: mid fight, or on the reward screen with nothing taken. Gold below the boss gold
+    # was taken during the fight or on entry and counts as no sign of a win.
+    return None if not last["gold"] else False
 
 
 def check_overview_filter(t, name, view, runs):
@@ -517,22 +534,17 @@ def check_boss(t, name, boss, runs):
             t.check(f"{name}: Act {act} boss, {key[0]} {key[1]} reached and won", got.get(key), want.get(key))
 
 
-# Marks a failing row as a traced site mistake: the page shows exactly what that mistake gives.
-NOT_BEATEN = " [a boss beaten as the run's last act counted as not beaten]"
-NOT_BEATEN_WHY = ("rest site charts count an act boss as not beaten when the run was not won and never "
-                  "entered a later act")
-
-
 def check_rest(t, name, view, runs):
     rest, elites = defaultdict(lambda: [0, 0]), defaultdict(lambda: [0, 0])
-    later = Counter()  # beaten as the site counts it: the run was won, or went on to a later act
+    unsettled = Counter()
     for r in runs:
         for act in sorted({n["act"] for n in r["nodes"] if n["type"] == "boss" and n["act"] <= 3}):
             for choice in view["rest"]:
                 cell = rest[choice, str(act), str(r["rest"][act, choice])]
                 cell[0] += 1
-                cell[1] += boss_defeated(r, act)
-                later[choice, str(act), str(r["rest"][act, choice])] += r["won"] or act < r["nodes"][-1]["act"]
+                fell = boss_defeated(r, act)
+                cell[1] += fell is True
+                unsettled[choice, str(act), str(r["rest"][act, choice])] += fell is None
         beaten, seen = 0, set()
         for n in r["nodes"]:
             if n["type"] == "elite":
@@ -545,8 +557,9 @@ def check_rest(t, name, view, runs):
            for a, counts in acts.items() for k, b in counts.items()}
     for key in sorted(set(rest) | set(got)):
         shown, want = got.get(key), rest.get(key)
-        mark = NOT_BEATEN if shown and want and shown != want and list(shown) == [want[0], later[key]] else ""
-        t.check(f"{name}: rest {key[0]} x{key[2]} Act {key[1]} runs and boss beaten{mark}", shown, want)
+        if shown and want and shown[0] == want[0] and want[1] <= shown[1] <= want[1] + unsettled[key]:
+            want = shown  # a run the file cannot settle may be counted either way
+        t.check(f"{name}: rest {key[0]} x{key[2]} Act {key[1]} runs and boss beaten", shown, want)
     got = {(a, k): [b["runs"], b["wins"]] for a, counts in view["elites"].items() for k, b in counts.items()}
     for key in sorted(set(elites) | set(got)):
         t.check(f"{name}: Act {key[0]} boss after {key[1]} elites, runs and wins", got.get(key), elites.get(key))
@@ -654,6 +667,9 @@ def overview_partial(player):
     page, known = begin(player, t)
     if page is None:
         return t.value()
+    unsettled = sum(boss_defeated(r, r["nodes"][-1]["act"]) is None for r in known.values() if r["nodes"])
+    if unsettled:
+        t.unjudged[UNSETTLED] += unsettled
     overview = page["overview"]
     for name, f in OVERVIEW_FILTERS.items():
         check_overview_filter(t, name, overview["filters"][name], shown(known, f))
@@ -677,6 +693,5 @@ def overview_partial(player):
 RULES = [
     Rule("page_overview", "Overview and run list figures",
          "run files, added again; node runs the page's own functions", partial=overview_partial, finish=finish,
-         needs=PAGE_FILES, least=540_000,
-         faults=((NOT_BEATEN_WHY, lambda run, field, published, expected: NOT_BEATEN in field),)),
+         needs=PAGE_FILES, least=540_000),
 ]

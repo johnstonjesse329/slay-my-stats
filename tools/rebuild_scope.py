@@ -139,6 +139,9 @@ PARSER_SCOPES = {
     # damage drops "arrived" (measured.py). Only a run with an event log has rows, so only an upload with a "telemetry"
     # line parses differently. handler.py changes only what one run's rows derive (logUnsettled).
     40: {"label": "uploads with a fight log", "line_contains": "\"telemetry\"", "handler_unchanged": True},
+    # 41: cardsLost entries and teammates' decks keep a card's TinkerTimeType / TinkerTimeRider. Only a run whose
+    # line holds that prop parses differently. handler.py is untouched.
+    41: {"label": "uploads with a rolled Mad Science", "line_contains": "TinkerTime", "handler_unchanged": True},
 }
 
 SIDECAR_KEY = "analytics/deploy/profile-rebuild-known-ids.json.gz"

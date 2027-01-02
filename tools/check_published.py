@@ -4778,7 +4778,7 @@ def rule_floor_cards(run):
     held = defaultdict(Counter)
     for card, floor in zip(deck, added):
         held[floor][card] += 1
-    for card, floor, _removed in run.pub.get("cardsLost") or []:
+    for card, floor, *_ in run.pub.get("cardsLost") or []:
         held[floor][card] += 1
     listed = defaultdict(Counter)
     for floor, s in enumerate(run.stats, 1):
@@ -4844,7 +4844,7 @@ def stolen_card_won_back(run, field, published, expected):
         return False
     removed = set(ids(at[2].get("cards_removed")))
     held = [*zip(ids(run.pub.get("finalDeck")), run.pub.get("deckAdded") or []),
-            *((c, f) for c, f, _ in run.pub.get("cardsLost") or [])]  # it may have left the deck since
+            *((c, f) for c, f, *_ in run.pub.get("cardsLost") or [])]  # it may have left the deck since
     here = {c for c, f in held if f == at[0]}
     return set(expected) <= removed & here
 

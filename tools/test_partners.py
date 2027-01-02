@@ -628,6 +628,15 @@ class Extras(unittest.TestCase):
         self.assertEqual((r["combatConflict"], r["disagree"]), ([False], [False]))
         self.assertEqual([(x["enc"], x["fought"], x["ended"], x["unknown"], x["rate"]) for x in r["lethal"] if x["enc"] == "ENC.EEL"], [("ENC.EEL", 2, 1, 0, 0.5)])
 
+    def test_a_fight_in_an_unknown_room_is_a_fight(self):
+        tl = [node(1, 0, "unknown", "ENCOUNTER.Q_ELITE", 9), node(1, 1, "unknown", "EVENT.X", 9),
+              node(1, 2, "unknown", "ENCOUNTER.R", 0)]
+        e = end("ENCOUNTER.R", room_type="monster", enc="ENCOUNTER.R")
+        r = duo(tl, end_block=e, bob_end=e)
+        self.assertEqual([(x["enc"], x["type"], x["fought"], x["ended"]) for x in r["lethal"]],
+                         [("ENCOUNTER.R", "monster", 1, 1), ("ENCOUNTER.Q_ELITE", "elite", 1, 0)])
+        self.assertEqual(r["combatConflict"], [False])
+
     def test_a_death_outside_combat_is_not_charged_to_the_last_fight(self):
         tl = [node(1, 0, "monster", "ENC.A", 40), node(1, 1, "unknown", "EVENT.X", 0)]
         r = duo(tl, end_block=end("EVENT.X", room_type="event", event="EVENT.X"))

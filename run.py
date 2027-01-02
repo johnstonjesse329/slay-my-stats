@@ -555,7 +555,7 @@ def extract_fights(data: dict, char: str, asc: int, won: bool, local_idx: int = 
             # (removed or transformed) that were added by then and lost at or after this
             # node (lost floor is also 1-based, so lost > floor_idx).
             held = [(c.get("id"), c.get("floor_added_to_deck", 9999)) for c in deck if c.get("id")]
-            held += [(cid, added) for cid, added, lost in history["cardsLost"] if lost > floor_idx]
+            held += [(cid, added) for cid, added, lost, *_ in history["cardsLost"] if lost > floor_idx]
             held_ids = [cid for cid, added in held if added <= floor_idx]
             cards_before   = len(held_ids)
             strikes_before = sum(1 for cid in held_ids if cid.startswith("CARD.STRIKE_"))
@@ -837,7 +837,8 @@ def extract_deck_history(data: dict, player: dict, local_idx: int = 0) -> dict:
 
     The add floors are lists parallel to finalDeck / finalRelics rather than a
     field on each entry, so those keep their shape. A lost entry is
-    [id, added, removed].
+    [id, added, removed], with the Tinker Time roll as a fourth item on a card
+    that has one (_card_roll).
     """
     cards_lost:  list[list] = []
     relics_lost: list[list] = []
@@ -856,7 +857,8 @@ def extract_deck_history(data: dict, player: dict, local_idx: int = 0) -> dict:
             lost += [t.get("original_card") or {} for t in ps.get("cards_transformed", [])]
             for c in lost:
                 if c.get("id"):
-                    cards_lost.append([c["id"], c.get("floor_added_to_deck", 1), floor])
+                    roll = _card_roll(c)
+                    cards_lost.append([c["id"], c.get("floor_added_to_deck", 1), floor] + ([roll] if roll else []))
             for rid in ps.get("relics_removed", []):
                 if isinstance(rid, str) and rid:
                     relics_lost.append([rid, picked_at.pop(rid, 1), floor])
@@ -1037,7 +1039,9 @@ def parse_run(path: Path) -> dict:
 # v40: a fight whose undone turns can't be settled publishes only the figures every version of it agrees on, or no
 # row (its floor listed in "logUnsettled"), and a row whose log misses damage the run file counts has no "arrived"
 # (infra/lambda/ingest/measured.py). v40 affects: a run with a mod log.
-PARSER_VERSION = 40
+# v41: the Tinker Time roll (Mad Science's type and rider) is also kept on cardsLost entries, as a fourth
+# item, and on teammates' finalDeck cards, so the deck-by-type chart can read it there.
+PARSER_VERSION = 41
 
 # What the ancient's pick upgrades the starter relic into (Touch of Orobas).
 TOUCH_UPGRADES = {
@@ -1690,6 +1694,11 @@ def _card_props(card: dict) -> dict:
             if isinstance(item, dict) and "name" in item:
                 out[item["name"]] = item.get("value")
     return out
+
+
+def _card_roll(card: dict) -> dict:
+    """The Tinker Time roll a saved card carries (only Mad Science has one), which decides its type."""
+    return {k: v for k, v in _card_props(card).items() if k in ("TinkerTimeType", "TinkerTimeRider")}
 
 
 def _card_enchantment(card: dict) -> dict:
@@ -2856,7 +2865,8 @@ def party_seats(data: dict, players: list, local_idx: int) -> list:
             seat = {"timeline": timeline}
             if history and all(len(node.get("player_stats") or []) > slot and
                                isinstance(node["player_stats"][slot], dict) for node in history):
-                deck = [{"id": c["id"], "upgrade": c.get("current_upgrade_level", 0)}
+                deck = [{"id": c["id"], "upgrade": c.get("current_upgrade_level", 0),
+                         **({"props": roll} if (roll := _card_roll(c)) else {})}
                         for c in player.get("deck", []) if c.get("id")]
                 relics = [{"id": r["id"]} for r in player.get("relics", []) if r.get("id")]
                 seat.update(finalDeck=deck, finalRelics=relics, **extract_deck_history(data, player, slot))

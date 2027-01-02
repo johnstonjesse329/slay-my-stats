@@ -92,27 +92,55 @@ class PageOverview(unittest.TestCase):
         self.assertGreater(n, 100)
         self.assertEqual(bad, [])
 
-    def test_a_boss_beaten_at_the_end_of_a_lost_run_is_a_known_mistake(self):
-        why, test = page.RULES[0].faults[0]
+    def lost_on_a_boss(self, abandoned, hp, gold, card=False, max_hp=80, turns=3):
+        """The two made-up runs, the second changed to end this way, with the boss its only Act 1 boss."""
+        runs = copy.deepcopy(RUNS)
+        doc, pub = runs[1]
+        doc["was_abandoned"], pub["end"] = abandoned, {"abandoned": abandoned}
+        node = doc["map_point_history"][0][1]
+        node["rooms"][0]["turns_taken"] = turns
+        node["player_stats"][0].update(
+            current_hp=hp, max_hp=max_hp, gold_gained=gold,
+            card_choices=[{"card": {"id": "CARD.BASH"}, "was_picked": False}] if card else [])
+        pub["timeline"][1].update(hpAfter=hp, maxHp=max_hp, goldGained=gold, turns=turns,
+                                  cardsSkipped=["CARD.BASH"] if card else [])
+        return runs
 
-        def alive(p):  # the second run beat the boss and ended there
-            p["timeline"][1]["hpAfter"] = p["fights"][1]["hp"]
+    def overview(self, runs):
+        with tempfile.TemporaryDirectory() as tmp:
+            pubs = {p["ts"]: p for _, p in runs}
+            docs = {p["ts"]: d for d, p in runs}
+            player = Player("p", None, "P", Path(tmp), pubs=pubs, docs=docs, seats=dict.fromkeys(pubs, 0))
+            _, bad, unjudged = page.overview_partial(player)
+        return [row for row in bad if "boss beaten" in row[0]], unjudged
 
-        def rest_rows(change):
-            with tempfile.TemporaryDirectory() as tmp:
-                runs = copy.deepcopy(RUNS)
-                runs[1][0]["map_point_history"][0][1]["player_stats"][0]["current_hp"] = 70
-                alive(runs[1][1])
-                change(runs[1][1])
-                pubs = {pub["ts"]: pub for _, pub in runs}
-                docs = {pub["ts"]: doc for doc, pub in runs}
-                player = Player("p", None, "P", Path(tmp), pubs=pubs, docs=docs, seats=dict.fromkeys(pubs, 0))
-                return [row for row in page.overview_partial(player)[1] if "boss beaten" in row[0]]
+    def test_a_boss_on_a_lost_runs_last_floor_counts_only_once_it_fell(self):
+        # name: how the second run ended, whether the boss fell (None: the file cannot say)
+        cases = {
+            "alive with the boss gold": (dict(abandoned=False, hp=70, gold=100), True),
+            "abandoned on the reward screen": (dict(abandoned=True, hp=0, gold=75), True),
+            "abandoned after the card reward": (dict(abandoned=True, hp=0, gold=0, card=True), True),
+            "abandoned from the menu after the win": (dict(abandoned=True, hp=0, gold=0, max_hp=0), True),
+            "abandoned from the menu before the fight": (dict(abandoned=True, hp=0, gold=0, max_hp=0, turns=0), False),
+            **{f"abandoned with {g} gold": (dict(abandoned=True, hp=0, gold=g), False) for g in (12, 15, 20, 25)},
+            "abandoned in game with nothing": (dict(abandoned=True, hp=0, gold=0), None),
+            "died with gold taken in the fight": (dict(abandoned=False, hp=0, gold=100), False),
+        }
+        for name, (end, fell) in cases.items():
+            with self.subTest(name):
+                runs = self.lost_on_a_boss(**end)
+                doc, pub = runs[1]
+                self.assertIs(page.boss_defeated(page.facts(doc, 0, pub), 1), fell)
+                bad, unjudged = self.overview(runs)
+                self.assertEqual(bad, [])
+                self.assertEqual(unjudged.get(page.UNSETTLED, 0), int(fell is None))
 
-        rows = rest_rows(lambda p: None)
-        self.assertTrue(rows and all(test(None, *row) for row in rows), rows)
-        rows = rest_rows(lambda p: p["timeline"][1].update(type="monster"))
-        self.assertTrue(rows and not any(test(None, *row) for row in rows), rows)
+    def test_a_page_counting_a_20_gold_abandon_as_beaten_fails(self):
+        runs = self.lost_on_a_boss(abandoned=True, hp=0, gold=20)
+        self.assertEqual(self.overview(runs)[0], [])
+        # The page is handed the boss gold so it counts the boss; the run file still says 20.
+        runs[1][1]["timeline"][1]["goldGained"] = 100
+        self.assertTrue(self.overview(runs)[0])
 
     def test_planted_mistakes_fail(self):
         for name, change in PLANTED.items():

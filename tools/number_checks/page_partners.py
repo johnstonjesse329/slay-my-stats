@@ -21,10 +21,6 @@ from collections import Counter
 from number_checks import page
 from number_checks.base import Rule, Skipped
 
-# Marks a failing row as a traced site mistake: the page shows exactly what that mistake gives.
-ROOM_FIGHT = " [fights in ? rooms left out]"
-ROOM_FIGHT_WHY = "the Partners page's Most lethal fights leaves out fights met in ? rooms"
-
 _synergy = None
 
 
@@ -58,8 +54,6 @@ def run_facts(doc, seat, pub, run):
         stats = node.get("player_stats") or []
         if any(s.get("card_choices") or s.get("gold_gained") or s.get("relic_choices") for s in stats):
             rewarded.add(i)
-    hidden = {i for i, n in enumerate(f["nodes"])
-              if n["map"] not in ("monster", "elite", "boss") and n["fight"] == n["enc"]}
     for i, n in enumerate(f["nodes"]):
         if n["map"] in ("monster", "elite", "boss") or n["turns"]:
             fought.append((i, n["fight"] or n["enc"], n["map"], n["act"], n["alive_any"]))
@@ -67,7 +61,7 @@ def run_facts(doc, seat, pub, run):
         "won": f["won"], "abandoned": f["abandoned"], "mins": f["mins"], "mode": f["mode"], "asc": f["asc"],
         "char": f["char"], "party": f["party"], "seat": f["seat"], "killed": f["killed"],
         "deck": f["deck"], "relics": f["relic_ids"], "floors": f["floor"], "rewarded": rewarded,
-        "fought": fought, "hidden": hidden, "ambiguous": f["ambiguous"],
+        "fought": fought, "ambiguous": f["ambiguous"],
         "offers": {c: (sum(p + s for p, s in v.values()), sum(p for p, _ in v.values()))
                    for c, v in f["cards_at"].items()},
         "flawless": sum(x["type"] == "boss" and x["won"] and x["dmg"] == 0 for x in f["fights"]),
@@ -204,7 +198,6 @@ def check_synergies(t, what, shown, matched, columns, names):
 
 def check_fights(t, what, got, matched):
     elites, bosses, lethal = 0, {}, {}
-    seen = {}  # lethal as the page counts it, without the fights in ? rooms
     for _, mine in matched:
         f = mine[0][2]
         for i, enc, kind, act, alive in f["fought"]:
@@ -223,10 +216,6 @@ def check_fights(t, what, got, matched):
                 row = lethal.setdefault(enc, [0, 0])
                 row[0] += 1
                 row[1] += not passed and not alive
-                if i not in f["hidden"]:
-                    row = seen.setdefault(enc, [0, 0])
-                    row[0] += 1
-                    row[1] += not passed and not alive
     t.check(f"{what}: elites killed", got["elites"], elites)
     for label, rows, want, won_key in (("final boss", got["bosses"]["rows"], bosses, "won"),
                                        ("fight", got["lethal"], lethal, "ended")):
@@ -234,17 +223,12 @@ def check_fights(t, what, got, matched):
         for enc in sorted(set(shown) | set(want)):
             r = shown.get(enc) or {"fought": 0, won_key: 0, "unknown": 0}
             fought, hit = want.get(enc, (0, 0))
-            part = list(seen.get(enc, (0, 0))) if label == "fight" else [fought, hit]
-            left_out = part != [fought, hit]
-            mark = ROOM_FIGHT if left_out and r["fought"] == part[0] else ""
-            t.check(f"{what}: {label} {enc} fought{mark}", r["fought"], fought)
+            t.check(f"{what}: {label} {enc} fought", r["fought"], fought)
             if not r["unknown"]:
-                mark = ROOM_FIGHT if left_out and r[won_key] == part[1] else ""
-                t.check(f"{what}: {label} {enc} {won_key}{mark}", r[won_key], hit)
+                t.check(f"{what}: {label} {enc} {won_key}", r[won_key], hit)
             else:
                 t.unjudged["fights the published record cannot settle, shown as not known (fight)"] += r["unknown"]
-                mark = ROOM_FIGHT if left_out and r[won_key] <= part[1] <= r[won_key] + r["unknown"] else ""
-                t.check(f"{what}: {label} {enc} {won_key}, not known counted either way{mark}",
+                t.check(f"{what}: {label} {enc} {won_key}, not known counted either way",
                         r[won_key] <= hit <= r[won_key] + r["unknown"], True)
 
 
@@ -369,5 +353,4 @@ def finish(data, partials):
 RULES = [Rule("page_partners", "Partners page figures",
               "run files of every member; which runs belong together comes from the published links",
               partial=partial, finish=finish, least=7100, relies=("game_values", "card_rows", "card_verdict"),
-              faults=((ROOM_FIGHT_WHY, lambda run, field, published, expected: ROOM_FIGHT in field),),
               needs=(*page.PAGE_FILES, "tools/synergy_precision.py", "power_data.json"))]
