@@ -3677,6 +3677,44 @@ class DigestHtmlTests(Uploads, unittest.TestCase):
         self.assertIn("&lt;script&gt;", html)
         self.assertIn("Runs", html)  # the detail tab, by its name
 
+    def test_a_player_who_added_nothing_is_not_counted_in_the_title_or_subject(self):
+        self.store.clock = NOW - 2 * 86400  # gives the player a profile before the digest's day
+        self.ingest(body_of(minimal_run(1700000000)), now=NOW - 2 * 86400)
+        self.store.clock = NOW
+        saved, handler._known = handler._known, frozenset({"CHARACTER.IRONCLAD"})
+        self.addCleanup(setattr, handler, "_known", saved)
+        res = self.ingest(body_of(minimal_run(1700000100, players=[
+            {"character": "CHARACTER.CLOUD-CLOUD", "deck": [], "relics": []}])))
+        self.assertEqual((res["added"], res["held"]), (0, 1))
+        data = {}
+        subject, body = handler.build_digest(self.store, NOW + 3600, data=data)
+        self.assertEqual(subject, "Slay My Stats: 0 new run(s) from 0 player(s) yesterday")
+        self.assertIn("0 new run(s) from 1 upload(s)", body)
+        self.assertEqual([(p["slug"], p["added"], p["held"]) for p in data["players"]], [("mrbean", 0, 1)])
+        html = digest_html.render(data, [], None, "slay.test")
+        self.assertIn(">0 new run(s) from 0 player(s)<", html)
+        self.assertIn('href="https://slay.test/u/mrbean"', html)
+
+    def test_a_mixed_day_counts_only_the_player_who_added_runs(self):
+        other = "76561198000000002"
+        self.store.clock = NOW - 2 * 86400
+        self.ingest(body_of(minimal_run(1700000000)), now=NOW - 2 * 86400)
+        self.store.clock = NOW
+        saved, handler._known = handler._known, frozenset({"CHARACTER.IRONCLAD"})
+        self.addCleanup(setattr, handler, "_known", saved)
+        held = self.ingest(body_of(minimal_run(1700000100, players=[
+            {"character": "CHARACTER.CLOUD-CLOUD", "deck": [], "relics": []}])))
+        added = self.ingest(body_of(minimal_run(1700000200)), steam_id=other, name="Second", ip="203.0.113.8")
+        self.assertEqual((held["added"], held["held"], added["added"]), (0, 1, 1))
+        data = {}
+        subject, _ = handler.build_digest(self.store, NOW + 3600, data=data)
+        self.assertEqual(subject, "Slay My Stats: 1 new run(s) from 1 player(s) yesterday")
+        html = digest_html.render(data, [], None, "slay.test")
+        self.assertIn(">1 new run(s) from 1 player(s)<", html)
+        self.assertEqual(sorted((p["slug"], p["added"]) for p in data["players"]), [("mrbean", 0), ("second", 1)])
+        for slug in ("mrbean", "second"):
+            self.assertIn(f'href="https://slay.test/u/{slug}"', html)
+
     def test_rejected_runs_get_a_column_a_tile_and_a_line(self):
         bad = minimal_run(1700000100)
         bad["players"][0]["character"] = "bad value"

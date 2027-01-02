@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
@@ -232,6 +233,73 @@ class FetcherTests(unittest.TestCase):
         now[0] = workshop.TOTAL_BUDGET_S + 1
         with self.assertRaises(workshop.WorkshopError):
             f("https://x")
+
+
+class RetryTests(unittest.TestCase):
+    """A 429 gets one more try, only when the wait is short and inside the budget."""
+
+    def fetcher(self, *answers):
+        """A Fetcher whose requests get `answers` in turn: bytes, or (status, Retry-After)."""
+        self.now, self.slept, self.asked = [0.0], [], 0
+        queue = list(answers)
+
+        def urlopen(req, timeout):
+            got = queue[min(self.asked, len(queue) - 1)]
+            self.asked += 1
+            if isinstance(got, bytes):
+                return FetcherTests.Reply(got)
+            code, after = got
+            headers = {} if after is None else {"Retry-After": after}
+            raise urllib.error.HTTPError(req.full_url, code, "no", headers, None)
+
+        def sleep(s):
+            self.slept.append(s)
+            self.now[0] += s
+        return workshop.Fetcher(urlopen, lambda: self.now[0], sleep)
+
+    def refused(self, f, code=429):
+        with self.assertRaises(urllib.error.HTTPError) as got:
+            f("https://x")
+        self.assertEqual(got.exception.code, code)
+
+    def test_a_429_is_retried_after_the_wait_asked_for_or_5_s(self):
+        for after, wait in ((None, 5), ("2", 2), ("5", 5)):
+            with self.subTest(after=after):
+                self.assertEqual(self.fetcher((429, after), b"ok")("https://x"), "ok")
+                self.assertEqual((self.asked, self.slept), (2, [wait]))
+
+    def test_429_twice_fails_the_source_after_two_requests(self):
+        f = self.fetcher((429, None))
+        out = {"items": [], "metrics": [], "failed": [], "notes": [], "found": {}}
+        with contextlib.redirect_stdout(io.StringIO()), \
+                patch.object(workshop, "_metrics", lambda *a: None), \
+                patch.object(workshop, "_comments", lambda *a: None):
+            out = workshop.collect({}, NOW, f)
+        self.assertEqual(out["failed"], ["discussions"])
+        self.assertEqual((self.asked, self.slept), (2, [5]))
+        self.assertNotIn("discussions", out["state"])
+
+    def test_a_long_retry_after_is_not_waited_for(self):
+        self.refused(self.fetcher((429, "6"), b"ok"))
+        self.assertEqual((self.asked, self.slept), (1, []))
+
+    def test_a_retry_after_that_is_not_a_whole_number_is_not_retried(self):
+        for after in ("Wed, 21 Oct 2026 07:28:00 GMT", "soon", "1.5", ""):
+            with self.subTest(after=after):
+                self.refused(self.fetcher((429, after), b"ok"))
+                self.assertEqual((self.asked, self.slept), (1, []))
+
+    def test_no_retry_when_the_wait_does_not_fit_the_budget(self):
+        f = self.fetcher((429, None), b"ok")
+        self.now[0] = workshop.TOTAL_BUDGET_S - 5
+        self.refused(f)
+        self.assertEqual((self.asked, self.slept), (1, []))
+
+    def test_other_http_errors_are_not_retried(self):
+        for code in (403, 500, 503):
+            with self.subTest(code=code):
+                self.refused(self.fetcher((code, "1"), b"ok"), code)
+                self.assertEqual((self.asked, self.slept), (1, []))
 
 
 class HandlerTests(unittest.TestCase):

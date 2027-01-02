@@ -107,6 +107,30 @@ const actSeriesStyle = (act, color) => ({
   pointStyle: ACT_POINTS[act] || "circle", pointRadius: act === 2 ? 5.5 : 4.5, pointHoverRadius: 8, clip: false,
 });
 
+// drawImage throws InvalidStateError for an image the browser holds as broken. Chart.js draws point
+// images itself, so the guard sits on each chart's context: that one picture is left out, and each
+// such image is reported once.
+const brokenImagesReported = new Set(), guardedContexts = new WeakSet();
+const safeDrawPlugin = {
+  id: "smstSafeDraw",
+  beforeInit({ ctx }) {
+    if (guardedContexts.has(ctx)) return;
+    guardedContexts.add(ctx);
+    const draw = ctx.drawImage;
+    ctx.drawImage = function (img, ...rest) {
+      try {
+        draw.call(this, img, ...rest);
+      } catch (e) {
+        if (e.name !== "InvalidStateError") throw e;
+        if (brokenImagesReported.has(img.src)) return;
+        brokenImagesReported.add(img.src);
+        if (typeof reportError === "function") reportError(e);
+      }
+    };
+  },
+};
+Chart.register(safeDrawPlugin);
+
 // Shared by every chart through Chart.register:
 //  - a crosshair at the hovered x on line charts that read by index;
 //  - on a chart with two or more data lines, the line nearest the pointer goes one px wider and the

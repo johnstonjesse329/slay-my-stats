@@ -17,6 +17,7 @@ import gzip
 import json
 import re
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
@@ -38,6 +39,7 @@ SOURCES = ("metrics", "comments", "discussions")
 USER_AGENT = "slay-my-stats"
 SOCKET_TIMEOUT_S = 8
 TOTAL_BUDGET_S = 20
+RETRY_WAIT_S = 5  # after a 429 without Retry-After, and the longest wait worth a retry
 MAX_BYTES = 2 * 1024 * 1024
 COMMENT_COUNT = 50
 TOPICS_PER_PAGE = 15
@@ -58,11 +60,13 @@ class WorkshopError(Exception):
 # ---------------------------------------------------------------------------
 
 class Fetcher:
-    """GET (POST with `data`) within one total time budget shared by every request."""
+    """GET (POST with `data`) within one total time budget shared by every request. A request
+    answered 429 (Too Many Requests) is tried once more, when the wait is short and fits."""
 
-    def __init__(self, urlopen=None, clock=time.monotonic):
+    def __init__(self, urlopen=None, clock=time.monotonic, sleep=time.sleep):
         self._urlopen = urlopen or urllib.request.urlopen
         self._clock = clock
+        self._sleep = sleep
         self._deadline = clock() + TOTAL_BUDGET_S
 
     def _left(self) -> float:
@@ -72,6 +76,19 @@ class Fetcher:
         return left
 
     def __call__(self, url: str, data: bytes | None = None) -> str:
+        try:
+            return self._request(url, data)
+        except urllib.error.HTTPError as e:
+            if e.code != 429:
+                raise
+            after = e.headers.get("Retry-After") if e.headers else None
+            wait = RETRY_WAIT_S if after is None else _whole(after)  # None: a date or other text
+            if wait is None or wait > RETRY_WAIT_S or wait >= self._deadline - self._clock():
+                raise
+        self._sleep(wait)
+        return self._request(url, data)
+
+    def _request(self, url: str, data: bytes | None) -> str:
         req = urllib.request.Request(url, data=data,
                                      headers={"User-Agent": USER_AGENT, "Accept-Encoding": "gzip"})
         with self._urlopen(req, timeout=min(SOCKET_TIMEOUT_S, self._left())) as resp:

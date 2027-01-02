@@ -312,7 +312,8 @@ def render(up: dict, feedback: list[dict], views: tuple | None, domain: str,
     if feedback and feedback[0]["period"] == "weekly":
         when += " · weekly feedback"
     if up["players"] or up["held_unnamed"] or up["rejected_unnamed"] or up["failed"]:
-        title = f"{_n(up['added'])} new run(s) from {_n(len(up['players']))} player(s)"
+        contributors = sum(p["added"] > 0 for p in up["players"])  # not those whose runs were all held
+        title = f"{_n(up['added'])} new run(s) from {_n(contributors)} player(s)"
     else:
         title = "No uploads yesterday"
     held = sum(p["held"] for p in up["players"]) + up["held_unnamed"]
