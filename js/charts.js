@@ -295,10 +295,19 @@ function ascTickLabel(value) {
   const label = this.getLabelForValue(value);
   return label === "Dread" ? "" : label;
 }
+// drawImage throws InvalidStateError for an image the browser holds as broken; that one picture is
+// left out and the rest of the chart still draws.
+function safeDrawImage(ctx, ...args) {
+  try {
+    ctx.drawImage(...args);
+  } catch (e) {
+    if (e.name !== "InvalidStateError") throw e;
+  }
+}
 // The gem, h px tall, centred on cx with its top at y.
 function drawDreadGem(ctx, cx, y, h) {
   const w = h * DREAD_GEM.naturalWidth / DREAD_GEM.naturalHeight;
-  ctx.drawImage(DREAD_GEM, cx - w / 2, y, w, h);
+  safeDrawImage(ctx, DREAD_GEM, cx - w / 2, y, w, h);
 }
 const dreadGemTick = {
   id: "dreadGemTick",
