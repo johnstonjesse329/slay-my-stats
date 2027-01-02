@@ -4403,7 +4403,8 @@ def build_digest(store, now: float, tally: dict | None = None,
 
     if not players and not failed and not held_unnamed and not rejected_unnamed:
         return "Slay My Stats: no uploads yesterday", "No uploads yesterday." + footer
-    subject = f"Slay My Stats: {added} new run(s) from {len(players)} player(s) yesterday"
+    contributors = sum(p["added"] > 0 for p in players.values())  # not those whose runs were all held
+    subject = f"Slay My Stats: {added} new run(s) from {contributors} player(s) yesterday"
     return subject, "\n".join(lines) + "\n" + footer
 
 
