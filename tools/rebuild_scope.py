@@ -141,7 +141,7 @@ PARSER_SCOPES = {
     40: {"label": "uploads with a fight log", "line_contains": "\"telemetry\"", "handler_unchanged": True},
     # 41: cardsLost entries and teammates' decks keep a card's TinkerTimeType / TinkerTimeRider. Only a run whose
     # line holds that prop parses differently. handler.py is untouched.
-    41: {"label": "uploads with a rolled Mad Science", "line_contains": "TinkerTimeType", "handler_unchanged": True},
+    41: {"label": "uploads with a rolled Mad Science", "line_contains": "TinkerTime", "handler_unchanged": True},
 }
 
 SIDECAR_KEY = "analytics/deploy/profile-rebuild-known-ids.json.gz"

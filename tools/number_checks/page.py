@@ -451,16 +451,30 @@ def bucket(runs):
     return out
 
 
+BOSS_GOLD = 75  # the smallest gold a won boss gives (EncounterModel.MinGoldReward: 100, 75 with Poverty)
+UNSETTLED = ("lost run abandoned on a boss floor with no gold and no card reward: its run file cannot say "
+             "whether the boss fell")
+
+
 def boss_defeated(run, act):
-    """Whether the act's boss fell: a later act or a won run says so, and on the run's last floor
-    the reward the game only hands out after a won fight, with the player alive or the run
-    abandoned (abandoning sets HP to 0). Maw Bank's 12 gold on entering a room is no reward."""
+    """Whether the act's boss fell: True, False, or None where the run file cannot settle it."""
     last = run["nodes"][-1]
     if run["won"] or act < last["act"]:
         return True
-    maw_gold = last["gold"] == 12 and "RELIC.MAW_BANK" in run["relic_ids"]
-    return (last["type"] == "boss" and (last["hp"] > 0 or run["abandoned"])
-            and (last["card_rows"] or last["gold"] > 0 and not maw_gold))
+    if last["type"] != "boss":
+        return False
+    rewarded = last["card_rows"] or last["gold"] >= BOSS_GOLD
+    if rewarded and (last["hp"] > 0 or run["abandoned"]):
+        return True
+    if not run["abandoned"]:
+        return False
+    if not last["max_hp"]:
+        # Abandoned from the main menu: the save was made on entering the room (no turns) or after the
+        # win (turns). HP is only written when the room is left or the run ends in game.
+        return last["first_turns"] > 0
+    # Abandoned in game: mid fight, or on the reward screen with nothing taken. Gold below the boss gold
+    # was taken during the fight or on entry and counts as no sign of a win.
+    return None if not last["gold"] else False
 
 
 def check_overview_filter(t, name, view, runs):
@@ -522,12 +536,15 @@ def check_boss(t, name, boss, runs):
 
 def check_rest(t, name, view, runs):
     rest, elites = defaultdict(lambda: [0, 0]), defaultdict(lambda: [0, 0])
+    unsettled = Counter()
     for r in runs:
         for act in sorted({n["act"] for n in r["nodes"] if n["type"] == "boss" and n["act"] <= 3}):
             for choice in view["rest"]:
                 cell = rest[choice, str(act), str(r["rest"][act, choice])]
                 cell[0] += 1
-                cell[1] += boss_defeated(r, act)
+                fell = boss_defeated(r, act)
+                cell[1] += fell is True
+                unsettled[choice, str(act), str(r["rest"][act, choice])] += fell is None
         beaten, seen = 0, set()
         for n in r["nodes"]:
             if n["type"] == "elite":
@@ -539,7 +556,10 @@ def check_rest(t, name, view, runs):
     got = {(c, a, k): [b["runs"], b["beat"]] for c, acts in view["rest"].items()
            for a, counts in acts.items() for k, b in counts.items()}
     for key in sorted(set(rest) | set(got)):
-        t.check(f"{name}: rest {key[0]} x{key[2]} Act {key[1]} runs and boss beaten", got.get(key), rest.get(key))
+        shown, want = got.get(key), rest.get(key)
+        if shown and want and shown[0] == want[0] and want[1] <= shown[1] <= want[1] + unsettled[key]:
+            want = shown  # a run the file cannot settle may be counted either way
+        t.check(f"{name}: rest {key[0]} x{key[2]} Act {key[1]} runs and boss beaten", shown, want)
     got = {(a, k): [b["runs"], b["wins"]] for a, counts in view["elites"].items() for k, b in counts.items()}
     for key in sorted(set(elites) | set(got)):
         t.check(f"{name}: Act {key[0]} boss after {key[1]} elites, runs and wins", got.get(key), elites.get(key))
@@ -647,6 +667,9 @@ def overview_partial(player):
     page, known = begin(player, t)
     if page is None:
         return t.value()
+    unsettled = sum(boss_defeated(r, r["nodes"][-1]["act"]) is None for r in known.values() if r["nodes"])
+    if unsettled:
+        t.unjudged[UNSETTLED] += unsettled
     overview = page["overview"]
     for name, f in OVERVIEW_FILTERS.items():
         check_overview_filter(t, name, overview["filters"][name], shown(known, f))
