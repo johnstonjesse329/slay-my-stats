@@ -126,7 +126,6 @@ from collections import Counter
 from datetime import date, datetime, time as clock_time, timedelta, timezone
 from itertools import islice
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 # Bundled next to this file in the Lambda asset (see the stack's bundling);
 # on the dev server the repo root is on sys.path instead.
@@ -4918,7 +4917,8 @@ def _keep_digest_copy(store, now: float, sent: tuple[str, str], text: str, html:
     tools/read_digest.py. Best effort: the email has already gone."""
     try:
         transport, subject = sent
-        weekday = datetime.fromtimestamp(now, ZoneInfo("America/Chicago")).weekday()
+        day = datetime.fromtimestamp(now, timezone.utc).date()
+        weekday = datetime.fromtimestamp(now + 3600 * _chicago_offset_hours(day), timezone.utc).weekday()
         key = f"{health.DIGEST_SENT_PREFIX}{weekday}.json.gz"
         doc = {"schema": 1, "at": int(now), "transport": transport, "subject": subject, "text": text,
                "html": html if transport == "ses" else None}

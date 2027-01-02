@@ -3350,6 +3350,12 @@ class DigestCopyTests(Uploads, unittest.TestCase):
         self.assertTrue(key.endswith("/2.json.gz"))
         self.assertEqual(self.store.json(key)["at"], int(late + 7 * 86400))
 
+    def test_the_copy_needs_no_time_zone_database(self):
+        missing = MagicMock(side_effect=KeyError("no time zone data"))  # the Lambda's is not relied on
+        with patch("zoneinfo.ZoneInfo", missing), patch.object(handler, "ZoneInfo", missing, create=True):
+            self.run_digest()
+        self.assertEqual(self.copies(), ["analytics/health/digest-sent/2.json.gz"])
+
     def test_the_sns_fallback_keeps_the_cut_subject_and_no_html(self):
         with patch.object(handler, "build_digest", return_value=("s" * 250, "body")):
             client, _ = self.run_digest(ses=RuntimeError("sandbox"))

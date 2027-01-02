@@ -5,10 +5,12 @@
 The digest Lambda keeps one copy per America/Chicago weekday under analytics/health/digest-sent/
 (handler._keep_digest_copy). Read only: profile AWS_PROFILE, default sms-claude.
 
+"Accepted by SES" (or SNS) is when that service took the email. It is not proof of delivery.
+
 The first line is the status:
     OK          today's copy is here
     MISSING     no copy is dated today (--latest prints the newest one held)
-    INCOMPLETE  today's text has no "Site total:" line or no Health heading
+    INCOMPLETE  today's text has no "Site total:" line or no Health heading, each on lines of its own
     UNREADABLE  AWS or a copy could not be read, so nothing can be said about today's
 The last lines are the number check's last result (tools/daily_data_check.py). Exit code 0 only for OK.
 
@@ -33,6 +35,8 @@ import worktree_setup  # noqa: E402
 
 BUCKET, REGION = "slay-my-stats-data", "us-west-2"
 VENV_MARK = "SMST_READ_DIGEST_VENV"  # set on the second start, so it happens once
+# Whole lines as the digest writes them, so the same words inside a feedback comment do not count.
+SITE_TOTAL = re.compile(r"(?m)^Site total: \d+ runs, \d+ players\.\r?$")
 HEALTH_HEADING = re.compile(r"(?m)^Health\r?\n-{6}\r?$")
 
 
@@ -106,7 +110,7 @@ def report(store, now: float, latest: bool = False) -> tuple[str, list[str]]:
     newest = max(copies, key=lambda d: d["at"], default=None)
     todays = newest if newest and chicago(newest["at"]).date() == today else None
     if todays:
-        missing = [what for what, there in (("the Site total line", "Site total:" in todays["text"]),
+        missing = [what for what, there in (("the Site total line", SITE_TOTAL.search(todays["text"])),
                                             ("the Health heading", HEALTH_HEADING.search(todays["text"])))
                    if not there]
         status = "INCOMPLETE" if missing else "OK"
@@ -121,9 +125,11 @@ def report(store, now: float, latest: bool = False) -> tuple[str, list[str]]:
     lines += [f"could not read {e}" for e in errors]
     shown = todays or (newest if latest else None)
     if shown:
-        lines += ["", f"Transport: {shown['transport']}",
-                  f"Sent: {chicago(shown['at']):%Y-%m-%d %H:%M %Z}",
-                  f"Subject: {shown['subject']}", "", shown["text"]]
+        lines += ["", f"Accepted by {shown['transport'].upper()}: {chicago(shown['at']):%Y-%m-%d %H:%M %Z}",
+                  f"Subject: {shown['subject']}", ""]
+        if not todays:
+            lines.append(f"=== NOT today's (dated {chicago(shown['at']).date()}) ===")
+        lines.append(shown["text"])
     return status, lines
 
 

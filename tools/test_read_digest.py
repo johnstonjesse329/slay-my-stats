@@ -70,7 +70,7 @@ class ReadDigestTests(unittest.TestCase):
         code, out = self.run_main(FakeS3(copy(NOW - 3600)))
         self.assertEqual(code, 0)
         self.assertTrue(out.startswith("OK:"), out)
-        for part in ("Transport: ses", "Sent: 2026-12-16 11:00 CST", "Subject: Subj", TEXT):
+        for part in ("Accepted by SES: 2026-12-16 11:00 CST", "Subject: Subj", TEXT):
             self.assertIn(part, out)
 
     def test_missing_prints_old_figures_only_with_latest(self):
@@ -83,7 +83,7 @@ class ReadDigestTests(unittest.TestCase):
         code, out = self.run_main(s3, "--latest")
         self.assertEqual(code, 1)
         self.assertTrue(out.startswith("MISSING:"), out)
-        self.assertIn(TEXT, out)
+        self.assertIn("=== NOT today's (dated 2026-12-09) ===\n" + TEXT, out)
 
     def test_nothing_held_is_missing(self):
         code, out = self.run_main(FakeS3())
@@ -91,7 +91,9 @@ class ReadDigestTests(unittest.TestCase):
         self.assertEqual(code, 1)
 
     def test_incomplete(self):
-        for text in ("Health\n------\nAll clear.", "Site total: 5 runs."):
+        quoted = 'Bob: "the Site total: 5 runs, 2 players. looks off, and Health ------ too"'
+        for text in ("Health\n------\nAll clear.", "Site total: 5 runs, 2 players.",
+                     f"{quoted}\n\nHealth\n------\nAll clear.", f"{quoted}\n\nSite total: 5 runs, 2 players."):
             code, out = self.run_main(FakeS3(copy(NOW, text)))
             self.assertEqual(code, 1)
             self.assertTrue(out.startswith("INCOMPLETE:"), out)
