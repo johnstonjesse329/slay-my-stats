@@ -263,7 +263,7 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(got.exception.code, code)
 
     def test_a_429_is_retried_after_the_wait_asked_for_or_5_s(self):
-        for after, wait in ((None, 5), ("2", 2), ("5", 5), ("soon", 5)):
+        for after, wait in ((None, 5), ("2", 2), ("5", 5)):
             with self.subTest(after=after):
                 self.assertEqual(self.fetcher((429, after), b"ok")("https://x"), "ok")
                 self.assertEqual((self.asked, self.slept), (2, [wait]))
@@ -282,6 +282,12 @@ class RetryTests(unittest.TestCase):
     def test_a_long_retry_after_is_not_waited_for(self):
         self.refused(self.fetcher((429, "6"), b"ok"))
         self.assertEqual((self.asked, self.slept), (1, []))
+
+    def test_a_retry_after_that_is_not_a_whole_number_is_not_retried(self):
+        for after in ("Wed, 21 Oct 2026 07:28:00 GMT", "soon", "1.5", ""):
+            with self.subTest(after=after):
+                self.refused(self.fetcher((429, after), b"ok"))
+                self.assertEqual((self.asked, self.slept), (1, []))
 
     def test_no_retry_when_the_wait_does_not_fit_the_budget(self):
         f = self.fetcher((429, None), b"ok")

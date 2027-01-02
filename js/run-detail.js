@@ -3582,7 +3582,7 @@ function makeMarkPlugin(marks, totals, colors, sizeScale = 1) {
             ctx.arc(cx, cy, r - 2, 0, Math.PI * 2);
             ctx.clip();
             const s = Math.max((size - 4) / img.naturalWidth, (size - 4) / img.naturalHeight);
-            safeDrawImage(ctx, img, cx - img.naturalWidth * s / 2, cy - img.naturalHeight * s / 2,
+            ctx.drawImage(img, cx - img.naturalWidth * s / 2, cy - img.naturalHeight * s / 2,
               img.naturalWidth * s, img.naturalHeight * s);
             ctx.restore();
           } else if (img) {
@@ -3944,7 +3944,7 @@ function makeManyIconPlugin(nodes) {
           for (let k = n; k >= 1; k--) {
             const sc = 1 - 0.2 * k, w = w0 * sc, h = h0 * sc;
             ctx.globalAlpha = 1 - 0.25 * k;
-            safeDrawImage(ctx, img, cx + k * dx - w / 2, cy - k * dy - h / 2, w, h);
+            ctx.drawImage(img, cx + k * dx - w / 2, cy - k * dy - h / 2, w, h);
           }
           drawn.push(i);
         });

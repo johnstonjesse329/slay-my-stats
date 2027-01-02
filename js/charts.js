@@ -107,6 +107,30 @@ const actSeriesStyle = (act, color) => ({
   pointStyle: ACT_POINTS[act] || "circle", pointRadius: act === 2 ? 5.5 : 4.5, pointHoverRadius: 8, clip: false,
 });
 
+// drawImage throws InvalidStateError for an image the browser holds as broken. Chart.js draws point
+// images itself, so the guard sits on each chart's context: that one picture is left out, and each
+// such image is reported once.
+const brokenImagesReported = new Set(), guardedContexts = new WeakSet();
+const safeDrawPlugin = {
+  id: "smstSafeDraw",
+  beforeInit({ ctx }) {
+    if (guardedContexts.has(ctx)) return;
+    guardedContexts.add(ctx);
+    const draw = ctx.drawImage;
+    ctx.drawImage = function (img, ...rest) {
+      try {
+        draw.call(this, img, ...rest);
+      } catch (e) {
+        if (e.name !== "InvalidStateError") throw e;
+        if (brokenImagesReported.has(img.src)) return;
+        brokenImagesReported.add(img.src);
+        if (typeof reportError === "function") reportError(e);
+      }
+    };
+  },
+};
+Chart.register(safeDrawPlugin);
+
 // Shared by every chart through Chart.register:
 //  - a crosshair at the hovered x on line charts that read by index;
 //  - on a chart with two or more data lines, the line nearest the pointer goes one px wider and the
@@ -295,19 +319,10 @@ function ascTickLabel(value) {
   const label = this.getLabelForValue(value);
   return label === "Dread" ? "" : label;
 }
-// drawImage throws InvalidStateError for an image the browser holds as broken; that one picture is
-// left out and the rest of the chart still draws.
-function safeDrawImage(ctx, ...args) {
-  try {
-    ctx.drawImage(...args);
-  } catch (e) {
-    if (e.name !== "InvalidStateError") throw e;
-  }
-}
 // The gem, h px tall, centred on cx with its top at y.
 function drawDreadGem(ctx, cx, y, h) {
   const w = h * DREAD_GEM.naturalWidth / DREAD_GEM.naturalHeight;
-  safeDrawImage(ctx, DREAD_GEM, cx - w / 2, y, w, h);
+  ctx.drawImage(DREAD_GEM, cx - w / 2, y, w, h);
 }
 const dreadGemTick = {
   id: "dreadGemTick",

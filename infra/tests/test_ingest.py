@@ -3695,6 +3695,26 @@ class DigestHtmlTests(Uploads, unittest.TestCase):
         self.assertIn(">0 new run(s) from 0 player(s)<", html)
         self.assertIn('href="https://slay.test/u/mrbean"', html)
 
+    def test_a_mixed_day_counts_only_the_player_who_added_runs(self):
+        other = "76561198000000002"
+        self.store.clock = NOW - 2 * 86400
+        self.ingest(body_of(minimal_run(1700000000)), now=NOW - 2 * 86400)
+        self.store.clock = NOW
+        saved, handler._known = handler._known, frozenset({"CHARACTER.IRONCLAD"})
+        self.addCleanup(setattr, handler, "_known", saved)
+        held = self.ingest(body_of(minimal_run(1700000100, players=[
+            {"character": "CHARACTER.CLOUD-CLOUD", "deck": [], "relics": []}])))
+        added = self.ingest(body_of(minimal_run(1700000200)), steam_id=other, name="Second", ip="203.0.113.8")
+        self.assertEqual((held["added"], held["held"], added["added"]), (0, 1, 1))
+        data = {}
+        subject, _ = handler.build_digest(self.store, NOW + 3600, data=data)
+        self.assertEqual(subject, "Slay My Stats: 1 new run(s) from 1 player(s) yesterday")
+        html = digest_html.render(data, [], None, "slay.test")
+        self.assertIn(">1 new run(s) from 1 player(s)<", html)
+        self.assertEqual(sorted((p["slug"], p["added"]) for p in data["players"]), [("mrbean", 0), ("second", 1)])
+        for slug in ("mrbean", "second"):
+            self.assertIn(f'href="https://slay.test/u/{slug}"', html)
+
     def test_rejected_runs_get_a_column_a_tile_and_a_line(self):
         bad = minimal_run(1700000100)
         bad["players"][0]["character"] = "bad value"

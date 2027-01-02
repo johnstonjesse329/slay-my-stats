@@ -81,9 +81,9 @@ class Fetcher:
         except urllib.error.HTTPError as e:
             if e.code != 429:
                 raise
-            asked = _whole(e.headers.get("Retry-After") if e.headers else None)
-            wait = RETRY_WAIT_S if asked is None else asked
-            if wait > RETRY_WAIT_S or wait >= self._deadline - self._clock():
+            after = e.headers.get("Retry-After") if e.headers else None
+            wait = RETRY_WAIT_S if after is None else _whole(after)  # None: a date or other text
+            if wait is None or wait > RETRY_WAIT_S or wait >= self._deadline - self._clock():
                 raise
         self._sleep(wait)
         return self._request(url, data)
