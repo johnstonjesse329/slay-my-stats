@@ -408,6 +408,17 @@ runs lacking a fight by mod version. The same set of failures pops up once. Inst
 updates `tools/answer_key.json` in the same commit. `tools/install_daily_data_check.ps1` registers the
 05:15 task, after the nightly files are built (`-DryRun`, `-Remove`), which runs from the daily tests worktree.
 
+### Reading the morning digest
+
+    python tools/read_digest.py [--latest] [--all] [--rebuild]
+
+Read-only. Prints today's digest email from its private copy in the data bucket (status first: OK, MISSING,
+INCOMPLETE or UNREADABLE; exit code 0 only for OK), then the last number check result. `--latest` prints the
+newest copy when today's is missing; `--all` prints every copy held, newest first; `--rebuild` adds the uploads part built again, labelled as not what was
+sent. The copy holds player names and feedback comments and lasts about 8 to 9
+days, no guaranteed maximum. Deleting a profile or a comment does not remove it from earlier copies. Tests:
+`tools/test_read_digest.py`.
+
 ### Reading raw uploads and telemetry from S3
 
 Analysis scripts read `raw/` and `telemetry/` through `tools/s3_cache.py`, never straight from S3 on every
